@@ -62,3 +62,6 @@ test fails until it is.
 8. **No workflows, no pull requests.** There are no GitHub workflows. Pull
    requests are off: a finished task is a branch, and only the owner's account
    lands it on `main`.
+9. **Every command goes through make.** A command this file teaches is
+   `make <target>`, and the Makefile has the target. A new command is a new
+   target, added in the same change. `agents_md_make_test.go` fails otherwise.
