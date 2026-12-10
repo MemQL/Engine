@@ -185,7 +185,7 @@ func TestANewInstanceDatabaseGetsTheEngineTablesOnItsFirstStart(t *testing.T) {
 
 	tables := queryStrings(t, db, `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)
 	slices.Sort(tables)
-	if want := []string{"MemoryNodes", "SecretMemoryNodes", "bun_migration_locks", "bun_migrations"}; !slices.Equal(tables, want) {
+	if want := []string{"MemoryNodes", "SecretMemoryNodes", "bun_migration_locks", "bun_migrations", "memory_node_schemas"}; !slices.Equal(tables, want) {
 		t.Errorf("the first start made the tables %v, want %v", tables, want)
 	}
 	if applied := queryStrings(t, db, `SELECT name FROM bun_migrations ORDER BY name`); !slices.Equal(applied, []string{"20261210000000"}) {
@@ -218,7 +218,8 @@ func TestANewInstanceDatabaseGetsTheEngineTablesOnItsFirstStart(t *testing.T) {
 }
 
 // TestTheEngineTablesHaveTheirReviewedShape pins the columns and the indexes of
-// the two tables a new instance starts with. An index is copied to every chunk
+// the two node tables a new instance starts with, the table their schemas are
+// stored in, and the triggers that store them. An index is copied to every chunk
 // and planned by every read, so a new one is added here on purpose or not at all.
 func TestTheEngineTablesHaveTheirReviewedShape(t *testing.T) {
 	server := instanceServer(t)
@@ -266,5 +267,32 @@ func TestTheEngineTablesHaveTheirReviewedShape(t *testing.T) {
 		if !slices.Equal(got, indexes) {
 			t.Errorf("%s indexes:\n got  %q\n want %q", table, got, indexes)
 		}
+	}
+
+	schemaColumns := queryStrings(t, db, `SELECT column_name || ' ' || data_type
+		|| CASE WHEN is_nullable = 'NO' THEN ' NOT NULL' ELSE '' END
+		FROM information_schema.columns
+		WHERE table_schema = 'public' AND table_name = 'memory_node_schemas' ORDER BY ordinal_position`)
+	if want := []string{"fingerprint text NOT NULL", "document jsonb NOT NULL"}; !slices.Equal(schemaColumns, want) {
+		t.Errorf("memory_node_schemas columns:\n got  %q\n want %q", schemaColumns, want)
+	}
+	schemaIndexes := queryStrings(t, db, `SELECT indexname || ' ' || substring(indexdef FROM 'USING (.*)$')
+		FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'memory_node_schemas'`)
+	if want := []string{"memory_node_schemas_pkey btree (fingerprint)"}; !slices.Equal(schemaIndexes, want) {
+		t.Errorf("memory_node_schemas indexes:\n got  %q\n want %q", schemaIndexes, want)
+	}
+
+	triggers := queryStrings(t, db, `SELECT c.relname || ' ' || t.tgname || ' ' || p.proname
+		FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		JOIN pg_proc p ON p.oid = t.tgfoid
+		WHERE n.nspname = 'public' AND NOT t.tgisinternal`)
+	slices.Sort(triggers)
+	if want := []string{
+		"MemoryNodes memory_node_shared_schema memory_node_compact_schema",
+		"SecretMemoryNodes secret_memory_node_shared_schema memory_node_compact_schema",
+	}; !slices.Equal(triggers, want) {
+		t.Errorf("triggers:\n got  %q\n want %q", triggers, want)
 	}
 }
