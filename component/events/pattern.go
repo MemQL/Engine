@@ -1,0 +1,241 @@
+package events
+
+import (
+	"path"
+	"strings"
+)
+
+// Match checks if a topic matches a glob pattern.
+//
+// Patterns support two wildcards:
+//   - "*" matches exactly one segment (e.g., "graph.node.*" matches "graph.node.created")
+//   - "#" matches zero or more segments (e.g., "graph.#" matches "graph.node.created.Notes")
+//
+// Wildcards can also appear within a segment for intra-segment matching:
+//   - "v1:notes:*" matches "v1:notes:note" (glob within a dot-segment)
+//   - "prefix*" matches "prefixSuffix"
+//
+// Examples:
+//   - Match("graph.node.*", "graph.node.created") → true
+//   - Match("graph.node.*", "graph.node.created.Notes") → false
+//   - Match("graph.#", "graph.node.created.Notes") → true
+//   - Match("graph.node.created", "graph.node.created") → true
+//   - Match("*", "graph") → true
+//   - Match("#", "graph.node.created") → true
+//   - Match("graph.node.created.v1:notes:*", "graph.node.created.v1:notes:note") → true
+func Match(pattern, topic string) bool {
+	// "#" matches everything including empty
+	if pattern == "#" {
+		return true
+	}
+
+	if pattern == "" || topic == "" {
+		return pattern == topic
+	}
+
+	// Exact match shortcut
+	if pattern == topic {
+		return true
+	}
+
+	patternParts := strings.Split(pattern, ".")
+	topicParts := strings.Split(topic, ".")
+
+	return matchParts(patternParts, topicParts)
+}
+
+// matchParts recursively matches pattern parts against topic parts.
+func matchParts(pattern, topic []string) bool {
+	pi, ti := 0, 0
+
+	for pi < len(pattern) {
+		if pi >= len(pattern) {
+			return ti >= len(topic)
+		}
+
+		part := pattern[pi]
+
+		switch part {
+		case "#":
+			// "#" at the end matches everything remaining
+			if pi == len(pattern)-1 {
+				return true
+			}
+
+			// Try matching "#" against 0, 1, 2, ... segments
+			for skip := 0; skip <= len(topic)-ti; skip++ {
+				if matchParts(pattern[pi+1:], topic[ti+skip:]) {
+					return true
+				}
+			}
+			return false
+
+		case "*":
+			// "*" must match exactly one segment
+			if ti >= len(topic) {
+				return false
+			}
+			pi++
+			ti++
+
+		default:
+			// Literal or intra-segment glob match
+			if ti >= len(topic) {
+				return false
+			}
+			if strings.ContainsAny(part, "*?") {
+				// Support glob wildcards within a segment (e.g., "v1:notes:*" matches "v1:notes:note")
+				matched, err := path.Match(part, topic[ti])
+				if err != nil || !matched {
+					return false
+				}
+			} else if topic[ti] != part {
+				return false
+			}
+			pi++
+			ti++
+		}
+	}
+
+	// Pattern exhausted, topic must also be exhausted
+	return ti >= len(topic)
+}
+
+// NormalizePattern ensures a pattern is valid and normalized.
+// Returns the normalized pattern or the original if already valid.
+func NormalizePattern(pattern string) string {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return "#" // Empty pattern matches everything
+	}
+
+	// Remove consecutive dots
+	for strings.Contains(pattern, "..") {
+		pattern = strings.ReplaceAll(pattern, "..", ".")
+	}
+
+	// Trim leading/trailing dots
+	pattern = strings.Trim(pattern, ".")
+
+	if pattern == "" {
+		return "#"
+	}
+
+	return pattern
+}
+
+// GraphSubscriptionPatterns composes the bus topic pattern(s) for a
+// STRUCTURED graph subscription. The client sends a concept
+// TYPE id + a set of CDC action verbs; the server composes the topic so
+// the `graph.node.<action>.<concept>` grammar never appears on the client
+// wire.
+//
+//   - concept == ""  -> "#" (all concepts). A concept id carries no dots,
+//     so the whole trailing remainder is one logical segment.
+//   - len(actions) == 0 -> a single "graph.node.*.<concept>" pattern
+//     ("*" matches exactly the one action segment).
+//   - otherwise -> one "graph.node.<verb>.<concept>" pattern per verb
+//     (created/updated/deleted are disjoint, so the N patterns never
+//     double-match a single topic).
+//
+// The result is fed straight to bus Subscribe + Match.
+func GraphSubscriptionPatterns(concept string, actions []string) []string {
+	conceptSeg := strings.TrimSpace(concept)
+	if conceptSeg == "" {
+		conceptSeg = "#"
+	}
+	if len(actions) == 0 {
+		return []string{TopicGraphNode + ".*." + conceptSeg}
+	}
+	patterns := make([]string, 0, len(actions))
+	for _, action := range actions {
+		patterns = append(patterns, TopicGraphNode+"."+action+"."+conceptSeg)
+	}
+	return patterns
+}
+
+// BuildTopicWithConcept creates a topic string with an optional concept suffix.
+// Format: baseTopic.{concept}
+// Example: "graph.node.created.v1:notes:note"
+func BuildTopicWithConcept(baseTopic, concept string) string {
+	concept = strings.TrimSpace(concept)
+	if concept == "" {
+		return baseTopic
+	}
+	return baseTopic + "." + concept
+}
+
+// TopicNodeCreated returns the CDC topic for node creation events for the given concept.
+// Example: TopicNodeCreated("v1:notes:note") returns "graph.node.created.v1:notes:note".
+func TopicNodeCreated(conceptId string) string {
+	return BuildTopicWithConcept(TopicGraphNodeCreated, conceptId)
+}
+
+// TopicNodeUpdated returns the CDC topic for node update events for the given concept.
+func TopicNodeUpdated(conceptId string) string {
+	return BuildTopicWithConcept(TopicGraphNodeUpdated, conceptId)
+}
+
+// TopicNodeDeleted returns the CDC topic for node deletion events for the given concept.
+func TopicNodeDeleted(conceptId string) string {
+	return BuildTopicWithConcept(TopicGraphNodeDeleted, conceptId)
+}
+
+// ConceptFromGraphNodeTopic extracts the concept id from a
+// graph.node.{created,updated,deleted}.{conceptId} topic, the inverse
+// of BuildTopicWithConcept for the graph-node CDC topics. Returns the
+// concept id (e.g. "v1:notes:note") and true on a match;
+// returns "" and false for any topic that is not a graph-node CDC
+// topic or carries no concept suffix. The concept id itself contains
+// dot-free colon segments, so it is the entire remainder after the
+// "graph.node.<action>." prefix.
+func ConceptFromGraphNodeTopic(topic string) (string, bool) {
+	for _, base := range []string{TopicGraphNodeCreated, TopicGraphNodeUpdated, TopicGraphNodeDeleted} {
+		prefix := base + "."
+		if strings.HasPrefix(topic, prefix) {
+			concept := strings.TrimSpace(topic[len(prefix):])
+			if concept == "" {
+				return "", false
+			}
+			return concept, true
+		}
+	}
+	return "", false
+}
+
+// TopicCacheInvalidateForConcept returns the dedicated cache-invalidation
+// topic for the given concept.
+// Example: TopicCacheInvalidateForConcept("v1:notes:note")
+// returns "cache.invalidate.v1:notes:note". This is the
+// separate broadcast channel ONLY the result-cache evictor subscribes
+// to; a single `cache.invalidate.*` routing rule forwards it to every
+// node, so eviction propagates cross-node with no per-concept graph
+// forwarding (which would risk firing automations on sibling replicas).
+func TopicCacheInvalidateForConcept(conceptId string) string {
+	return BuildTopicWithConcept(TopicCacheInvalidate, conceptId)
+}
+
+// ConceptFromCacheInvalidateTopic extracts the concept id from a
+// cache.invalidate.{conceptId} topic, the inverse of
+// TopicCacheInvalidateForConcept. Returns the concept id and true on a
+// match; "" and false otherwise. The concept id is the entire remainder
+// after the "cache.invalidate." prefix (it carries colon segments, no
+// further dots).
+func ConceptFromCacheInvalidateTopic(topic string) (string, bool) {
+	prefix := TopicCacheInvalidate + "."
+	if !strings.HasPrefix(topic, prefix) {
+		return "", false
+	}
+	concept := strings.TrimSpace(topic[len(prefix):])
+	if concept == "" {
+		return "", false
+	}
+	return concept, true
+}
+
+// TopicSessionAccountChangedFor returns the broadcast topic announcing that the
+// sign-in session sessionId (bare id) now acts in another account. The session
+// id is a topic SEGMENT so two switches in quick succession are two topics.
+func TopicSessionAccountChangedFor(sessionId string) string {
+	return BuildTopicWithConcept(TopicSessionAccountChanged, sessionId)
+}

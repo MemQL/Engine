@@ -12,7 +12,12 @@ toolchain go1.27.4
 use (
 	.
 	./component/auth
+	./component/bus
+	./component/bus/gen
+	./component/config
 	./component/database
+	./component/events
+	./component/grpc/gen
 	./component/language
 	./component/language/annotations
 	./component/language/ast

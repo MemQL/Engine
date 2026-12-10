@@ -1,0 +1,94 @@
+syntax = "proto3";
+
+package memql.internal.v1;
+
+option go_package = "github.com/MemQL/Engine/component/bus/gen;busv1";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Envelope
+// ---------------------------------------------------------------------------
+
+// InternalMessage is the universal envelope for all inter-component
+// communication within a MemQL process. Components exchange these messages
+// over typed Go channels instead of direct method calls.
+message InternalMessage {
+  string message_id = 1;
+  string correlate_to = 2;
+  string correlation_id = 3; // Traces a request across all channel hops
+  map<string, string> metadata = 4;
+  google.protobuf.Timestamp created_at = 5;
+
+  oneof payload {
+    // Engine operations
+    EngineExecuteRequest engine_execute = 20;
+    EngineExecuteResponse engine_execute_response = 21;
+
+    // Event bus operations
+    EventPublish event_publish = 40;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Engine Messages
+// ---------------------------------------------------------------------------
+
+message EngineExecuteRequest {
+  string query = 1;
+  google.protobuf.Struct variables = 2;
+  string actor = 3;
+  repeated string roles = 4;
+  string partition = 6;
+}
+
+message EngineExecuteResponse {
+  bool success = 1;
+  google.protobuf.Value result = 2;
+  string error = 3;
+  int64 took_ms = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Event Messages
+// ---------------------------------------------------------------------------
+
+message EventPublish {
+  string topic = 1;
+  int32 kind = 2;
+  google.protobuf.Timestamp timestamp = 3;
+  google.protobuf.Struct payload = 4;
+  map<string, string> event_metadata = 5;
+  string origin_node_id = 6;
+  string partition = 7;
+  // The event's causal lineage (component/events.Cause). A publisher that
+  // sends no cause sends a root event.
+  EventCause cause = 8;
+}
+
+// EventCause carries an event's causal lineage across the component-bus
+// channel hop (component/events.Cause): the automation run that caused it,
+// the chain of runs it belongs to, and how deep that chain is.
+message EventCause {
+  string causation_id = 1;
+  string correlation_id = 2;
+  int32 depth = 3;
+  repeated EventCauseLink chain = 4;
+}
+
+// EventCauseLink is one automation run in a Cause's chain, oldest first.
+message EventCauseLink {
+  string automation = 1;
+  string run_id = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Config Messages
+// ---------------------------------------------------------------------------
+
+// ConfigSnapshot holds the instance's settings a DSL policy may read through
+// `config.<key>` (component/config's allow-list).
+message ConfigSnapshot {
+  bool auth_enabled = 50;
+}

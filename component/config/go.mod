@@ -1,0 +1,11 @@
+module github.com/MemQL/Engine/component/config
+
+go 1.26.8
+
+toolchain go1.27.4
+
+require github.com/MemQL/Engine/component/bus/gen v0.0.0
+
+require google.golang.org/protobuf v1.36.12 // indirect
+
+replace github.com/MemQL/Engine/component/bus/gen => ../bus/gen

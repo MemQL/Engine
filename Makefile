@@ -8,7 +8,7 @@ ALL_PKGS := $(MODULE)/...
 GO       ?= go
 DB_IMAGE ?= memql-db:16-dev
 
-.PHONY: build test db-image
+.PHONY: build test db-image proto-gen proto-gen-check
 
 ## Build every package of every module.
 build:
@@ -22,3 +22,12 @@ test:
 db-image:
 	docker build --target verified deploy/db-image
 	docker build --tag $(DB_IMAGE) deploy/db-image
+
+## Regenerate the Go bindings of the proto sources, with the pinned tools.
+## PROTO_GEN_ONLY=<proto dir> narrows the run to one directory.
+proto-gen:
+	@bash scripts/proto-gen.sh $(if $(PROTO_GEN_ONLY),--only=$(PROTO_GEN_ONLY),)
+
+## Regenerate, compare with the committed bindings, and fail on drift.
+proto-gen-check:
+	@bash scripts/proto-gen.sh --check

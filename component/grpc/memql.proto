@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package memql.v1;
+
+option go_package = "github.com/MemQL/Engine/component/grpc/gen;memqlv1";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// Provenance is the engine-stamped origin metadata stored as an intrinsic on
+// every MemoryNodes row. Carried on the envelope so cross-node forwarders can
+// propagate the caller's originating attribution across hops -- otherwise a
+// row written on the receiver gets stamped with the receiver's default
+// Mutation(name) and loses the "kicked off by seed X / automation Y / etc."
+// context.
+//
+// `kind` is a closed enum (engine-validated): seed | mutation | automation |
+// direct | system | migration. See component/provenance for the Go-side
+// canonical values and validator.
+message Provenance {
+  string kind    = 1;
+  string name    = 2;
+  string trigger = 3;
+  string via     = 4;
+}
+
+message GraphBundle {
+  repeated MemoryNode nodes = 1;
+  repeated GraphEdge edges = 2;
+  repeated string root_ids = 3;
+}
+
+message MemoryNode {
+  string id = 1;
+  string concept = 2;
+  string type = 3;
+  string created_by = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Struct payload = 6;
+  google.protobuf.Struct schema = 7;
+  google.protobuf.Struct metadata = 9;
+  // Engine-stamped origin metadata; intrinsic alongside id / created_by /
+  // created_at. Required on every row at the database layer (a NOT NULL JSONB
+  // column). See message Provenance above for its shape.
+  Provenance provenance = 10;
+}
+
+message GraphEdge {
+  string type = 1;
+  string from_id = 2;
+  string to_id = 3;
+  int32 depth = 4;
+  // as carries the edge's `as` domain label -- what the edge MEANS,
+  // independent of `type`, which is what the engine DOES with it. Empty on an
+  // unlabelled edge.
+  string as = 5;
+}
+
+enum SubscriptionKind {
+  SUBSCRIPTION_KIND_UNSPECIFIED = 0;
+  SUBSCRIPTION_KIND_TELEMETRY = 100;
+  SUBSCRIPTION_KIND_MESSAGE = 200;
+  SUBSCRIPTION_KIND_QUERY_SPEC = 300;
+  SUBSCRIPTION_KIND_GRAPH_EVENTS = 500;
+  SUBSCRIPTION_KIND_DOMAIN_EVENTS = 550;
+  SUBSCRIPTION_KIND_AUTOMATION_EVENTS = 600;
+  SUBSCRIPTION_KIND_ALL = 700;
+}
+
+// GraphNodeAction is the CDC verb of a graph.node.<action>.<concept>
+// topic. It is consumed only by structured graph subscriptions
+// (SubscribeMsg.actions); the server maps it to the topic's action
+// segment.
+enum GraphNodeAction {
+  GRAPH_NODE_ACTION_UNSPECIFIED = 0;
+  GRAPH_NODE_ACTION_CREATED = 1;
+  GRAPH_NODE_ACTION_UPDATED = 2;
+  GRAPH_NODE_ACTION_DELETED = 3;
+}
+
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  // Telemetry events (100s)
+  EVENT_KIND_TELEMETRY = 100;
+  // Message events (200s)
+  EVENT_KIND_MESSAGE = 200;
+  // Graph events (300s)
+  EVENT_KIND_GRAPH_UPDATE = 300;
+  EVENT_KIND_NODE_CREATED = 301;
+  EVENT_KIND_NODE_DELETED = 302;
+  EVENT_KIND_NODE_UPDATED = 303;
+  // Query events (400s)
+  EVENT_KIND_QUERY_EXECUTED = 400;
+  // Session events (600s)
+  EVENT_KIND_SESSION_OPENED = 600;
+  EVENT_KIND_SESSION_CLOSED = 601;
+  // Automation events (700s)
+  EVENT_KIND_AUTOMATION_STARTED = 700;
+  EVENT_KIND_AUTOMATION_COMPLETED = 701;
+  EVENT_KIND_AUTOMATION_FAILED = 702;
+  EVENT_KIND_AUTOMATION_STEP_STARTED = 703;
+  EVENT_KIND_AUTOMATION_STEP_COMPLETED = 704;
+  EVENT_KIND_AUTOMATION_STEP_FAILED = 705;
+}
