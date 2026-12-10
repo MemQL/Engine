@@ -22,8 +22,10 @@ use (
 	./component/language/annotations
 	./component/language/ast
 	./component/language/dslclause
+	./component/memql
 	./component/metrics
 	./component/provenance
 	./component/secret
 	./core
+	./dsl
 )

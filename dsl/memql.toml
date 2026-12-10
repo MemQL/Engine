@@ -1,0 +1,4 @@
+# The language line of every domain compiled into the engine. A mounted domain
+# declares its own.
+memql = "1.0"
+edition = "2026"
