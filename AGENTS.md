@@ -1,0 +1,64 @@
+# AGENTS.md
+
+How to work in this repository. Read it before you change anything.
+
+## What this is
+
+The engine of MemQL: the runtime that loads DSL and runs it, with sign-in, its
+servers and its nodes. It knows nothing of any app, client or screen.
+
+## Map
+
+| Path | What it holds |
+|---|---|
+| `go.work` | The workspace: every module of the repository is listed here. |
+| `go.mod` | The root module, `github.com/MemQL/Engine`. |
+| `internal/testdb` | Tells the test suite whether its database answers. |
+| `scripts/test.sh` | What `make test` runs. |
+| `deploy/db-image` | The database image: PostgreSQL 16, TimescaleDB Community, pgvector. |
+| `VERSION` | The version of the next release. |
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `make test` | Runs every test of every module against a database. |
+| `make build` | Builds every package of every module. |
+| `make db-image` | Builds the database image, once its checks pass. |
+
+`make test` is the way to run the tests, and it never skips a database test: it
+sets `MEMQL_REQUIRE_DB=1`, so a missing database fails the run. It uses the
+database `MEMQL_DATABASE_DSN` names; when that is unset, it starts a throwaway
+database from the database image on a free local port and removes it at the
+end. That needs Docker and the image (`make db-image`).
+
+A bare `go test ./...` misses modules: in a workspace, `./...` stops at the
+module it starts in. A new module is added to `go.work` in the same change; a
+test fails until it is.
+
+## Rules
+
+1. **Tests first.** Bring or write the tests that define done, run them, and
+   see them fail. Then add the smallest code that makes them pass. Never weaken,
+   skip or delete a test to get a pass; a test that no longer applies is removed
+   on purpose, and the commit message says why.
+2. **A surgical move, not a copy.** Bring only what the task names, from a
+   recorded source commit, with its tests. The commit message names the source
+   repository, the commit and the paths.
+3. **Nothing that does not belong.** No AI work code. No client, company or
+   person named in code, comments, tests or documents. No file calls MemQL a
+   database (the licence of TimescaleDB Community, which it runs on).
+4. **One short page per part.** No old documentation. A page says what the part
+   does, what it needs and how to run its tests, and it changes in the same
+   change as the code.
+5. **One task, one branch, one worktree.** The branch is named
+   `<task ID>-<short name>`. Touch only that task's files. Once the task has
+   landed, remove the worktree and delete the branch here and on GitHub.
+6. **Done means shown.** Run `make test` and show its output before you call a
+   task done.
+7. **History is public and permanent.** Commit with the account's GitHub
+   no-reply address, never a private one. Never force-push: the rules of `main`
+   refuse it.
+8. **No workflows, no pull requests.** There are no GitHub workflows. Pull
+   requests are off: a finished task is a branch, and only the owner's account
+   lands it on `main`.

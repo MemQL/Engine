@@ -1,0 +1,12 @@
+// The workspace lists every module of the repository. `make test` reaches the
+// modules listed here and no others, so a new module is added here in the same
+// change that creates it.
+//
+// A workspace does not enforce module boundaries: under it, a module can import
+// a package it does not require.
+
+go 1.26.8
+
+toolchain go1.27.4
+
+use .
