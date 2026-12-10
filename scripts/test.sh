@@ -12,10 +12,12 @@ set -euo pipefail
 readonly IMAGE="${MEMQL_TEST_DB_IMAGE:-memql-db:16-dev}"
 
 # The throwaway server: what these settings give up is only what a crash would
-# lose, never what a query sees.
+# lose, never what a query sees. UTF-8 with the C locale, as a production
+# cluster is initialised; the driver refuses any other encoding.
 readonly INIT='set -eu
 printf "%s\n" memql_dev > /tmp/pw
 initdb -D /tmp/data -U memql --pwfile=/tmp/pw --auth-local=trust --auth-host=scram-sha-256 \
+    --encoding=UTF8 --locale=C \
     -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=100 \
     -c shared_preload_libraries=timescaledb -c timescaledb.telemetry_level=off \
     -c "listen_addresses=*" >/tmp/initdb.log
