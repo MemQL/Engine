@@ -16,6 +16,8 @@ use (
 	./component/language/annotations
 	./component/language/ast
 	./component/language/dslclause
+	./component/metrics
 	./component/provenance
+	./component/secret
 	./core
 )
