@@ -11,6 +11,7 @@ toolchain go1.27.4
 
 use (
 	.
+	./component/auth
 	./component/database
 	./component/language
 	./component/language/annotations
