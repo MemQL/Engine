@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/core/id"
 )
 
 // expr_ir_agreement_db_test.go -- the SQL pushdown and its in-process twin
@@ -57,7 +59,7 @@ import (
 // irAgreementConcept is tier-free and ungated, so nothing narrows the scan
 // before the predicate does, and it is written RAW, so no automation fires on
 // a seeded row -- the property keysetConcept documents for the same concept.
-const irAgreementConcept = "v1:platform:missingCapability"
+const irAgreementConcept = "v1:cluster:spawnEvent"
 
 type irAgreementFixture struct {
 	name    string
@@ -298,6 +300,67 @@ func irDifference(a, b []string) []string {
 	return out
 }
 
+func TestIRPushdownAgreesWithTheInProcessTwin(t *testing.T) {
+	eng, db, _ := sharedReadMergeEngine(t)
+	ctx := context.Background()
+	owner, rows, names := irSeededRows(t, ctx, db)
+
+	scope := &LogicalExpression{Op: LogicalAnd,
+		Left:  irConceptEq(irAgreementConcept),
+		Right: &ComparisonExpression{Field: FieldReference{Raw: "createdBy", Parts: []string{"createdBy"}}, Operator: OpEq, Value: owner},
+	}
+
+	predicates := irAgreementPredicates()
+	// A matrix that silently shrank would still be green, so its size is
+	// pinned from below.
+	require.GreaterOrEqual(t, len(predicates), 80, "the agreement matrix shrank to %d predicates", len(predicates))
+
+	checked := 0
+	for _, base := range predicates {
+		for _, pred := range []ExpressionNode{base, &NotExpression{Target: base}} {
+			label := canonicalExpression(pred)
+			compiled, ok := eng.tryCompileCombinedFilter(ctx, pred, irAgreementConcept)
+			if !ok {
+				t.Errorf("%s: does not compile to SQL", label)
+				continue
+			}
+			sqlIDs, err := irSQLMatches(t, ctx, db, owner, compiled)
+			if err != nil {
+				t.Errorf("%s: SQL failed: %v\n  SQL: %s", label, err, compiled.sql)
+				continue
+			}
+			inProcess := irInProcessMatches(t, rows, pred)
+			if strings.Join(sqlIDs, ",") != strings.Join(inProcess, ",") {
+				t.Errorf("%s: the SQL and the in-process twin DISAGREE\n  only SQL:        %v\n  only in process: %v\n  SQL: %s",
+					label, irNamed(irDifference(sqlIDs, inProcess), names), irNamed(irDifference(inProcess, sqlIDs), names), compiled.sql)
+				continue
+			}
+
+			// The executor path: the combined scan plus the post-filter must
+			// return exactly the agreed set.
+			set, err := eng.evaluateExpressionSetWithContext(ctx, &LogicalExpression{Op: LogicalAnd, Left: scope, Right: pred}, nil, 0, nil, irAgreementConcept)
+			if err != nil {
+				t.Errorf("%s: executor path failed: %v", label, err)
+				continue
+			}
+			executed := make([]string, 0, len(set))
+			for id := range set {
+				executed = append(executed, id)
+			}
+			sort.Strings(executed)
+			if strings.Join(executed, ",") != strings.Join(inProcess, ",") {
+				t.Errorf("%s: the executor returned %v, both halves agreed on %v", label, irNamed(executed, names), irNamed(inProcess, names))
+			}
+			checked++
+		}
+	}
+	if !t.Failed() {
+		require.Equal(t, 2*len(predicates), checked, "every predicate, bare and negated, must have been checked")
+	}
+	t.Logf("agreement held for %d predicate forms (%d predicates, each bare and negated) over %d fixture rows",
+		checked, len(predicates), len(rows))
+}
+
 // NEGATIVE CONTROL for the NOT spelling: a bare SQL NOT over a three-valued
 // operand DISAGREES with the in-process negation on the rows where the operand
 // is NULL. If this ever agreed, the COALESCE in compileNotSQL would be
@@ -367,6 +430,54 @@ func TestIRAgreementMatrixIsNotDegenerate(t *testing.T) {
 		distinct[strings.Join(irInProcessMatches(t, rows, pred), ",")] = true
 	}
 	require.GreaterOrEqual(t, len(distinct), 30, "the matrix must select many different row sets, got %d", len(distinct))
+}
+
+// THE `== ""` RULE ON A FIELD SOME ROWS NEVER CARRY.
+//
+// authSessionsForSelf tests `revokedAt == ""`. createAuthSession stamps
+// `revokedReason: ""` but never `revokedAt`, which has no default, so a session
+// that was never revoked has no revokedAt key at all. Under the edition-2026
+// rule a missing field, JSON null and "" are one unset value in `==`, so the
+// query returns exactly the live sessions, which is what its doc comment says.
+// A rule under which `== ""` excluded an absent field would leave the query
+// unable to return a single session that was never revoked.
+func TestEqualsEmptyString_AuthSessionsForSelfListsTheLiveSessions(t *testing.T) {
+	eng, _, _ := sharedReadMergeEngine(t)
+	if eng == nil {
+		return // skipped: no database
+	}
+	user := "v1:identity:user:" + id.NewShortId()
+	writeCtx := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(nil, user))
+	session := func(expiresAt time.Time) string {
+		t.Helper()
+		sessionID := "v1:identity:authSession:" + id.NewShortId()
+		_, err := eng.Execute(writeCtx, fmt.Sprintf(
+			`createAuthSession(sessionId: %q, subject: %q, tokenHash: %q, source: "bff_exchange", userId: %q, expiresAt: %q)`,
+			sessionID, user, id.NewShortId(), user, expiresAt.UTC().Format(time.RFC3339),
+		))
+		require.NoError(t, err)
+		return sessionID
+	}
+	live := session(time.Now().Add(time.Hour))
+	revoked := session(time.Now().Add(time.Hour))
+	expired := session(time.Now().Add(-time.Hour))
+	_, err := eng.Execute(writeCtx, fmt.Sprintf(`revokeAuthSession(sessionId: %q, revokedReason: "user_action")`, revoked))
+	require.NoError(t, err)
+
+	res, err := eng.Execute(auth.ContextWithUserActor(nil, user), `query authSessionsForSelf()`)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	got := map[string]bool{}
+	if res.Bundle != nil {
+		for _, node := range res.Bundle.Nodes {
+			if node != nil {
+				got[node.Id] = true
+			}
+		}
+	}
+	require.True(t, got[live], "a session that was never revoked has no revokedAt key, and `revokedAt == \"\"` must match it")
+	require.False(t, got[revoked], "a revoked session carries a revokedAt stamp and must be excluded")
+	require.False(t, got[expired], "an expired session must be excluded by `expiresAt > now`")
 }
 
 // irLocaleCollations is where the collation control looks for a LOCALE

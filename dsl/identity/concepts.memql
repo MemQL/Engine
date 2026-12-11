@@ -1,0 +1,728 @@
+use accounts.concepts.{ account }
+
+/// Self-service access request placed on the waitlist queue. Created when an unknown email asks to
+/// register while MEMQL_IDENTITY_REGISTRATION_MODE=approval. Admins triage the queue: approval mints
+/// a v1:identity:invitation and emails a magic link; rejection stamps the reason and closes the row.
+/// Also auto-aged by the accessRequestExpirySweep cron once IDENTITY_ACCESS_REQUEST_EXPIRY_DAYS has
+/// elapsed without a decision. Global scope so admins in any partition (typically owners of the
+/// cluster) can review the queue.
+@displayCard(primary="email", secondary="name", tertiary="reviewedBy", status="status")
+@belongsTo(cluster)
+concept accessRequest {
+  email             string!  @description("Email address the requester wants to register with. Same value flows into the eventual v1:identity:user.primaryEmail on approval.")
+  name              string  @description("Display name supplied at submission time. Optional (some flows ask, some don't).")
+  additionalContext string  @description("Free-text 'what would you use this for' answer the requester can optionally supply. Helps admins triage but never gates access by itself.")
+  status            enum("pending", "approved", "rejected", "expired")!  @description("Lifecycle. pending = on the queue. approved = an admin approved it and the invitation was minted. rejected = admin closed the row with reviewerNote. expired = aged out by accessRequestExpirySweep cron.")
+  riskScore         int  @description("Composite risk score (0-100) computed at submission time from riskSignals. Higher = more suspicious. Surfaced to admins in the queue so they can triage cleanly. Never auto-rejects; admins always make the call.")
+  riskSignals       string  @description("Comma-separated signal tags that fed riskScore. Examples: disposable_domain,velocity_per_ip,typo_squatted_domain,known_breach_email.")
+  sourceIP          string  @description("IP the submission came from. Captured for audit and to feed velocity-per-IP risk signals.")
+  userAgent         string  @description("User-Agent header at submission. Captured for audit; bot-fingerprint heuristics may reference it.")
+  reviewedBy        string  @description("v1:identity:user.id of the admin who acted on the row. Empty until reviewed.")
+  reviewedAt        datetime  @description("Timestamp of the admin decision. Empty until reviewed.")
+  reviewerNote      string  @description("Free-text rationale recorded by the admin. Expected for rejections; optional but encouraged for approvals. Stored verbatim for audit -- never edited.")
+  invitationId      string  @description("Set on approval to the v1:identity:invitation row that was minted to deliver the magic link. Empty for pending / rejected / expired rows.")
+
+  @relationship(type="parent", field="reviewedBy", target=user, direction="outgoing")
+  @relationship(type="parent", field="invitationId", target=invitation, direction="outgoing")
+}
+
+/// Append-only audit log entry. Captures security-relevant events (auth, identity, authorization,
+/// configuration, admin) with actor + target + source attribution. Global scope so any cluster
+/// operator can read the full trail. Retention controlled by
+/// MEMQL_IDENTITY_AUDIT_LOG_RETENTION_DAYS via the daily auditEventRetentionSweep automation. The
+/// prevEventHash field is reserved for future hash-chain tamper-resistance; written but not yet
+/// validated.
+///
+/// TIER: `clusterOwner`, and that is a RULING rather than a default. Three things rule out the
+/// alternatives:
+///
+///   - `owner="actorUserId"` cannot be declared. createAuditEvent writes actorUserId from CALLER
+///     ARGS, which a declared owner field may not be written from -- and stamping it from the
+///     actor instead would be WRONG rather than inconvenient: the identity service writes these
+///     on a user's behalf, and actorUserId is deliberately EMPTY for an anonymous event. A tier
+///     whose owner field is empty on the rows that matter most is a tier that admits nobody to
+///     them.
+///   - The composite `owner=..., clusterOwner` cannot deliver "an admin reads all" either.
+///     `clusterOwner` is `Role == owner` ALONE (AccessContext.IsClusterOwner), so an admin would
+///     pass an owner-or-admin query gate and then be narrowed by the tier to nothing.
+///   - `via="<spec>"` over a role predicate would parse, and is refused on meaning. The granted
+///     tier's whole design premise is "a row in isolation cannot answer this, the filter's join
+///     can" -- which is FALSE for a role check, needing no row at all. Every fail-closed edge it
+///     has (graph traversal, top-level builtin results, the write guard) would then fail for a
+///     reason that does not apply.
+///
+/// So THE CLUSTER-WIDE SECURITY LOG IS OWNER-ONLY. Its sibling makes the same split --
+/// recentAuthActivity is the operator roll-up, authActivityForSelf is where a person reads their
+/// own story. Routine MECHANICS are self-readable; security DECISIONS about the whole cluster are
+/// the operator's. A non-owner admin keeps authActivityForSelf and loses the cluster-wide trail.
+///
+/// A CREATE is judged by the tier too (component/memql/create_rank_floor.go): a cluster owner or
+/// server code, nobody else. Every Go writer of createAuditEvent is server code recording a
+/// decision, and stamps internal origin on the one statement it composes, so an event about any
+/// caller is still recorded, while a caller writing their own trail entry directly is refused.
+@rowAuthz(clusterOwner)
+@displayCard(primary="action", secondary="category", tertiary="actorEmail", status="outcome")
+@belongsTo(cluster)
+concept auditEvent {
+  occurredAt      datetime!  @description("When the event happened. May lag createdAt by milliseconds because the row is written after the event completes.")
+  category        enum("auth", "identity", "authorization", "configuration", "admin", "data")!  @description("Coarse grouping for filtering and retention policy hooks.")
+  action          string!  @description("Machine-readable action enum, lower_snake_case. Examples: login_attempted, login_succeeded, magic_link_issued, magic_link_approved, magic_link_approval_denied, magic_link_completed, magic_link_finish_blocked, magic_link_consumed, magic_link_refused_policy, auth_code_redemption_blocked, session_created, sign_in_notification_sent, sign_in_policy_changed, sign_in_policy_reset_by_admin, shared_mailbox_changed, session_revoked, refresh_token_reuse_detected, role_changed, partition_grant_created, registration_mode_changed, jwks_rotated. THIS LOG RECORDS DECISIONS AND SECURITY SIGNALS; routine mechanics (session_refreshed, session_refresh_blocked, grace_window_accept, pat_auth_accepted) live on v1:identity:authActivity. Unlike authActivity.action this stays an unconstrained string: this concept has many writers across the identity service and a closed enum here would refuse a new decision at insert time.")
+
+  actorUserId     string  @description("v1:identity:user.id of the actor when authenticated. Empty for anonymous events (login attempts where no session yet exists).")
+  actorEmail      string  @description("Email of the actor at the time of the event. Captured here for audit even after the user record is deleted — auditEvent rows are tombstoned, not removed, on user deletion.")
+  actorRole       string  @description("Cluster role of the actor at the time of the event (owner / admin / developer / writer / reader). Captured for point-in-time accuracy.")
+  actorIdentityId string  @description("v1:identity:identity.id of the credential the actor used (magic_link, api_key, etc.). Distinguishes 'logged in via web' from 'PAT in CI'. Empty when the actor presented no credential, as when the engine opens an app session. Never a free-form actor label: this is a relationship to v1:identity:identity and the insert refuses a value that names any other concept, so a readable actor rides in detail.actor instead.")
+
+  targetType      enum("user", "session", "identity", "invitation", "accessRequest", "config", "magicLinkRequest", "authCode", "clusterSettings", "deviceCode", "enrolmentToken", "passkeyIdentity", "badgeIdentity", "appSession", "oauthClient", "upstreamIdentity", "rowOwnership", "role", "group", "groupMembership", "grant", "accountExport", "account", "")  @description("Concept type of the target row, if any. oauthClient names the RELYING PARTY rather than a row this cluster necessarily holds -- a built-in first-party client is compiled in, not stored -- and is what a role-floor refusal on the SSO fast path targets, where no credential row was created to name instead. passkeyIdentity and badgeIdentity name the v1:identity:identity VARIANT rather than the concept, so a credential whose lifecycle is audited on its own (passkey register / login / rename / revoke, badge grant) stays distinguishable in the trail without parsing `action`. rowOwnership names a TRANSFER of who owns a set of rows -- not a row, and not a user, but the relationship between them. It is the one targetType whose subject is a pair of principals, which is why targetId carries the RECIPIENT and the departing principal rides in detail alongside the rows moved -- the question an auditor asks of this event is who holds these rows now. role names a v1:rbac:role row -- a DEFINITION of authority rather than a person who holds it, which is why it is neither `identity` (a credential proving who somebody IS) nor `config` (the deployment's own settings). A role belongs to the cluster and the question asked of these events is what a role was allowed to do and who decided that, so targetId carries the slug and the changed fields ride in detail. group and groupMembership name the two rows of the grant model. A group is not a `user` and not `config`: it belongs to the deployment rather than to a person, and the audit question asked of it -- who could reach this client's work, and since when -- is answered by walking the group rather than any one person. The membership is its own type rather than a flavour of `user`: a membership is a decision ABOUT a person but TO a group, so targetId carries the membership row and the person rides in detail. grant names a v1:rbac:grant row -- a DECISION about a person or a group over one (verb, resource), beside the role catalog. Not `role`, whose subject is a definition of authority, and not `user`, because the same row can name a group: targetId carries the grant's derived row id and the subject, verb, resource and effect ride in detail, which is what an auditor asks of it -- who was let in or barred, from what, and by whom. upstreamIdentity names an EXTERNAL identity provider's statement about a person -- an OIDC sign-in. Not `identity`, which names a credential row this cluster holds: the whole point of federation is that the credential lives somewhere else, and there is often no row here at all yet (the linking decision is what determines whether one is created). accountExport names one export of an account: a record kept outside the graph rather than a row in it, which is why it is not `config` or `account`. Its events are an export prepared, started, completed, failed, cancelled, downloaded and removed; targetId carries the export id and the account rides in detail, and THE PASSPHRASE IS NEVER IN THE EVENT. account names a v1:accounts:account row, the subject of an act that changes what the account holds rather than how it is described: rows moved into it, a row placed in it, a row awaiting a decision left out of every account. Not `rowOwnership`, which is a change of the PERSON who owns rows; a move keeps every row's owner and changes the account. targetId carries the destination account and the rows moved, by kind, ride in detail. Every value here must also be accepted by createAuditEvent, and every value a Go writer emits must be here.")
+  targetId        string  @description("Identifier of the target row when targetType is set.")
+  targetEmail     string  @description("Email associated with the target, if applicable. Useful for filtering audit history by user without needing a join.")
+
+  detail          object  @description("Action-specific structured payload. Schema varies by action; consumer code reads the keys it knows. Examples: {\"reason\":\"idle_timeout\"} for refresh failures, {\"oldRole\":\"writer\",\"newRole\":\"admin\"} for role changes, {\"riskScore\":62,\"signals\":[\"disposable_domain\",\"velocity\"]} for blocked registrations.")
+  sourceIP        string  @description("IP address the event originated from. Best-effort — proxy chains and X-Forwarded-For honored only when the deployment trusts the proxy.")
+  userAgent       string  @description("User-Agent header at the time of the event. Empty for non-HTTP-originated events.")
+  correlationId   string  @description("Groups related events from one logical interaction. Example: a single login flow's attempt + magic-link issued + magic-link consumed + session created share one correlationId.")
+
+  outcome         enum("success", "failure", "blocked", "")  @description("Outcome marker for events where success/failure is meaningful. blocked = denied at policy layer (rate limit, risk threshold, etc.).")
+  failureReason   string  @description("Free-text or enum reason when outcome=failure or outcome=blocked. Examples: token_expired, insufficient_role, rate_limited, risk_threshold_exceeded.")
+
+  prevEventHash   string  @description("Reserved for future hash-chain tamper-resistance. SHA-256 hex digest of the previous event's full payload. Written from day one; chain validation enabled by a follow-up iteration.")
+
+  @relationship(type="parent", field="actorUserId", target=user, direction="outgoing")
+  @relationship(type="parent", field="actorIdentityId", target=identity, direction="outgoing")
+}
+
+/// Routine authentication MECHANICS: refresh-token rotations, the blocked ones, grace-window
+/// acceptances, PAT-authenticated requests and account switches. The high-volume sibling of
+/// v1:identity:auditEvent, split from it so the audit trail stays a log of DECISIONS AND SIGNALS
+/// and is clean by construction rather than by a filter every reader has to remember.
+///
+/// WHY A SECOND CONCEPT. One rotation is one row, about one every ten minutes for every open
+/// client, so in auditEvent the mechanics would bury the decisions. A `severity` field plus a
+/// filter keeps the noise in the log for every reader that forgets the filter; not persisting
+/// rotations throws away the one signal showing WHICH DEVICE refreshed WHEN -- exactly what you
+/// need when a refresh token is stolen, and what reuse detection is built on. Two concepts also
+/// let retention differ, and keep a session's whole story one join on sessionId.
+///
+/// `action` IS A CLOSED ENUM, unlike auditEvent.action. Each value has exactly one writer and the
+/// set does not grow by convention; a new mechanic is a deliberate change to this line and to the
+/// Go that writes it.
+///
+/// RETENTION IS REAL HERE. Rows older than MEMQL_IDENTITY_AUTH_ACTIVITY_RETENTION_DAYS (default
+/// 30) are HARD-DELETED daily by a job of the identity service -- not counted, as auditEvent's
+/// observe-only sweep does. Reuse detection therefore reaches back exactly that far; the default exceeds both
+/// the 14-day idle timeout and the 30-day refresh TTL, so a token older than the window is dead
+/// on its own account.
+@rowAuthz(owner="actorUserId", clusterOwner)
+@displayCard(primary="action", secondary="clientLabel", tertiary="actorEmail", status="outcome")
+@belongsTo(cluster)
+concept authActivity {
+  occurredAt      datetime!  @description("When the mechanic happened. Written by the identity service at the moment it completes, so it is within milliseconds of the row's createdAt -- the retention job leans on that (it prunes on the hypertable's partition key and confirms against this field).")
+  action          enum("session_refreshed", "session_refresh_blocked", "grace_window_accept", "pat_auth_accepted", "account_chosen", "account_switched")!  @description("What happened. CLOSED, and each value has exactly one writer: account_chosen and account_switched are the accountSwitch builtin (component/memql/account_switch_builtin.go), the first when the session had no account chosen by the person and the next ones after, with detail {fromAccountId, toAccountId}; session_refreshed and session_refresh_blocked are the refresh rotator's two outcomes; grace_window_accept is the rotator accepting the immediately-previous hash inside its 30s window (a legitimate mid-rotation retry, NEVER reuse); pat_auth_accepted is the PAT verifier, once per PAT-authenticated request. Every value here must also be accepted by createAuthActivity, and every value a Go writer emits must be here.")
+
+  sessionId       string  @description("v1:identity:authSession row this concerns. Empty when the presented credential resolved to no session at all -- which is the session_not_found case, and the one a reuse lookup then investigates.")
+
+  actorUserId     string!  @serverSet  @description("v1:identity:user this activity belongs to. THE ROW-AUTHZ OWNER FIELD: stamped from actor.userId by createAuthActivity and never accepted from caller args, which @serverSet turns from a convention into a load-time rejection. The Go writers reach it by running the write under auth.ContextWithUserActor for the user the SESSION resolved to -- the identity service knows whose session it is before the actor envelope does, because /auth/refresh is unauthenticated by construction. Empty when nothing resolved, which leaves the row readable by a cluster owner alone; an unattributable blocked attempt is an operator's row.")
+  actorEmail      string  @description("Email of that user at the time, denormalized so a row names its actor without a join. Point-in-time, like auditEvent's.")
+  actorRole       string  @description("Cluster role at the time (owner / admin / developer / writer / reader).")
+  actorIdentityId string  @description("v1:identity:identity the credential belongs to. For pat_auth_accepted this is the PAT row itself, which is what distinguishes one CI credential's traffic from another's.")
+
+  sourceIP        string  @description("IP the request came from. Best-effort, same proxy caveat as auditEvent.sourceIP.")
+  userAgent       string  @description("User-Agent at the time. With sourceIP this is the whole of what a user can be shown about a device that refreshed their session.")
+  clientLabel     string  @description("Best-effort human device label (mirrors authSession.clientLabel) so a person reading their own activity sees a device name rather than a UA string.")
+
+  outcome         enum("success", "blocked")!  @description("Only two outcomes are reachable here: the mechanic completed, or it was refused. There is no `failure` value -- an internal error on this path returns before any row is written -- and no empty value, because a mechanic with no outcome is not a mechanic.")
+  failureReason   string  @description("Why, when outcome=blocked. The rotator's reasons: session_not_found, previous_refresh_grace_expired, session_revoked, session_expired_absolute, session_idle_timeout, session_max_age_exceeded, and person_inactive -- the session is in good order and the person it belongs to is no longer active (suspended or removed), so no new token is minted for them.")
+
+  retiredTokenHash string  @description("SHA-256 hex of the refresh token THIS rotation retired. The lookup key reuse detection runs on: a presented token matching no live session but matching a retired hash is a replay, not a stale cookie. Storing it is the same posture as authSession.previousRefreshTokenHash -- a retired token can no longer be used, and a digest cannot be reversed.")
+
+  detail          object  @description("Action-specific structured payload. Consumers read the keys they know, exactly as with auditEvent.detail.")
+
+  @relationship(type="parent", field="actorUserId", target=user, direction="outgoing")
+  @relationship(type="parent", field="actorIdentityId", target=identity, direction="outgoing")
+  @relationship(type="references", as="concerns", field="sessionId", target=authSession, direction="outgoing")
+}
+
+/// One-time OAuth authorization code, RFC 6749 §4.1 style. Minted at /auth/magic-link/consume when
+/// the originating magic link carried an oauthCtxJSON (third-party OAuth client flow) and exchanged
+/// at /oauth/token for an access + refresh token pair. Single-use, redirect-URI bound, client-ID
+/// bound, ~60s TTL. Bound to the specific magic-link row it was minted from so a leaked code cannot
+/// be replayed across sessions. Global scope: token redemption is unauthenticated and must work
+/// without partition context.
+///
+/// NO PLAINTEXT IS STORED. /oauth/token hashes the presented code and looks the
+/// row up BY codeHash. Finding a row by sha256(presented) IS the verification --
+/// it proves the presenter holds the preimage -- so the plaintext is never needed.
+// @no-displayCard: Single-use credential row: a secret hash plus opaque foreign keys and a
+//   ~60s TTL. There is no human-facing identity to promote, and giving a
+//   credential a browsable-looking label in a row list is the wrong
+//   affordance.
+@belongsTo(cluster)
+concept authCode {
+  codeHash            string!  @description("SHA-256 hex digest of the plaintext code. Primary lookup key in the token-exchange path -- avoids equality lookups on the plaintext.")
+  clientId            string!  @description("OAuth client identifier the code was minted for. Token-exchange MUST verify the redeeming client matches; mismatched client = reject and audit as code_misuse.")
+  redirectURI         string!  @description("redirect_uri value supplied at /authorize, exact-matched against the registered URI for clientId. Token-exchange MUST verify the redeeming request's redirect_uri matches; mismatched = reject.")
+  state               string  @description("PKCE-style state value supplied at /authorize and echoed back on the redirect to redirectURI. Informational only at this layer (the OAuth client validates state on its end); persisted for audit correlation.")
+  codeChallenge       string  @description("PKCE code_challenge (RFC 7636) captured when the OAuth context was established. Empty for non-PKCE first-party flows. /oauth/token requires a matching code_verifier when this is set.")
+  codeChallengeMethod string  @description("PKCE method: S256 (required for new flows) or plain. Empty when codeChallenge is empty.")
+  userId              string!  @description("v1:identity:user.id the code authenticates. Stamped onto the resulting session at redemption.")
+  identityId          string!  @description("v1:identity:identity.id of the magic_link credential the code was minted from. Stamped onto the session for per-credential lastUsedAt bookkeeping.")
+  magicLinkRequestId  string!  @description("v1:identity:magicLinkRequest.id of the consumed magic link this code was minted from. Provides a 1:1 audit trail (one magic-link click yields exactly one auth code) and lets revoking a magic link cascade-invalidate any outstanding code.")
+  expiresAt           datetime!  @description("Absolute expiration. ~60s after creation per RFC 6749 §4.1.2 guidance. Past this point the token-exchange rejects regardless of consumedAt.")
+  consumedAt          datetime  @description("Set atomically on the first successful /oauth/token redemption. Non-nil = the code is spent and any further redemption attempt is rejected and audited as code_replay. Single-use enforcement is the load-bearing security property of OAuth auth codes.")
+  consumedFromIP      string  @description("IP the redemption request came from. Captured for audit and anomaly detection.")
+
+  @relationship(type="parent", field="userId", target=user, direction="outgoing")
+  @relationship(type="parent", field="identityId", target=identity, direction="outgoing")
+  @relationship(type="parent", field="magicLinkRequestId", target=magicLinkRequest, direction="outgoing")
+}
+
+/// RFC 8628 device authorization grant state. One row per `POST /device/code` call.
+/// The device (a headless box, a hardened network, an editor extension that cannot bind a loopback
+/// listener) holds the plaintext `device_code` and polls `/oauth/token`; the human carries the
+/// short `user_code` to `/device` on a second device, signs in normally, and approves or denies.
+/// BOTH credentials are hashed at rest -- the plaintext device_code is returned exactly once in
+/// the `POST /device/code` response and the plaintext user_code is shown to the operator there and
+/// typed in at `/device`; neither is ever persisted. Single-use: `status` is the state
+/// machine (pending -> approved -> redeemed, or pending -> denied), and only a row in `approved`
+/// can be redeemed, exactly once. 10-minute TTL (expiresAt), independent of status.
+// @no-displayCard: Single-use credential row, same reasoning as v1:identity:authCode: two
+//   secret hashes plus a poll clock. There is no human-facing identity to promote, and
+//   clientId is identical across every row a given client mints.
+@belongsTo(cluster)
+concept deviceCode {
+  clientId            string!  @description("OAuth client_id the device authorization was requested for. The token-grant redemption MUST verify the polling client matches; a mismatch is rejected and audited.")
+  deviceCodeHash      string!  @description("SHA-256 hex digest of the plaintext `mql_dvc_<...>` device_code. Primary lookup key on the polling path. The plaintext is returned once in the POST /device/code response and never persisted.")
+  userCodeHash        string!  @description("SHA-256 hex digest of the CANONICALIZED user_code (uppercased, separator stripped). Lookup key at /device. The plaintext is displayed by the requesting device and typed by the human; never persisted.")
+  status              enum("pending", "approved", "denied", "redeemed")!  @description("The state machine. `pending` = awaiting the human. `approved` = the human said yes and the device may redeem exactly once. `denied` = the human said no; polling returns access_denied forever. `redeemed` = tokens were issued; any further poll is rejected. Expiry is orthogonal and read off expiresAt.")
+  scope               string  @description("Space-delimited OAuth scope requested by the device, echoed onto the issued session. Empty when the device requested none.")
+  codeChallenge       string  @description("PKCE code_challenge (RFC 7636) supplied at POST /device/code. Empty when the device did not use PKCE. When set, the device_code grant REQUIRES a matching code_verifier, exactly as the authorization_code grant does.")
+  codeChallengeMethod string  @description("PKCE method: S256 (required for new flows) or plain. Empty when codeChallenge is empty.")
+  expiresAt           datetime!  @description("Absolute expiration, ~10 minutes after creation per RFC 8628 §3.2. Past this the poll returns expired_token and /device refuses the code, regardless of status.")
+  intervalSeconds     int!  @description("The minimum seconds the device must wait between polls, returned as `interval` in the device-authorization response and RE-READ on every poll. A poll that arrives sooner than this after lastPolledAt gets slow_down AND this value is increased by 5 (RFC 8628 §3.5), so an impatient client is progressively throttled rather than merely warned.")
+  lastPolledAt        datetime  @description("Timestamp of the most recent /oauth/token poll against this row, stamped on EVERY poll including rejected ones. Paired with intervalSeconds to enforce the poll floor across replicas -- an in-memory clock would give each replica its own budget.")
+  approvedByUserId    string  @description("v1:identity:user.id of the human who approved (or denied) at /device. Stamped from actor.userId, never accepted from caller args. Empty while pending.")
+  approvedAt          datetime  @description("Stamped when the human approved. Empty otherwise.")
+  deniedAt            datetime  @description("Stamped when the human denied. Empty otherwise.")
+  redeemedAt          datetime  @description("Stamped on the first successful token redemption. Single-use enforcement: the redeem transition also flips status to `redeemed`, so a replayed device_code is rejected.")
+  sourceIP            string  @description("IP the POST /device/code request came from. Shown to the approver at /device so they can tell their own request apart from someone else's, and kept as an abuse signal.")
+  userAgent           string  @description("User-Agent the POST /device/code request carried. Shown at /device for the same reason as sourceIP: it is the only evidence the approver has about what they are authorizing.")
+
+  @relationship(type="parent", field="approvedByUserId", target=user, direction="outgoing")
+}
+
+/// Public OAuth client minted at dynamic client registration (RFC 7591). A client that registers
+/// itself POSTs to /register and cannot pre-configure a client_id, so the identity service issues
+/// one here and looks it up at /authorize + /oauth/token exactly like a static
+/// MEMQL_IDENTITY_REGISTERED_CLIENTS entry. Public clients only -- no secret is issued
+/// (token_endpoint_auth_method = none). Global scope: registration + token redemption are
+/// unauthenticated and must work without a partition context.
+/// Because registration is unauthenticated, NOTHING on a freshly-registered row may confer a
+/// privilege: corsOriginsJSON is the one field here an owner/admin has to write deliberately, and
+/// it is written by nothing on the /register path.
+@displayCard(primary="clientName", secondary="clientId", tertiary="tokenEndpointAuthMethod")
+@belongsTo(cluster)
+concept oauthClient {
+  clientId                string!  @description("Public OAuth client_id issued at dynamic registration (RFC 7591). Lookup key in /authorize + /oauth/token.")
+  clientName              string  @description("Human-readable client_name from the registration request.")
+  redirectURIsJSON        string!  @description("JSON array of registered redirect_uris. Exact-matched (plus RFC 8252 loopback-any-port) at /authorize + /oauth/token.")
+  grantTypes              string  @description("Space- or comma-joined grant_types (default authorization_code,refresh_token).")
+  responseTypes           string  @description("Joined response_types (default code).")
+  tokenEndpointAuthMethod string  @description("Client auth method; public clients use none (no secret issued).")
+  registeredAt            string  @description("RFC3339 registration time. Mirrors the row's createdAt intrinsic (createdAt is reserved and cannot be a payload field), kept explicit so the RFC 7591 client_id_issued_at can be re-derived without the row envelope.")
+  corsOriginsJSON         string  @description("JSON array of origins an owner/admin has granted credentialed CORS access for this client -- what makes a customer's own website able to call this cluster without an env change and a restart. EMPTY for every dynamically-registered client: /register is unauthenticated, so the allowance is a separate admin act on this row and a self-registered client cannot confer one on itself. Set only through the identity admin operations, and NEVER derived from redirectURIsJSON -- RFC 8252 loopback redirects are normal here, so deriving would silently admit http://127.0.0.1 and hand every local process on somebody's machine cookie-bearing read access to identity. Entries are scheme + host + optional port and nothing else; '*' is refused on both the write and the read, because the CORS response always carries Access-Control-Allow-Credentials.")
+}
+
+/// Session record. One row per SIGN-IN, not per access token: a refresh mints a new token and
+/// keeps the row. Every token of the session carries the row's id as its `sid` claim, and every
+/// node reads the row by that id on every authenticated request to enforce per-session revocation.
+/// Nothing deletes a session row; one past expiresAt is dead and stays. Cluster-wide, so any node can resolve a session.
+@displayCard(primary="subject", secondary="clientLabel", tertiary="lastActivityAt", status="source")
+@belongsTo(cluster)
+concept authSession {
+  userId          string  @description("Owning v1:identity:user. Optional because rows are written at token-issuance time, which can race ahead of the magic-link verifier's user-row insert on first-time logins. Subject is the canonical lookup key.")
+  identityId      string  @description("v1:identity:identity the session was minted from (typically the magic_link variant). Same caveat as userId.")
+  subject         string!  @description("JWT subject claim: the person's user id, as the sign-in wrote it. The key for revoke-all; populated unconditionally so all-sessions revoke works even when the user record hasn't been bootstrapped yet. Its SPELLING varies, and the field declares no @relationship, so the engine stores it as written: the session that created the person holds the bare id identity minted at that sign-in, every later sign-in the canonical v1:identity:user:<id>. A read keyed on it asks for both spellings of the id it holds, as authSessionsForSelfIncludingRevoked and sessionsForSubjectAdmin do.")
+  tokenHash       string!  @description("SHA-256 hex digest of the session's FIRST access token, written once at sign-in and never rewritten by a refresh; the plain token is never stored. It therefore identifies the session for that one token only, and is NOT how revocation is checked: that reads the row by its id, which every token of the session carries as `sid`. Its one reader is logout, which finds the session behind the first-party cookie stamped at sign-in.")
+  source          enum("bff_exchange", "oidc_cookie", "device_code")!  @description("Which auth flow created the row. bff_exchange = bearer-token path (Authorization: Bearer). oidc_cookie = memql_auth-cookie path. device_code = RFC 8628 device grant redeemed at /oauth/token (editor and CLI sign-ins). What makes a device-originated session distinguishable in a person's session list and in an incident review.")
+  clientLabel     string  @description("Best-effort human label parsed from User-Agent at issuance. Lets a person tell their sessions apart.")
+  expiresAt       datetime!  @description("Mirror of the JWT expiry. Sessions past this are dead even if not revoked.")
+  lastActivityAt  datetime  @description("Bumped opportunistically by the auth middleware: when the session was last seen.")
+  lastRefreshedAt datetime  @description("Bumped on every successful refresh-token rotation. Powers idle-timeout enforcement (refresh fails if lastRefreshedAt + MEMQL_IDENTITY_SESSION_IDLE_DAYS < now).")
+  firstAuthenticatedAt datetime  @description("Set once on first issuance and never changed. Powers max-age enforcement (refresh fails if firstAuthenticatedAt + MEMQL_IDENTITY_SESSION_MAX_DAYS < now).")
+  refreshTokenHash string  @description("SHA-256 hex digest of the current refresh token bound to this session. Rotated on every refresh. Used by the refresh handler to detect token theft (presenting a stale refresh = revoke entire session).")
+  previousRefreshTokenHash string  @description("SHA-256 hex digest of the IMMEDIATELY-PREVIOUS refresh token, kept valid for a short grace window after rotation. Handles the 'client hard-refreshed mid-rotation' case: the server completed the rotation and stored the new hash, but the browser aborted before receiving the Set-Cookie response, so the browser still holds the old token. Within the grace window (see previousRotatedAt) the rotator accepts presentation of this hash and re-issues a fresh pair. Outside the window the field is treated as expired bookkeeping.")
+  previousRotatedAt datetime  @description("Wall-clock timestamp at which previousRefreshTokenHash was the current hash. Combined with the rotator's grace-window constant (~30s) to decide whether the previous hash is still acceptable. Past the window, presenting the previous hash returns 401 like any other stale token.")
+  revokedAt       datetime  @description("Set when the session is revoked. Non-nil = every node refuses every token of the session: a new stream and an HTTP request at once, and a stream that is already open at its next re-check.")
+  revokedReason   enum("user_action", "all_sessions", "admin", "reuse_detected", "")  @description("Why the session was revoked. user_action = the per-device sign-out. all_sessions = the cross-device revoke. admin = staff-initiated. reuse_detected = a refresh token this session had already RETIRED was presented again; the rotator revokes the whole session, writes refresh_token_reuse_detected to v1:identity:auditEvent and notifies the user. It is the one value no human chose -- and the one that means the credential is believed to be in someone else's hands.")
+
+  @relationship(type="parent", field="userId", target=user, direction="outgoing")
+  @relationship(type="parent", field="identityId", target=identity, direction="outgoing")
+}
+
+/// Runtime-editable cluster settings. Single-row concept (id='cluster') that holds the
+/// operator-tunable knobs the IDENTITY_* env vars bootstrap. The first-run wizard at /setup writes
+/// this row and updateClusterSettings edits it. The identity service reads from here first and
+/// falls back to env so a fresh deployment is functional without any post-bootstrap edits. Global
+/// scope so the configuration is reachable from every binary that needs it.
+@displayCard(primary="clusterDomain", secondary="brandName", tertiary="bootstrapEmail", status="registrationMode")
+@belongsTo(cluster)
+concept clusterSettings {
+  clusterDomain                   string  @description("The deployment-wide hostname suffix the operator entered at /setup (or supplied via MEMQL_IDENTITY_BOOTSTRAP_DOMAIN). Examples: memql.localhost, staging.acme.com, acme.com. Every public service URL the cluster builds derives from it, identity.<clusterDomain> for sign-in among them. Empty before the wizard runs.")
+  registrationMode                enum("open", "domain_restricted", "invite_only", "waitlist")!  @description("Who can self-register. Mirror of MEMQL_IDENTITY_REGISTRATION_MODE.")
+  registrationDomains             string  @description("Comma-separated allowlist used when registrationMode=domain_restricted. Mirror of MEMQL_IDENTITY_REGISTRATION_DOMAINS.")
+  internalDomains                 string  @description("Comma-separated email-domain allowlist that flips the per-user 'internal' flag at first login. Internal users get the cluster-wide internalDefaultRole; external users get owner of an auto-created personal partition.")
+  internalDefaultRole             string  @description("Cluster-wide role granted to internal users on first login. A v1:rbac:role SLUG or one of its aliases, validated in Go at the seam that writes a user row -- a DSL enum cannot name a row, and a five-value enum here would mean a cluster could never default new people onto a role it authored itself. Always written: createClusterSettings takes this as a required arg and stamps it; the 'writer' fallback lives in MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE, which is where the operator sets it.")
+  brandName                       string  @description("The deployment's brand name, used in outbound emails. Empty falls back to 'MemQL'.")
+  brandPrimaryColor               string  @description("The deployment's primary brand color, as a hex value. Empty when none is set.")
+  brandLogoDataURI                string  @description("Optional horizontal brand logo (name+icon mark) encoded as a data URI, so it needs no external host.")
+  brandIconDataURI                string  @description("Optional square brand icon (icon-only mark) encoded as a data URI. Separate from brandLogoDataURI so a wide wordmark and a square icon each keep their native aspect ratio.")
+  registeredClientsJSON           string  @description("JSON array of {clientId, redirectURIs} entries — the relying parties allowed to initiate the OAuth-style code flow. Stored as a string because the engine doesn't yet support nested arrays of objects in concept fields. Mirrors MEMQL_IDENTITY_REGISTERED_CLIENTS.")
+  accessRequestNotifyEmails       string  @description("Comma-separated list of operator addresses that get notified when a waitlist access-request is filed. Mirror of MEMQL_IDENTITY_ACCESS_REQUEST_NOTIFY_EMAILS.")
+  accessRequestNotifyThrottleMins int  @description("Throttle window in minutes for the access-request notify emails. High-risk requests bypass via immediate-notify. Mirror of MEMQL_IDENTITY_ACCESS_REQUEST_NOTIFY_THROTTLE_MINUTES.")
+  bootstrapEmail                  string  @description("Email captured by the first-run wizard for the cluster owner. Stamped here for audit even though the actual cluster-owner role is granted by the magic-link verifier when the operator clicks the bootstrap link, not from this row.")
+  bootstrapFirstName              string  @description("Owner's given name captured by the first-run wizard. Read once by the magic-link verifier when the bootstrap user row is created and never used again. Stored on this row because the wizard runs before any user row exists -- there is nowhere else for it to live across the magic-link round-trip.")
+  bootstrapLastName               string  @description("Owner's family name. Companion to bootstrapFirstName; same lifecycle.")
+  bootstrapPhone                  string  @description("Owner's phone number captured by the wizard. Same lifecycle as bootstrapFirstName / bootstrapLastName.")
+  bootstrapPrimaryRole            string  @description("Owner's free-form job title captured by the wizard. Same lifecycle.")
+  bootstrapGender                 string  @description("Owner's self-identified gender captured by the wizard. Same lifecycle.")
+  bootstrapBirthdate              string  @description("Owner's ISO-8601 date of birth captured by the wizard. Same lifecycle.")
+  bootstrappedAt                  string  @description("RFC3339 timestamp stamped by the magic-link verifier when an operator clicks the wizard-issued bootstrap link. Empty means 'wizard hasn't run' OR 'wizard ran but ownership not yet claimed' -- /setup remains accessible in either case. Stored as string (not datetime) so empty-string is a legal value the JSON-schema validator accepts; readers parse it as RFC3339 when non-empty.")
+  accessTokenTTLSeconds           int  @description("Lifetime of issued access tokens in seconds. 0 means 'fall back to MEMQL_IDENTITY_ACCESS_TOKEN_TTL_SECONDS env, or the 900s built-in default'. Bounded by the admin write to [60, 86400] (1 minute to 24 hours). Read on every /oauth/token + /auth/refresh issuance so changes apply on the next access-token mint without an identity restart.")
+  refreshTokenTTLSeconds          int  @description("Absolute lifetime of refresh tokens in seconds. 0 means 'fall back to MEMQL_IDENTITY_REFRESH_TOKEN_TTL_SECONDS env, or the 30-day built-in default'. Bounded by the admin write to [86400, 31536000] (1 day to 1 year). Refresh rotation uses this for both the initial mint and the rotation-time max-age check; lowering it does NOT immediately invalidate live sessions but the next rotation that crosses the new ceiling will refuse.")
+  magicLinkTTLSeconds             int  @description("How long an issued magic-link is valid. 0 means 'fall back to MEMQL_IDENTITY_MAGIC_LINK_TTL_SECONDS env, or the 600s built-in default'. Bounded by the admin write to [60, 3600] (1 minute to 1 hour). Short by design -- magic-links are click-through credentials, not session tokens.")
+  invitationTTLDays               int  @description("How long an admin-issued user invitation token stays valid, in days. 0 means 'fall back to MEMQL_IDENTITY_INVITATION_TTL_DAYS env, or the 7-day built-in default'. Bounded by the admin write to [1, 90].")
+  refreshCookieSameSite           enum("", "lax", "none")  @description("SameSite policy for the refresh-token cookie. Empty = inherit from MEMQL_IDENTITY_REFRESH_COOKIE_SAMESITE env (which defaults to 'lax'). 'lax' is correct for the common same-site self-hosted topology (app.acme.com + identity.acme.com share an eTLD+1) and avoids browsers' third-party cookie restrictions. 'none' is required for true cross-site deployments where the client and the identity service live under different eTLD+1s (app.example.com + auth.example.net); browsers then treat the cookie as third-party and restrict it accordingly. The cookie is always Secure when BaseURL is HTTPS regardless of this setting.")
+  authoredAutomationsEnabled      bool  @description("Cluster-wide GLOBAL KILL SWITCH for authored automations. true = activated authored bundles fire normally; false = the authored runtime is halted across the WHOLE cluster -- no authored automation fires on any node until re-enabled, regardless of any individual bundle's status or any per-user kill switch. The governance hard stop for the authored-automation surface. Single-row (id='cluster') so every node reads the same value; flipped via setAuthoredAutomationsEnabled and read by the authored scheduler's global gate.")
+}
+
+/// An account or credential set owned by a v1:identity:user. One user can have many identities: a
+/// magic-link verified email, OAuth accounts on external apps, API keys (Personal Access Tokens),
+/// or service accounts. Cluster-wide: one row set, the same from every caller's view.
+//
+// NO @rowAuthz TIER, AND IT CANNOT CARRY AN `owner` ONE. Each blocker below was
+// MEASURED by declaring @rowAuthz(owner="userId") here and running the existing
+// gates; the inventory of the reads over this concept lives in
+// component/memql/identity_credential_rowauthz_inventory_test.go.
+//
+//  1. `userId` IS NOT AN OWNERSHIP CLAIM. Almost every mutation that writes it
+//     takes it from caller args rather than stamping it from actor.userId.
+//     That is the field's MEANING, not a bug: an admin mints a PAT or a badge
+//     FOR another user, and a node token's userId is a machine binding. It
+//     names the credential's SUBJECT. Stamping it from the actor would break
+//     admin issuance.
+//
+//  2. PRE-ACTOR READS BUILD THE ACTOR -- patIdentityByKeyHash, badgeByKeyHash
+//     and nodeTokenIdentityByBinding among them, and a pre-actor read cannot be
+//     caller-scoped. enforceRowAuthzOnPlan takes NO context and has no escape
+//     (the write path's rowAuthzWriteEscape has no read-side counterpart), so a
+//     tier ANDs `row.userId == actor.userId` into credential verification itself
+//     and every PAT / badge / node-token login fails. Measured:
+//     TestRowAuthzEnforcementLandGate reports most of the reads undecidable
+//     with the tier declared.
+//
+//  3. THE CONCEPT IS A UNION OF CREDENTIAL KINDS with different subjects.
+//     node_token authenticates a PROCESS, not a person;
+//     nodeTokenIdentities is an operator listing of every node credential in
+//     the cluster and is caller-scopable by nobody.
+//
+// Not open reads: every construct carries its own filter predicate. But a
+// per-query predicate is exactly what @rowAuthz exists to stop relying on --
+// it is author-enforced, and the next query starts from zero. The inventory
+// test is the interim answer: a new read over this concept must classify
+// itself, so it starts from a stated position instead.
+//
+// What would close it, in dependency order: (a) a read-path escape mirroring
+// rowAuthzWriteEscape, so the pre-actor reads survive injection -- they
+// already stamp internal origin, the read path just cannot consult it;
+// (b) a SPLIT by credential kind, so person-owned credentials carry
+// owner="userId" and machine credentials carry clusterOwner. (b) is a data
+// migration plus a wire-contract change, not an annotation.
+@displayCard(primary="label", secondary="identityType", tertiary="userId", status="active")
+@belongsTo(cluster)
+concept identity {
+  active          bool  @description("Soft-delete flag. Revoked credentials stay around for audit but are inactive.")
+  userId          string!  @description("Owning v1:identity:user. Every identity must belong to exactly one user; a user can own many identities.")
+  identityType    enum("oauth", "api_key", "service_account", "magic_link", "node_token", "badge", "account_token", "passkey", "recovery_key", "oidc")!  @description("Which credential family this identity belongs to. Determines the shape of the credentials object: see the credentials field below. The 'node_token' variant authenticates a cluster-internal node binary on the node stream; the interceptor pins this surface to node-class JWTs and rejects every other class. The 'account_token' variant is a credential ISSUED TO THIS USER ON BEHALF OF a v1:identity:account -- the subject is still userId, never the account, because nothing authenticates AS an account; it is admitted by NO verifier and NO interceptor, so it grants nothing until the actor envelope carries a tenancy dimension. The 'passkey' variant is the only family here whose stored material is PUBLIC (a COSE public key) rather than a digest of a secret -- possession is proved by a signature the authenticator produces and the server verifies, so a leaked passkey row authenticates nobody. The 'oidc' variant is the LINK to an upstream identity provider: it stores no secret at all, only the (issuer, subject) pair the provider asserted, because the credential lives at the provider and this cluster never sees it. That pair is what makes federation land an existing person on their EXISTING row -- it is the stable identity, and the only one the provider guarantees, so it survives a rename or an address being reassigned where an email match would not. The 'recovery_key' variant is the OWNER BREAK-GLASS credential: one active row per cluster, bound to one owner, redeemed exactly once to register a passkey when that owner has lost every sign-in route. It is NOT a sign-in route itself and must never be counted as one -- signInIdentitiesForUser deliberately does not match it, because a key that counted itself would refuse itself forever.")
+  credentials     object!  @description("Type-specific credential material. Shape is a oneOf picked by identityType: see the @variant block below. Raw OAuth tokens and API-key plaintext never live here.")  @variant(discriminator="identityType") {
+    oauth {
+      provider         string!  @description("External app identifier, e.g. \"acme-crm\".")
+      externalUserId   string!  @description("The user's id in the external app.")
+      scopes           []string @description("OAuth scopes this identity holds.")
+    }
+    api_key {
+      keyHash  string!  @description("SHA-256 hex digest of the key. Plaintext never stored.")
+    }
+    service_account {
+      accountId  string!  @description("External service-account id.")
+    }
+    magic_link {
+      verifiedAt     datetime!  @description("When the magic-link click verified email ownership. The single timestamp that proves the user owns this email.")
+      lastLinkSentAt datetime  @description("Most recent magic-link send timestamp.")
+    }
+    node_token {
+      nodeId            string!  @description("v1:cluster:node.id this credential authenticates. The verifier pins the node stream to this binding -- a token with nodeId=A announcing itself as nodeId=B is rejected.")
+      nodeType          string!  @description("Build-tag node type. Same value the binary announces when its stream opens. The interceptor cross-checks: a token minted for one nodeType cannot drive a stream that announces another.")
+      keyHash           string!  @description("SHA-256 hex digest of the mql_node_<32> token. Plaintext is shown once at mint time and never persisted -- operators copy the plain bearer into the node binary's MEMQL_NODE_TOKEN env var.")
+      mintedBy          string!  @description("v1:identity:user.id of the admin who minted the token. Audit attribution; a node row's deployer is the human-on-the-team accountable for the credential.")
+      expiresAt         string  @description("When the token expires (RFC3339Nano). Default 30 days. Empty string = 'no expiry stamped yet' (set on first verify).")
+      lastConnectAt     string  @description("Most recent successful node-stream connect timestamp (RFC3339Nano). Operator visibility into 'is this node still online' independent of v1:cluster:node liveness.")
+      bootstrappedAt    string  @description("Most recent timestamp (RFC3339Nano) at which the identity service issued a token for this (nodeType, nodeId) via the POST /node/bootstrap self-mint path. Empty when the row was minted out-of-band via the operator CLI (then mintedBy carries the human attribution instead).")
+      bootstrappedFrom  string  @description("Source IP of the most recent /node/bootstrap caller for this row. Audit signal -- in a healthy cluster every value should resolve to a cluster-internal address.")
+    }
+    badge {
+      keyHash       string!  @description("SHA-256 hex digest of the badge/device identifier (NFC card UID, QR payload, device serial). The badge id is a PHYSICAL-WORLD identifier, not a server-minted secret, so this hash is a lookup key rather than a brute-force-resistant credential store -- the grant exchange compensates by requiring an already-authenticated terminal bearer, per-IP rate limiting, and audit. Plaintext badge ids are never persisted.")
+      registeredBy  string!  @description("v1:identity:user.id of the admin who registered the badge. Audit attribution; self-registration stamps the owner.")
+      lastUsedAt    string  @description("Most recent successful grant exchange timestamp (RFC3339Nano). Stored as a string so empty string is a legal 'never used' encoding. Best-effort stamp -- the grant succeeds even when the touch write fails.")
+    }
+    account_token {
+      accountId  string!  @description("v1:identity:account.id this credential is issued ON BEHALF OF. A BINDING, NOT A SUBJECT and NOT A SCOPE: the authenticated subject of this row is the enclosing identity's userId (the operator who owns the account), because nothing authenticates AS an account. It is also not an authorization narrowing -- the actor envelope carries no tenancy dimension, so no engine mechanism can compare a row against it. What it IS: attribution on every audit event the credential's lifecycle emits, the key the operator's token list is grouped by, and the value that would populate actor.accountIds once the envelope carries one.")
+      keyHash    string!  @description("SHA-256 hex digest of the mql_acct_<43> token. The plaintext is returned exactly ONCE in the mint reply and is never persisted, never logged and never re-derivable. NOT an authentication index: no query looks a row up by this digest, deliberately -- a credential with no admitting surface grants nothing until the actor envelope carries a tenancy dimension.")
+      mintedBy   string!  @description("v1:identity:user.id of the operator who minted the credential. Equal to the enclosing identity's userId for every token minted today (the account's owner is the only principal that can mint one); carried separately so an admin-minted variant does not have to re-derive attribution from the audit trail.")
+      expiresAt  string  @description("When the credential expires (RFC3339Nano). Empty string = no expiry stamped; revocation (active=false) is the operator's control either way. Stored as a string -- not datetime -- so empty is a legal 'not set' encoding the schema validator accepts, matching node_token.")
+    }
+    passkey {
+      credentialId    string!  @description("Base64url (unpadded) WebAuthn credential id -- the value the authenticator minted at registration and the browser hands back on every subsequent assertion. UNIQUE ACROSS THE CLUSTER, and that is load-bearing rather than tidy: a discoverable credential arrives at login carrying no user hint at all, so this id is the ONLY thing that resolves an assertion to a row. Registration therefore rejects an id that already exists rather than shadowing it. Not a secret -- it travels in the clear in every allowCredentials list.")
+      publicKey       string!  @description("Base64url (unpadded) COSE_Key of the credential's PUBLIC half, stored as the attestation delivered it so the assertion verifier hands the library back the same bytes it parsed. Public by construction: the private half never leaves the authenticator, which is why this variant -- alone among the credential families here -- stores material rather than a digest. A dump of this field forges nothing.")
+      signCount       int      @description("Authenticator signature counter as of the most recent successful ceremony. A counter that goes BACKWARDS is the spec's cloned-authenticator signal, so the login path compares before it re-stamps. Many platform authenticators always report 0; a zero here means 'this authenticator does not count', NOT 'never used' -- lastUsedAt is the field that answers that.")
+      aaguid          string   @description("Authenticator Attestation GUID: the make/model of the authenticator, as a UUID string. Empty or all-zero for platform authenticators that deliberately withhold it. Kept for operator forensics and for a future allow/deny policy on authenticator models -- never for authorization, because under the 'none' attestation this registration accepts it is self-asserted.")
+      transports      []string @description("Transports the authenticator advertised at registration ('internal', 'usb', 'nfc', 'ble', 'hybrid'). A HINT echoed back in allowCredentials so the browser can point the user at the right modality instead of offering all of them; it gates nothing server-side and a client that ignores it still authenticates.")
+      backupEligible  bool     @description("The BE flag from the registration ceremony -- whether this credential MAY sync to the user's other devices. Immutable for the credential's lifetime by spec, so it is stamped once here and never re-written. The operator signal that matters for account recovery: false means losing the device loses the passkey, which is what makes a second registered credential load-bearing for that user.")
+      backupState     bool     @description("The BS flag as of the most recent ceremony -- whether the credential IS currently backed up. Unlike backupEligible this legitimately changes over the credential's life, so the login path re-stamps it rather than freezing the registration-time value.")
+      registeredBy    string!  @description("v1:identity:user.id who performed the enrolment. Equal to the enclosing identity's userId for every row today, because registration runs strictly against the caller's own authenticated session; carried separately so an admin-assisted or recovery-flow enrolment has attribution without re-deriving it from the audit trail.")
+      lastUsedAt      string   @description("Most recent successful assertion timestamp (RFC3339Nano). Stored as a string -- not datetime -- because empty string is the legal 'never used since registration' encoding the schema validator accepts, matching badge / account_token.")
+    }
+    recovery_key {
+      keyHash          string!  @description("SHA-256 hex digest of the mql_rec_<43> key. The plaintext is revealed exactly ONCE, at claim time, and is never persisted, never logged and never re-derivable -- the same convention as pat / node_token / enrolmentToken. This IS an authentication index: the redeem path hashes the presented bearer and looks the row up by this digest, which is why the lookup query recoveryKeyByHash runs pre-actor and declares no @rowAuthz tier.")
+      boundOwnerUserId string!  @description("The v1:identity:user this key recovers -- always a cluster owner, and always equal to the enclosing identity's userId. Carried explicitly rather than inferred because the break-glass gate reads it BEFORE any actor exists: redemption asks 'does THIS user still have a usable sign-in route', and it asks with actor.userId empty. Never taken from a caller argument on the redeem path; the owner comes from the row.")
+      mintedBy         string!  @description("Who minted the row: the system actor on the first-boot invariant mint, or the v1:identity:user.id of the owner who rotated. Audit attribution for a credential whose whole purpose is to be used when nobody can sign in.")
+      claimedAt        string   @description("When the plaintext was revealed to an operator (RFC3339Nano). Empty = never claimed, and while unclaimed the key stays RE-MINTABLE: nobody holds it, so replacing it costs nothing and losing the claim output is not a lockout. Stored as a string so empty is a legal 'not set' encoding, matching node_token / badge.")
+      claimedFromIP    string   @description("Source IP of the claim. Audit signal: a claim is the one moment this credential exists in plaintext outside the minting process.")
+      redeemedAt       string   @description("When the key was spent registering a passkey (RFC3339Nano). Empty = unspent. REDEMPTION IS SINGLE-USE: a stamped value permanently ends this row, and the standing mint invariant then produces a fresh unclaimed successor, so the cluster is never left without a break-glass route. Single-use is what bounds a leaked key to exactly one use instead of leaving a standing owner-equivalent password.")
+      redeemedFromIP   string   @description("Source IP of the redemption. The single highest-value line in the audit trail for this credential family.")
+      rotatedFrom      string   @description("The v1:identity:identity.id of the row this one replaced, when it was produced by an owner rotation or by the post-redemption successor mint. Empty on the very first mint. Records lineage so an operator can follow the chain of custody without reconstructing it from timestamps.")
+    }
+  }
+  label           string  @description("Human label, e.g. 'Work email', 'CI deploy key'. Optional, defaults to a generated summary of the credentials.")
+  lastUsedAt      datetime  @description("Per-credential last-use stamp. Useful for pruning stale OAuth tokens or unused API keys. User-level 'last seen' lives on v1:identity:user.lastSeenAt.")
+
+  @relationship(type="parent", field="userId", target=user, direction="outgoing")
+  // The recovery key's bound owner. A dotted path, because the
+  // pointer sits inside the @variant block's recovery_key arm rather than at
+  // the top level.
+  //
+  // type="references" and NOT "parent": the enclosing row already has a parent
+  // edge on userId, and the two carry the same value for every row that exists
+  // -- boundOwnerUserId is stated separately because the break-glass gate reads
+  // it pre-actor. `as="recovers"` is the domain verb; the engine does nothing
+  // structural with it, which is exactly the point of the open axis.
+  @relationship(type="references", as="recovers", field="credentials.boundOwnerUserId", target=user, direction="outgoing")
+}
+
+/// Token-hashed invitation credential. Maps an invitee (existing user by ID, or an external
+/// address by email + token) to the cluster role they land with. The identity layer owns the
+/// lifecycle (pending/accepted/expired/cancelled) and the auth primitive. Only user invitations
+/// are issued: `kind` keeps its "guest" value so rows already written read back, and nothing
+/// produces one.
+@displayCard(primary="inviteeEmail", secondary="kind", tertiary="inviterName", status="status")
+@belongsTo(account, stated, stays="signin")
+concept invitation {
+  active        bool                                                                          @description("Whether the invitation is active. Set false to soft-cancel.")
+  expiresAt     datetime                                                                      @description("Absolute expiration timestamp. Always set: an invitation that never expires is a standing credential nobody remembers issuing.")
+  inviteeEmail  string                                                                        @description("Email address of the invitee. Set for BOTH kinds. For kind=user it is the address the invitation authorizes to register, which is the whole point: the recipient has no account yet, so there is no id to name them by.")
+  inviteeId     string                                                                        @description("User ID of the invitee, when one already exists. Empty for the common kind=user case -- an invitation to a person who has not registered cannot name a row that does not exist. Stamped on acceptance.")
+  inviteeRole   string  @description("The cluster role the recipient lands with on redemption. A v1:rbac:role SLUG or one of its aliases; a DSL enum cannot name a row, so the check is auth.MayAssignRole, the same function SetUserRole calls, run by the identity admin operations. Empty means the cluster default for a new user. An inviter cannot grant above their own role -- enforced by the identity admin operations, not here, because the comparison needs the caller.")
+  inviteeName   string                                                                        @description("Display name suggested by the inviter. Optional.")
+  inviterId     string!                                                             @description("User ID of the person who issued the invitation.")
+  inviterName   string                                                                        @description("Display name of the inviter. Denormalized for notification/email rendering.")
+  kind          enum("user", "guest")!                            @description("user = invite an external email to register against this cluster, which is the only kind anything writes. guest = written and redeemed by nothing; the value stays so rows already written keep reading back.")
+  respondedAt   datetime                                                                      @description("When the invitation was responded to.")
+  status        enum("pending", "accepted", "ignored", "left", "kicked", "dismissed")!  @description("Lifecycle status.")
+  tokenHash             string                                                                @description("SHA-256 hex digest of the current invite token. Sign-in resolves an invitation by this hash (stage needs_invite), and so does the /join/<token> resolve path. The plaintext token is delivered in the email and never persisted server-side.")
+  previousTokenHash     string                                                                @description("SHA-256 hex digest of the token this row carried before the most-recent resend rotation, when there was one. Used by the resolve handler to return a `superseded` status for an older link instead of a generic `invalid`. Carries only ONE generation of history -- the rotation before last drops off. Always empty before any resend has rotated the row.")
+  deliveryState         enum("not_attempted", "sent", "failed")     @description("Whether the invitation EMAIL left the process, recorded on the row rather than only in a log line. The verdict also reaches the audit trail and the issuing operator's own response, but neither is visible to an operator who comes back a week later and asks why somebody never joined: `status: pending` reads identically whether the invitee got the link or the mail never left. not_attempted = no mail seam on this node, so nobody asked for a send; sent = the provider accepted it; failed = it was tried and refused. Never a guess: the three are what the issuing path actually observed.")
+  deliveryError         string                                                                @description("The mail provider's own text when deliveryState is failed, so an operator can tell a refused credential from a refused sender from an unreachable host -- a fixed token collapses all three. Empty otherwise. Not a secret: it never contains the invitation link, which is a bearer credential and belongs in no durable record (see tokenHash).")
+  deliveryAttemptedAt   datetime                                                              @description("When the delivery verdict on this row was last recorded. Equal to the issue time for a first attempt, and updated by a resend -- which is why it is not simply row.createdAt. Empty when no verdict has been recorded.")
+  bindingHash           string                                                                @description("SHA-256 hex digest of the 32-byte CSPRNG nonce handed, as a cookie, to the browser in which the invitee confirmed the invitation. The plaintext nonce is never stored. An invitation only ACCEPTS in a browser that presents a cookie hashing to this value, which is what stops a forwarded email from being redeemed by whoever it was forwarded to: the credential arrives by mail, so on its own its holder is anybody who can read the mailbox, and the binding narrows that to the one browser that confirmed (the same binding magicLinkRequest.bindingHash below carries). Written by bindUserInvitation when the invitee confirms, never by opening the link, because mail scanners, link previews and in-app browsers open it before the invitee does; and never overwritten: a row a second browser could re-bind is an unbound row, so the no-overwrite rule IS the control rather than a detail of it. Empty means nobody has confirmed yet, and the accept refuses.")
+
+  groupIds              []string  @description("The v1:identity:group rows this person JOINS when they accept. Every id is validated at issue -- it must name an active group, and the invitee's role must sit strictly below the inviter's, the same rank rule groupMemberAdd applies -- so an invitation cannot place somebody where the inviter could not have placed them by hand. On acceptance one groupMembership row is written per entry with origin \"invitation\" and addedBy set to the inviter. Empty is the ordinary case and joins nobody.")
+  accountId             string  @description("The account the invitee joins: the primary account (self) or a client account. Every invitation the identity admin operations issue names one, directly or by carrying the account's own group acct-<id>, and one that names neither is refused (account_required). Accepting places the person in it at accountRole: the engine reads this row itself and writes the membership, or the change of owner. The invitation is recorded under this account (@belongsTo(account, stated)), so the client boundary keeps it from a primary person a client account has not added. The relationship below targets the identity domain's own account concept, so the engine stores it as v1:identity:account:<id>; readers compare the bare id.")
+  accountRole           enum("owner", "developer", "admin", "member", "viewer")  @description("The role the invitee takes in accountId on acceptance. \"owner\" makes them its owner: only the cluster's primary owner sends one, for a client account, and the change takes effect when they accept. Any other value must rank strictly below the inviter's own role in that account, checked at issue by the identity admin operations. Every invitation they issue writes one: the role it names, else the account's default (Viewer on a client account; on the primary account the role the cluster role means). ABSENT, never empty, when none is given: createUserInvitation stamps the key only when it is given, because an older engine still serving during a rolling upgrade rewrites invitation rows and refuses a key its concept does not declare.")
+
+  @relationship(type="parent", field="inviterId", target=user, direction="outgoing")
+  @relationship(type="parent", field="inviteeId", target=user, direction="outgoing")
+  @relationship(type="references", as="forAccount", field="accountId", target=account, direction="outgoing")
+}
+
+/// Pending magic-link authentication request. One row per /auth/magic-link issuance. The plain
+/// token is hashed (SHA-256) before persistence -- only the hash lives here so a snapshot of the
+/// stored rows can never be replayed into a login. Single-use semantics: consumedAt is set atomically on the
+/// first successful click and any subsequent click against the same row is rejected. Past expiresAt
+/// the row is also rejected. Global scope so the public unauthenticated /auth/magic-link/consume
+/// endpoint can resolve the row regardless of which partition the eventual user belongs to.
+@displayCard(primary="email", secondary="sourceIP", tertiary="expiresAt")
+@belongsTo(cluster)
+concept magicLinkRequest {
+  email           string!  @description("Email address the magic link was sent to. Drives the user-lookup / first-time-registration path on consume.")
+  tokenHash       string!  @description("SHA-256 hex digest of the plain magic-link token. Primary lookup key on consume; the plaintext token is delivered in the email link and never stored server-side.")
+  expiresAt       datetime!  @description("Absolute expiration timestamp. Past this point the row is dead even if not consumed; the consume handler treats expired and consumed identically (both reject).")
+  consumedAt      datetime  @description("Set atomically on the first successful consume. Non-nil = the row is spent and any further click against the same token is rejected. Single-use enforcement is the load-bearing security property of magic links.")
+  consumedFromIP  string  @description("Best-effort IP recorded at consume time. Used by the audit log and by anomaly detection (consume from a different country than issuance, etc).")
+  oauthCtxJSON    string  @description("Serialized JSON of the OAuth context the magic link was issued under: {clientId, redirectURI, state}. When present the consume handler mints an auth code instead of a session and redirects to clientId's redirectURI with the code. When absent the consume creates a session directly (first-party flow).")
+  sourceIP        string  @description("IP the issuance request came from. Captured for audit and for risk scoring (issuance velocity per IP).")
+  userAgent       string  @description("User-Agent header at issuance time. Captured for audit only. It is NOT a binding check: what binds a link to the device that asked for it is bindingHash below.")
+  invitationId    string  @description("Set when the magic link was issued in response to an admin-approved access-request invitation. Empty for self-service login attempts. Lets the consume handler stamp the inviting context on the new user record.")
+  bindingHash     string  @description("SHA-256 hex digest of the 32-byte CSPRNG nonce handed to the REQUESTING browser as the `memql_ml` cookie at issue time. The plaintext nonce is never stored. A magic link only COMPLETES in a browser that presents a cookie hashing to this value, which is what makes a session land on the device that asked for it rather than on whichever mailbox reader clicked first. Written once by the issuer; read by the landing, status and finish handlers. An empty value behaves as a no-cookie click, i.e. approve-only.")
+  approvedAt      datetime  @description("Set by POST /auth/landing when the link was opened in a browser that does NOT hold the binding cookie. It means \"a human holding the emailed token said yes\"; it does not itself sign anybody in. The requesting browser polls GET /auth/magic-link/status, sees `approved`, and completes the sign-in itself. Written only when both approvedAt and consumedAt are empty, so a second click is idempotent.")
+  approvedFromIP  string  @description("IP of the device that approved the request. This is the field that names B when B clicked A's link -- kept precisely so the cross-device case leaves a trace an operator can read. Written with approvedAt, never alone.")
+  approvedUserAgent  string  @description("User-Agent of the approving device. Companion to approvedFromIP; audit and incident-review only, never compared against anything.")
+
+  @relationship(type="parent", field="invitationId", target=invitation, direction="outgoing")
+}
+
+/// A person (or synthetic principal). Owns identities. Same record cluster-wide.
+//
+// SELF-OWNED, and NOT DECLARED. The `owner="id"` form exists for exactly
+// this concept -- a user's owner is the row itself, there is no ownerUserId
+// to name -- but declaring it here would be a FALSE declaration.
+//
+// Measured: seven CLIENT-CALLABLE mutations take the row id from caller args
+// (bumpUserDataExport, bumpUserRevocationEpoch, cancelScheduledDeletion,
+// createUser, createUserOnFirstLogin, deleteUserHard, scheduleAccountDeletion).
+// The self-service writes (updateMyPreferences, updateMyName, setMyAvatar,
+// clearMyAvatar) stamp it from actor.userId. updateUser counts too: @serverOnly
+// bars a client CALL, but its admin caller still takes the target id from the
+// request. Either way the verdict is the same: the seven decide it on their
+// own.
+//
+// So the tier is declarable and still not TRUE here. Making it true is a
+// wire-contract decision over seven client-called mutations, not a bug fix.
+//
+// UNDECLARED FOR A SECOND, INDEPENDENT REASON. The note above is about the
+// WRITE side. The read side rules a tier out on its own, and this is a
+// recorded decision -- role-gating for this concept lives at the PROJECTION,
+// not at the row.
+//
+// Measured over the constructs binding this concept:
+//
+//   - CROSS-USER READS FOR ORDINARY CALLERS. userDisplayById is @public: it
+//     is how one person's name reaches another. A tier ANDs its predicate
+//     into it unconditionally, so any self-scoped tier breaks it for every
+//     user, not only for readers.
+//   - PRE-ACTOR READS. userByEmail is the magic-link lookup and
+//     userByIdSystem resolves sub -> user in order to BUILD the actor
+//     (component/auth/identity_resolver.go), so actor.userId is circular
+//     there. enforceRowAuthzOnPlan takes NO context and has no escape --
+//     the write path's rowAuthzWriteEscape has no read-side counterpart
+//     -- so no tier can spare them.
+//   - THE ADMIN READS ARE A ROLL-UP. searchUsers / userById are
+//     "the users of this cluster", gated by role -- searchUsers on a
+//     developer rank floor, userById on the read-on-principal capability. `owned`
+//     ANDs its predicate with no cluster-owner escape, so declaring it
+//     would narrow an admin's user list to the admin's own row and
+//     return a confidently wrong answer.
+//
+// So users may legitimately SEE each other; what they may not see is
+// each other's @pii. That is a field boundary, and the named queries
+// already draw it with their shapes; the one read that projects no shape
+// is the generic concept browse. That one is closed at row admission for
+// unbound reads, keyed off the @pii annotations below rather than off this
+// concept's name:
+// component/memql/rowauthz_pii_unbound.go.
+//
+// What would let a tier be declared here, in dependency order: (a) a
+// read-path escape mirroring rowAuthzWriteEscape, so the pre-actor and
+// system reads survive injection; (b) a tier that composes self-access
+// with an admin roll-up, since `owned` cannot express one. Neither is a
+// prerequisite for closing the browse hole.
+@displayCard(primary="displayName", secondary="role", tertiary="primaryEmail", status="active")
+@belongsTo(cluster)
+concept user {
+  active          bool  @description("Whether the user account is active.")
+  displayName     string!  @pii  @description("The person's display name. By convention this is firstName + ' ' + lastName when both are populated; the admin and setup writes maintain that invariant. A stored field rather than a derived one, so a row without both names still has a stable display value.")
+  firstName       string  @pii  @description("Given name. Set by an admin (or by the cluster owner via /setup); flows through to the JWT as the OIDC-style `given_name` claim.")
+  lastName        string  @pii  @description("Family name. Mirror of firstName -- admin-curated, stamped onto the JWT as `family_name`.")
+  primaryEmail    string!  @pii  @description("Canonical email. Verified by the magic-link flow at registration; the dedup key for 'is this Alice already known?'.")
+  avatar          string  @pii  @description("The person's photo as a data: URL (image/webp, image/jpeg or image/png, base64), cropped square and resized by the client before it is written. Optional; empty means no photo. Written only by setMyAvatar / clearMyAvatar, which stamp the row from actor.userId, and bounded there to 40,000 characters so the row every sign-in reads stays small.")
+  phone           string  @pii  @description("E.164 phone number, optional. Set by an admin.")
+  primaryRole     string  @pii  @description("Free-form job title / role at the org (e.g. 'CEO', 'Engineer'). Distinct from the cluster-wide auth `role` field above; admin-curated, not auth-related.")
+  gender          string  @pii  @description("Optional self-identified gender. Free-form string; no list is enforced.")
+  birthdate       string  @pii  @description("ISO-8601 date (YYYY-MM-DD), optional. Stored as a string rather than datetime because we never compute against it -- it's reference data an admin sets.")
+  role            string  @description("Cluster-wide role: a v1:rbac:role SLUG or one of its aliases. A string rather than an enum, because a DSL enum cannot name a row and a role the cluster authored must be assignable; validation is auth.IsValidRole against the runtime catalog, applied at every seam that writes this field. owner is the sole cluster-owner tier (actor.isClusterOwner==true is what an admin-tier row's @rowAuthz gates on -- e.g. the audit log); admin/developer/writer/reader are RBAC roles (component/auth/rbac.go) that carry no automatic per-row data access of their own -- reaching an owned/granted row still requires being its owner or holding a relationship grant, not just this role. developer additionally gets authoring and inline DSL; admin/writer/reader do not.")
+  // Every nested block rejects undeclared keys, so a misspelled key is refused
+  // rather than stored beside the real one with nothing reporting anything. No
+  // annotation needed -- closed is the default; @open would be the opt-out and
+  // this block is the opposite of free-form.
+  preferences {
+    language             string  @description("Preferred language as a BCP 47 tag (e.g., en-US, es-MX).")
+    notifications        bool  @description("Whether to receive notifications.")
+    timezone             string  @description("User's local timezone as an IANA name (e.g., America/Los_Angeles). Empty falls back to UTC.")
+  }
+  suspendedAt     datetime  @description("Set when the user is suspended by an admin. Nil means active.")
+  suspendedReason string    @description("Human-readable reason for suspension.")
+  lastSeenAt      datetime  @description("Updated by the identity service on each successful refresh. Answers 'when was this person last around'. Per-credential last-use lives on v1:identity:identity.lastUsedAt.")
+  sharedMailbox   bool      @description("True when this account's address looks like a mailbox several people read -- a role alias (support@, billing@) or a team name (team@, hello@). A HINT, set at registration and at invitation by a local-part heuristic in the identity service and editable afterwards by the user and by an admin. It blocks nothing and gates nothing. What it does is make a fact visible that is otherwise invisible: anyone who can read the mailbox can request a sign-in link and enter the account, so the sign-in surface of the account is the mailbox's reader list. The remedy it points at is signInPolicy below.")
+  signInPolicy    enum("any", "passkey_only")  @description("Which factors may enter this account. `any` is the default and means the ordinary set (magic link, passkey). `passkey_only` disables sign-in LINKS: a request for one writes no row, sends no link, and mails a notice instead -- informative to the account holder, useless to anyone else reading the same mailbox. Settable by the user only while they hold at least one active passkey, and the server enforces that regardless of the client, because a policy that can lock its owner out is not a security control. Owners and admins can reset it to `any` through the identity admin operations, audited; that is the rescue path, and it is no more power than the enrolment-token issuance admins already hold. Enrolment tokens and the owner recovery key are the lost-passkey routes and are deliberately unaffected.")
+  internal        bool      @description("True when the registering email matched MEMQL_IDENTITY_INTERNAL_DOMAINS at first login. Always written on the registration path: createUserOnFirstLogin takes `internal bool!` as a required arg. createUser (admin-created) omits it, and an absent value reads as false. Internal users get the cluster-wide MEMQL_IDENTITY_INTERNAL_DEFAULT_ROLE; external users instead get owner of an auto-created personal partition. Captured at registration so policy decisions remain stable even if the configuration drifts.")
+  legalAcceptance []object  @description("Append-only history of legal-document acceptances, written by the identity session seam at every sign-in that creates a session, once per document version. Each entry: {documentType: 'tos'|'privacy', version: string, acceptedAt: datetime, sourceIP: string, sessionId: the v1:identity:authSession whose sign-in recorded it}. Audit trail for compliance -- never edited, only appended.")
+  deletionScheduledAt datetime  @description("Set when the user requested account deletion. The accountDeletionSweep cron hard-deletes the row MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS later. Cleared by cancelScheduledDeletion if the user reverses the request during the cooldown.")
+  dataExportLastAt datetime  @description("Timestamp of the most recent personal data export. Drives rate-limiting per MEMQL_IDENTITY_DATA_EXPORT_RATE_LIMIT_HOURS.")
+  revocationEpoch  int       @description("Monotonically-increasing per-user counter, starting at 0. Not stamped on create and it does not need to be: the identity store reads an absent key as 0. Stamped into every JWT this user is issued; every node refuses any JWT whose revocation_epoch claim is below the user's current value. Raising it therefore invalidates every token issued before: at once for a new stream, an HTTP request and an in-stream rotation, and at its next re-check (five minutes at most) for a stream that is already open. A refresh mints at the current value, so the person is not signed out. THE STORE RAISES IT on any write that changes the person's role (component/memql/account_authority_store.go); nothing else writes it.")
+}
+
+/// Single-use enrolment credential: authorizes exactly one action -- register a passkey as the
+/// named user -- which is what makes a FIRST credential obtainable with no mailbox.
+/// The plain token is mql_enr_<43 base64url chars> (32 CSPRNG bytes); only its SHA-256 hex digest
+/// lands here, so a snapshot of the stored rows cannot be replayed into an enrolment. Single-use via
+/// consumedAt, stamped when the passkey registration succeeds; revokedAt is the issuer's kill
+/// switch before that. Default TTL 15 minutes.
+//
+// A ROW OF ITS OWN RATHER THAN A KIND OF v1:identity:invitation. An invitation's status enum runs
+// through accepted / ignored / left / kicked / dismissed, which is participation vocabulary. An
+// enrolment token is neither an invitee nor a participant: it has no invitee email, no inviter
+// display name to render into a message, and it can never be "left" or "kicked". Adding an
+// "enrolment" kind would leave most of that concept's fields permanently empty and would put
+// single-use on respondedAt+status instead of the consumedAt stamp this credential actually
+// needs: it is a hashed, TTL'd, single-use bearer that authorizes one exchange. The HASHING
+// CONVENTION is shared with every other credential row -- SHA-256 hex of the plaintext (pat,
+// invitation, magicLinkRequest).
+//
+// NO @rowAuthz TIER, for the same structural reason magicLinkRequest carries
+// none: the redeem read is PRE-ACTOR. The token IS the credential, so at lookup time there is no
+// authenticated caller whose userId a tier could compare against, and any owner tier would resolve
+// actor.userId to "" and return nothing -- turning every redeem into a silent "invalid". The
+// lookup is bounded to a single row by a 256-bit hash, and enrolmentTokenByHash is registered in
+// component/memql/rowauthz_undeclared_gate_test.go with this as its reason.
+// @no-displayCard: single-use credential row -- a secret hash plus foreign keys, same reasoning as
+//   v1:identity:authCode.
+@belongsTo(cluster)
+concept enrolmentToken {
+  userId          string!    @description("v1:identity:user.id this token enrols. The redeem path resolves the passkey owner from THIS field and never from a caller-supplied argument, so a leaked token can only ever add a credential to the account it was minted for.")
+  tokenHash       string!    @description("SHA-256 hex digest of the plain mql_enr_<...> token. The plaintext is returned to the issuer ONCE, embedded in the enrolment link, and is never persisted or logged.")
+  issuedBy        string!    @description("v1:identity:user.id of the principal whose authority minted the token -- the owner or admin who issued it, the cluster owner during first-run setup, the INVITER on the invitation-accept path. Equal to userId when someone mints their own link; carried separately so an admin-assisted enrolment has attribution without re-deriving it from the audit trail. ALWAYS a user id: this field is a parent edge onto v1:identity:user, and the engine refuses any other concept's id here at write time.")
+  invitationId    string     @description("v1:identity:invitation.id of the invitation this token was minted in exchange for, when there was one. Empty when an owner or admin issued the token directly, or during first-run setup. This is how an operator reading the row sees that a credential came from an invitation rather than from a direct issue; issuedBy cannot carry that, because it has to name a user.")
+  expiresAt       datetime!  @description("Absolute expiration timestamp. Redeem rejects rows past this even when consumedAt is empty. Default 15 minutes from issue, overridable per-issue up to a capped maximum.")
+  consumedAt      datetime   @description("Stamped when the authorized passkey registration completes. Single-use semantics: a row with non-empty consumedAt is dead and any replay is refused with the already-used rejection state.")
+  consumedFromIP  string     @description("Source IP the redeem came from. Audit signal -- helps detect 'someone else used my enrolment link'.")
+  revokedAt       datetime   @description("Stamped when the issuer kills the token before it was used. Distinct from consumedAt so a redeem can answer 'this link was revoked' rather than the misleading 'already used'.")
+  sourceIP        string     @description("IP the issue request came from. Audit + abuse signal.")
+
+  @relationship(type="parent", field="userId", target=user, direction="outgoing")
+  @relationship(type="parent", field="issuedBy", target=user, direction="outgoing")
+  @relationship(type="references", as="redeems", field="invitationId", target=invitation, direction="outgoing")
+}
+
+/// A GROUP -- the thing that lets a client's people reach the client's work.
+///
+/// Membership in a group tied to an account is what admits a person to that account's rows: reads
+/// for any active member, writes for a member whose role holds the verb. That is not a second
+/// authorization mechanism -- it is the `account="<field>"` argument of the owned tier every tied
+/// concept already declares, resolved per request from these rows.
+///
+/// THE ROW IS THE DEPLOYMENT'S, NOT A PRINCIPAL'S, which is why ownerUserId is always empty
+/// and the tier carries `unowned="admin"`. A membership keyed as owner-tier on `userId` would let
+/// a Member insert their OWN row into Acme's group, because an owned row admits its owner's
+/// inserts -- so both concepts here are unowned and written only by the group builtins under
+/// internal origin.
+///
+/// A GROUP WITH NO ACCOUNT GRANTS NO ROWS and exists to organize. `kind` says which of the
+/// two a row is: `account` for the one the automation makes per account, `custom` for any other.
+/// It can still be a GRANT SUBJECT: a group with no
+/// account grants apps -- it is a subject an app capability can name, and its members open that
+/// app's door -- and still grants no rows, because the rows a person then sees are decided by the
+/// tier of each concept, and a group with no account ties them to nothing.
+@displayCard(primary="name", secondary="description", status="status")
+@rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner, account="accountId")
+@belongsTo(account, stated)
+concept group {
+  allowedApps []string @description("Apps distributed to this custom group, bounded by its account app ceiling.")
+  ownerUserId  string   @description("ALWAYS EMPTY: this is the deployment's row, not a principal's. Present so the owned tier reads at all -- an ABSENT owner key is denied at every rank, and only a PRESENT-and-empty one is the deliberate statement of cluster ownership that `unowned=\"admin\"` then makes readable. Nothing writes a value here, and a row that carried one would be readable by that principal alone.")
+  name         string!  @description("Display name of the group, as a person would say it. For the group the automation makes per account this is the account's own name; for a custom group it is whatever the operator called it.")
+  description  string   @description("Short description of the group's purpose. Optional: the account-kind group is created by an automation that has nothing meaningful to say here, and a required field would force it to invent one.")
+  kind         enum("account", "custom")!  @description("Which of the two kinds of group this is. `account` is the one ensureAccountGroup writes per account, at the derived id acct-<accountShortId>, and it is refused archive while its account is active. `custom` is any group a person made -- tied to an account or not.")
+  accountId    string   @description("The v1:accounts:account this group GRANTS. Empty on a custom group tied to no account, which grants nothing and exists to organize. This is the field the account scope resolves through: a member of this group reaches every row whose own account argument names this id.")
+  status       enum("active", "archived")!  @description("Lifecycle. Only an ACTIVE group grants anything -- the resolution reads the group's status rather than trusting the membership, because a group is archived without its memberships being rewritten. Archive is the only exit; there is no delete.")
+  archivedAt   datetime  @description("When status became archived. Written by groupArchive and by the archiveAccountGroup cascade.")
+
+  // NO @relationship ON accountId, and that is a decision rather than an
+  // omission.
+  //
+  // A relationship canonicalizes the field on write, against the concept its
+  // `target=` names -- and the bare name `account` is AMBIGUOUS IN THIS FILE:
+  // v1:identity:account is declared below, and the flat registry resolves a
+  // bare name first-wins, so `target=account` here binds the identity concept
+  // rather than the client registry. The DSL has no qualified spelling to
+  // disambiguate with.
+  //
+  // For v1:identity:invitation.accountId that ambiguity is harmless, because
+  // the stored value and the filter argument canonicalize the SAME wrong way
+  // and agree with each other. Here it is not: this field is compared against
+  // the accountId of rows in other domains, which canonicalize correctly in
+  // their own files -- so a relationship would store `v1:identity:account:X`
+  // against their `v1:accounts:account:X` and the grant would match nothing,
+  // silently, while every declaration read correctly.
+  //
+  // Stored BARE instead, which is the wire contract at every seam anyway, and
+  // the account scope carries both spellings for exactly this reason.
+}
+
+/// ONE PERSON'S MEMBERSHIP OF ONE GROUP.
+///
+/// The id is derived -- <groupShortId>-<userShortId> -- so re-adding somebody who was removed
+/// writes a NEW VERSION of the same logical row rather than a second row. History is the versions,
+/// which is what makes "when did they join, and who put them there" answerable without a second
+/// audit concept.
+///
+/// UNOWNED for the reason the group is: the row records a decision the deployment made about a
+/// person, not a row that person owns. Written only by the group builtins and, for the `role-test`
+/// origin, by role testing, which places an organization role's test persona in that
+/// organization's group -- never by a mutation a caller can reach.
+@displayCard(primary="userId", secondary="origin", status="status")
+@rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner, account="accountId")
+@belongsTo(account, stated)
+concept groupMembership {
+  organizationRole enum("developer", "admin", "member", "viewer") @description("Role in the canonical account group. The single Owner is derived from account.ownerUserId. No client role conveys cluster administration.")
+  allowedApps []string @description("Apps distributed to this person, bounded by the account app ceiling.")
+  accountId    string   @description("Organization inherited from the membership group; empty for a custom group with no organization. Never supplied by a client.")
+  ownerUserId  string   @description("ALWAYS EMPTY. See v1:identity:group.ownerUserId for why the field is present and never written.")
+  groupId      string!  @description("The v1:identity:group this membership is in.")
+  userId       string!  @description("The v1:identity:user who is a member. NOT the row's owner: a member who owned their own membership row could insert one, which is the whole reason this concept is unowned.")
+  origin       enum("added", "invitation", "domain", "role-test", "transfer", "boundary", "creator")!  @description("How the person got here. `added` is a person calling groupMemberAdd; `invitation` is an invitation that carried this group being accepted; `domain` is the account's verified domain matching a verified email at arrival; `role-test` is an operator's role test of an organization role placing its test persona in that organization's group, removed when the test is ended, or when the operator next starts or ends a test after it expires -- the persona is not a person and is never one of the organization's people. `transfer` is the previous owner's place in the account after an ownership transfer, which keeps them in it as a Developer. `boundary` is a place written by the one-time pass that recorded who was already working in a client account when client approval began. `creator` is the primary person who created the account, placed in it when it was created. Only account access management writes the last three, and each places a primary person in a client account without an approval. Kept because the seven answer different questions when somebody asks why a person can see a client's work.")
+  clientApprovedBy string  @description("Who gave this membership while themselves in the account at Admin or above and above the role it gives. Engine-written by account access management, never supplied by a client. Absent on a membership nobody in the account gave, and absent on a removed one: removing a membership ends its approval, and no other writer can create or revive one.")
+  addedBy      string   @description("The acting user's id, or EMPTY for the engine -- domain join and the boot backfill have no acting person, and stamping a synthetic id there would put a principal that does not exist into the audit answer.")
+  status       enum("active", "removed")!  @description("Only an ACTIVE membership grants. Removing writes a new version at the same id with `removed`; the previous version stays as history, which is why every read of these rows collapses to the newest version per id first.")
+  removedAt    datetime  @description("When status became removed.")
+  removedBy    string   @description("Who removed them. Empty when the engine did it -- the archive cascade, for instance.")
+
+  @relationship(type="references", as="memberOf", field="groupId", target=group, direction="outgoing")
+  @relationship(type="references", as="member", field="userId", target=user, direction="outgoing")
+}
+
+/// A CUSTOMER THE OPERATOR MANAGES -- the record MemQL keeps ABOUT a downstream business, as
+/// opposed to v1:identity:user (a principal that logs in). An account is operator-side
+/// bookkeeping: it holds no credential, mints no session and is never a subject -- nothing
+/// authenticates AS an account, and no v1:identity:identity row points at one. Accounts are also
+/// FLAT: there is deliberately no parentAccountId, because a nesting edge makes the isolation
+/// predicate transitive and a transitive predicate cannot be pushed down as a single filter
+/// conjunct. An agency with sub-clients is N sibling accounts sharing an operator, not a tree.
+/// Per-row authz: OWNED, and engine-enforced rather than author-enforced -- ownerUserId is
+/// @serverSet and stamped from actor.userId on every write, and the @rowAuthz declaration makes
+/// the engine AND `row.ownerUserId == actor.userId` into every read
+/// (component/memql/rowauthz_enforce.go) and refuse any update whose target row the actor does
+/// not own (component/memql/rowauthz_write_guard.go).
+@displayCard(primary="name", secondary="description", tertiary="primaryContactEmail", status="status")
+@rowAuthz(owner="ownerUserId")
+@belongsTo(cluster)
+concept account {
+  ownerUserId          string!  @serverSet  @description("v1:identity:user.id of the operator principal that manages this customer. THE ROW-AUTHZ OWNER FIELD: stamped from actor.userId on create and re-stamped on every update so ownership can never be reassigned by a caller, and @serverSet turns 'never accepted from caller args' into a LOAD-TIME rejection rather than a convention. Because the concept declares @rowAuthz(owner=\"ownerUserId\"), this field is also what the engine compares against on the read path and in the write guard -- it is not merely documentation of an intent each query has to restate.")
+  name                 string!  @description("Display name of the customer, as the operator refers to them. The primary display field. Not unique -- the engine enforces no uniqueness constraint on any payload field, so two accounts may share a name and the row id is the only identity.")
+  status               enum("active", "suspended", "archived")!  @description("Lifecycle. active = a live customer. suspended = temporarily stopped (non-payment, pause) but still visible in the operator's list. archived = closed; retained for history and excluded from working lists by the caller's filter. Stamped 'active' by createAccount and flipped to 'archived' by archiveAccount; there is no hard delete -- a write is an append onto the same id.")
+  description          string  @description("Free-text operator note about who this customer is and what MemQL does for them.")
+  primaryContactName   string  @pii  @description("Name of the human the operator deals with at this customer. Personal data about a third party rather than about a MemQL principal, hence @pii: any query projecting it must constrain its caller.")
+  primaryContactEmail  string  @pii  @description("Email of the primary contact. @pii for the same reason as primaryContactName. NOT a credential and NOT a login: an account has no authentication path, so this address is never matched against a magic-link or session lookup.")
+  externalRef          string  @description("The operator's own identifier for this customer in whatever system is upstream of MemQL -- a CRM record id, a billing customer id, an internal account number. Opaque to the engine: never parsed, never resolved, and deliberately NOT an @relationship, because it names a row in a system MemQL does not host.")
+  archivedAt           datetime  @description("RFC3339 timestamp stamped by archiveAccount. Empty while status is active or suspended. Kept alongside status so a retention sweep can age archived customers without re-deriving the transition time from the row's version history.")
+  updatedAt            datetime  @description("RFC3339 watermark of the most recent edit, stamped to now on every write so an operator list can sort by recency. The authoritative version order is still the row's createdAt history; this is a denormalized convenience for the latest version.")
+
+  @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
+}
+

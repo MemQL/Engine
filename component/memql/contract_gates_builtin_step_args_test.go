@@ -13,10 +13,11 @@ import (
 // the rule. Only both together say anything -- the standing form of these
 // pairs, from contract_gates_subautomation_boot_test.go.
 //
-// The shape under test: a builtin declared `@args(profile="object")` with an
-// EMPTY body, and a scheduled automation calling it `builtin NAME ()`. Every
-// file is well-formed on its own, and without the gate the step dies at parse
-// on the cron leader on every tick for as long as it is deployed.
+// The shape under test: a builtin declared `@args(profile="object")` with a
+// required field, and a scheduled automation calling it with an EMPTY argument
+// list, `builtin NAME ()`. Every file is well-formed on its own, and without
+// the gate the step dies at parse on the cron leader on every tick for as long
+// as it is deployed.
 
 // The probe drives the REAL registry, so the builtins named below are ones the
 // embedded tree actually declares. A hand-written fixture builtin would have to
@@ -48,6 +49,44 @@ func scanBuiltinStepReal(t *testing.T, builtin string) []string {
 		}
 	}
 	return hits
+}
+
+// THE RULE. A builtin whose profile refuses an empty call, called with one.
+func TestBuiltinStepGateRefusesAnEmptyCallTheProfileRejects(t *testing.T) {
+	// `grantRevoke` is declared @args(profile="object") with a required
+	// field, so an empty call is exactly the shape the gate refuses.
+	hits := scanBuiltinStepReal(t, "grantRevoke")
+	if len(hits) != 1 {
+		t.Fatalf("want 1 violation, got %d: %v", len(hits), hits)
+	}
+	for _, want := range []string{
+		"requires a JSON object argument",
+		"optionalObject",
+		"fails every time the step RUNS",
+	} {
+		if !strings.Contains(hits[0], want) {
+			t.Errorf("violation does not mention %q:\n%s", want, hits[0])
+		}
+	}
+}
+
+// THE CONTROL. The same call shape against a builtin whose profile admits it
+// must pass, or the gate is refusing every scheduled automation in the tree.
+func TestBuiltinStepGateAdmitsAnEmptyCallTheProfileAccepts(t *testing.T) {
+	for _, name := range []string{
+		// An empty body, so the profile is "none".
+		"accountNoticesSend",
+		"accountAssignmentStatus",
+		"clusterBackgroundCapacity",
+		"clusterStorageStatus",
+		// @args(profile="object") with nothing required: an empty call is
+		// the empty object (meta_commands.go).
+		"effectiveCapabilitiesForActor",
+	} {
+		if hits := scanBuiltinStepReal(t, name); len(hits) != 0 {
+			t.Errorf("%s: want no violation, got %v", name, hits)
+		}
+	}
 }
 
 // A name this build resolves to no builtin is passed over rather than

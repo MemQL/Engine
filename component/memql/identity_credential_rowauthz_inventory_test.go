@@ -4,6 +4,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 // identity_credential_rowauthz_inventory_test.go
@@ -46,8 +48,8 @@ import (
 //     badge and node-token login fails.
 //
 //  3. THE CONCEPT IS A UNION OF CREDENTIAL KINDS WITH DIFFERENT SUBJECTS.
-//     `identityType` spans eight variants, and the machine ones
-//     (node_token among them) authenticate a PROCESS, not a person.
+//     `identityType` names the kind, and the machine ones (node_token
+//     among them) authenticate a PROCESS, not a person.
 //     `nodeTokenIdentities` is an operator listing of every node
 //     credential in the cluster and is caller-scopable by nobody.
 //
@@ -122,28 +124,6 @@ var credentialReadInventory = map[string]struct {
 	"patIdentityByKeyHash": {classPreActor,
 		"PAT verification on the gRPC-interceptor hot path. The read is pre-actor " +
 			"and cannot be caller-scoped."},
-	"workerTokenByKeyHash": {classPreActor,
-		"Worker-token verification: resolves the presented token to its identity " +
-			"before any actor exists."},
-	// The same credential, one question later: a LIVE stream re-resolves the
-	// token that admitted it once a minute, and rotates it on request.
-	//
-	// classMachine RATHER THAN classPreActor, and the distinction is the one
-	// that class exists to make. An actor DOES exist by the time this runs --
-	// the stream is authenticated -- but the authenticated party is a MACHINE,
-	// so there is no person whose actor.userId could scope it and a
-	// self-scoped filter would match nothing for the only caller there is.
-	// Filing it as pre-actor would weaken the pre-actor argument by making
-	// that set mean two things.
-	//
-	// It is keyed on the CREDENTIAL'S OWN ID rather than on a user, which is
-	// deliberately stronger than the entry below: there is no user id to
-	// supply, so there is nothing to enumerate, and the argument is an id the
-	// auth path resolved rather than one a caller chose.
-	"workerTokenIdentityById": {classMachine,
-		"One worker-token identity by its own id (@serverOnly), read by a live stream " +
-			"re-checking the credential that admitted it and by the in-stream rotation " +
-			"that renews it."},
 	"badgeByKeyHash": {classPreActor,
 		"Badge grant exchange. The TERMINAL is authenticated, but the " +
 			"badge holder is a different subject, so the terminal's actor.userId is the " +
@@ -180,8 +160,8 @@ var credentialReadInventory = map[string]struct {
 			"would BRICK the feature -- every redemption would report \"invalid\", " +
 			"indistinguishable from a typo, and a break-glass credential that has quietly never " +
 			"worked is discovered on the one day it is needed. Compensating controls are the ones " +
-			"the enrolment token uses: a 256-bit digest as the only lookup key, the per-IP " +
-			"passkeyLimiter on both ceremony halves, and an audit row on every outcome."},
+			"the enrolment token uses: a 256-bit digest as the only lookup key, a per-IP " +
+			"rate limit on both ceremony halves, and an audit row on every outcome."},
 
 	// --- BOOT INVARIANT: system actor at start-up, resolves nobody. ---
 	"activeRecoveryKeys": {classBootPredicate,
@@ -210,10 +190,10 @@ var credentialReadInventory = map[string]struct {
 		"filter (identityIsMagicLink || identityIsPasskey) && userId==args.userId && " +
 			"isActiveRecord by default. includeHistory also returns revoked " +
 			"routes and OIDC credentials for the same named owner, so first-passkey " +
-			"recovery cannot replace previous credentials. Backs Store.HasClaimedOwner, which the " +
-			"auto-bootstrap guard calls during identity boot to ask whether the cluster's " +
-			"owner has ever authenticated -- the same actorless window as activeUsers and " +
-			"CountActiveUsers, so actor.userId is circular here too. NOT classPreActor: it " +
+			"recovery cannot replace previous credentials. Backs the identity store's owner-claimed " +
+			"check, which the auto-bootstrap guard calls during identity boot to ask whether the " +
+			"cluster's owner has ever authenticated -- the same actorless window as activeUsers and " +
+			"the active-user count, so actor.userId is circular here too. NOT classPreActor: it " +
 			"resolves nobody, and that set carries the argument about " +
 			"verification paths. It exists because the env bootstrap writes the " +
 			"owner USER row (so a passkey-enrolment link can be minted for a named owner), " +
@@ -244,16 +224,13 @@ var credentialReadInventory = map[string]struct {
 
 	// --- ADMIN-SCOPED: deliberate cross-user reads behind a role gate. ---
 	"patIdentitiesForUser": {classAdminScoped,
-		"filter userId==args.userId && requiresOwnerOrAdmin -- an admin listing ANOTHER " +
-			"user's PATs. An owner tier would narrow it to the admin's own and return a " +
-			"confidently wrong answer."},
+		"filter userId==args.userId behind @requiresCapability(\"update\", \"principal\") -- an " +
+			"operator listing ANOTHER user's PATs. An owner tier would narrow it to the operator's " +
+			"own and return a confidently wrong answer."},
 	"patIdentityById": {classAdminScoped,
 		"Resolves one PAT row by id for the revoke/inspect path. Carries no user-scope " +
 			"conjunct of its own -- the weakest entry in this inventory, and the one most " +
 			"worth revisiting first if the concept is ever split."},
-	"workerTokensForUser": {classAdminScoped,
-		"@serverOnly, filter userId==args.userId. Reached under internal origin " +
-			"(the per-call stamp)."},
 
 	// --- MACHINE CREDENTIALS: no person to scope by. ---
 	"nodeTokenIdentities": {classMachine,
@@ -265,14 +242,104 @@ var credentialReadInventory = map[string]struct {
 			"audience as nodeTokenIdentities."},
 	"nodeTokenIdentitiesAdmin": {classMachine,
 		"The same cluster-wide node-credential listing as nodeTokenIdentities, " +
-			"but client-reachable and gated on requiresOwnerOrAdmin, because a browser " +
-			"cannot reach the @serverOnly sibling. classMachine for the same reason as that " +
-			"sibling: a node_token row's userId is the " +
+			"but client-reachable and gated on @requiresCapability(\"update\", \"principal\"), " +
+			"because a client cannot reach the @serverOnly sibling. classMachine for the same " +
+			"reason as that sibling: a node_token row's userId is the " +
 			"synthetic bootstrap user rather than any reader, so an owner tier would narrow " +
 			"it to nothing and hand the admin it exists for a confidently empty answer. The " +
-			"role is the gate that fits, and it is stated in the query's own filter rather " +
+			"role is the gate that fits, and it is stated on the query itself rather " +
 			"than in a route. Projects the " +
 			"credential-free nodeTokenSummary shape, so keyHash never leaves the engine."},
+}
+
+// TestCredentialConceptReadInventory pins the population.
+//
+// Derived from the loaded registry so a new read over the credential
+// concept fails here until it is classified, and a deleted one fails
+// until its entry goes -- the shrink-only discipline the sibling gate
+// states as "a stale exemption is as bad as a missing gate".
+func TestCredentialConceptReadInventory(t *testing.T) {
+	conceptCount, conceptSkips, err := LoadUnifiedConceptsWithSkips(nil)
+	if err != nil {
+		t.Fatalf("LoadUnifiedConceptsWithSkips: %v", err)
+	}
+	if len(conceptSkips) > 0 {
+		t.Fatalf("%d concept(s) failed to load, so this inventory cannot see them: %v",
+			len(conceptSkips), conceptSkips)
+	}
+	if conceptCount == 0 {
+		t.Fatal("no concepts loaded")
+	}
+
+	registry := newFunctionRegistry()
+	report := newLoadReport()
+	if _, _, err := LoadUnifiedFunctions(nil, registry, memoryNodes.DefaultRegistry(), report); err != nil {
+		t.Fatalf("LoadUnifiedFunctions: %v", err)
+	}
+	if len(report.Skipped) > 0 {
+		t.Fatalf("%d construct(s) were skipped at load, so this inventory would report them "+
+			"as gone:\n  %v", len(report.Skipped), report.Skipped)
+	}
+
+	world := deriveUndeclaredWorld(registry)
+	if len(world.queryConcept) == 0 {
+		t.Fatal("the derivation saw no query constructs -- a broken run, not an empty concept")
+	}
+
+	live := map[string]bool{}
+	for construct, concept := range world.queryConcept {
+		if concept == credentialConcept {
+			live[construct] = true
+		}
+	}
+	if len(live) == 0 {
+		t.Fatalf("no construct binds %s. Either the concept was renamed or the derivation "+
+			"broke; do not empty this inventory on that signal alone.", credentialConcept)
+	}
+
+	var unclassified, stale []string
+	for construct := range live {
+		if _, ok := credentialReadInventory[construct]; !ok {
+			unclassified = append(unclassified, construct)
+		}
+	}
+	for construct := range credentialReadInventory {
+		if !live[construct] {
+			stale = append(stale, construct)
+		}
+	}
+	sort.Strings(unclassified)
+	sort.Strings(stale)
+
+	if len(unclassified) > 0 {
+		t.Errorf(`%d new read(s) over %s are not in the credential read inventory:
+
+  %s
+
+Classify each one. The concept declares no @rowAuthz tier and cannot carry an owner tier
+(see this file's header for the three blockers), so the engine measures NOTHING
+about your read -- its filter is the only thing scoping it, and this inventory exists so
+that nobody relies on that silently.
+
+State which class it is:
+  pre-actor          -- it runs before an AccessContext exists (it builds the actor)
+  self-scoped        -- it filters userId==actor.userId
+  admin-scoped       -- a deliberate cross-user read behind a role gate
+  machine-credential -- it reads a credential that authenticates a process; no person to scope by
+
+If it is none of those, it is probably a read that SHOULD be caller-scoped, and the fix is
+the conjunct rather than an entry here.`,
+			len(unclassified), credentialConcept, strings.Join(unclassified, "\n  "))
+	}
+
+	if len(stale) > 0 {
+		t.Errorf(`%d inventory entry(ies) name a construct that no longer binds %s:
+
+  %s
+
+Delete them. A stale entry suppresses the question for whoever writes the next query.`,
+			len(stale), credentialConcept, strings.Join(stale, "\n  "))
+	}
 }
 
 // The pre-actor set is named EXPLICITLY. It is also the set that decides
@@ -295,7 +362,6 @@ func TestCredentialPreActorReadsAreNamed(t *testing.T) {
 		// login somebody retries, this one bricks the recovery of a
 		// locked-out cluster owner.
 		"recoveryKeyByHash",
-		"workerTokenByKeyHash",
 	}
 
 	var got []string
@@ -316,6 +382,40 @@ This set is load-bearing for the no-tier decision: a tier is refused BECAUSE the
 resolve the caller's identity and therefore cannot compare against it. If the set SHRANK,
 re-ask whether a tier is now declarable. If it GREW, a new credential-verification path was
 added and it needs the same scrutiny.`, want, got)
+	}
+}
+
+// The concept still declares no tier.
+//
+// If someone declares one, every read inventoried above changes behaviour
+// and credential verification is in the blast radius. Fail loudly with the
+// reasons rather than let it land quietly.
+func TestCredentialConceptStillDeclaresNoTier(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	c, err := memoryNodes.Get(credentialConcept)
+	if err != nil || c == nil {
+		t.Fatalf("concept %q is not loaded: %v", credentialConcept, err)
+	}
+	if c.RowAuthz != nil {
+		t.Fatalf(`%s now declares @rowAuthz(%v).
+
+The concept CANNOT carry an owner tier, for three reasons:
+
+  1. The credential mutations write `+"`userId`"+` from caller args and none stamps it from
+     the actor. The field names the credential's SUBJECT (an admin mints a PAT for another
+     user; a node token's userId is a machine binding), not a caller who owns the row.
+  2. The pre-actor reads BUILD the actor. enforceRowAuthzOnPlan has no context and no
+     escape, so a tier ANDs userId==actor.userId into credential verification itself and
+     every PAT / badge / node-token login fails.
+  3. The concept is a UNION of credential kinds; the machine ones authenticate a
+     process, not a person.
+
+Before landing a tier here, confirm: is every declared owner field stamped by the server?
+Does TestRowAuthzEnforcementLandGate still report zero would-narrow? Can a PAT still
+authenticate? If the answer to any is no, this is the regression this test exists to catch.`,
+			credentialConcept, c.RowAuthz)
 	}
 }
 

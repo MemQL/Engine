@@ -277,6 +277,70 @@ func TestAccountScopeLowersToTheThreeCases(t *testing.T) {
 	}
 }
 
+// v1:accounts:account's injected predicate must keep its declared tier for an
+// organization operator, because the row gate applies that tier to one
+// (rowAuthzAdmitsMode). An organization node that REPLACED the tier would let
+// an operator's read carry no rank term into SQL, and the gate would drop rows
+// after the scan window was cut: the short page would read as exhaustion
+// (TestAPageFullOfHigherRankedRowsDoesNotReadAsExhaustion is the end-to-end
+// case; this one needs no database, so `make test` sees it too).
+func TestAnAccountsReadCarriesTheTierForOperatorsOnly(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	if decl := rowAuthzDeclFor(conceptAccountsAccount); decl == nil || !decl.RankVisible {
+		t.Fatalf("%s resolved to %+v; this test is about its rank tier", conceptAccountsAccount, decl)
+	}
+	plan := &QueryPlan{Root: &constantBoolExpression{value: true}, BoundConcept: conceptAccountsAccount}
+	if err := enforceRowAuthzOnPlan(plan); err != nil {
+		t.Fatalf("enforceRowAuthzOnPlan: %v", err)
+	}
+	if !treeHasAccountScope(plan.Root) {
+		t.Fatal("the accounts read lost its organization boundary")
+	}
+	if !treeHasRankScope(plan.Root) {
+		t.Fatal("the accounts read carries no rank term, so an operator's SQL reads rows the row gate " +
+			"then drops: a short page reads as exhaustion and every account past it is unreachable")
+	}
+	if !holdsOperatorArmBesideTier(plan.Root) {
+		t.Fatal("the rank-bearing tier is not OR-ed with the RankExempt arm. Without the arm it " +
+			"narrows a member's read by rank, which the row gate never does to a member")
+	}
+
+	// The arm answers exactly who the row gate does NOT hold to the tier: every
+	// non-operator (the organization boundary decides them) and accounts staff
+	// (developer and owner, admitted outright). Only an admin is bound by it.
+	// All three answers must occur, or the table measures one side only.
+	eng := &MemQLEngine{}
+	arm := &AccountScopeExpression{RankExempt: true}
+	want := map[auth.Role]bool{
+		auth.RoleAdmin:     false,
+		auth.RoleDeveloper: true,
+		auth.RoleOwner:     true,
+		auth.RoleWriter:    true,
+		auth.RoleReader:    true,
+	}
+	for role, exempt := range want {
+		ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "u", Role: role})
+		if staff, operator := accountsStaff(ctx), organizationOperator(ctx); exempt != (!operator || staff) {
+			t.Fatalf("%s: operator=%v staff=%v, but the table says exempt=%v", role, operator, staff, exempt)
+		}
+		lowered, ok := eng.accountScopeComparison(ctx, arm).(*constantBoolExpression)
+		if !ok {
+			t.Fatalf("%s: the RankExempt arm lowered to %T, want a constant", role, eng.accountScopeComparison(ctx, arm))
+		}
+		if lowered.value != exempt {
+			t.Fatalf("%s: the RankExempt arm lowered to %v, want %v", role, lowered.value, exempt)
+		}
+	}
+	// The maintenance actor is an operator (unranked cluster owner) but never
+	// staff: a sweep keeps reading accounts through the tier.
+	maintenance := auth.ContextWithAccess(context.Background(), auth.MaintenanceActor(auth.AutomationOriginEngine, "retireDeclaredConceptVersions"))
+	if accountsStaff(maintenance) {
+		t.Fatal("the unranked maintenance actor counts as accounts staff")
+	}
+}
+
 // accountsStaff is developer and up AMONG CLUSTER OPERATORS. A role scoped to
 // one client's organization never qualifies, whatever rank its author gave it:
 // a client moderator ranked 350 must not see every other client's account.
@@ -318,6 +382,21 @@ func (staffCatalog) Scope(slug string) string {
 	return ""
 }
 func (staffCatalog) Active(slug string) bool { _, ok := staffCatalogRanks[slug]; return ok }
+
+// holdsOperatorArmBesideTier reports whether a tree holds a disjunction whose
+// one side is the RankExempt arm and whose other side carries the rank term.
+func holdsOperatorArmBesideTier(expr ExpressionNode) bool {
+	n, ok := expr.(*LogicalExpression)
+	if !ok {
+		return false
+	}
+	if n.Op == LogicalOr {
+		if arm, isArm := n.Right.(*AccountScopeExpression); isArm && arm.RankExempt && treeHasRankScope(n.Left) {
+			return true
+		}
+	}
+	return holdsOperatorArmBesideTier(n.Left) || holdsOperatorArmBesideTier(n.Right)
+}
 
 func TestAccountScopeSqlAndPostFilterAgree(t *testing.T) {
 	// They must, and the failure if they do not is quiet: a paginated read

@@ -17,6 +17,8 @@ func TestSourceOfAnswersFromTheLayerThatServesThePath(t *testing.T) {
 
 	live := Tree()
 	for path, want := range map[string]Source{
+		"accounts/automations.memql":     SourceEngine,
+		"accounts/nested/x.memql":        SourceEngine,
 		pack + "/automations.memql":      SourcePack,
 		pack + "/nested/x.memql":         SourcePack,
 		runtime + "/automations.memql":   SourceRuntime,
@@ -29,10 +31,15 @@ func TestSourceOfAnswersFromTheLayerThatServesThePath(t *testing.T) {
 		}
 	}
 
+	// The engine's tree with nothing registered is the embed itself.
+	if got := SourceOf(embedFS, "accounts/automations.memql"); got != SourceEngine {
+		t.Errorf("SourceOf(embedFS, accounts/...) = %s, want engine", got)
+	}
+
 	// A tree this package did not build is never the engine's, whatever its
 	// directories are called.
-	foreign := fstest.MapFS{pack + "/automations.memql": {Data: []byte("// empty\n")}}
-	if got := SourceOf(foreign, pack+"/automations.memql"); got != SourceUnknown {
-		t.Errorf("SourceOf(a test map, %s/...) = %s, want unknown", pack, got)
+	foreign := fstest.MapFS{"accounts/automations.memql": {Data: []byte("// empty\n")}}
+	if got := SourceOf(foreign, "accounts/automations.memql"); got != SourceUnknown {
+		t.Errorf("SourceOf(a test map, accounts/...) = %s, want unknown", got)
 	}
 }

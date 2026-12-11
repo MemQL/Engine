@@ -3,12 +3,15 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
 // The per-row half of enforcement.
@@ -46,6 +49,98 @@ func rowOf(t *testing.T, conceptName, id string, payload map[string]any) memoryn
 		t.Fatalf("marshal payload: %v", err)
 	}
 	return memorynodes.MemoryNode{ID: id, Concept: conceptName, Payload: raw}
+}
+
+// The gate admits the owner and denies everyone else, on a REAL declared
+// concept rather than a hand-built tier.
+func TestRowGateAdmitsOwnerDeniesStranger(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	decl := declFor(t, declaredOwnedConcept)
+	if decl.Tier != langparser.RowAuthzOwned {
+		t.Fatalf("%s declares %q; this fixture needs the owned tier", declaredOwnedConcept, decl.Tier)
+	}
+
+	mine := rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":mine",
+		map[string]any{decl.Owner: "user-a", "title": "mine"})
+	theirs := rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":theirs",
+		map[string]any{decl.Owner: "user-b", "title": "theirs"})
+
+	if !admitRowAuthzNode(callerCtx("user-a"), mine) {
+		t.Error("the owner was denied their own row")
+	}
+	if admitRowAuthzNode(callerCtx("user-a"), theirs) {
+		t.Errorf("caller user-a was shown a row owned by user-b on a concept declaring %q -- "+
+			"this is the read a raw query string reaches around the declared binding",
+			InjectedPredicate(decl))
+	}
+}
+
+// No caller identity, no rows -- the row side. Compiled for a caller
+// with no identity, the injected term is an `ownerUserId` equality
+// against the EMPTY STRING, which MATCHES any row stored with an empty
+// owner.
+func TestRowGateDeniesWhenTheCallerHasNoIdentity(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	decl := declFor(t, declaredOwnedConcept)
+	orphan := rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":orphan",
+		map[string]any{decl.Owner: "", "title": "owned by the empty string"})
+
+	if admitRowAuthzNode(context.Background(), orphan) {
+		t.Fatalf("a caller with no identity was shown a row whose owner field is the empty "+
+			"string. `%s` is a predicate that MATCHES; the self-owned spelling fails closed, "+
+			"so the two forms of one tier disagreed", InjectedPredicate(decl))
+	}
+	// And the same row is denied to a real caller who is not the owner.
+	if admitRowAuthzNode(callerCtx("user-a"), orphan) {
+		t.Error("an empty-owner row was shown to a named caller")
+	}
+}
+
+// A row missing the declared owner field entirely cannot say who owns
+// it, so it is denied rather than admitted by default.
+func TestRowGateDeniesARowWithNoOwnerField(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	row := rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":headless",
+		map[string]any{"title": "no owner key at all"})
+	if admitRowAuthzNode(callerCtx("user-a"), row) {
+		t.Fatal("a row carrying no owner field was admitted; a row that cannot state its owner " +
+			"is not a row this caller can be shown to own")
+	}
+}
+
+// A NESTED key that happens to share the owner field's name is a
+// different field. The analyzer's topLevelPayloadField makes the same
+// distinction; a gate looser than the analyzer would credit a scope the
+// tier never declared.
+func TestRowGateIgnoresANestedFieldOfTheSameName(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	decl := declFor(t, declaredOwnedConcept)
+	row := rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":nested",
+		map[string]any{"input": map[string]any{decl.Owner: "user-a"}})
+	if admitRowAuthzNode(callerCtx("user-a"), row) {
+		t.Fatalf("`input.%s == user-a` was accepted as ownership of the row", decl.Owner)
+	}
+}
+
+// The clusterOwner tier behaves as declared on the row side too.
+func TestRowGateClusterOwnerTier(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	decl := declFor(t, declaredClusterOwnerConcept)
+	if decl.Tier != langparser.RowAuthzClusterOwner {
+		t.Skipf("%s does not declare clusterOwner", declaredClusterOwnerConcept)
+	}
+	row := rowOf(t, declaredClusterOwnerConcept, declaredClusterOwnerConcept+":c1",
+		map[string]any{"disposition": "completed"})
+
+	if admitRowAuthzNode(ownerRoleCtx("root"), row) != true {
+		t.Error("the cluster owner was denied an administrative row")
+	}
+	if admitRowAuthzNode(callerCtx("user-a"), row) {
+		t.Error("a non-owner was shown an administrative row")
+	}
+	if admitRowAuthzNode(context.Background(), row) {
+		t.Error("a caller with no access context was shown an administrative row (no access context denies)")
+	}
 }
 
 // An UNDECLARED concept is untouched by the gate -- enforcement covers
@@ -169,6 +264,37 @@ func TestPredicateCacheHandsOutACopy(t *testing.T) {
 	}
 }
 
+// No caller identity, no rows -- the plan side: an owned tier injected
+// for a caller with no identity REFUSES the read instead of comparing
+// ownerUserId against the empty string.
+func TestEnforcedReadRefusesAnActorlessCaller(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	e := probeEngine(t, declaredOwnedConcept, map[string]string{
+		"probeActorless": `concept=="` + declaredOwnedConcept + `"`,
+	})
+	plan, err := e.parseWithFunctions("probeActorless()", e.functions)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if !plan.RowAuthzInjected {
+		t.Fatal("the probe was not enforced, so this test measures nothing")
+	}
+
+	if err := refuseRowAuthzWithoutActor(context.Background(), plan); err == nil {
+		t.Fatal("a read over a concept declaring the owned tier was allowed to run with no " +
+			"caller identity. The injected term compiles to `ownerUserId = ''` and MATCHES " +
+			"rows owned by the empty string, while the self-owned spelling fails closed -- " +
+			"the two disagreed")
+	} else if !strings.Contains(err.Error(), declaredOwnedConcept) {
+		t.Errorf("the refusal does not name the concept: %v", err)
+	}
+
+	// An authenticated caller is not refused.
+	if err := refuseRowAuthzWithoutActor(callerCtx("user-a"), plan); err != nil {
+		t.Fatalf("an authenticated caller was refused: %v", err)
+	}
+}
+
 // The clusterOwner tier does not compare against a user id, so the
 // actorless refusal must not fire for it -- the admin gate itself
 // already denies (nil resolves isClusterOwner false).
@@ -183,6 +309,28 @@ func TestActorlessRefusalIsScopedToTheOwnedTier(t *testing.T) {
 	}
 	if err := refuseRowAuthzWithoutActor(context.Background(), plan); err != nil {
 		t.Fatalf("the clusterOwner tier refused on the owned tier's grounds: %v", err)
+	}
+}
+
+// filterRowAuthzSet drops exactly the denied rows and leaves an
+// all-admitted set untouched.
+func TestFilterRowAuthzSetDropsOnlyDeniedRows(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	decl := declFor(t, declaredOwnedConcept)
+	set := map[string]memorynodes.MemoryNode{
+		"mine":   rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":mine", map[string]any{decl.Owner: "user-a"}),
+		"theirs": rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":theirs", map[string]any{decl.Owner: "user-b"}),
+		"other":  rowOf(t, "v1:identity:user", "v1:identity:user:u1", map[string]any{"email": "a@b.c"}),
+	}
+	got := filterRowAuthzSet(callerCtx("user-a"), set)
+	if _, ok := got["theirs"]; ok {
+		t.Error("a row owned by another caller survived the gate")
+	}
+	if _, ok := got["mine"]; !ok {
+		t.Error("the caller's own row was dropped")
+	}
+	if _, ok := got["other"]; !ok {
+		t.Error("an undeclared concept's row was dropped")
 	}
 }
 
@@ -209,12 +357,113 @@ func registerProbeConcept(t *testing.T, name string, decl *langparser.RowAuthzDe
 	return name
 }
 
+// fixtureTierDomain is the overlay domain that declares the two tier
+// fixtures, declaredOwnedConcept and declaredClusterOwnerConcept, and the
+// constructs the end-to-end tests call over them.
+const fixtureTierDomain = "fixture"
+
+const fixtureTierConcepts = `use identity.concepts.{ user }
+
+/// A row its creator owns. The owner field is an outgoing relationship to the
+/// user, so the write path stores it canonically.
+@rowAuthz(owner="ownerUserId")
+concept ownedRow {
+  ownerUserId string!
+  title       string
+  body        string!
+  status      string
+
+  @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
+}
+
+/// An administrative row with no owner field: only the cluster owner reads or writes it.
+@rowAuthz(clusterOwner)
+concept operatorJob {
+  disposition string
+}
+`
+
+const fixtureTierMutations = `/// Create a row for the caller: the owner is stamped from the actor.
+@actor
+mutation ownedRow createOwnedRow {
+  args {
+    rowId string!
+    title string
+    body  string!
+  }
+  insert {
+    accept { title, body }
+    stamp {
+      id: args.rowId
+      ownerUserId: actor.userId
+    }
+  }
+}
+
+/// Update a row the caller names: a caller-supplied target, a caller-supplied
+/// payload and an owner re-stamped from the actor.
+@actor
+mutation ownedRow updateOwnedRow {
+  args {
+    rowId   string!
+    payload object!
+  }
+  update {
+    id: args.rowId
+    ownerUserId: actor.userId
+    args.payload
+  }
+}
+`
+
+const fixtureTierQueries = `/// The caller's rows.
+@actor
+query ownedRow ownedRows {
+  filter   row => row.ownerUserId == actor.userId
+  sort     "row.createdAt", "desc"
+  paginate 50
+}
+`
+
+// withDeclaredTierConcepts mounts the fixture domain for the test and loads
+// it, so the two tier fixtures resolve through the real loader -- declared in
+// DSL with their schema and relationship, not built in memory -- and an
+// engine booted after this call has their constructs.
 func withDeclaredTierConcepts(t *testing.T) {
 	t.Helper()
-	registerProbeConcept(t, declaredOwnedConcept,
-		&langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId"})
-	registerProbeConcept(t, declaredClusterOwnerConcept,
-		&langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner})
+	mountFixtureDomain(t, fixtureTierDomain, fstest.MapFS{
+		"concepts.memql":  {Data: []byte(fixtureTierConcepts)},
+		"mutations.memql": {Data: []byte(fixtureTierMutations)},
+		"queries.memql":   {Data: []byte(fixtureTierQueries)},
+	})
+}
+
+// mountFixtureDomain mounts files as an overlay domain for the rest of the
+// test and loads it, so its concepts resolve and an engine booted after this
+// call has its constructs. A domain already mounted is left as it is, so a
+// test and a helper it calls may both ask for the same one. The cleanup
+// unmounts the domain and puts the concept registry back as it was.
+func mountFixtureDomain(t *testing.T, domain string, files fstest.MapFS) {
+	t.Helper()
+	if _, err := fs.Stat(memqldsl.Tree(), domain); err == nil {
+		return
+	}
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	before := memorynodes.All()
+	memqldsl.RegisterTree(domain, withLanguageLine(files))
+	t.Cleanup(func() {
+		memqldsl.UnregisterTree(domain)
+		memorynodes.ReplaceAll(before)
+	})
+	_, skips, err := LoadUnifiedConceptsWithSkips(nil)
+	if err != nil {
+		t.Fatalf("LoadUnifiedConcepts with the %s domain: %v", domain, err)
+	}
+	if len(skips) > 0 {
+		t.Fatalf("the %s domain's concepts did not load: %v", domain, skips)
+	}
 }
 
 // The `public` tier admits everyone, including a caller with no

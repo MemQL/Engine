@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -117,6 +118,162 @@ func requireLatestKeyScan(t *testing.T, statements []string) {
 	require.NotContains(t, statements[0], "memql_latest_node", "this read must not scan through the latest-node function")
 }
 
+// versionsRead renders the rows a raw read returned as "<id>@<createdAt>
+// <payload>", sorted, so a case can state what it expects in full.
+func versionsRead(t *testing.T, result *ExecuteResult) []string {
+	t.Helper()
+	require.NotNil(t, result)
+	rows := []string{}
+	if result.Bundle == nil {
+		return rows
+	}
+	for _, node := range result.Bundle.Nodes {
+		payload, err := json.Marshal(node.GetPayload().AsMap())
+		require.NoError(t, err)
+		rows = append(rows, fmt.Sprintf("%s@%s %s", node.GetId(), node.GetCreatedAt().AsTime().UTC().Format(time.RFC3339), payload))
+	}
+	sort.Strings(rows)
+	return rows
+}
+
+// seedVersion writes one version of a row into table at a fixed instant, past
+// the mutation path: these tests are about what a READ returns for versions
+// laid out by hand.
+func seedVersion(t *testing.T, db *bun.DB, table, id, concept string, at time.Time, marker, payload string) {
+	t.Helper()
+	_, err := db.ExecContext(context.Background(),
+		`INSERT INTO ? (id,concept,"createdAt","createdBy",payload,schema) VALUES (?,?,?,?,?::jsonb,'{}')`,
+		bun.Ident(table), id, concept, at.UTC(), marker, payload)
+	require.NoError(t, err, "seed %s@%s into %s", id, at, table)
+}
+
+// removeSeeded deletes what a test seeded under marker.
+func removeSeeded(t *testing.T, db *bun.DB, marker string) {
+	t.Helper()
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE "createdBy"=?`, marker)
+	})
+}
+
+// What pins a read to one row, and what must not. An id term that is not a
+// mandatory equality leaves other rows in the result, so routing it through
+// the function for one id would lose them.
+func TestOnlyAMandatoryIdEqualityPinsARead(t *testing.T) {
+	eng, db, _ := sharedReadMergeEngine(t)
+	logStatements(db)
+	reader := clusterOwnerCtx("u-point-trigger")
+	sfx := uniqueSuffix("point-trigger")
+	marker := "point-trigger:" + sfx
+	removeSeeded(t, db, marker)
+
+	const concept = keysetConcept
+	a, b := concept+":"+sfx+"-a", concept+":"+sfx+"-b"
+	at := time.Date(2026, 7, 2, 9, 0, 0, 0, time.UTC)
+	seedVersion(t, db, "MemoryNodes", a, concept, at, marker, `{"row":"a"}`)
+	seedVersion(t, db, "MemoryNodes", b, concept, at, marker, `{"row":"b"}`)
+	rowA := a + `@2026-07-02T09:00:00Z {"row":"a"}`
+	rowB := b + `@2026-07-02T09:00:00Z {"row":"b"}`
+	mine := fmt.Sprintf(` && createdBy==%q`, marker)
+
+	for _, tc := range []struct {
+		name, read string
+		want       []string
+		pinned     bool
+	}{
+		{"an equality on the full id", fmt.Sprintf(`concept==%s && id==%q`, concept, a), []string{rowA}, true},
+		{"an equality on the bare id", fmt.Sprintf(`concept==%s && id==%q`, concept, sfx+"-a"), []string{rowA}, true},
+		{"the equality beside other mandatory terms", fmt.Sprintf(`concept==%s && id==%q && id!=%q%s`, concept, a, b, mine), []string{rowA}, true},
+		{"the same equality twice", fmt.Sprintf(`concept==%s && id==%q && id==%q`, concept, a, a), []string{rowA}, true},
+		{"two different equalities", fmt.Sprintf(`concept==%s && id==%q && id==%q`, concept, a, b), []string{}, false},
+		{"an equality with no mandatory concept", fmt.Sprintf(`id==%q`, a), []string{rowA}, false},
+		{"an equality under a disjunction", fmt.Sprintf(`concept==%s && (id==%q || id==%q)`, concept, a, b), []string{rowA, rowB}, false},
+		{"an inequality", fmt.Sprintf(`concept==%s && id!=%q%s`, concept, a, mine), []string{rowB}, false},
+		{"a membership of one id", fmt.Sprintf(`concept==%s && id in [%q]`, concept, a), []string{rowA}, false},
+		{"a membership of two ids", fmt.Sprintf(`concept==%s && id in [%q, %q]`, concept, a, b), []string{rowA, rowB}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, statements := readNaming(t, eng, reader, a, tc.read)
+			require.Equal(t, tc.want, versionsRead(t, result))
+			require.NotEmpty(t, statements)
+			if tc.pinned {
+				requireFunctionScan(t, statements, a, "")
+				return
+			}
+			require.NotContains(t, statements[0], "memql_latest_node", "only a mandatory equality on the id pins a read to one row")
+		})
+	}
+
+	// The query-string form has no negation, so this one is built as the tree a
+	// `.memql` filter lowers to and read through the seam every filter reaches.
+	t.Run("a negated equality", func(t *testing.T) {
+		field := func(name string, value any) *ComparisonExpression {
+			return &ComparisonExpression{Field: FieldReference{Raw: name, Parts: []string{name}}, Operator: OpEq, Value: value}
+		}
+		expr := irAnd(irAnd(irConceptEq(concept), irNot(field("id", a))), field("createdBy", marker))
+		log := &statementLog{}
+		rows, err := eng.evaluateExpressionSet(context.WithValue(reader, statementLogKey{}, log), expr, nil, 50, nil)
+		require.NoError(t, err)
+		require.Len(t, rows, 1, "every row of the concept but the negated one")
+		require.Contains(t, rows, b)
+		require.NotEmpty(t, log.statements)
+		require.Contains(t, log.statements[0], "'"+a+"'", "the scan is the statement that names the negated id")
+		require.NotContains(t, log.statements[0], "memql_latest_node", "a negated equality pins nothing")
+	})
+}
+
+// The by-id reads the engine's own code makes, read as it makes them: the
+// identity resolver's user lookup, the boot seed's probe for the self account
+// (a literal id), and the read that names an account id a row holds. Each
+// scans through the function whether or not the row exists, which is what an
+// existence probe is.
+func TestTheMeasuredByIdQueriesScanThroughTheFunction(t *testing.T) {
+	eng, db, _ := sharedReadMergeEngine(t)
+	logStatements(db)
+	sfx := uniqueSuffix("point-named")
+	server := auth.ContextWithInternalOrigin(clusterOwnerCtx("u-point-named"))
+	for _, tc := range []struct{ query, id string }{
+		{`query userByIdSystem(userId: "absent-` + sfx + `")`, "v1:identity:user:absent-" + sfx},
+		{`query clientAccountById(accountId: "absent-` + sfx + `")`, "v1:accounts:account:absent-" + sfx},
+		{`query existingSelfAccount()`, "v1:accounts:account:self"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			_, statements := readNaming(t, eng, server, tc.id, tc.query)
+			requireFunctionScan(t, statements, tc.id, "")
+		})
+	}
+}
+
+// Row authorization: the owner term rides the scan's WHERE clause, on the row
+// the function returns, so a stranger holding the id is refused there.
+func TestSingleIdReadRefusesAStrangerInTheScan(t *testing.T) {
+	eng, db, _ := sharedReadMergeEngine(t)
+	logStatements(db)
+	sfx := uniqueSuffix("point-authz")
+	ownerID, strangerID := "point-owner-"+sfx, "point-stranger-"+sfx
+	owner, stranger := rowAuthzCallerCtx(ownerID), rowAuthzCallerCtx(strangerID)
+	account := "point-" + sfx
+	stored := runMutation(t, owner, eng, "createAccount", map[string]any{"accountId": account, "name": "the owner's"})
+	require.Equal(t, pointPlanConcept+":"+account, stored)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id=?`, stored)
+	})
+	read := `query accountById(accountId: "` + account + `")`
+
+	result, statements := readNaming(t, eng, owner, stored, read)
+	rows := MaterializeRows(result)
+	require.Len(t, rows, 1, "the owner reads their own account")
+	require.Equal(t, "the owner's", rows[0]["name"])
+	requireFunctionScan(t, statements, stored, "")
+	require.Contains(t, statements[0], ownerID, "the owner term must ride the scan statement")
+	require.Len(t, statements, 2, "the owner's candidate is reloaded at its true latest version: %v", statements)
+
+	result, statements = readNaming(t, eng, stranger, stored, read)
+	require.Empty(t, MaterializeRows(result), "a stranger holding the id reads nothing")
+	requireFunctionScan(t, statements, stored, "")
+	require.Contains(t, statements[0], strangerID, "the owner term must ride the scan statement")
+	require.Len(t, statements, 1, "the stranger must be refused by the scan, before any recheck: %v", statements)
+}
+
 // pointPlanFixture is an engine over a private schema whose "MemoryNodes" is a
 // hypertable of one-day chunks carrying every index the migrations build,
 // planned at production's settings. Its rows are one owner's, read by that
@@ -136,8 +293,12 @@ type pointPlanFixture struct {
 // pointPlanOwner owns every row of the fixture.
 const pointPlanOwner = "point-plan-owner"
 
-// pointPlanConcept is the concept every row of the fixture is written under.
-const pointPlanConcept = "v1:probe:row"
+// pointPlanConcept is the concept every row of the fixture is written under,
+// and the one TestSingleIdReadRefusesAStrangerInTheScan creates its row in.
+// v1:identity:account is owned (@rowAuthz(owner="ownerUserId")), and
+// accountById reads one row by its id gated to that owner, so the read by id
+// carries the owner term a caller's read really carries.
+const pointPlanConcept = "v1:identity:account"
 
 // newPointPlanFixture lays out `days` full days and a quiet newest one. Each
 // full day holds the busy row's fifty versions and `rows` other rows written
@@ -279,14 +440,14 @@ func (f pointPlanFixture) measurePointPlan(t *testing.T, statement string, setti
 	return first, costs[runs/2]
 }
 
-// byIDQuery is the read of one row by its id: probeRowById, which pins the
+// byIDQuery is the read of one row by its id: accountById, which pins the
 // read to the row, or the one-member list that keeps the latest-key
 // enumeration.
 func (f pointPlanFixture) byIDQuery(id string, listed bool) string {
 	if listed {
 		return fmt.Sprintf(`concept==%s && id in [%q]`, pointPlanConcept, id)
 	}
-	return fmt.Sprintf(`query probeRowById(rowId: %s)`, langparser.QuoteString(strings.TrimPrefix(id, pointPlanConcept+":")))
+	return fmt.Sprintf(`query accountById(accountId: %s)`, langparser.QuoteString(strings.TrimPrefix(id, pointPlanConcept+":")))
 }
 
 // byID makes that read as the rows' owner and returns its scan statement.
@@ -299,6 +460,146 @@ func (f pointPlanFixture) byID(t *testing.T, id string, listed bool) (*ExecuteRe
 		requireFunctionScan(t, statements, id, "")
 	}
 	return result, statements[0]
+}
+
+// THE COST THIS ROUTE REMOVES IS PLANNING, AND IT GROWS WITH THE CHUNKS. The
+// latest-key form names the hypertable twice, so every read of one row plans
+// every chunk and every index of every chunk; the function scan names no
+// table at all, and what it runs inside plans the one chunk that holds the row.
+// The plans are held to that shape; the times are logged, because a time on a
+// shared machine is a measurement and not an assertion.
+func TestSingleIdReadPlansNoChunkOfTheHypertable(t *testing.T) {
+	f := newPointPlanFixture(t, 20, 200, 1)
+	var indexes int
+	require.NoError(t, f.db.QueryRowContext(context.Background(), `SELECT count(*) FROM pg_indexes WHERE schemaname=? AND tablename='MemoryNodes'`, f.schema).Scan(&indexes))
+
+	pinned, pinnedScan := f.byID(t, f.busy, false)
+	listed, listedScan := f.byID(t, f.busy, true)
+	require.Equal(t, versionsRead(t, listed), versionsRead(t, pinned))
+	require.Len(t, pinned.Bundle.Nodes, 1)
+	require.Equal(t, float64(f.busyVersions), pinned.Bundle.Nodes[0].GetPayload().AsMap()["rev"], "the newest of the row's versions")
+
+	keysFirst, keysReused := f.measurePointPlan(t, listedScan, nil)
+	pointFirst, pointReused := f.measurePointPlan(t, pinnedScan, nil)
+	t.Logf("%d chunks x %d indexes, one row of %d versions", f.chunks, indexes, f.busyVersions)
+	for _, m := range []struct {
+		name          string
+		first, reused pointPlanCost
+	}{{"latest keys", keysFirst, keysReused}, {"function   ", pointFirst, pointReused}} {
+		t.Logf("%s: new connection %.2f ms planning + %.2f ms execution; reused connection %.2f + %.2f ms, %.0f buffers; plan names %d chunks",
+			m.name, m.first.planningMS, m.first.executionMS, m.reused.planningMS, m.reused.executionMS, m.reused.buffers, m.reused.chunks)
+	}
+	require.GreaterOrEqual(t, keysReused.chunks, f.chunks, "the latest-key form plans every chunk, which is the cost being removed")
+	// Planning a chunk costs more with every index it has. On the engine's six
+	// indexes per chunk the latest-key form reads about three and a half times
+	// what the function reads at this many chunks.
+	require.Less(t, pointReused.buffers, keysReused.buffers/3, "planning every chunk is most of what the latest-key form reads")
+
+	// The whole read as a caller pays it, past the result cache: the scan and
+	// the reload of the row it returned, on one connection so that every read
+	// after the first reuses the function's plans.
+	f.db.SetMaxOpenConns(1)
+	const runs = 101
+	took := make([]time.Duration, 0, runs)
+	for n := 0; n < runs; n++ {
+		start := time.Now()
+		_, err := f.eng.Execute(ContextWithFreshRead(f.reader), f.byIDQuery(f.busy, false))
+		require.NoError(t, err)
+		took = append(took, time.Since(start))
+	}
+	sort.Slice(took, func(i, j int) bool { return took[i] < took[j] })
+	t.Logf("accountById, the whole read, median of %d on one connection: %.2f ms", runs, float64(took[runs/2].Microseconds())/1000)
+}
+
+// A READ BY ID IS ALSO HOW A CALLER ASKS WHETHER A ROW EXISTS, so the function
+// answers for ids nothing was written under and for rows last written long
+// ago: the two reads that cost a whole chunk when a newest-version read is
+// planned as TimescaleDB's ordered walk (newest_version_by_id_plan_db_test.go).
+// TestTheLatestNodeFunctionProbesEveryChunkByItsId holds the function's key
+// read to its plan; this holds the engine's whole scan to what that plan costs,
+// whichever way ordered append is set: a probe of each chunk reads a few index
+// pages of it, where a scan of one full day's createdAt index fetches every one
+// of that day's more than a thousand heap pages.
+func TestSingleIdReadOfAnAbsentOrOldRowProbesEachChunk(t *testing.T) {
+	f := newPointPlanFixture(t, 4, 40, 250)
+	ctx := context.Background()
+	var chunkPages float64
+	require.NoError(t, f.db.QueryRowContext(ctx, `SELECT min(pg_relation_size(format('%I.%I', chunk_schema, chunk_name)::regclass))/8192.0
+		FROM (SELECT chunk_schema, chunk_name FROM timescaledb_information.chunks WHERE hypertable_schema=? AND hypertable_name='MemoryNodes'
+		      ORDER BY range_start LIMIT ?) full_days`, f.schema, f.chunks-1).Scan(&chunkPages))
+	require.Greater(t, chunkPages, float64(1000), "a full day must be large enough for a whole-chunk read to show")
+
+	for _, tc := range []struct {
+		name, id string
+		want     []string
+	}{
+		{"an id nothing was written under", f.absent, []string{}},
+		{"a row written once, on the oldest day", f.old, []string{f.old + `@2026-01-01T00:00:01Z {"ownerUserId":"v1:identity:user:` + pointPlanOwner + `","rev":1}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pinned, scan := f.byID(t, tc.id, false)
+			listed, _ := f.byID(t, tc.id, true)
+			require.Equal(t, tc.want, versionsRead(t, listed), "the latest-key enumeration, which a listed id keeps")
+			require.Equal(t, tc.want, versionsRead(t, pinned))
+			for _, orderedAppend := range []string{"on", "off"} {
+				_, reused := f.measurePointPlan(t, scan, map[string]any{"timescaledb.enable_ordered_append": orderedAppend})
+				t.Logf("ordered append %s: %.0f buffers, %.2f ms (a full day is %.0f pages)", orderedAppend, reused.buffers, reused.planningMS+reused.executionMS, chunkPages)
+				require.Less(t, reused.buffers, chunkPages/4, "ordered append %s: the read must probe each chunk, not read one", orderedAppend)
+			}
+		})
+	}
+}
+
+// A PLAN CACHED ON A CONNECTION MUST STILL SEE A CHUNK CREATED AFTER IT. The
+// function keeps its key read's plan for the life of the connection, and that
+// plan lists the hypertable's chunks as they were when it was made. A new
+// chunk is where every new version lands once time moves on, so a plan that
+// did not follow it would answer with the row's last version in the old
+// chunks, and would say a row first written there does not exist. Creating a
+// chunk invalidates the plans that name the hypertable; this holds the read to
+// that, on one connection, with the chunk created from another.
+func TestSingleIdReadSeesAChunkCreatedAfterItsPlanWasCached(t *testing.T) {
+	f := newPointPlanFixture(t, 3, 5, 1)
+	f.db.SetMaxOpenConns(1) // every read below reuses one connection's plans
+	read := func(id string) []float64 {
+		t.Helper()
+		result, statements := readNaming(t, f.eng, f.reader, id, f.byIDQuery(id, false))
+		requireFunctionScan(t, statements, id, "")
+		revs := []float64{}
+		for _, node := range result.Bundle.Nodes {
+			rev, _ := node.GetPayload().AsMap()["rev"].(float64)
+			revs = append(revs, rev)
+		}
+		return revs
+	}
+	for n := 0; n < 3; n++ { // the plan is made and reused before anything changes
+		require.Equal(t, []float64{float64(f.busyVersions)}, read(f.busy))
+		require.Empty(t, read(f.absent))
+	}
+
+	writer := pointPlanPool(f.schema, nil)
+	defer writer.Close()
+	ctx := context.Background()
+	write := func(id string, day, rev int) {
+		t.Helper()
+		_, err := writer.ExecContext(ctx, fmt.Sprintf(`INSERT INTO "MemoryNodes" (id,concept,"createdAt","createdBy",schema,payload)
+			VALUES ($1,$2,TIMESTAMPTZ '2026-01-01'+$3*interval '1 day','fixture','{}',jsonb_build_object('ownerUserId','v1:identity:user:%s','rev',$4::int))`, pointPlanOwner),
+			id, pointPlanConcept, day, rev)
+		require.NoError(t, err)
+	}
+	chunks := func() int {
+		t.Helper()
+		var n int
+		require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema=$1 AND hypertable_name='MemoryNodes'`, f.schema).Scan(&n))
+		return n
+	}
+	before := chunks()
+	write(f.busy, 40, f.busyVersions+1) // a day no chunk covers yet
+	write(f.absent, 80, 1)              // and another, for a row that did not exist
+	require.Equal(t, before+2, chunks(), "each write must have created its chunk")
+
+	require.Equal(t, []float64{float64(f.busyVersions + 1)}, read(f.busy), "the version in the new chunk is the row's latest")
+	require.Equal(t, []float64{1}, read(f.absent), "a row first written in a new chunk exists")
 }
 
 // latestNodeKeyRead is the first statement of public.memql_latest_node as the
@@ -392,4 +693,124 @@ func TestTheLatestNodeFunctionProbesEveryChunkByItsId(t *testing.T) {
 			require.Equal(t, shapes["off"], shapes["on"], "the plan must not change with ordered append")
 		})
 	}
+}
+
+// A plain concept, asOf, a latest version the filter refuses, and the page
+// forms: a one-row result must not break under any of them.
+func TestSingleIdReadReturnsTheLatestVersionThroughTheFunction(t *testing.T) {
+	eng, db, _ := sharedReadMergeEngine(t)
+	logStatements(db)
+	reader := clusterOwnerCtx("u-point-plain")
+	sfx := uniqueSuffix("point-plain")
+	marker := "point-plain:" + sfx
+	removeSeeded(t, db, marker)
+
+	const concept = keysetConcept
+	// Any other concept the tree declares.
+	const otherConcept = "v1:platform:inboundRequest"
+	plain := concept + ":" + sfx + "-plain"
+	stale := concept + ":" + sfx + "-stale" // its latest version stopped matching
+	moved := concept + ":" + sfx + "-moved" // its latest version left the concept
+	t0 := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(time.Minute)
+	seedVersion(t, db, "MemoryNodes", plain, concept, t0, marker, `{"rev":1,"available":true}`)
+	seedVersion(t, db, "MemoryNodes", plain, concept, t1, marker, `{"rev":2,"available":true}`)
+	seedVersion(t, db, "MemoryNodes", stale, concept, t0, marker, `{"rev":1,"available":true}`)
+	seedVersion(t, db, "MemoryNodes", stale, concept, t1, marker, `{"rev":2,"available":false}`)
+	seedVersion(t, db, "MemoryNodes", moved, concept, t0, marker, `{"rev":1,"available":true}`)
+	seedVersion(t, db, "MemoryNodes", moved, otherConcept, t1, marker, `{"rev":2,"available":true}`)
+
+	plainLatest := plain + `@2026-07-01T09:01:00Z {"available":true,"rev":2}`
+	plainFirst := plain + `@2026-07-01T09:00:00Z {"available":true,"rev":1}`
+	staleLatest := stale + `@2026-07-01T09:01:00Z {"available":false,"rev":2}`
+	staleFirst := stale + `@2026-07-01T09:00:00Z {"available":true,"rev":1}`
+	const between = "2026-07-01T09:00:30Z" // after the first versions, before the second
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		// rest is ANDed after the id term; asOf wraps the read when set.
+		rest, asOf string
+		want       []string
+		// recheck says whether the scan returns a candidate, which the engine
+		// then reloads at its true latest version.
+		recheck bool
+	}{
+		{name: "the latest version of the row", id: plain, want: []string{plainLatest}, recheck: true},
+		{name: "a payload term the latest version satisfies", id: plain, rest: ` && payload.available==true`, want: []string{plainLatest}, recheck: true},
+		{name: "a payload term only an older version satisfied", id: stale, rest: ` && payload.available==true`, want: []string{}},
+		{name: "the term the latest version does satisfy", id: stale, rest: ` && payload.available==false`, want: []string{staleLatest}, recheck: true},
+		{name: "a row whose latest version left the concept", id: moved, want: []string{}},
+		{name: "an id nothing was written under", id: concept + ":" + sfx + "-absent", want: []string{}},
+		{name: "asOf between the versions", id: plain, asOf: between, want: []string{plainFirst}, recheck: true},
+		{name: "asOf, a term the version of that time satisfied", id: stale, rest: ` && payload.available==true`, asOf: between, want: []string{staleFirst}, recheck: true},
+		{name: "asOf before the row existed", id: plain, asOf: "2026-07-01T08:59:59Z", want: []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spell := func(idTerm string) string {
+				read := fmt.Sprintf(`concept==%s && %s%s`, concept, idTerm, tc.rest)
+				if tc.asOf != "" {
+					read = fmt.Sprintf(`asOf(%s, %q)`, read, tc.asOf)
+				}
+				return read
+			}
+			pinned, pinnedStatements := readNaming(t, eng, reader, tc.id, spell(fmt.Sprintf(`id==%q`, tc.id)))
+			listed, listedStatements := readNaming(t, eng, reader, tc.id, spell(fmt.Sprintf(`id in [%q]`, tc.id)))
+			require.Equal(t, tc.want, versionsRead(t, listed), "the latest-key enumeration, which a listed id keeps")
+			require.Equal(t, tc.want, versionsRead(t, pinned), "the read pinned to the id must return the same rows")
+
+			requireLatestKeyScan(t, listedStatements)
+			asOf := ""
+			if tc.asOf != "" {
+				at, err := time.Parse(time.RFC3339, tc.asOf)
+				require.NoError(t, err)
+				asOf = at.UTC().Format("2006-01-02 15:04:05+00:00")
+			}
+			requireFunctionScan(t, pinnedStatements, tc.id, asOf)
+			if tc.recheck {
+				require.Len(t, pinnedStatements, 2, "a returned candidate is reloaded at its true latest version: %v", pinnedStatements)
+			} else {
+				require.Len(t, pinnedStatements, 1, "a row the filter refuses must be refused by the scan, before any recheck: %v", pinnedStatements)
+			}
+		})
+	}
+
+	// A one-row result under the page forms: the declared order, a page that
+	// the row fills (so a cursor is minted and followed) and one it does not.
+	for _, tc := range []struct{ name, order string }{
+		{"newest first", `"createdAt","desc"`},
+		{"a value-key order", `"createdBy","asc"`},
+	} {
+		t.Run("paged, "+tc.name, func(t *testing.T) {
+			for _, size := range []int{1, 5} {
+				page := fmt.Sprintf(`sort(paginate(concept==%s && id==%q, %d), %s)`, concept, plain, size, tc.order)
+				first, statements := readNaming(t, eng, ContextWithCursor(reader, ""), plain, page)
+				require.Equal(t, []string{plainLatest}, versionsRead(t, first), "page of %d", size)
+				requireFunctionScan(t, statements, plain, "")
+				cursor := first.GetMeta().Cursor
+				if size > 1 {
+					require.Empty(t, cursor, "a page the row does not fill is the end of the read")
+					continue
+				}
+				require.NotEmpty(t, cursor, "a full page mints a cursor")
+				next, statements := readNaming(t, eng, ContextWithCursor(reader, cursor), plain, page)
+				require.Empty(t, versionsRead(t, next), "nothing follows the one row")
+				requireFunctionScan(t, statements, plain, "")
+				require.Empty(t, next.GetMeta().Cursor)
+			}
+		})
+	}
+
+	// The function caches PLANS on its connection, never rows: a version
+	// written after a read is what the next read returns.
+	t.Run("a version written after a read is returned by the next", func(t *testing.T) {
+		read := fmt.Sprintf(`concept==%s && id==%q`, concept, plain)
+		for rev := 3; rev <= 5; rev++ {
+			at := t1.Add(time.Duration(rev) * time.Minute)
+			seedVersion(t, db, "MemoryNodes", plain, concept, at, marker, fmt.Sprintf(`{"rev":%d,"available":true}`, rev))
+			result, statements := readNaming(t, eng, reader, plain, read)
+			requireFunctionScan(t, statements, plain, "")
+			require.Equal(t, []string{fmt.Sprintf(`%s@%s {"available":true,"rev":%d}`, plain, at.Format(time.RFC3339), rev)}, versionsRead(t, result))
+		}
+	})
 }

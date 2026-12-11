@@ -191,3 +191,32 @@ func TestAuditIntegrationExecutors_DisabledBuiltinIsSkipped(t *testing.T) {
 		t.Fatalf("a @disabled builtin must skip the audit: %v", err)
 	}
 }
+
+// TestShippedTree_IntegrationExecutorsAreWellFormed is the corpus guard: every
+// `@executor("integration.*")` in the tree parses as
+// integration.<integration>.<capability>. Cheap, build-tag-independent, and it
+// catches the trailing-dot / missing-segment typo class at the class rather
+// than at the call site.
+func TestShippedTree_IntegrationExecutorsAreWellFormed(t *testing.T) {
+	reg := newFunctionRegistry()
+	if _, err := LoadUnifiedBuiltins(nil, reg); err != nil {
+		t.Fatalf("LoadUnifiedBuiltins: %v", err)
+	}
+
+	checked := 0
+	for _, fn := range reg.Snapshot() {
+		if fn == nil || !fn.IsBuiltin() || !fn.Enabled {
+			continue
+		}
+		if !strings.HasPrefix(fn.Executor, integrationExecutorPrefix) {
+			continue
+		}
+		checked++
+		if err := validateIntegrationExecutorShape(fn.Executor); err != nil {
+			t.Errorf("builtin %q: %v", fn.Name, err)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no integration executors found in the shipped tree -- the guard would be vacuous")
+	}
+}

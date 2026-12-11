@@ -41,6 +41,58 @@ func withPublicFixtureConcept(t *testing.T) {
 
 func anonCtx() context.Context { return auth.ContextWithAnonymousActor(context.Background()) }
 
+// TestAnonymousReachesPublicTierAndNothingElse is the load-bearing rule.
+//
+// The undeclared case is the one that matters and it is the one that would
+// be easy to get backwards. rowAuthzAdmits ADMITS an undeclared concept --
+// correct for the callers that branch was written for, and every concept
+// that declares no tier takes it. If the anonymous actor inherited that, the
+// public tier would publish every undeclared concept the moment it was
+// turned on, with every gate in the system reporting exactly what it was
+// asked.
+func TestAnonymousReachesPublicTierAndNothingElse(t *testing.T) {
+	withDeclaredTierConcepts(t)
+	withPublicFixtureConcept(t)
+
+	// The reachable positive: the tier works at all.
+	row := rowOf(t, anonPublicConcept, anonPublicConcept+":home", map[string]any{"title": "Home"})
+	if got := rowAuthzAdmits(anonCtx(), row.Concept, row.ID, row.Payload); got != rowAuthzAdmit {
+		t.Fatalf("an anonymous caller was refused a @rowAuthz(public) row (admission=%v) -- the tier does nothing", got)
+	}
+
+	// UNDECLARED REFUSES. Undeclared is unmeasured, not public.
+	const undeclared = "v1:testfixture:undeclaredThing"
+	if _, err := memorynodes.Get(undeclared); err == nil {
+		t.Fatalf("%s is registered; this fixture needs a concept the registry does not know", undeclared)
+	}
+	bare := rowOf(t, undeclared, undeclared+":x", map[string]any{"secret": "value"})
+	if got := rowAuthzAdmits(anonCtx(), bare.Concept, bare.ID, bare.Payload); got != rowAuthzDeny {
+		t.Errorf("an anonymous caller was admitted to an UNDECLARED concept (admission=%v).\n"+
+			"This is the single most important rule in the public tier: rowAuthzAdmits admits undeclared "+
+			"concepts for every other caller. Inheriting that default would publish every undeclared "+
+			"concept -- silently, because every gate would be reporting exactly what it was asked.", got)
+	}
+
+	// And the same concept still admits an ordinary caller, so the
+	// assertion above is about the ANONYMOUS actor rather than about the
+	// concept having been made unreadable.
+	if got := rowAuthzAdmits(callerCtx("user-a"), bare.Concept, bare.ID, bare.Payload); got != rowAuthzAdmit {
+		t.Errorf("an authenticated caller was refused an undeclared concept (admission=%v) -- the anonymous rule leaked onto every caller", got)
+	}
+
+	// The declared tiers refuse anonymous too, whatever they declare.
+	ownedDecl := declFor(t, declaredOwnedConcept)
+	owned := rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":n1",
+		map[string]any{ownedDecl.Owner: "user-a", "title": "private"})
+	if got := rowAuthzAdmits(anonCtx(), owned.Concept, owned.ID, owned.Payload); got != rowAuthzDeny {
+		t.Errorf("an anonymous caller was admitted to the owned tier (admission=%v)", got)
+	}
+	admin := rowOf(t, declaredClusterOwnerConcept, declaredClusterOwnerConcept+":c1", map[string]any{})
+	if got := rowAuthzAdmits(anonCtx(), admin.Concept, admin.ID, admin.Payload); got != rowAuthzDeny {
+		t.Errorf("an anonymous caller was admitted to the clusterOwner tier (admission=%v)", got)
+	}
+}
+
 // TestAnonymousDoesNotAffectOtherCallers pins the "empty by default"
 // property from the other side: with no anonymous actor on the context,
 // nothing this tier adds runs.

@@ -416,3 +416,51 @@ func TestCanonicalizeRelationshipFields(t *testing.T) {
 		require.Equal(t, "v1:identity:user:user-c", got[2])
 	})
 }
+
+func walkComparisonExpressions(expr ExpressionNode, visit func(*ComparisonExpression)) {
+	switch n := expr.(type) {
+	case nil:
+		return
+	case *ComparisonExpression:
+		if n != nil {
+			visit(n)
+		}
+	case *LogicalExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Left, visit)
+			walkComparisonExpressions(n.Right, visit)
+		}
+	case *RelationshipExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *ShapeExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *SortExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *PaginateExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *SelectExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *TimestampExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *DepthExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Target, visit)
+		}
+	case *ConditionalFilterExpression:
+		if n != nil {
+			walkComparisonExpressions(n.Filter, visit)
+		}
+	}
+}

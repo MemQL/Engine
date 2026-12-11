@@ -1,0 +1,2932 @@
+// account -- the operator's customer records
+// ==========================================
+//
+// Every write stamps ownerUserId from actor.userId and never accepts
+// it from caller args; the field is @serverSet, so an accept{} naming
+// it would fail to LOAD rather than merely be wrong. Ownership is
+// therefore immutable across the row's whole version history and a
+// caller can neither create an account owned by someone else nor
+// reassign an existing one.
+//
+// The two update-kind mutations below land on an EXISTING row, which
+// is exactly the surface the row-authz write guard covers
+// (component/memql/rowauthz_write_guard.go): the engine resolves the
+// target row and refuses when its declared owner is not the actor, so
+// the caller-supplied accountId cannot be pointed at another
+// operator's customer. That guard is why these do not need
+// @serverOnly.
+//
+// There is no restoreAccount and no hard delete. Un-archiving is
+// deliberately not offered (it would be a two-line sibling of
+// archiveAccount); hard delete does not exist in MemQL at all -- a
+// write is an append onto the same id.
+
+/// Create an account (an operator-managed customer record). Owned: ownerUserId is stamped from
+/// actor.userId, so an operator can only ever create their own customer records. Opens at
+/// status=active; the descriptive fields are all optional so a record can be created from a name
+/// alone and filled in later.
+@actor
+mutation account createAccount {
+  args {
+    accountId            string!
+    name                 string!
+    description          string
+    primaryContactName   string
+    primaryContactEmail  string
+    externalRef          string
+  }
+  insert {
+    accept { name, description, primaryContactName, primaryContactEmail, externalRef }
+    stamp {
+      id: args.accountId
+      ownerUserId: actor.userId
+      status: "active"
+      updatedAt: now
+    }
+  }
+}
+
+/// Update an account's descriptive fields. Partial read-merge: an omitted field keeps its current
+/// value. Owned: ownerUserId is re-stamped from actor.userId so the write cannot transfer the row,
+/// and the row-authz write guard refuses the call outright when the target row belongs to another
+/// operator. status is NOT accepted here -- lifecycle transitions go through archiveAccount so the
+/// transition timestamp is stamped with the status rather than beside it.
+@actor
+mutation account updateAccount {
+  args {
+    accountId            string!
+    name                 string
+    description          string
+    primaryContactName   string
+    primaryContactEmail  string
+    externalRef          string
+  }
+  update {
+    accept { name, description, primaryContactName, primaryContactEmail, externalRef }
+    stamp {
+      id: args.accountId
+      ownerUserId: actor.userId
+      updatedAt: now
+    }
+  }
+}
+
+/// Archive an account: flip status to archived and stamp archivedAt. The row is retained in full --
+/// MemQL has no hard delete, and the operator's history of a closed customer is the point. Owned:
+/// ownerUserId is re-stamped from actor.userId and the write guard refuses a target row the actor
+/// does not own.
+@actor
+mutation account archiveAccount {
+  args {
+    accountId  string!
+  }
+  update {
+    stamp {
+      id: args.accountId
+      ownerUserId: actor.userId
+      status: "archived"
+      archivedAt: now
+      updatedAt: now
+    }
+  }
+}
+
+// account tokens -- the credential rows behind the two mutations below
+// ====================================================================
+//
+// An account_token identity is a credential issued TO A USER ON BEHALF
+// OF an account. userId is the SUBJECT; credentials.accountId is a
+// binding. Nothing authenticates as an account.
+//
+// Neither mutation is @serverOnly, and that is a decision rather than
+// an omission: the gRPC handlers that call these may never stamp
+// internal origin (component/auth/call_origin.go), so marking them
+// @serverOnly would make them permanently unreachable. The exposure is
+// bounded differently instead:
+//
+//   create -- userId and mintedBy are stamped from actor.userId and
+//     are NOT args, so a wire caller can only ever mint a credential
+//     row subject to themselves. The accountId is caller-supplied and
+//     unchecked HERE (the handler checks it by reading accountById as
+//     the caller, where @rowAuthz decides); a raw call naming someone
+//     else's account produces an inert row in the CALLER's own list,
+//     because both reads gate on `row.userId == actor.userId`.
+//
+//   revoke -- a caller-supplied identityId with no actor check, which
+//     is exactly the shape revokePATIdentity has. Ownership is checked
+//     in the handler via accountTokenById. The residual is that a raw
+//     wire call can deactivate another operator's account_token row --
+//     a nuisance against a credential that authorizes nothing, not a
+//     disclosure. The engine's write guard does not cover it:
+//     v1:identity:identity carries no @rowAuthz tier, and the concept
+//     records why it cannot carry an `owner` one.
+//
+// keyHash is the SHA-256 of the plaintext. The plaintext never reaches
+// the engine -- there is no arg for it -- so it cannot be persisted
+// here even by mistake.
+
+/// Create an account_token identity: a credential issued to the CALLING user on behalf of
+/// args.accountId. The subject is the user; the account is a binding, never a second kind of
+/// subject. userId and mintedBy are stamped from actor.userId and are deliberately not args, so the
+/// mutation cannot mint a credential attributed to anyone but its caller. Stores only the SHA-256
+/// hex digest -- plaintext lives at the caller for one-time display.
+@actor
+mutation identity createAccountTokenIdentity {
+  args {
+    identityId  string!
+    accountId   string!
+    label       string!
+    keyHash     string!
+    expiresAt   string
+  }
+  insert {
+    id: args.identityId
+    userId: actor.userId
+    identityType: "account_token"
+    credentials: {
+        accountId: args.accountId,
+        keyHash: args.keyHash,
+        mintedBy: actor.userId,
+        expiresAt: args.expiresAt ?? ""
+      }
+    label: args.label
+    active: true
+  }
+}
+
+/// Revoke (deactivate) an account_token identity row. Only `active` changes; identityType,
+/// credentials and label inherit from the persisted row. Ownership is checked by the caller, which
+/// reads accountTokenById as the CALLER first -- see the block comment above for why the check
+/// cannot live here.
+mutation identity revokeAccountTokenIdentity {
+  args {
+    identityId  string!
+  }
+  update {
+    id: args.identityId
+    active: false
+  }
+}
+
+/// Approve an access request (status=approved, stamps reviewer + invitation).
+/// The identity-admin service authorizes the reviewer and serializes review
+/// with invitation issuance. Scoping to actor.userId cannot express that:
+/// the applicant has no user account yet, and the reviewer acts for them.
+@serverOnly
+mutation accessRequest approveAccessRequest {
+  args {
+    requestId     string!
+    reviewedBy    string!
+    invitationId  string!
+    reviewerNote  string
+  }
+  update {
+    accept { reviewedBy, invitationId }
+    stamp {
+      id: args.requestId
+      status: "approved"
+      reviewedAt: now
+      reviewerNote: args.reviewerNote ?? ""
+    }
+  }
+}
+
+// bumpPATLastUsedAt
+// =================
+//
+// Updates the lastUsedAt stamp on a PAT identity row. Called by the
+// gRPC interceptor on every accepted PAT request (best-effort; a
+// failure here MUST NOT fail the request -- callers are expected to
+// log the error and proceed).
+//
+// Read-merge: the other fields (identityType discriminator,
+// credentials, active flag) inherit from the persisted row.
+
+/// Bump the lastUsedAt stamp on a PAT identity. Best-effort; callers must not fail the request on
+/// error. Read-merges the existing row so only lastUsedAt changes;
+/// identityType/credentials/label/active inherit from the persisted row instead of being
+/// re-supplied.
+mutation identity bumpPATLastUsedAt {
+  args {
+    identityId      string!
+    lastUsedAt      string!
+  }
+  update {
+    id: args.identityId
+    args.lastUsedAt
+  }
+}
+
+// bumpUserDataExport
+// ==================
+//
+// Stamps dataExportLastAt = now on a v1:identity:user row at the
+// moment the user's data export succeeds. Drives the rate-limiter
+// per MEMQL_IDENTITY_DATA_EXPORT_RATE_LIMIT_HOURS so a single user can't
+// generate exports faster than the configured cadence.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field on the user. Only dataExportLastAt
+// changes.
+//
+// Arguments:
+//   userId  (string)  - User node ID
+//
+
+/// Stamp dataExportLastAt = now after a successful data export.
+mutation user bumpUserDataExport {
+  args {
+    userId  string!
+  }
+  update {
+    id: args.userId
+    dataExportLastAt: now
+  }
+}
+
+// bumpUserRevocationEpoch
+// =======================
+//
+// Sets revocationEpoch on a v1:identity:user row. Callers compute
+// the new value (current + 1) in Go because the MemQL grammar
+// doesn't have an arithmetic operator on payload fields yet; we
+// pass the next value through.
+//
+// This is the bulk-revoke admin path: bumping the row invalidates
+// every JWT this user holds whose revocation_epoch claim is below
+// the new value. The verifier rejects them on the next stream-open
+// (immediate) and the per-stream re-check loop closes long-lived
+// open streams within ~5 minutes.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field on the user. Only revocationEpoch changes.
+//
+// Arguments:
+//   userId    (string, required)  - v1:identity:user.id
+//   newEpoch  (int, required)     - the new monotonic value to stamp.
+//                                   Must be strictly greater than the
+//                                   current value; the caller is
+//                                   responsible for the read-then-+1
+//                                   round-trip.
+
+/// Stamp revocationEpoch on the user row: the bulk-revoke admin path. Caller computes the +1 in Go.
+mutation user bumpUserRevocationEpoch {
+  args {
+    userId    string!
+    newEpoch  int!
+  }
+  update {
+    id: args.userId
+    revocationEpoch: args.newEpoch
+  }
+}
+
+// cancelScheduledDeletion
+// =======================
+//
+// Reverses an in-flight account-deletion request by clearing
+// deletionScheduledAt on a v1:identity:user row. The
+// accountDeletionSweep cron only matches rows whose
+// deletionScheduledAt is non-empty AND past the cooldown, so
+// stamping an empty string is the canonical "not scheduled"
+// encoding -- mirrors how the create paths leave optional
+// datetime fields absent at insertion time.
+//
+// Sets to "" rather than null because the concept declares
+// deletionScheduledAt as `datetime` (=> JSON-Schema string with
+// format=date-time). Under Draft 2019 the format keyword is
+// annotative by default, so an empty string passes payload
+// validation; null would be rejected because type=string.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field on the user.
+//
+// Arguments:
+//   userId  (string)  - User node ID
+//
+
+/// Cancel a scheduled account deletion (clears deletionScheduledAt).
+mutation user cancelScheduledDeletion {
+  args {
+    userId  string!
+  }
+  update {
+    id: args.userId
+    deletionScheduledAt: ""
+  }
+}
+
+// consumeAuthCode
+// ===============
+//
+// Stamps a v1:identity:authCode row as consumed at /oauth/token
+// redemption. After this lands the token-exchange handler (and any
+// future replay attempt) finds a non-nil consumedAt and rejects the
+// code, auditing the second attempt as code_replay. Single-use
+// enforcement is the load-bearing security property of OAuth auth
+// codes. The application-level handler must check consumedAt before
+// redemption to detect the replay condition.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field (code, codeHash, clientId, redirectURI,
+// userId, identityId, magicLinkRequestId, expiresAt). Only
+// consumedAt and consumedFromIP change; everything else inherits.
+//
+// Arguments:
+//   codeId          (string)            - Auth-code node ID
+//   consumedFromIP  (string, optional)  - IP the redemption request came from
+//
+
+/// Mark an auth code consumed (stamps consumedAt = now).
+mutation authCode consumeAuthCode {
+  args {
+    codeId          string!
+    consumedFromIP  string
+  }
+  update {
+    id: args.codeId
+    consumedAt: now
+    consumedFromIP: args.consumedFromIP ?? ""
+  }
+}
+
+// consumeMagicLinkRequest
+// =======================
+//
+// Stamps a v1:identity:magicLinkRequest row as consumed. After this
+// lands the consume handler (and any future replay attempt) finds a
+// non-nil consumedAt and rejects the token. Single-use enforcement
+// is the load-bearing security property of magic links.
+//
+// Partial-update via update() (read-merge-validate-write) so the
+// caller doesn't have to re-pass every @required field on the
+// concept (email, tokenHash, expiresAt). Only consumedAt and
+// consumedFromIP change; everything else inherits from the prior
+// row.
+//
+// Arguments:
+//   requestId       (string)            - Magic-link request node ID
+//   consumedFromIP  (string, optional)  - IP the consume request came from
+//
+
+/// Mark a magic-link request consumed (stamps consumedAt = now).
+mutation magicLinkRequest consumeMagicLinkRequest {
+  args {
+    requestId       string!
+    consumedFromIP  string
+  }
+  update {
+    id: args.requestId
+    consumedAt: now
+    consumedFromIP: args.consumedFromIP ?? ""
+  }
+}
+
+// approveMagicLinkRequest
+// =======================
+//
+// Records that a human holding the emailed token confirmed it in a
+// browser that does NOT hold the binding cookie -- the cross-device
+// case. This is an APPROVAL, not a sign-in: it mints nothing, sets no
+// cookie, and hands the approving browser no credential at all. The
+// requesting browser is polling GET /auth/magic-link/status; it sees
+// `approved` and completes the sign-in itself, on the device that
+// asked.
+//
+// The conditional half of "set these only if approvedAt and consumedAt
+// are both empty" is enforced by the caller, the identity service's
+// store, under the same advisory lock the consume takes. A DSL update{} is a
+// read-merge-write with no predicate, so a guard written here would be
+// decoration; the store re-reads the row inside the critical section
+// and skips this mutation entirely when the row is already approved or
+// already consumed. That is why the mutation itself is unconditional --
+// by the time it runs the decision has been made.
+//
+// Arguments:
+//   requestId          (string)            - Magic-link request node ID
+//   approvedFromIP     (string, optional)  - IP of the approving device
+//   approvedUserAgent  (string, optional)  - User-Agent of the approving device
+//
+
+/// Mark a magic-link request approved from another device (stamps approvedAt = now).
+///
+/// @serverOnly because the only thing that legitimately triggers this is a human confirming the
+/// link while holding the emailed token, and the token is checked in Go before the call. A
+/// wire-reachable version would let anyone who can name a request id approve it without holding
+/// the token at all -- which is precisely the human confirmation the approval exists to require.
+/// Its sibling consumeMagicLinkRequest carries the same hazard without the annotation; that is
+/// debt rather than a precedent, and a new construct should not add to it.
+///
+/// actor.userId scoping is not the fix, and cannot be: an approval happens BEFORE anyone is
+/// authenticated -- it is one step of signing in, and the whole point of the cross-device branch is
+/// that the approving browser holds no session and gets none. actor.userId is empty for every
+/// legitimate caller, so a self-scoped filter would match zero rows and refuse the only callers that
+/// exist. The row also carries no user pointer to scope BY: a magic-link request names an email
+/// address, which may not correspond to a user row at all until the link is consumed (first-time
+/// registration mints the user at that moment).
+@serverOnly
+mutation magicLinkRequest approveMagicLinkRequest {
+  args {
+    requestId          string!
+    approvedFromIP     string
+    approvedUserAgent  string
+  }
+  update {
+    id: args.requestId
+    approvedAt: now
+    approvedFromIP: args.approvedFromIP ?? ""
+    approvedUserAgent: args.approvedUserAgent ?? ""
+  }
+}
+
+// createAccessRequest
+// ===================
+//
+// Creates a v1:identity:accessRequest row when an unknown email
+// submits the registration form while
+// MEMQL_IDENTITY_REGISTRATION_MODE=approval. The row lands in the admin
+// queue with status="pending" and surfaces the supplied risk
+// context (riskScore + riskSignals) so admins can triage cleanly.
+//
+// reviewedBy / reviewedAt / reviewerNote / invitationId are
+// intentionally omitted; they get populated by
+// approveAccessRequest or rejectAccessRequest.
+//
+// Arguments:
+//   requestId          (string)            - Access-request node ID (UUID-derived)
+//   email              (string)            - Email the requester wants to register
+//   name               (string, optional)  - Display name supplied at submission
+//   additionalContext  (string, optional)  - Free-text rationale from the requester
+//   riskScore          (int, optional)     - Composite risk score (0-100)
+//   riskSignals        (string, optional)  - Comma-separated risk signal tags
+//   sourceIP           (string, optional)  - IP the submission came from
+//   userAgent          (string, optional)  - User-Agent header at submission
+//
+
+/// Create a self-service access request (waitlist row, status=pending).
+mutation accessRequest createAccessRequest {
+  args {
+    requestId          string!
+    email              string!
+    name               string
+    additionalContext  string
+    riskScore          int
+    riskSignals        string
+    sourceIP           string
+    userAgent          string
+  }
+  insert {
+    id: args.requestId
+    args.email
+    name: args.name ?? ""
+    additionalContext: args.additionalContext ?? ""
+    status: "pending"
+    riskScore: args.riskScore ?? 0
+    riskSignals: args.riskSignals ?? ""
+    sourceIP: args.sourceIP ?? ""
+    userAgent: args.userAgent ?? ""
+  }
+}
+
+// createAuthActivity
+// ==================
+//
+// The single write path for v1:identity:authActivity. The identity
+// service writes it for the refresh-token rotator's two outcomes, its
+// grace-window acceptance and the PAT verifier; the engine's account
+// switch writes account_chosen and account_switched
+// (component/memql/account_switch_builtin.go).
+//
+// @serverOnly. Every argument here is an assertion about an
+// authentication that already happened -- which session, which user,
+// which token hash was retired -- and a client-reachable version would
+// let a caller manufacture activity history, including the
+// retiredTokenHash that refresh-token reuse detection keys on. The
+// authorization that belongs in front of it is "the identity service
+// verified this credential", which no DSL predicate can express.
+//
+// actorUserId IS STAMPED FROM THE ACTOR, not taken from args, and that
+// is not a formality: the concept declares
+// @rowAuthz(owner="actorUserId", clusterOwner) and the field
+// @serverSet, so it is never accepted from caller args. The Go writers
+// therefore run the write under auth.ContextWithUserActor for the user
+// the SESSION resolved to -- the identity service knows whose session
+// it is before the actor envelope does, because /auth/refresh is
+// unauthenticated by construction. Where nothing resolved
+// (session_not_found), the field lands empty and the row is a cluster
+// owner's to read.
+
+/// Record one routine authentication mechanic on the activity log. The single write path for
+/// v1:identity:authActivity: the identity service's refresh-token rotator and PAT verifier write
+/// it, and so does the engine's account switch.
+///
+/// @serverOnly, and caller-scoping is not the alternative. Every argument is an assertion about
+/// an authentication that ALREADY happened: which session, which credential, which token hash
+/// the rotation retired. The check that belongs in front of it is "the identity service verified
+/// this credential", which no filter over actor.userId can express. Scoping it to the caller
+/// would also be wrong in substance: the row's owner is stamped from the actor the WRITER
+/// borrows (the session's user), not from a requesting caller, because /auth/refresh is
+/// unauthenticated by construction and the service knows whose session it is before the actor
+/// envelope does. A client-reachable version would let a caller manufacture activity history --
+/// including retiredTokenHash, the field refresh-token reuse detection keys on.
+@serverOnly
+@actor
+mutation authActivity createAuthActivity {
+  args {
+    activityId       string!
+    occurredAt       string!
+    action           enum("session_refreshed", "session_refresh_blocked", "grace_window_accept", "pat_auth_accepted", "account_chosen", "account_switched")!
+    outcome          enum("success", "blocked")!
+    sessionId        string
+    actorEmail       string
+    actorRole        string
+    actorIdentityId  string
+    sourceIP         string
+    userAgent        string
+    clientLabel      string
+    failureReason    string
+    retiredTokenHash string
+    detail           object
+  }
+  insert {
+    id: args.activityId
+    args.occurredAt
+    args.action
+    args.outcome
+    actorUserId: actor.userId
+    sessionId: args.sessionId ?? ""
+    actorEmail: args.actorEmail ?? ""
+    actorRole: args.actorRole ?? ""
+    actorIdentityId: args.actorIdentityId ?? ""
+    sourceIP: args.sourceIP ?? ""
+    userAgent: args.userAgent ?? ""
+    clientLabel: args.clientLabel ?? ""
+    failureReason: args.failureReason ?? ""
+    retiredTokenHash: args.retiredTokenHash ?? ""
+    detail: args.detail ?? {}
+  }
+}
+
+// createAuditEvent
+// ================
+//
+// Append-only insertion into the security audit log. One row per
+// security-relevant event with full actor + target + source
+// attribution. The row is written after the underlying event
+// completes (so occurredAt may lag createdAt by milliseconds), and
+// every field is captured at point-in-time so a later edit to the
+// user / role / etc. doesn't rewrite history.
+//
+// prevEventHash is reserved for a hash-chain tamper-resistance check:
+// it is populated but not validated.
+//
+// Arguments:
+//   eventId          (string)            - Audit event node ID
+//   occurredAt       (string)            - ISO 8601 timestamp the event happened
+//   category         (string)            - Coarse grouping (auth/identity/authorization/configuration/admin/data)
+//   action           (string)            - Machine-readable lower_snake_case action enum
+//   actorUserId      (string, optional)  - v1:identity:user.id of the authenticated actor
+//   actorEmail       (string, optional)  - Actor's email at time of event
+//   actorRole        (string, optional)  - Actor's cluster role at time of event
+//   actorIdentityId  (string, optional)  - v1:identity:identity used to authenticate
+//   targetType       (string, optional)  - Concept type of the target row
+//   targetId         (string, optional)  - Identifier of the target row
+//   targetEmail      (string, optional)  - Email associated with the target
+//   detail           (object, optional)  - Action-specific structured payload
+//   sourceIP         (string, optional)  - Originating IP
+//   userAgent        (string, optional)  - User-Agent header
+//   correlationId    (string, optional)  - Groups related events from one logical interaction
+//   outcome          (string, optional)  - success / failure / blocked
+//   failureReason    (string, optional)  - Reason when outcome=failure or outcome=blocked
+//   prevEventHash    (string, optional)  - Reserved hash-chain anchor
+//
+
+/// Append a row to the append-only security audit log.
+mutation auditEvent createAuditEvent {
+  args {
+    eventId          string!
+    occurredAt       string!
+    category         enum("auth", "identity", "authorization", "configuration", "admin", "data")!
+    action           string!
+    actorUserId      string
+    actorEmail       string
+    actorRole        string
+    actorIdentityId  string
+    targetType       enum("user", "session", "identity", "invitation", "accessRequest", "config", "magicLinkRequest", "authCode", "clusterSettings", "deviceCode", "enrolmentToken", "passkeyIdentity", "badgeIdentity", "appSession", "oauthClient", "upstreamIdentity", "rowOwnership", "role", "group", "groupMembership", "grant", "accountExport", "account")
+    targetId         string
+    targetEmail      string
+    detail           object
+    sourceIP         string
+    userAgent        string
+    correlationId    string
+    outcome          enum("success", "failure", "blocked")
+    failureReason    string
+    prevEventHash    string
+  }
+  insert {
+    id: args.eventId
+    args.occurredAt
+    args.category
+    args.action
+    actorUserId: args.actorUserId ?? ""
+    actorEmail: args.actorEmail ?? ""
+    actorRole: args.actorRole ?? ""
+    actorIdentityId: args.actorIdentityId ?? ""
+    targetType: args.targetType ?? ""
+    targetId: args.targetId ?? ""
+    targetEmail: args.targetEmail ?? ""
+    detail: args.detail ?? {}
+    sourceIP: args.sourceIP ?? ""
+    userAgent: args.userAgent ?? ""
+    correlationId: args.correlationId ?? ""
+    outcome: args.outcome ?? ""
+    failureReason: args.failureReason ?? ""
+    prevEventHash: args.prevEventHash ?? ""
+  }
+}
+
+// createAuthCode
+// ==============
+//
+// Persists a v1:identity:authCode row at the moment a magic-link
+// consume mints a one-time OAuth authorization code (RFC 6749
+// §4.1). The code is single-use, redirect-URI bound, client-ID
+// bound, and ~60s TTL; the token-exchange handler verifies all
+// three at redemption time.
+//
+// consumedAt / consumedFromIP are intentionally omitted; they get
+// stamped by consumeAuthCode at /oauth/token redemption.
+//
+// Arguments:
+//   codeId              (string)            - Auth-code node ID (UUID-derived)
+//   codeHash            (string)            - SHA-256 hex of code; primary lookup key
+//   clientId            (string)            - OAuth client identifier
+//   redirectURI         (string)            - Exact-matched redirect URI for clientId
+//   state               (string, optional)  - PKCE-style state value echoed back
+//   userId              (string)            - v1:identity:user.id the code authenticates
+//   identityId          (string)            - v1:identity:identity.id of the magic_link credential
+//   magicLinkRequestId  (string)            - v1:identity:magicLinkRequest.id this code was minted from
+//   expiresAt           (string)            - Absolute expiration (~60s after creation)
+//
+
+/// Mint a one-time OAuth authorization code from a consumed magic link.
+mutation authCode createAuthCode {
+  args {
+    codeId              string!
+    codeHash            string!
+    clientId            string!
+    redirectURI         string!
+    state               string
+    codeChallenge       string
+    codeChallengeMethod string
+    userId              string!
+    identityId          string!
+    magicLinkRequestId  string!
+    expiresAt           string!
+  }
+  insert {
+    accept { codeHash, clientId, redirectURI, userId, identityId, magicLinkRequestId, expiresAt }
+    stamp {
+      id: args.codeId
+      state: args.state ?? ""
+      codeChallenge:       args.codeChallenge ?? ""
+      codeChallengeMethod: args.codeChallengeMethod ?? ""
+    }
+  }
+}
+
+// createOAuthClient
+// =================
+//
+// Persists a v1:identity:oauthClient row at the moment a client
+// self-registers via POST /register (RFC 7591 dynamic client
+// registration). A client that cannot be pre-configured with a
+// client_id registers itself, so the identity service mints one and
+// stores the registration metadata here. The row is then resolved at
+// /authorize + /oauth/token exactly like a static
+// MEMQL_IDENTITY_REGISTERED_CLIENTS entry.
+//
+// Public clients only: no secret is issued, so there is no secretHash
+// column. redirectURIsJSON is a JSON array string (the engine doesn't
+// support nested arrays of objects in concept fields, mirroring
+// clusterSettings.registeredClientsJSON). The optional grant /
+// response / auth-method strings default to "" via `??`.
+//
+// Arguments:
+//   clientId                 (string)            - Public client_id (id of the row)
+//   clientName               (string, optional)  - Human-readable client_name
+//   redirectURIsJSON         (string)            - JSON array of registered redirect_uris
+//   grantTypes               (string, optional)  - Space-/comma-joined grant_types
+//   responseTypes            (string, optional)  - Joined response_types
+//   tokenEndpointAuthMethod  (string, optional)  - Client auth method (public => none)
+//   registeredAt             (string)            - RFC3339 registration time
+//
+
+/// Persist a dynamically-registered public OAuth client (RFC 7591).
+mutation oauthClient createOAuthClient {
+  args {
+    clientId                 string!
+    clientName               string
+    redirectURIsJSON         string!
+    grantTypes               string
+    responseTypes            string
+    tokenEndpointAuthMethod  string
+    registeredAt             string!
+  }
+  insert {
+    accept { clientId, redirectURIsJSON, registeredAt }
+    stamp {
+      id: args.clientId
+      clientName: args.clientName ?? ""
+      grantTypes: args.grantTypes ?? ""
+      responseTypes: args.responseTypes ?? ""
+      tokenEndpointAuthMethod: args.tokenEndpointAuthMethod ?? ""
+    }
+  }
+}
+
+// setOAuthClientCORSOrigins
+// =========================
+//
+// Writes the credentialed-CORS allowance an owner/admin grants a
+// registered OAuth client. The complete set every time:
+// corsOriginsJSON is the whole allowance rather than an addition to it,
+// so an empty JSON array is how a grant is REVOKED and there is no
+// second verb that can fall out of step with this one.
+//
+// A partial update of an existing row, never an insert. The row is
+// created by createOAuthClient above, at /register, with no allowance --
+// which is the security property this rests on, since that endpoint is
+// unauthenticated.
+//
+// Arguments:
+//   clientId         (string) - the row id (the public client_id)
+//   corsOriginsJSON  (string) - JSON array of origins; "[]" revokes
+//
+
+/// Set (or revoke) the credentialed-CORS origins an owner/admin has granted a registered OAuth
+/// client. Called only by the identity admin operations, downstream of their owner-or-admin gate.
+/// It is server-origin-only because actor.userId scoping is not merely hard here, it names
+/// nobody: an oauthClient row has no owning user at all -- minted by an unauthenticated stranger at
+/// /register -- so there is no field for actor.userId to be compared against and a self-scoped
+/// filter would match zero rows for every caller including the admin the write is for. Meanwhile
+/// the write has updateUser's shape: a caller-supplied target id plus a caller-supplied value, on
+/// a field that grants credentialed cross-origin read access to identity's cookie-bearing
+/// endpoints. Client-reachable, it would let any authenticated writer grant their own origin and
+/// make the admin operations' owner/admin gate decorative. The boundary therefore sits where the
+/// authorization already lives.
+@serverOnly
+mutation oauthClient setOAuthClientCORSOrigins {
+  args {
+    clientId         string!
+    corsOriginsJSON  string!
+  }
+  update {
+    accept { corsOriginsJSON }
+    stamp {
+      id: args.clientId
+    }
+  }
+}
+
+// createAuthSession
+// =================
+//
+// Persists a v1:identity:authSession row at the moment a bearer token is
+// minted -- either by the /auth/exchange handler or by the /auth/callback
+// handler (a cookie session). Every token of the
+// session carries this row's id as its `sid` claim, the first and every
+// refreshed one, and a request is matched against the row BY THAT ID: a
+// revokedAt stamp on the row makes every node refuse the token even though
+// the JWT signature is still valid.
+//
+// tokenHash is the hash of the token minted HERE, the session's first, and
+// is never rewritten. It does not identify the session for any later token,
+// so nothing checks revocation by it; its one reader is logout, which finds
+// the session behind the first-party cookie.
+//
+// Storing only the hash mirrors the v1:identity:invitation contract: the
+// plaintext token never lives in the graph. All-sessions revoke fans out
+// across rows by userId.
+//
+// Arguments:
+//   sessionId    (string)            - UUID-derived node ID
+//   subject      (string)            - JWT sub claim (canonical lookup key)
+//   tokenHash    (string)            - SHA-256 hex of the bearer token
+//   source       (string)            - "bff_exchange" | "oidc_cookie" | "device_code"
+//   userId       (string, optional)  - v1:identity:user; "" when bootstrap hasn't run
+//   identityId   (string, optional)  - v1:identity:identity row authorizing the session; same caveat as userId
+//   clientLabel  (string, optional)  - Human label parsed from User-Agent
+//   expiresAt    (string)            - ISO 8601 expiration timestamp
+//
+
+/// Create a bearer-token session record at issuance time.
+mutation authSession createAuthSession {
+  args {
+    sessionId    string!
+    subject      string!
+    tokenHash    string!
+    source       enum("bff_exchange", "oidc_cookie", "device_code")!
+    userId       string
+    identityId   string
+    clientLabel  string
+    expiresAt    string!
+  }
+  insert {
+    accept { subject, tokenHash, source, expiresAt }
+    stamp {
+      id: args.sessionId
+      userId: args.userId ?? ""
+      identityId: args.identityId ?? ""
+      clientLabel: args.clientLabel ?? ""
+      lastActivityAt: now
+      firstAuthenticatedAt: now
+      refreshTokenHash: ""
+      revokedReason: ""
+    }
+  }
+}
+
+// createClusterSettings
+// =====================
+//
+// Persist (or refresh) the singleton v1:identity:clusterSettings row
+// keyed by id="cluster". First-run setup calls this once, when the
+// operator submits the initial settings; it is also called whenever an
+// operator edits a setting at runtime.
+//
+// The MemQL parser doesn't have an upsert primitive, so this mutation
+// inserts every time. The engine's time-series semantics keep the
+// latest version effective — readers query the most recent row.
+//
+// Arguments:
+//   id                          (string)            singleton key, must be "cluster"
+//   brandName                   (string, optional)
+//   brandPrimaryColor           (string, optional)
+//   brandLogoDataURI            (string, optional)
+//   brandIconDataURI            (string, optional)
+//   registrationMode            (string)            open | domain_restricted | invite_only | waitlist
+//   registrationDomains         (string, optional)  comma-joined
+//   internalDomains             (string, optional)  comma-joined
+//   internalDefaultRole         (string)            owner | admin | developer | writer | reader
+//   registeredClientsJSON       (string, optional)  JSON array
+//   accessRequestNotifyEmails   (string, optional)  comma-joined
+//   bootstrapEmail              (string, optional)  captured at first-run setup
+//   bootstrappedAt              (string, optional)  RFC3339 timestamp; "" means
+//                                                   "not yet claimed". First-run
+//                                                   setup passes "". The
+//                                                   magic-link verifier stamps
+//                                                   it on bootstrap-link
+//                                                   consumption.
+//
+
+/// Persist (or refresh) the singleton cluster-settings row. `bootstrappedAt` is @noUnset: this body
+/// writes `args.bootstrappedAt ?? ""`, so a caller who simply omits it puts an EXPLICIT empty string
+/// in the delta -- which read-merge cannot protect against, because read-merge only inherits fields a
+/// delta OMITS. Without it, a re-run of this mutation would un-bootstrap a live cluster and re-open
+/// the unauthenticated /setup ownership claim. @noUnset drops the empty value when the stored row
+/// already carries a stamp; setting it on a still-unclaimed row is unaffected.
+@noUnset("bootstrappedAt")
+mutation clusterSettings createClusterSettings {
+  args {
+    id                         string!
+    clusterDomain              string
+    brandName                  string
+    brandPrimaryColor          string
+    brandLogoDataURI           string
+    brandIconDataURI           string
+    registrationMode           enum("open", "domain_restricted", "invite_only", "waitlist")!
+    registrationDomains        string
+    internalDomains            string
+    internalDefaultRole        enum("owner", "admin", "developer", "writer", "reader")!
+    registeredClientsJSON      string
+    accessRequestNotifyEmails  string
+    bootstrapEmail             string
+    bootstrapFirstName         string
+    bootstrapLastName          string
+    bootstrapPhone             string
+    bootstrapPrimaryRole       string
+    bootstrapGender            string
+    bootstrapBirthdate         string
+    bootstrappedAt             string
+    accessTokenTTLSeconds      int
+    refreshTokenTTLSeconds     int
+    magicLinkTTLSeconds        int
+    invitationTTLDays          int
+    refreshCookieSameSite      string
+    authoredAutomationsEnabled bool
+  }
+  insert {
+    accept { id, registrationMode, internalDefaultRole }
+    stamp {
+      clusterDomain: args.clusterDomain ?? ""
+      brandName: args.brandName ?? ""
+      brandPrimaryColor: args.brandPrimaryColor ?? ""
+      brandLogoDataURI: args.brandLogoDataURI ?? ""
+      brandIconDataURI: args.brandIconDataURI ?? ""
+      registrationDomains: args.registrationDomains ?? ""
+      internalDomains: args.internalDomains ?? ""
+      registeredClientsJSON: args.registeredClientsJSON ?? ""
+      accessRequestNotifyEmails: args.accessRequestNotifyEmails ?? ""
+      accessRequestNotifyThrottleMins: 5
+      bootstrapEmail: args.bootstrapEmail ?? ""
+      bootstrapFirstName: args.bootstrapFirstName ?? ""
+      bootstrapLastName: args.bootstrapLastName ?? ""
+      bootstrapPhone: args.bootstrapPhone ?? ""
+      bootstrapPrimaryRole: args.bootstrapPrimaryRole ?? ""
+      bootstrapGender: args.bootstrapGender ?? ""
+      bootstrapBirthdate: args.bootstrapBirthdate ?? ""
+      bootstrappedAt: args.bootstrappedAt ?? ""
+      accessTokenTTLSeconds: args.accessTokenTTLSeconds ?? 0
+      refreshTokenTTLSeconds: args.refreshTokenTTLSeconds ?? 0
+      magicLinkTTLSeconds: args.magicLinkTTLSeconds ?? 0
+      invitationTTLDays: args.invitationTTLDays ?? 0
+      refreshCookieSameSite: args.refreshCookieSameSite ?? ""
+      authoredAutomationsEnabled: args.authoredAutomationsEnabled ?? true
+    }
+  }
+}
+
+/// Flip the cluster-wide GLOBAL KILL SWITCH for authored automations. Partial-update of the
+/// singleton cluster-settings row (id='cluster'): sets authoredAutomationsEnabled true (resume) or
+/// false (halt). false halts EVERY authored automation across the whole cluster -- the governance
+/// hard stop. Operator-only in practice; the authored-automation scheduler reads the flag through
+/// clusterSettingsCurrent on its global gate.
+mutation clusterSettings setAuthoredAutomationsEnabled {
+  args {
+    enabled  bool!
+  }
+  update {
+    id: "cluster"
+    authoredAutomationsEnabled: args.enabled
+  }
+}
+
+// createIdentity
+// ==============
+//
+// Creates a new v1:identity:identity record: a credential set owned by
+// a v1:identity:user. One user can have many identities (a magic-link
+// verified email, OAuth accounts on external apps, API keys, service
+// accounts).
+//
+// The credentials object must match the identityType variant, and the
+// SCHEMA enforces that rather than the caller. This mutation is the one
+// place a caller picks both halves independently, so the concept emits
+// an if/then per branch keyed on identityType, and a row whose declared
+// family and credential material disagree is refused at insert. Callers
+// (the identity service's magic-link verifier on first login, OAuth and
+// PAT flows) pass the shape and are told when it is wrong. Variants:
+//   oauth           => { provider, externalUserId, scopes }
+//   api_key         => { keyHash }
+//   service_account => { accountId }
+//   magic_link      => { verifiedAt, lastLinkSentAt }
+//
+// ID convention: <userId>:<identityType>:<credentialKey>. The caller
+// passes the computed id so re-creating the same identity is idempotent
+// (a new time-series version under the same id rather than a new row).
+
+/// Create a new identity (credential set owned by a user).
+mutation identity createIdentity {
+  args {
+    identityId      string!
+    userId          string!
+    identityType    enum("oauth", "api_key", "service_account", "magic_link")!
+    credentials     object!
+    label           string
+  }
+  insert {
+    accept { userId, identityType, credentials }
+    stamp {
+      id: args.identityId
+      label: args.label ?? ""
+      active: true
+    }
+  }
+}
+
+// createMagicLinkRequest
+// ======================
+//
+// Persists a v1:identity:magicLinkRequest row at the moment a magic
+// link is issued. The plaintext token is delivered in the email and
+// never stored server-side -- only its SHA-256 hash lands here, keyed
+// for lookup at /auth/magic-link/consume.
+//
+// Single-use semantics are enforced by consumeMagicLinkRequest
+// stamping consumedAt on the row. consumedAt is intentionally omitted
+// here so the row is born "unspent."
+//
+// Arguments:
+//   requestId      (string)            - Magic-link request node ID (UUID-derived)
+//   email          (string)            - Email the link was sent to
+//   tokenHash      (string)            - SHA-256 hex digest of the plain token
+//   expiresAt      (string)            - Absolute expiration timestamp (ISO 8601)
+//   sourceIP       (string, optional)  - IP the issuance request came from
+//   userAgent      (string, optional)  - User-Agent at issuance
+//   oauthCtxJSON   (string, optional)  - Serialized OAuth context (clientId, redirectURI, state) for third-party flows
+//   invitationId   (string, optional)  - v1:identity:invitation that triggered this issuance, when applicable
+//   bindingHash    (string, optional)  - SHA-256 hex of the memql_ml nonce cookie set on the requesting browser
+//
+// bindingHash is what makes the link device-bound. The issuer mints a
+// 32-byte nonce, hands the plaintext to the requesting browser as a
+// cookie, and stores only the digest here. Optional because the
+// bootstrap-claim and API issue paths set no cookie; a row with an
+// empty bindingHash completes for nobody and can only be APPROVED,
+// which is the safe direction to degrade in.
+
+/// Create a magic-link request row at issuance time.
+mutation magicLinkRequest createMagicLinkRequest {
+  args {
+    requestId     string!
+    email         string!
+    tokenHash     string!
+    expiresAt     string!
+    sourceIP      string
+    userAgent     string
+    oauthCtxJSON  string
+    invitationId  string
+    bindingHash   string
+  }
+  insert {
+    accept { email, tokenHash, expiresAt }
+    stamp {
+      id: args.requestId
+      sourceIP: args.sourceIP ?? ""
+      userAgent: args.userAgent ?? ""
+      oauthCtxJSON: args.oauthCtxJSON ?? ""
+      invitationId: args.invitationId ?? ""
+      bindingHash: args.bindingHash ?? ""
+    }
+  }
+}
+
+// createPATIdentity
+// =================
+//
+// Creates a v1:identity:identity row of identityType="api_key" used
+// as a Personal Access Token (PAT) for CLI clients. The plaintext
+// token is shown to the user ONCE at generation; only its SHA-256 hex
+// hash lands here.
+//
+// PAT id convention: <userId>:pat:<random hex>. The caller passes the
+// computed id so audit/log lines can reason about a stable id without
+// knowing the plaintext.
+
+/// Create a Personal Access Token identity (api_key) owned by a user. Stores only the SHA-256 hex
+/// hash; plaintext lives at the caller for one-time display.
+mutation identity createPATIdentity {
+  args {
+    identityId      string!
+    userId          string!
+    label           string!
+    keyHash         string!
+  }
+  insert {
+    id: args.identityId
+    args.userId
+    identityType: "api_key"
+    credentials: {keyHash: args.keyHash}
+    args.label
+    active: true
+  }
+}
+
+// createUser
+// ==========
+//
+// Creates a new v1:identity:user record: a person (or synthetic
+// principal). The user owns one or more v1:identity:identity records.
+// What that user may reach is decided by per-row authorization -- the
+// only gate.
+//
+// ID convention: user-<hash of primaryEmail> or user-<uuid>. The
+// caller passes the id; the identity service's magic-link verifier
+// derives it from the registering email at first-login time.
+//
+// The first user created on a fresh cluster gets role=owner, the
+// cluster-wide tier. Subsequent users default to
+// reader and reach only what a per-row predicate grants them. The
+// magic-link verifier is responsible for picking the right role;
+// callers of createUser set role directly.
+
+/// Create a new user (person / synthetic principal).
+mutation user createUser {
+  args {
+    userId        string!
+    displayName   string!
+    primaryEmail  string!
+    /// A v1:rbac:role slug or one of its aliases. NOT an enum: a DSL enum
+    /// cannot name a row, so a custom role could never land on a user.
+    /// Validated in Go by the caller -- the magic-link verifier, the
+    /// invitation redemption, SetUserRole -- through auth.IsValidRole.
+    role          string
+    preferences   object
+  }
+  insert {
+    id: args.userId
+    args.displayName
+    args.primaryEmail
+    role: args.role ?? "reader"
+    preferences: args.preferences ?? {}
+    active: true
+  }
+}
+
+// createUserOnFirstLogin
+// ======================
+//
+// Provisions a v1:identity:user row at the moment a previously-
+// unknown email completes a magic-link consume. Distinct from
+// createUser because it captures the fields
+// `internal` (set by the consume handler from
+// MEMQL_IDENTITY_INTERNAL_DOMAINS match) and `legalAcceptance` (initialized
+// to []; recordLegalAcceptance appends entries later).
+//
+// Suspension fields and lastSeenAt are intentionally omitted: they
+// have format: "date-time" and JSON-Schema draft-07 rejects null on
+// formatted strings. Absence is the correct encoding of "not set."
+// The same goes for deletionScheduledAt and dataExportLastAt --
+// stamped only when their respective lifecycle events fire.
+//
+// Arguments:
+//   userId        (string)            - User node ID (typically user-<hash(primaryEmail)>)
+//   displayName   (string)            - Display name
+//   firstName     (string, optional)  - Given name; flows to JWT given_name
+//   lastName      (string, optional)  - Family name; flows to JWT family_name
+//   primaryEmail  (string)            - Canonical email; dedup key
+//   phone         (string, optional)  - E.164 phone number
+//   primaryRole   (string, optional)  - Free-form job title
+//   gender        (string, optional)  - Self-identified gender
+//   birthdate     (string, optional)  - ISO-8601 date (YYYY-MM-DD)
+//   role          (string, optional)  - Cluster role; defaults to "reader"
+//   internal      (bool)              - Whether the email matched MEMQL_IDENTITY_INTERNAL_DOMAINS at registration
+//   preferences   (object, optional)  - User preference bag
+//
+
+/// Create a user record on first successful magic-link login.
+mutation user createUserOnFirstLogin {
+  args {
+    userId        string!
+    displayName   string!
+    firstName     string
+    lastName      string
+    primaryEmail  string!
+    phone         string
+    primaryRole   string
+    gender        string
+    birthdate     string
+    /// A v1:rbac:role slug or one of its aliases. NOT an enum: a DSL enum
+    /// cannot name a row, so a custom role could never land on a user.
+    /// Validated in Go by the caller -- the magic-link verifier, the
+    /// invitation redemption, SetUserRole -- through auth.IsValidRole.
+    role          string
+    internal      bool!
+    sharedMailbox bool
+    preferences   object
+  }
+  insert {
+    id: args.userId
+    args.displayName
+    firstName: args.firstName ?? ""
+    lastName: args.lastName ?? ""
+    args.primaryEmail
+    phone: args.phone ?? ""
+    primaryRole: args.primaryRole ?? ""
+    gender: args.gender ?? ""
+    birthdate: args.birthdate ?? ""
+    role: args.role ?? "reader"
+    preferences: args.preferences ?? {}
+    active: true
+    args.internal
+    sharedMailbox: args.sharedMailbox ?? false
+    signInPolicy: "any"
+    legalAcceptance: []
+  }
+}
+
+// setUserSignInPolicy
+// ===================
+//
+// Sets which factors may enter one account. Three callers, all of them
+// checked before they get here:
+//
+//   - the user themselves, who may only choose `passkey_only` while
+//     holding at least one active passkey;
+//   - an owner or admin through the identity admin operations, who may
+//     only RESET to `any` -- the rescue path when somebody has locked
+//     themselves out;
+//   - nothing else.
+//
+// @serverOnly. actor.userId scoping is not the fix and would be actively
+// wrong for the admin half: the reset exists precisely so somebody OTHER
+// than the account holder can perform it, so a self-scoped filter would
+// refuse the one caller the rescue path is for. The self half is checked in
+// Go, where the passkey-count precondition also lives -- a precondition a
+// row filter cannot express, because the fact being checked is on a
+// different concept (v1:identity:identity).
+//
+// Arguments:
+//   userId  (string)  - target user
+//   policy  (string)  - "any" | "passkey_only"
+//
+
+/// Set a user's sign-in policy (any | passkey_only).
+///
+/// @serverOnly. Scoping to actor.userId is not the fix and would be actively wrong for one of the
+/// two callers: the admin RESET exists precisely so somebody OTHER than the account holder can turn
+/// sign-in links back on for a person who turned them off and then lost their passkey. A
+/// self-scoped filter would refuse the one caller the rescue path is for. The self-service caller
+/// IS checked against actor.userId, in Go, alongside the precondition a row filter cannot express
+/// at all -- "this user holds at least one active passkey", a fact on a different concept
+/// (v1:identity:identity).
+@serverOnly
+mutation user setUserSignInPolicy {
+  args {
+    userId  string!
+    policy  enum("any", "passkey_only")!
+  }
+  update {
+    id: args.userId
+    signInPolicy: args.policy
+  }
+}
+
+// setUserSharedMailbox
+// ====================
+//
+// Sets or clears the shared-mailbox hint. The heuristic that seeds it is a
+// guess -- `info@` belongs to plenty of solo operators -- so both directions
+// have to be available to the user and to an admin.
+//
+// @serverOnly for the same reason setUserSignInPolicy is: an admin editing
+// somebody else's flag is a legitimate caller that actor.userId scoping
+// would refuse, and the self case is checked in Go alongside it. The flag
+// gates nothing, so the exposure of a wire-reachable version would be
+// cosmetic rather than dangerous -- but a field that drives security COPY is
+// still one an arbitrary caller should not be able to flip on somebody
+// else's account.
+//
+// Arguments:
+//   userId  (string)  - target user
+//   shared  (bool)    - the new value
+//
+
+/// Set or clear a user's shared-mailbox hint.
+///
+/// @serverOnly for the reason setUserSignInPolicy gives: an admin correcting somebody else's flag is
+/// a legitimate caller that actor.userId scoping would refuse, and the self-service caller is
+/// checked against actor.userId in Go alongside it. The flag gates nothing, so a wire-reachable
+/// version would be cosmetic rather than dangerous -- but a field that drives security COPY on
+/// somebody's own account is still not one an arbitrary caller should be able to flip.
+@serverOnly
+mutation user setUserSharedMailbox {
+  args {
+    userId  string!
+    shared  bool!
+  }
+  update {
+    id: args.userId
+    sharedMailbox: args.shared
+  }
+}
+
+// deviceCode -- the RFC 8628 device authorization grant
+// =====================================================
+//
+// Five writes, one per transition of a deliberately small state
+// machine: create (pending), touchPoll (a clock tick, no transition),
+// approve, deny, redeem. The status field is stamped by the mutation
+// rather than accepted from args, so there is no call that can put a
+// row into an arbitrary state -- `approveDeviceCode` is the only way to
+// reach `approved` and `redeemDeviceCode` is the only way to leave it.
+//
+// approveDeviceCode / denyDeviceCode stamp approvedByUserId from
+// actor.userId and never accept it, so the recorded approver is the
+// signed-in human who approved, not a value the request could carry.
+// The handler re-checks the row's status before
+// calling either, which is what keeps a second approval from silently
+// overwriting the first approver's id.
+
+/// Persist a device-authorization row at POST /device/code time, born `pending`. Both credentials
+/// arrive pre-hashed; neither plaintext is ever passed to the engine.
+mutation deviceCode createDeviceCode {
+  args {
+    deviceCodeId         string!
+    clientId             string!
+    deviceCodeHash       string!
+    userCodeHash         string!
+    expiresAt            string!
+    intervalSeconds      int!
+    scope                string
+    codeChallenge        string
+    codeChallengeMethod  string
+    sourceIP             string
+    userAgent            string
+  }
+  insert {
+    accept { clientId, deviceCodeHash, userCodeHash, expiresAt, intervalSeconds, scope, codeChallenge, codeChallengeMethod }
+    stamp {
+      id: args.deviceCodeId
+      status: "pending"
+      sourceIP: args.sourceIP ?? ""
+      userAgent: args.userAgent ?? ""
+    }
+  }
+}
+
+/// Stamp the poll clock. Called on EVERY /oauth/token device-grant poll, accepted or throttled, so
+/// the next poll's slow_down decision reads a value written by whichever replica served the last
+/// one. intervalSeconds is re-stamped because a too-fast poll raises it.
+mutation deviceCode touchDeviceCodePoll {
+  args {
+    deviceCodeId     string!
+    lastPolledAt     string!
+    intervalSeconds  int!
+  }
+  update {
+    accept { lastPolledAt, intervalSeconds }
+    stamp {
+      id: args.deviceCodeId
+    }
+  }
+}
+
+/// Approve a pending device authorization. The approver is stamped from actor.userId -- the caller
+/// cannot name someone else.
+@actor
+mutation deviceCode approveDeviceCode {
+  args {
+    deviceCodeId  string!
+  }
+  update {
+    stamp {
+      id: args.deviceCodeId
+      status: "approved"
+      approvedByUserId: actor.userId
+      approvedAt: now
+    }
+  }
+}
+
+/// Deny a pending device authorization. Terminal: polling returns access_denied from here on.
+@actor
+mutation deviceCode denyDeviceCode {
+  args {
+    deviceCodeId  string!
+  }
+  update {
+    stamp {
+      id: args.deviceCodeId
+      status: "denied"
+      approvedByUserId: actor.userId
+      deniedAt: now
+    }
+  }
+}
+
+/// Mark an approved device authorization redeemed. Single-use: the handler stamps this BEFORE
+/// minting tokens, so a concurrent second poll finds status=redeemed and is refused.
+mutation deviceCode redeemDeviceCode {
+  args {
+    deviceCodeId  string!
+    redeemedAt    string!
+  }
+  update {
+    accept { redeemedAt }
+    stamp {
+      id: args.deviceCodeId
+      status: "redeemed"
+    }
+  }
+}
+
+// createNodeTokenIdentity
+// =======================
+//
+// Creates a v1:identity:identity row of identityType="node_token"
+// for a cluster-internal node binary. Two paths create rows here:
+//
+//   1. The operator's node-token mint command stamps mintedBy with the
+//      human operator's userId; keyHash is the SHA-256 of an auxiliary
+//      random bearer kept only for fingerprint audit (the actual auth
+//      credential handed to the node is a class="node" JWT).
+//
+//   2. Self-bootstrap via POST /node/bootstrap stamps mintedBy with
+//      `system:node-bootstrap` and additionally stamps bootstrappedAt /
+//      bootstrappedFrom via the companion stampNodeTokenBootstrap below.
+//
+// The row is keyed by (nodeType, nodeId); the lookup pattern in
+// nodeTokenIdentityByBinding lets the bootstrap handler reuse
+// an existing row on the second restart of a given node rather than
+// piling up stale rows.
+
+/// Create a node_token identity (machine credential for a cluster-internal node binary). Stores
+/// only the SHA-256 hex hash; the actual credential is a class=node JWT.
+mutation identity createNodeTokenIdentity {
+  args {
+    identityId        string!
+    userId            string!
+    nodeId            string!
+    nodeType          string!
+    keyHash           string!
+    mintedBy          string!
+    expiresAt         string
+    bootstrappedAt    string
+    bootstrappedFrom  string
+  }
+  insert {
+    id: args.identityId
+    args.userId
+    identityType: "node_token"
+    credentials: {
+        nodeId: args.nodeId,
+        nodeType: args.nodeType,
+        keyHash: args.keyHash,
+        mintedBy: args.mintedBy,
+        expiresAt: args.expiresAt ?? "",
+        lastConnectAt: "",
+        bootstrappedAt: args.bootstrappedAt ?? "",
+        bootstrappedFrom: args.bootstrappedFrom ?? ""
+      }
+    label: args.nodeType
+    active: true
+  }
+}
+
+// stampNodeTokenBootstrap
+// =======================
+//
+// Updates the audit fields on an existing node_token identity row
+// when the /node/bootstrap handler issues a fresh JWT for it. Bumps
+// bootstrappedAt + bootstrappedFrom + keyHash (the auxiliary bearer
+// rotates with each bootstrap call so the fingerprint stays
+// correlated). lastConnectAt is updated by the node stream's hello
+// path, not by this mutation. Mutations use update() (not insert) --
+// the row already exists from either an earlier bootstrap or an
+// operator-CLI mint.
+
+/// Update audit fields on a node_token identity row when the bootstrap handler issues a fresh JWT
+/// for it. Read-merges the existing row and deep-merges credentials (@mergeFields) so only the
+/// rotating keyHash + bootstrappedAt/bootstrappedFrom change;
+/// nodeId/nodeType/mintedBy/expiresAt/lastConnectAt inherit from the persisted row instead of being
+/// re-supplied or wiped.
+@mergeFields("credentials")
+mutation identity stampNodeTokenBootstrap {
+  args {
+    identityId        string!
+    keyHash           string!
+    bootstrappedAt    string!
+    bootstrappedFrom  string!
+  }
+  update {
+    id: args.identityId
+    credentials: {
+        keyHash: args.keyHash,
+        bootstrappedAt: args.bootstrappedAt,
+        bootstrappedFrom: args.bootstrappedFrom
+      }
+    active: true
+  }
+}
+
+// revokeNodeTokenIdentity
+// =======================
+//
+// Flips a node_token identity row's `active` flag to false, so an
+// operator can kill a single compromised node credential without
+// rotating the cluster-wide bootstrap secret.
+//
+// Read-merge: only `active` changes, and the credentials block and
+// every other field inherit from the persisted row. The
+// /node/bootstrap pre-mint gate consults `active` and refuses to
+// re-mint a revoked row, so flipping the flag is the load-bearing
+// revocation surface.
+//
+// lastConnectAt is inherited rather than reset, so the revoked row
+// still records when the node was last online -- useful for incident
+// triage.
+
+/// Revoke a node_token identity by flipping active=false on the row. Read-merges the existing row
+/// so only `active` changes; the credentials block + every other field inherit from the persisted
+/// row instead of being re-supplied.
+mutation identity revokeNodeTokenIdentity {
+  args {
+    identityId  string!
+  }
+  update {
+    id: args.identityId
+    active: false
+  }
+}
+
+// deleteUserHard
+// ==============
+//
+// The accountDeletionSweep cron's terminal action after the
+// MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS cooldown elapses for a row whose
+// deletionScheduledAt is set.
+//
+// Implementation note: MemQL has no row-removal operation -- the
+// AST defines only MutationKindInsert and MutationKindUpdate, so
+// this is a soft-delete (active=false). Audit-event rows about the
+// user remain intact (auditEvent retention is governed by its own
+// sweep), so the trail is preserved even though the user record
+// is tombstoned.
+//
+// PII is scrubbed as a data-deletion measure: the row stays around
+// for foreign-key integrity (e.g. authSession.userId,
+// auditEvent.actorUserId) but every personally-identifying field is
+// cleared. The scrub is annotation-driven (@scrubPii): the engine
+// enumerates every field the user concept marks with @pii and zeroes
+// it after the partial payload merges, so adding a new PII field to
+// the user concept requires only the @pii annotation, and the scrub
+// cannot drift out of step with the concept. Captured email addresses
+// on audit rows are point-in-time copies and not affected.
+//
+// If a future MemQL release adds delete() (true row removal), this
+// mutation can flip to that path; the sweep cron's contract
+// doesn't change.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field on the user.
+//
+// Arguments:
+//   userId  (string)  - User node ID
+//
+
+/// Hard-delete (soft-delete + generic @pii scrub) a user after the deletion-cooldown sweep.
+@scrubPii
+mutation user deleteUserHard {
+  args {
+    userId  string!
+  }
+  update {
+    id: args.userId
+    active: false
+  }
+}
+
+// expireAccessRequest
+// ===================
+//
+// Auto-aged sweep target. The accessRequestExpirySweep cron flips
+// pending rows older than IDENTITY_ACCESS_REQUEST_EXPIRY_DAYS to
+// status="expired" so they fall off the active queue without an
+// admin decision. No reviewer is recorded -- the cron is the actor,
+// captured separately in the audit log.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field. Only status changes.
+//
+// Arguments:
+//   requestId  (string)  - Access-request node ID
+//
+
+/// Expire a pending access request (status=expired).
+mutation accessRequest expireAccessRequest {
+  args {
+    requestId  string!
+  }
+  update {
+    id: args.requestId
+    status: "expired"
+  }
+}
+
+// recordLegalAcceptance
+// =====================
+//
+// Replace a v1:identity:user row's legalAcceptance array. Each entry records
+// {documentType, version, acceptedAt, sourceIP}, so compliance has a per-user
+// trail of which Terms of Service and Privacy Notice versions the person
+// accepted and when.
+//
+// THE WRITER IS THE IDENTITY SERVICE'S SESSION SEAM, and nothing else. Every
+// sign-in that creates a v1:identity:authSession row (magic link, passkey,
+// device code, upstream OIDC) passes through it, and it appends the versions
+// in force the account has not yet accepted -- once per VERSION, never per
+// session. @serverOnly because a wire caller could otherwise write anybody's
+// history, or their own, which is the same defect for a record whose value
+// is that nobody authored it.
+//
+// Implementation note: update{} replaces each supplied field whole (there is
+// no array-append), so the caller reads the current array, appends and writes
+// the whole array back -- under a per-user Postgres advisory lock, a fresh
+// read and a row-version fence, so two replicas finishing one person's
+// sign-ins at once cannot lose each other's entries.
+//
+// Arguments:
+//   userId           (string)    - User node ID
+//   legalAcceptance  ([]object)  - The full new array: every earlier entry, then the appended ones
+//
+
+/// Replace a user's legalAcceptance array: the identity session seam reads,
+/// appends and writes the whole array at sign-in.
+///
+/// Scoping the write to actor.userId is not the fix. It runs at the moment a
+/// session is minted, inside the request that is still authenticating the
+/// person, so there is no actor to scope it to; and the record's value is
+/// that the SERVICE wrote it -- a self-scoped client write would let a
+/// person author their own acceptance history, which is the same defect as
+/// writing somebody else's. @serverOnly bars both.
+@serverOnly
+mutation user recordLegalAcceptance {
+  args {
+    userId           string!
+    legalAcceptance  []object!
+  }
+  update {
+    id: args.userId
+    args.legalAcceptance
+  }
+}
+
+// rejectAccessRequest
+// ===================
+//
+// Stamps a pending v1:identity:accessRequest as rejected. A rejection
+// is expected to carry a reviewerNote (so the requester gets a
+// meaningful explanation if the rejection is surfaced) but the
+// mutation tolerates empty input -- enforcement lives in the identity
+// admin operations.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field. Only the review fields and status change.
+//
+// Arguments:
+//   requestId     (string)            - Access-request node ID
+//   reviewedBy    (string)            - v1:identity:user.id of the deciding admin
+//   reviewerNote  (string, optional)  - Free-text admin rationale
+//
+
+/// Reject an access request (status=rejected, stamps reviewer + note).
+/// The identity-admin service stamps the authenticated reviewer under the
+/// shared review lock. Scoping to actor.userId cannot express that: the
+/// applicant has no user account yet, and rejection acts on their request.
+@serverOnly
+mutation accessRequest rejectAccessRequest {
+  args {
+    requestId     string!
+    reviewedBy    string!
+    reviewerNote  string
+  }
+  update {
+    id: args.requestId
+    status: "rejected"
+    args.reviewedBy
+    reviewedAt: now
+    reviewerNote: args.reviewerNote ?? ""
+  }
+}
+
+// revokeAuthSession
+// =================
+//
+// Stamps a single v1:identity:authSession row as revoked (append-only
+// version bump). After this lands, every node refuses every token of the
+// session: each token carries the row's id as `sid`, and the check that a
+// verified session still stands reads the row by that id and finds
+// revokedAt. It reaches the session's first token and its refreshed ones
+// alike, a new stream, an HTTP request, and a stream that is already open
+// at its next re-check.
+//
+// Read-merge: the discriminator fields the latest-wins projection needs
+// to keep the row coherent (userId, subject, tokenHash, source,
+// expiresAt) inherit from the persisted row.
+//
+// Used by both per-device revoke (reason="user_action") and the
+// per-row leg of the all-sessions fan-out (reason="all_sessions").
+//
+// Arguments:
+//   sessionId      (string)            - Session node ID
+//   revokedReason  (string)            - "user_action" | "all_sessions" | "admin" | "reuse_detected"
+//
+
+/// Mark a bearer-token session revoked. Read-merges the existing row so only revokedReason +
+/// revokedAt change; the discriminator fields (subject, tokenHash, source, expiresAt, userId) and
+/// the rotation bookkeeping inherit from the persisted row instead of being re-supplied.
+///
+/// `reuse_detected` is the one value no human chose: the rotator revokes the session
+/// itself when a refresh token it had already RETIRED is presented again, because at that point
+/// the credential is believed to be in someone else's hands and the legitimate holder's next
+/// rotation would be indistinguishable from the attacker's.
+mutation authSession revokeAuthSession {
+  args {
+    sessionId      string!
+    revokedReason  enum("user_action", "all_sessions", "admin", "reuse_detected")!
+  }
+  update {
+    id: args.sessionId
+    args.revokedReason
+    revokedAt: now
+  }
+}
+
+// revokePATIdentity
+// =================
+//
+// Soft-revokes a Personal Access Token by inserting a new version of
+// the v1:identity:identity row with active=false. Subsequent token
+// validations look up the row by keyHash and refuse a hit when active
+// is false; the row itself stays around for audit.
+//
+// Read-merge: only `active` changes, so the new version keeps the
+// discriminator (identityType=api_key) and credentials.keyHash from
+// the persisted row.
+
+/// Soft-revoke a PAT identity (api_key) by flipping active=false. Read-merges the existing row so
+/// only `active` changes; identityType/credentials/label inherit from the persisted row instead of
+/// being re-supplied.
+mutation identity revokePATIdentity {
+  args {
+    identityId  string!
+  }
+  update {
+    id: args.identityId
+    active: false
+  }
+}
+
+// createBadgeIdentity
+// ===================
+//
+// Creates a v1:identity:identity row of identityType="badge" -- a
+// registered operator badge/device for shared-terminal attribution.
+// Stores only the SHA-256 hex hash of the badge id; the plaintext id
+// lives on the physical card/device.
+//
+// Badges are NOT bearer sessions: presenting the badge id alone
+// authenticates nothing. The grant exchange additionally requires an
+// already-authenticated terminal bearer, and the resulting grant
+// token is short-lived and role-ceiling-clamped.
+
+/// Register a badge identity (shared-terminal operator credential). Stores only the SHA-256 hex
+/// hash of the badge/device id.
+mutation identity createBadgeIdentity {
+  args {
+    identityId    string!
+    userId        string!
+    label         string!
+    keyHash       string!
+    registeredBy  string!
+  }
+  insert {
+    id: args.identityId
+    args.userId
+    identityType: "badge"
+    credentials: {
+        keyHash: args.keyHash,
+        registeredBy: args.registeredBy,
+        lastUsedAt: ""
+      }
+    args.label
+    active: true
+  }
+}
+
+// revokeBadgeIdentity
+// ===================
+//
+// Soft-revokes a badge identity row by flipping active=false. The
+// grant exchange consults the active flag on every attempt, so
+// revocation blocks all FUTURE grants immediately; outstanding
+// grant tokens (short TTL -- default 10 min, capped at 1 h) die at
+// their exp -- the same revoke-by-expiry tradeoff service-account
+// tokens document.
+
+/// Revoke (deactivate) a badge identity row. Future grant exchanges are blocked immediately;
+/// outstanding short-TTL grant tokens expire on their own.
+mutation identity revokeBadgeIdentity {
+  args {
+    identityId  string!
+  }
+  update {
+    id: args.identityId
+    active: false
+  }
+}
+
+/// Record that a user signs in through an upstream identity provider.
+///
+/// STORES NO SECRET. The credential lives at the provider; this row holds only
+/// the (issuer, subject) pair the provider asserted, which is what lands a
+/// returning person on their existing user row instead of a duplicate.
+///
+/// @serverOnly, and actor.userId scoping is NOT the fix. Caller-scoping would
+/// restrict WHOSE row gains a link; the danger is the CONTENT of the link. A
+/// client that could write `credentials.subject` for itself could claim any
+/// upstream identity it liked, and the next federated sign-in as that subject
+/// would resolve to the row that claimed it -- account takeover through a
+/// write, not through a sign-in. The pair may only be written by the code that
+/// VERIFIED an id token carrying it, which is the callback handler, and there
+/// is no caller to scope to at that moment: the person has not yet been
+/// admitted.
+@serverOnly
+mutation identity createOidcIdentity {
+  args {
+    identityId  string!
+    userId      string!
+    label       string!
+    issuer      string!
+    subject     string!
+    email       string
+  }
+  insert {
+    id: args.identityId
+    args.userId
+    identityType: "oidc"
+    credentials: {
+        issuer: args.issuer,
+        subject: args.subject,
+        email: args.email ?? "",
+        lastUsedAt: ""
+      }
+    args.label
+    active: true
+    createdAt: now
+  }
+}
+
+// createPasskeyIdentity
+// =====================
+//
+// Creates a v1:identity:identity row of identityType="passkey" -- an
+// enrolled WebAuthn discoverable credential. What lands here is the
+// PUBLIC half of a keypair whose private half never left the
+// authenticator, so unlike every keyHash sibling in this file there is
+// no plaintext being deliberately withheld: there is no secret to
+// withhold.
+//
+// Uniqueness of credentials.credentialId is the invariant the login
+// ceremony depends on (a discoverable assertion is resolved through
+// that field alone), and it is enforced by the CALLER: the
+// register/finish handler runs passkeyByCredentialId first and refuses
+// a duplicate. Stated here because a raw invocation of this mutation
+// bypasses that check -- the write is gated to a system actor by the
+// credential-actor guard, which is what keeps the only reachable path
+// the one that checks.
+//
+// EVERY arg is @required, including the five that read like they could
+// be omitted. `credentials` is rebuilt here as an object literal, and an
+// absent optional arg omits its leaf; this is an insert whose id is
+// caller-chosen, so a second write onto the same id read-merges and
+// replaces the whole object -- destroying whatever leaves that call did
+// not pass. @mergeFields, the remedy recordPasskeyAssertion uses, is a
+// load-time error on an insert, so the destroying call is made
+// UNSPELLABLE instead. Nothing is lost by it: a registration ceremony
+// has all ten values by construction, and a zero signCount / false
+// backupEligible / empty transports are all legal values a caller
+// passes explicitly rather than omits.
+
+/// Register a passkey identity (WebAuthn discoverable credential). Stores the credential's PUBLIC
+/// COSE key -- there is no secret half to withhold.
+mutation identity createPasskeyIdentity {
+  args {
+    identityId      string!
+    userId          string!
+    label           string!
+    credentialId    string!
+    publicKey       string!
+    signCount       int!
+    aaguid          string!
+    transports      []string!
+    backupEligible  bool!
+    backupState     bool!
+    registeredBy    string!
+  }
+  insert {
+    id: args.identityId
+    args.userId
+    identityType: "passkey"
+    credentials: {
+        credentialId: args.credentialId,
+        publicKey: args.publicKey,
+        signCount: args.signCount,
+        aaguid: args.aaguid,
+        transports: args.transports,
+        backupEligible: args.backupEligible,
+        backupState: args.backupState,
+        registeredBy: args.registeredBy,
+        lastUsedAt: ""
+      }
+    args.label
+    active: true
+  }
+}
+
+// recordPasskeyAssertion
+// ======================
+//
+// Re-stamps a passkey row after a verified login assertion: the new
+// signature counter, the current backup state, and lastUsedAt.
+//
+// @mergeFields("credentials") makes the nested write MERGE-SEMANTIC.
+// Five of the ten args are optional, so without it a legal minimal call
+// would render a `credentials` object missing those leaves and the
+// wholesale replace would DESTROY them. Dropping `backupEligible` that
+// way reads back false, a synced authenticator asserts true, and
+// WebAuthn refuses, with no error at any layer. With the annotation an
+// un-passed leaf keeps its stored value rather than vanishing, and
+// anything the caller does pass still wins the merge.
+//
+// The login handler still re-passes every field; it is simply not the
+// only thing standing between a legal call and data loss. `backupEligible`
+// is immutable for a credential's lifetime by spec, and the handler passes
+// back the value it READ FROM THE ROW rather than the one the assertion
+// reported -- so the only value this mutation can write is the one already
+// stored. `credentialId` and `publicKey` are re-passed for the same reason
+// and are equally unchangeable in practice: the login ceremony resolved the
+// row BY credentialId and verified the signature against that publicKey,
+// so a different value could not have reached here.
+//
+// The three fields that actually move -- signCount, backupState,
+// lastUsedAt -- are the ones the spec says move. A counter that fails to
+// advance is the cloned-authenticator signal, and the ceremony refuses
+// the login before reaching this mutation; a zero counter from an
+// authenticator that does not implement one is NOT that case and lands
+// here as a plain zero.
+//
+// Best-effort by contract: the login succeeds even when this write
+// fails, matching touchBadgeLastUsed.
+
+/// Stamp the verifier state on a passkey identity after a successful assertion: signature counter,
+/// current backup state, and lastUsedAt. Best-effort; the login succeeds even when this write fails.
+@mergeFields("credentials")
+mutation identity recordPasskeyAssertion {
+  args {
+    identityId      string!
+    credentialId    string!
+    publicKey       string!
+    signCount       int
+    aaguid          string
+    transports      []string
+    backupEligible  bool
+    backupState     bool
+    registeredBy    string!
+    lastUsedAt      string!
+  }
+  update {
+    id: args.identityId
+    credentials: {
+        credentialId: args.credentialId,
+        publicKey: args.publicKey,
+        signCount: args.signCount,
+        aaguid: args.aaguid,
+        transports: args.transports,
+        backupEligible: args.backupEligible,
+        backupState: args.backupState,
+        registeredBy: args.registeredBy,
+        lastUsedAt: args.lastUsedAt
+      }
+  }
+}
+
+// touchBadgeLastUsed
+// ==================
+//
+// Best-effort lastUsedAt stamp after a successful grant exchange.
+// Replaces the credentials object whole (this mutation does not
+// deep-merge), so the handler passes the full credentials map with
+// only lastUsedAt changed.
+
+/// Stamp credentials.lastUsedAt on a badge identity after a successful grant exchange. Best-effort;
+/// the grant succeeds even when this write fails.
+mutation identity touchBadgeLastUsed {
+  args {
+    identityId   string!
+    credentials  object!
+  }
+  update {
+    id: args.identityId
+    args.credentials
+  }
+}
+
+// rotateAuthSession
+// =================
+//
+// Bumps the per-session refresh-token bookkeeping after a successful
+// /auth/refresh call. The refresh handler atomically:
+//   1. Verifies the presented refresh token matches the prior
+//      refreshTokenHash (mismatch => token theft, revoke session).
+//   2. Mints a new access + refresh token pair.
+//   3. Calls this mutation with the new refresh hash + new expiry.
+//
+// lastRefreshedAt is stamped to now; the
+// `firstAuthenticatedAt + MEMQL_IDENTITY_SESSION_MAX_DAYS` and
+// `lastRefreshedAt + MEMQL_IDENTITY_SESSION_IDLE_DAYS` checks in the
+// refresh handler use these two timestamps to enforce idle and
+// max-age limits.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field (subject, tokenHash, source) on every
+// refresh. Only the rotation-bookkeeping fields change.
+//
+// Arguments:
+//   sessionId                   (string)  - Session node ID
+//   newRefreshTokenHash         (string)  - SHA-256 hex of the freshly minted refresh token
+//   previousRefreshTokenHash    (string)  - SHA-256 hex of the OLD hash being rotated FROM (kept valid in a grace window so an aborted-mid-response client can recover)
+//   newExpiresAt                (string)  - New absolute expiry for the access token (ISO 8601)
+//
+
+/// Rotate refresh-token bookkeeping on a session after a successful refresh. Stores the old hash as
+/// previousRefreshTokenHash with a fresh previousRotatedAt timestamp so the rotator can accept that
+/// hash inside its grace window.
+mutation authSession rotateAuthSession {
+  args {
+    sessionId                 string!
+    newRefreshTokenHash       string!
+    previousRefreshTokenHash  string!
+    newExpiresAt              string!
+  }
+  update {
+    id: args.sessionId
+    refreshTokenHash: args.newRefreshTokenHash
+    args.previousRefreshTokenHash
+    previousRotatedAt: now
+    expiresAt: args.newExpiresAt
+    lastRefreshedAt: now
+  }
+}
+
+// scheduleAccountDeletion
+// =======================
+//
+// Stamps deletionScheduledAt on a v1:identity:user row. The
+// accountDeletionSweep cron picks the row up later and hard-deletes
+// it once MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS have elapsed. The user
+// can reverse the request during the cooldown via
+// cancelScheduledDeletion.
+//
+// Partial-update via update() so the caller doesn't have to re-pass
+// every @required field on the user. Only deletionScheduledAt
+// changes.
+//
+// Arguments:
+//   userId  (string)  - User node ID
+//
+
+/// Schedule the user for hard-deletion after the cooldown.
+mutation user scheduleAccountDeletion {
+  args {
+    userId  string!
+  }
+  update {
+    id: args.userId
+    deletionScheduledAt: now
+  }
+}
+
+// updateClusterSettings
+// =====================
+//
+// Update the singleton v1:identity:clusterSettings row keyed by
+// id="cluster", when an operator edits a runtime-tunable setting.
+// Read-merge: only the fields the caller passes change.
+//
+// Schema-equivalent to createClusterSettings but kept as a
+// distinct mutation so the audit trail can distinguish first-run
+// setup writes from admin edits, and so the args schema can be
+// tightened later (e.g. require non-empty registrationMode) without
+// disturbing first-run setup.
+//
+// Arguments mirror createClusterSettings.
+//
+
+/// Update the singleton cluster-settings row. Read-merges the existing row (update()): only the
+/// fields the caller actually passes change; every omitted field -- internalDomains, brand*, TTLs,
+/// bootstrap*, etc. -- inherits from the persisted row instead of being wiped to its empty default.
+/// registrationMode + internalDefaultRole stay @required because every settings edit carries them.
+/// `bootstrappedAt` is additionally @noUnset: the verifier's stamp (empty -> set) still lands, but
+/// no admin edit can take a stamped cluster back to un-bootstrapped by passing it explicitly empty
+/// -- un-bootstrapping is not an ordinary write.
+@noUnset("bootstrappedAt")
+mutation clusterSettings updateClusterSettings {
+  args {
+    id                         string!
+    clusterDomain              string
+    brandName                  string
+    brandPrimaryColor          string
+    brandLogoDataURI           string
+    brandIconDataURI           string
+    registrationMode           enum("open", "domain_restricted", "invite_only", "waitlist")!
+    registrationDomains        string
+    internalDomains            string
+    internalDefaultRole        enum("owner", "admin", "developer", "writer", "reader")!
+    registeredClientsJSON      string
+    accessRequestNotifyEmails  string
+    bootstrapEmail             string
+    bootstrapFirstName         string
+    bootstrapLastName          string
+    bootstrapPhone             string
+    bootstrapPrimaryRole       string
+    bootstrapGender            string
+    bootstrapBirthdate         string
+    bootstrappedAt             string
+    accessTokenTTLSeconds      int
+    refreshTokenTTLSeconds     int
+    magicLinkTTLSeconds        int
+    invitationTTLDays          int
+    refreshCookieSameSite      string
+    authoredAutomationsEnabled bool
+  }
+  update {
+    accept { id, clusterDomain, brandName, brandPrimaryColor, brandLogoDataURI, brandIconDataURI, registrationMode, registrationDomains, internalDomains, internalDefaultRole, registeredClientsJSON, accessRequestNotifyEmails, bootstrapEmail, bootstrapFirstName, bootstrapLastName, bootstrapPhone, bootstrapPrimaryRole, bootstrapGender, bootstrapBirthdate, bootstrappedAt, accessTokenTTLSeconds, refreshTokenTTLSeconds, magicLinkTTLSeconds, invitationTTLDays, refreshCookieSameSite, authoredAutomationsEnabled }
+  }
+}
+
+// updateIdentity
+// ==============
+//
+// Appends a new version of an identity record with the provided payload,
+// read-merged onto the persisted row.
+
+/// Update an identity record. Read-merges the existing row (update()): only the fields in `payload`
+/// change; every omitted field (identityType discriminator, credentials, label, active) inherits
+/// from the persisted row instead of being wiped. The row must already exist (use createIdentity
+/// to create).
+mutation identity updateIdentity {
+  args {
+    identityId  string!
+    payload     object!
+  }
+  update {
+    id: args.identityId
+    args.payload
+  }
+}
+
+// updateUser
+// ==========
+//
+// Partial-update of a v1:identity:user record. Uses update() (which
+// reads the latest existing row, splats the supplied fields on top,
+// and writes the merged payload) so a caller doesn't have to re-pass
+// every field on the user concept just to change ONE.
+//
+// Why update() and not insert(): MemQL's `insert()` is a full-replace
+// -- any field the caller omits gets dropped. A partial write carrying
+// only a handful of fields would silently wipe the user's directory
+// fields (firstName, lastName, phone, primaryRole, gender, birthdate,
+// ...) on every call.
+//
+// update() does a SHALLOW merge here: top-level fields in the partial
+// replace those in the prior; nested objects (like `preferences`) are
+// replaced whole, not deep-merged, so a caller changing one key of
+// `preferences` sends the whole object. (updateMyPreferences
+// deep-merges instead.)
+//
+// CALLERS, each of them Go that has authorized the write first: the
+// identity admin operations, which query the user first and either
+// stitch the full payload -- update() with a full payload behaves
+// identically to insert() -- or send displayName alone; and role
+// testing, which sends displayName alone to rename its own test
+// persona. DB acceptance tests also drive it as setup scaffolding, and
+// each stamps an internal origin.
+
+/// Partial update of a v1:identity:user row. Only the fields you pass are changed; other fields
+/// inherit from the prior row. SERVER-ONLY: the caller supplies both the target id and the payload,
+/// and the payload can carry `role`, so this is an administrative write gated in Go rather than a
+/// client-callable one.
+///
+/// `update { id: args.userId; args.payload }` relates the target to nothing: no predicate ties
+/// args.userId to actor.userId, `role` is a plain settable field carrying no @internal /
+/// @serverSet, and a payload SPLAT names no fields at all -- so validateMutationCallerArgs is
+/// structurally blind to it and would be even if `role` were annotated. Row-authz does not cover
+/// it either: `v1:identity:user` declares no tier, deliberately, for the reasons recorded at the
+/// concept. Without the annotation a client could name any user id and any role.
+///
+/// @serverOnly is the right gate rather than a stop-gap, because every legitimate caller is Go that
+/// has authorized the write first: the identity admin operations, behind their owner/admin gate,
+/// and role testing, which renames its own test persona with a payload of displayName alone after
+/// the operator's gates. The authorization genuinely lives in Go; this puts the boundary where it
+/// already is.
+@serverOnly
+mutation user updateUser {
+  args {
+    userId   string!
+    payload  object!
+  }
+  update {
+    id: args.userId
+    args.payload
+  }
+}
+
+// updateMyPreferences
+// ===================
+//
+// The self-scoped preferences write: the caller's own language,
+// notifications and timezone.
+//
+// `id: actor.userId`, and there is no caller-supplied target argument, so
+// pointing this at another user is not a permission the mutation refuses --
+// it is a call that cannot be written. There is no admin override either:
+// the administrative path is updateUser, which says so in its name and is
+// gated in Go.
+//
+// @mergeFields("preferences") makes the write a recursive deep merge
+// (mergePayloadFields -> deepMergeObjects). Without it, update() would
+// replace the whole preferences object with whatever subset the caller
+// sent, because an absent optional arg omits its leaf rather than writing a
+// null. With it, a stored key the call does not carry keeps its value.
+//
+// The @pattern checks refuse an out-of-contract value rather than clamp it:
+// a preference silently coerced to a value the person did not pick is worse
+// than an error.
+
+/// Update the CALLER's own v1:identity:user.preferences: language, notifications and timezone.
+/// Partial: an omitted field keeps its stored value. The target row is stamped from actor.userId,
+/// so there is no caller-supplied target and no admin override.
+@actor
+@mergeFields("preferences")
+mutation user updateMyPreferences {
+  args {
+    /// BCP 47 language tag (e.g. en-US). Empty clears it.
+    language                  string  @pattern("^$|^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+    /// Whether to receive notifications.
+    notifications             bool
+    /// IANA timezone name (e.g. America/Los_Angeles). Empty falls back to UTC.
+    timezone                  string  @pattern("^$|^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$")
+  }
+  update {
+    id: actor.userId
+    preferences: {
+        language: args.language,
+        notifications: args.notifications,
+        timezone: args.timezone,
+      }
+  }
+}
+
+// updateMyName / setMyAvatar / clearMyAvatar
+// ==========================================
+//
+// The caller's three writes to their own name and photo. Each is the
+// updateMyPreferences shape: `id: actor.userId`, so the row is the caller's
+// by construction and there is no target argument to point at somebody
+// else. Renaming another person stays an administrative write (updateUser,
+// gated in Go).
+//
+// # The name travels as three fields, and the client keeps them agreeing
+//
+// firstName / lastName become the JWT's given_name / family_name, and
+// displayName is the full name. The concept documents the convention
+// (displayName = firstName + ' ' + lastName); the client composes it, and
+// the mutation takes all three rather than inventing a string operator the
+// language does not have. A whitespace-only name is refused by the patterns
+// below, not trimmed into an empty one.
+//
+// # Why the photo is bounded at 40,000 characters
+//
+// The avatar lives on the user row, and that row is read every time an actor
+// is built (userByIdSystem projects userFull). A photo cropped and resized to
+// 160x160 encodes to well under 30 KB, so the bound is a ceiling on what a
+// client can make every sign-in carry rather than a limit a real photo meets.
+// The pattern admits only an inline base64 image of three types: no remote
+// URL can be stored, so a photo can never become a request a reader's client
+// makes elsewhere.
+
+/// Change the CALLER's own name. The row is stamped from actor.userId: there is no target
+/// argument, so another person's name cannot be written here. firstName and lastName flow to the
+/// JWT as given_name / family_name; displayName is the full name.
+@actor
+mutation user updateMyName {
+  args {
+    /// Given name. Must contain something other than whitespace.
+    firstName    string!  @maxLength(80)   @pattern("[^[:space:]]")
+    /// Family name. Empty clears it.
+    lastName     string   @maxLength(80)
+    /// The full name, normally firstName + ' ' + lastName.
+    displayName  string!  @maxLength(160)  @pattern("[^[:space:]]")
+  }
+  update {
+    accept { firstName, displayName }
+    stamp {
+      id: actor.userId
+      lastName: args.lastName ?? ""
+    }
+  }
+}
+
+/// Set the CALLER's own photo: an inline base64 data: URL (image/webp, image/jpeg or image/png)
+/// of at most 40,000 characters. The row is stamped from actor.userId.
+@actor
+mutation user setMyAvatar {
+  args {
+    /// The photo, cropped square and resized by the client.
+    avatar  string!  @maxLength(40000)  @pattern("^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$")
+  }
+  update {
+    id: actor.userId
+    avatar: args.avatar
+  }
+}
+
+/// Remove the CALLER's own photo. The row is stamped from actor.userId.
+@actor
+mutation user clearMyAvatar {
+  update {
+    id: actor.userId
+    avatar: ""
+  }
+}
+
+/// Rename an enrolled passkey. Changes only the display label -- the credential itself is untouched.
+mutation identity renamePasskeyIdentity {
+  args {
+    identityId  string!
+    label       string!
+  }
+  update {
+    id: args.identityId
+    args.label
+  }
+}
+
+/// Revoke (deactivate) a passkey identity row. Soft-delete via active=false -- the row stays for
+/// audit, and its credential id stays taken so the same authenticator cannot be re-enrolled onto a
+/// fresh row.
+mutation identity revokePasskeyIdentity {
+  args {
+    identityId  string!
+  }
+  update {
+    id: args.identityId
+    active: false
+  }
+}
+
+/// Persist an enrolment-token row at issue time.
+///
+/// `invitationId` is the invitation-accept path's attribution.
+/// OPTIONAL, and in accept{} rather than stamp{}, so an omitted arg is dropped
+/// from the payload entirely and every other issuer writes no key at all.
+/// `issuedBy` stays a USER on every path -- the concept declares it
+/// a parent edge onto v1:identity:user and the engine refuses anything else --
+/// which is why the invitation gets a field of its own instead of riding there.
+mutation enrolmentToken createEnrolmentToken {
+  args {
+    enrolmentId   string!
+    userId        string!
+    tokenHash     string!
+    issuedBy      string!
+    expiresAt     string!
+    sourceIP      string
+    invitationId  string
+  }
+  insert {
+    accept { userId, tokenHash, issuedBy, expiresAt, invitationId }
+    stamp {
+      id: args.enrolmentId
+      sourceIP: args.sourceIP ?? ""
+    }
+  }
+}
+
+/// Stamp an enrolment-token row consumed.
+mutation enrolmentToken consumeEnrolmentToken {
+  args {
+    enrolmentId     string!
+    consumedAt      string!
+    consumedFromIP  string
+  }
+  update {
+    accept { consumedAt }
+    stamp {
+      id: args.enrolmentId
+      consumedFromIP: args.consumedFromIP ?? ""
+    }
+  }
+}
+
+/// Stamp an enrolment-token row revoked.
+mutation enrolmentToken revokeEnrolmentToken {
+  args {
+    enrolmentId  string!
+    revokedAt    string!
+  }
+  update {
+    accept { revokedAt }
+    stamp {
+      id: args.enrolmentId
+    }
+  }
+}
+
+// createRecoveryKeyIdentity
+// =========================
+//
+// Persists a freshly-minted owner recovery key. Takes the HASH, never the
+// plaintext -- the signature is the enforcement, exactly as in
+// createEnrolmentToken: a caller cannot hand this mutation a plain key even by
+// mistake, because there is no parameter for one.
+//
+// EVERY ARG IS @required, INCLUDING rotatedFrom, for createPasskeyIdentity's
+// reason. `credentials` is rebuilt here as an object literal and an absent
+// optional arg omits its leaf, so on an insert with a caller-chosen id a
+// second write read-merges and replaces the WHOLE object -- destroying leaves
+// the second call did not pass. @mergeFields is a load-time error on an
+// insert, so the destroying call is made unspellable instead. Nothing is
+// lost: the mint path has every value by construction, and an empty
+// rotatedFrom on the first mint is a legal value passed explicitly.
+
+/// Persist a minted owner recovery key. Stores only the SHA-256 digest; the plaintext is revealed
+/// once at claim time and never persisted.
+///
+/// Why actor.userId scoping is not the fix: the mint invariant runs at identity boot under the
+/// system actor, so actor.userId is empty and a self-scoped filter would refuse the only caller
+/// there is. And scoping to the CALLER would be actively wrong here rather than merely useless --
+/// it would legitimise a caller minting a recovery key for themselves, which is the escalation
+/// this construct must not offer at all. @serverOnly bars it from the generated SDK; the engine's
+/// credential-actor guard rejects a non-system actor writing the row even over a raw mutation call.
+/// Both, because either alone leaves a route: the SDK is not the only way to name a mutation.
+@serverOnly
+mutation identity createRecoveryKeyIdentity {
+  args {
+    identityId        string!
+    userId            string!
+    label             string!
+    keyHash           string!
+    boundOwnerUserId  string!
+    mintedBy          string!
+    rotatedFrom       string!
+  }
+  insert {
+    id: args.identityId
+    args.userId
+    identityType: "recovery_key"
+    credentials: {
+        keyHash: args.keyHash,
+        boundOwnerUserId: args.boundOwnerUserId,
+        mintedBy: args.mintedBy,
+        claimedAt: "",
+        claimedFromIP: "",
+        redeemedAt: "",
+        redeemedFromIP: "",
+        rotatedFrom: args.rotatedFrom
+      }
+    args.label
+    active: true
+  }
+}
+
+// claimRecoveryKey
+// ================
+//
+// Stamps the moment an operator was shown the plaintext. The key stays usable
+// afterwards -- claiming is not spending -- but it stops being re-mintable,
+// because from here on somebody holds it.
+//
+// @mergeFields("credentials") makes this nested write MERGE-SEMANTIC. Without
+// it the two stamped leaves would be the whole `credentials` object and
+// keyHash itself would be destroyed, which is a bricked credential rather than
+// a lost field: nothing could ever resolve the row again, and the break-glass
+// route would be silently gone until somebody needed it.
+
+/// Stamp claimedAt / claimedFromIP after revealing a recovery key's plaintext exactly once.
+///
+/// Why actor.userId scoping is not the fix: the sole caller is the operator's recovery-key claim
+/// command, running inside the identity service under the system actor with no human actor at all
+/// -- claiming exists for the operator who cannot sign in, so actor.userId is empty and a
+/// self-scoped filter would match nothing. @serverOnly keeps it off the wire entirely, which is the
+/// stronger statement: no client has any business touching a recovery-key row.
+@serverOnly
+@mergeFields("credentials")
+mutation identity claimRecoveryKey {
+  args {
+    identityId     string!
+    claimedAt      string!
+    claimedFromIP  string!
+  }
+  update {
+    id: args.identityId
+    credentials: {
+        claimedAt: args.claimedAt,
+        claimedFromIP: args.claimedFromIP
+      }
+  }
+}
+
+// redeemRecoveryKey
+// =================
+//
+// Spends the key. Stamps the redemption and DEACTIVATES the row
+// in the same write.
+//
+// THE `active: false` IS THE SINGLE-USE GUARANTEE AND MUST NOT BE SPLIT OUT.
+// Redemption and deactivation in one mutation means there is no window in
+// which a redeemed key is still resolvable as live -- a second presentation of
+// the same plaintext during that window would enrol a second passkey against
+// an owner who by definition is not watching. Two mutations would also let a
+// caller do the first and forget the second, which is a standing
+// owner-equivalent password created by omission.
+//
+// The successor is minted by the standing invariant rather than here, so the
+// cluster is never left without a break-glass route.
+//
+// @mergeFields("credentials") for the same reason as claimRecoveryKey: the two
+// stamped leaves must not become the whole object.
+
+/// Spend a recovery key: stamp redeemedAt / redeemedFromIP and deactivate the row in one write.
+///
+/// Why actor.userId scoping is not the fix: redemption is PRE-ACTOR by construction -- the whole
+/// point is an owner with no sign-in route, so actor.userId is empty and a self-scoped filter would
+/// refuse every redemption. The row is selected by an id the ceremony resolved ITSELF, from the
+/// keyHash it just verified, never from a caller argument; the caller proves possession of a
+/// 256-bit secret, which is the authorization. @serverOnly bars it from the wire.
+@serverOnly
+@mergeFields("credentials")
+mutation identity redeemRecoveryKey {
+  args {
+    identityId      string!
+    redeemedAt      string!
+    redeemedFromIP  string!
+  }
+  update {
+    id: args.identityId
+    credentials: {
+        redeemedAt: args.redeemedAt,
+        redeemedFromIP: args.redeemedFromIP
+      }
+    active: false
+  }
+}
+
+// deactivateRecoveryKey
+// =====================
+//
+// The rotation path's half of "mint a replacement, retire the predecessor".
+// Distinct from redeemRecoveryKey because the two are different
+// events with different audit meanings: a redeemed key was USED, a
+// deactivated one was REPLACED without ever being used, and collapsing them
+// would make the audit trail unable to tell a break-glass event from
+// routine hygiene.
+
+/// Retire a recovery key without spending it -- the predecessor half of an owner-driven rotation.
+///
+/// Why actor.userId scoping is not the fix: the recovery key's `userId` is the bound cluster owner,
+/// and rotation is reachable by an ADMIN as well as by that owner (the identity admin operations'
+/// owner/admin gate), so actor.userId==userId would refuse the admin half of the callers it exists
+/// for. The owner/admin check runs in the identity admin operations before this is called, and the
+/// post-redemption successor path calls it under the system actor with no human actor at all.
+@serverOnly
+mutation identity deactivateRecoveryKey {
+  args {
+    identityId  string!
+  }
+  update {
+    id: args.identityId
+    active: false
+  }
+}
+
+/// Mint a user-targeted invitation: the credential that lets an address register.
+///
+/// The one writer of kind="user" invitations. Without it an owner could put a
+/// cluster into invite_only mode and then have no way to let anybody in.
+///
+/// Only the token HASH is written. The plaintext is returned once by the
+/// caller's reply and persisted nowhere, the same convention every other
+/// credential row in this domain follows.
+///
+/// @serverOnly, and actor.userId scoping is not the fix -- it is the WRONG
+/// question. This row does not belong to the caller. An invitation is a
+/// credential for somebody who has no account yet, so there is no ownership
+/// relation for a per-row filter to test; scoping to actor.userId would say
+/// "you may invite yourself", which is not an operation anybody wants.
+///
+/// The real decision is "may this caller invite anyone at all", which is a
+/// ROLE question, and it has a second half no row carries: the cluster's
+/// registration policy. Under domain_restricted the address must match the
+/// allowlist; under open the link is a courtesy rather than a gate. Neither
+/// fact is on the invitation, so the check cannot be a filter over it. The
+/// identity admin operations are where the caller, their role and the
+/// cluster settings are all in hand at once.
+@serverOnly
+mutation invitation createUserInvitation {
+  args {
+    invitationId  string!
+    email         string!
+    tokenHash     string!
+    expiresAt     datetime!
+    inviterId     string!
+    inviterName   string
+    role          string
+    // A LIST of group ids: `array`, because the argument validator refuses a
+    // list where `object` is declared.
+    groupIds      array
+    accountId     string
+    accountRole   string
+  }
+  insert {
+    accept { tokenHash, expiresAt, inviterId }
+    stamp {
+      id: args.invitationId
+      kind: "user"
+      inviteeEmail: args.email
+      inviteeRole: args.role ?? ""
+      inviterName: args.inviterName ?? ""
+      // The groups this person joins on acceptance, validated at ISSUE by
+      // the handler, and the account tie stamped from the first
+      // account-kind group among them so invitationsForAccount finds the
+      // invitation.
+      groupIds: args.groupIds ?? []
+      accountId: args.accountId ?? ""
+      // The role the invitee takes in accountId, validated at issue by
+      // the handler. NO `??`: an
+      // absent argument leaves the key out of the row, and that is the
+      // point. An engine of the previous release still serving during a
+      // roll rewrites invitation rows (the accepted stamp) and refuses a key
+      // its concept does not declare, so an invitation that names no
+      // account role must store none.
+      accountRole: args.accountRole
+      status: "pending"
+      active: true
+      // not_attempted until recordUserInvitationDelivery says otherwise. The
+      // row exists BEFORE the send -- the link is composed from it -- so the
+      // verdict is a second write rather than an argument here.
+      deliveryState: "not_attempted"
+    }
+  }
+}
+
+/// Record what happened to an invitation's EMAIL, on the row.
+///
+/// The verdict also reaches the audit trail and the issuing operator's own
+/// response. Neither is visible to the operator who comes back a week later and
+/// asks why somebody never joined: `status: pending` reads identically whether
+/// the invitee got the link or no mail ever left.
+///
+/// A SECOND WRITE rather than an argument to createUserInvitation, because the
+/// row has to exist before the link can be composed and the link has to exist
+/// before anything can be sent. It is also what a resend updates.
+///
+/// @serverOnly, and actor.userId scoping is NOT the fix here.
+///
+/// Caller-scoping restricts WHOSE rows a caller may write. It cannot restrict
+/// WHAT may be claimed about them, and the value this mutation carries is a
+/// claim about the SERVER'S OWN I/O -- whether a mail provider accepted the
+/// message. An operator scoped to their own invitations could still stamp
+/// `sent` on one nobody sent, which makes the row lie in exactly the direction
+/// it exists to stop: a list reading "delivered" when nothing was delivered
+/// hides an invitation that never arrived.
+///
+/// So the bar is not about ownership at all. There is no caller: the identity
+/// node writes this under internal origin, immediately after the send it just
+/// attempted, recording something only it observed.
+@serverOnly
+mutation invitation recordUserInvitationDelivery {
+  args {
+    invitationId   string!
+    /// not_attempted when this node has no mail seam -- nobody asked for a
+    /// send; sent when the provider accepted it; failed when it was tried and
+    /// refused. What the issuing path OBSERVED, never a guess.
+    deliveryState  enum("not_attempted", "sent", "failed")!
+    /// The provider's own text when deliveryState is failed, so an operator can
+    /// tell a refused credential from a refused sender from an unreachable
+    /// host. NEVER the link: that is a bearer credential.
+    deliveryError  string
+  }
+  update {
+    id: args.invitationId
+    deliveryState: args.deliveryState
+    deliveryError: args.deliveryError ?? ""
+    deliveryAttemptedAt: now
+  }
+}
+
+/// Bind a pending user invitation to the browser in which its invitee
+/// confirmed it.
+///
+/// The invitation arrives by email, which means that on its own its holder is
+/// anybody who can read the mailbox -- a forwarded message, a shared alias, a
+/// mail scanner that follows links. This stamps the SHA-256 digest of the nonce
+/// handed to that browser as a cookie, and the accept path then completes only
+/// for a browser that presents the preimage. It is magicLinkRequest's device
+/// binding applied one credential over. It runs on the confirming POST, never
+/// on the GET that opens the link: a scanner or link preview that fetches the
+/// link first must not take the invitation.
+///
+/// FIRST WRITE ONLY, AND THE NO-OVERWRITE RULE IS THE WHOLE CONTROL. A row a
+/// second browser can re-bind is an unbound row: the forwardee confirms,
+/// takes the binding, and the accept then completes for THEM while
+/// the person the invitation names is locked out of their own invitation. So
+/// "do not overwrite" is not idempotence hygiene, it is the property the field
+/// exists for, and every caller has to preserve it.
+///
+/// IT IS NOT ENFORCED HERE, and it cannot be. A mutation body has no predicate
+/// to hang a compare-and-swap on -- `update{}` is a read-merge-write, ZERO
+/// mutations in this tree carry a filter, and two concurrent writers each
+/// produce a version with neither able to tell it lost. The magic-link consume
+/// has the same limit and takes the same answer: the compare and the swap both
+/// happen in Go, inside one critical section, in the identity service's store.
+/// This construct is the SWAP half, and it is unconditional by construction.
+///
+/// @serverOnly, and here actor.userId scoping is not merely the wrong question
+/// -- it is answered "yes" by exactly the caller who must be refused. This
+/// writes a caller-supplied DIGEST that decides which browser may accept, which
+/// is a credential-forging shape: on the wire, any authenticated caller could
+/// bind an invitation they merely know the id of to a cookie they hold, and
+/// then accept it. A self-scoped filter passes them, because they
+/// legitimately are an authenticated user. And the legitimate caller cannot be
+/// scoped at all, for markUserInvitationAccepted's reason one construct down:
+/// the person confirming an invitation has no account yet, so actor.userId is
+/// empty for every honest call.
+@serverOnly
+mutation invitation bindUserInvitation {
+  args {
+    invitationId  string!
+    bindingHash   string!
+  }
+  update {
+    accept { bindingHash }
+    stamp {
+      id: args.invitationId
+    }
+  }
+}
+
+/// Stamp a user invitation accepted, at the moment its holder finishes
+/// registering.
+///
+/// THE WRITE THAT MAKES THE CREDENTIAL SINGLE-USE. The resolve path refuses a
+/// row whose status is not "pending" with `invitation_already_used`, and this
+/// is the only write that moves a kind="user" row off "pending". Without it one
+/// link would be redeemable for its whole TTL, and a forwarded email would stay
+/// live for every recipient who read it.
+///
+/// respondedAt rather than a second timestamp, because the concept carries ONE
+/// response stamp, which revokeUserInvitation writes too. `active` is
+/// deliberately untouched: it means "not soft-cancelled", which is what
+/// revokeUserInvitation writes, and an accepted invitation was not cancelled.
+/// Keeping the two outcomes distinct on the row is what lets the redemption
+/// path tell "somebody cancelled this" from "you already used this" -- the
+/// distinction revokeUserInvitation records just below.
+///
+/// `inviteeId` is required rather than optional, for the accept path's
+/// reason: `??` is blank-coalescing, so an optional one would let a caller that
+/// resolved no user id write the empty string and leave a row that says accepted
+/// without saying by whom. The sigil buys PRESENCE rather than content, though --
+/// required-arg validation admits "" -- so the refusal that actually holds the
+/// line is in the identity service, which will not send either id empty.
+/// The id always exists by then: the invitee's user row is created or resolved by
+/// the redemption path before the invitation is stamped, never after.
+///
+/// @serverOnly, and actor.userId scoping is not the fix. The answer differs from
+/// the user invitation's by one step rather than in kind. The caller is the INVITEE,
+/// mid-registration: this runs on the redemption path, which is unauthenticated
+/// by construction -- it IS the request that creates the account -- so
+/// actor.userId is empty for every legitimate caller and a self-scoped filter
+/// would match zero rows for the only caller that ever runs it.
+///
+/// The row's two user pointers are no better. `inviterId` names the wrong person
+/// outright, and revokeUserInvitation records the same policy objection to
+/// filtering on it. `inviteeId` is the field this mutation SETS: it is empty on
+/// every kind="user" row until this write lands, so a filter over it would test
+/// the value being written.
+///
+/// What authorizes the write is possession of the token: the caller presented a
+/// plaintext whose SHA-256 matches the row's tokenHash, and the resolve path
+/// checked kind, active, status, expiry and the invited ADDRESS before this
+/// runs. The boundary sits where that authorization already lives, which is the
+/// argument setOAuthClientCORSOrigins makes. On the
+/// wire this would also be the denial-of-service primitive the write itself
+/// creates: burning an invitation is what makes it single-use, so any
+/// authenticated caller could name an arbitrary invitation id and burn it before
+/// its holder ever clicked.
+@serverOnly
+mutation invitation markUserInvitationAccepted {
+  args {
+    invitationId  string!
+    inviteeId     string!
+  }
+  update {
+    accept { inviteeId }
+    stamp {
+      id: args.invitationId
+      status: "accepted"
+      respondedAt: now
+    }
+  }
+}
+
+/// Revoke an unaccepted invitation before its TTL runs out.
+///
+/// @serverOnly, and actor.userId scoping is not the fix -- it would be a
+/// narrower rule than the one that is correct. Scoping to the caller means
+/// only the ORIGINAL INVITER can revoke, and the case revocation exists for is
+/// precisely the one where that is wrong: an admin sends a link to the wrong
+/// address and an owner has to kill it. `inviterId` is on the row, so the
+/// filter is expressible; it is just the wrong policy.
+///
+/// The right rule is the same owner/admin gate the issuing side takes, applied
+/// in the identity admin operations where the caller's role is in hand -- with
+/// one audited event per call, refusals included.
+///
+/// A SOFT cancel: active goes false and the row stays. It is audit history, and
+/// its tokenHash must remain taken -- revoking a row does not make the holder
+/// forget the token they were sent, and a hash that came free could be minted
+/// onto a second invitation. Same reasoning the passkey revoke path records.
+///
+/// Distinct from acceptance all the way down, so the redemption path can tell
+/// "somebody cancelled this" from "you already used this" -- two different
+/// next steps for the person holding the link.
+@serverOnly
+mutation invitation revokeUserInvitation {
+  args {
+    invitationId  string!
+  }
+  update {
+    stamp {
+      id: args.invitationId
+      active: false
+      status: "dismissed"
+      respondedAt: now
+    }
+  }
+}
+
+// ---- Groups ----
+//
+// Both are @serverOnly, and that is the whole access story for these rows.
+// v1:identity:group and v1:identity:groupMembership are UNOWNED: no
+// principal owns them, so there is no owned tier for a caller-reachable
+// mutation to pass through, and a client-reachable writer here would be a
+// primitive for putting yourself into any client's group. Every legitimate
+// write goes through the group builtins (groupCreate and its siblings), whose
+// executor checks the caller's capability and rank first and then writes
+// under internal origin.
+//
+// They take the WHOLE row rather than a delta, because a caller-supplied
+// partial update of an append-only row is a read-merge the executor has
+// already done: it reads the current version, applies the change it was
+// asked for, and restates the result. Splitting that across two places
+// would give the two of them different ideas about what an omitted field means.
+
+/// Write one v1:identity:group row.
+///
+/// @serverOnly, and actor.userId scoping is not the fix -- it is the thing this
+/// concept deliberately does not have. v1:identity:group is UNOWNED:
+/// ownerUserId is always empty because the row is the deployment's record,
+/// not a person's. So there is no field for
+/// `row.ownerUserId == actor.userId` to compare against, and stamping the caller in
+/// would make the group readable by them alone and by no other admin -- the
+/// opposite of what a shared registry is. Authorization is the caller's
+/// capability and rank, checked in Go by the group builtins before this runs.
+@serverOnly
+mutation group writeGroup {
+  args {
+    groupId      string!
+    name         string!
+    description  string
+    kind         string!
+    accountId    string
+    status       string!
+    archivedAt   string
+  }
+  insert {
+    accept { name, kind, status }
+    stamp {
+      id:          args.groupId
+      ownerUserId: ""
+      description: args.description ?? ""
+      accountId:   args.accountId ?? ""
+      archivedAt:  args.archivedAt ?? ""
+    }
+  }
+}
+
+/// Write one v1:identity:groupMembership row.
+///
+/// @serverOnly, and actor.userId scoping is worse than merely unavailable here.
+/// The obvious owner field would be `userId`, the member -- and an owned row
+/// admits its owner's INSERTS, so scoping to actor.userId would hand every
+/// person on the cluster a primitive for writing their own membership into any
+/// client's group. That is why the row is unowned and this writer is off the
+/// wire.
+@serverOnly
+mutation groupMembership writeGroupMembership {
+  args {
+    accountId     string
+    membershipId  string!
+    groupId       string!
+    userId        string!
+    origin        string!
+    addedBy       string
+    status        string!
+    removedAt     string
+    removedBy     string
+  }
+  insert {
+    accept { groupId, userId, origin, status, accountId }
+    stamp {
+      id:          args.membershipId
+      ownerUserId: ""
+      addedBy:     args.addedBy ?? ""
+      removedAt:   args.removedAt ?? ""
+      removedBy:   args.removedBy ?? ""
+    }
+  }
+}

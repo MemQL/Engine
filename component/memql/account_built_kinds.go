@@ -9,18 +9,15 @@ package memql
 // from the account. On a row of an organization-owned kind
 // (organizationOwnedConcept) recorded under an account, the engine itself
 // puts the stored owner back on every write, whoever writes
-// (organizationRestore, executor_mutation.go). The cluster relies on an owner
-// staying who it was: a credential, for one, never changes hands
-// (owner_held_write_guard.go). So a person an account removes keeps what they
-// built there, and it keeps running. What that person may still READ is the
-// boundary's to decide; it is not decided by giving their rows to somebody
-// else. How ownership should move, kind by kind, is the owner's decision and
-// is not built.
+// (organizationRestore, executor_mutation.go). So a person an account removes
+// keeps what they built there, and it keeps running. What that person may
+// still READ is the boundary's to decide; it is not decided by giving their
+// rows to somebody else. How ownership should move, kind by kind, is the
+// owner's decision and is not built.
 //
 // WHAT IS NOT AN ORGANIZATION KIND. A kind whose account field is a list
-// (account="accountIds") is a person's own row shared WITH accounts. A
-// credential and the engine's records about one are one person's (ownerHeld).
-// An access code and its session are a site's bookkeeping about its visitors
+// (account="accountIds") is a person's own row shared WITH accounts. An
+// access code and its session are a site's bookkeeping about its visitors
 // (visitorAccessKinds). The authority records (account, group, membership,
 // invitation, user) are the account's structure (authorityRecordKinds).
 
@@ -54,12 +51,11 @@ var authorityRecordKinds = map[string]bool{
 // organizationKind reports whether concept is a kind whose rows an account's
 // people share and whose owner is a named field: the owned tier, an owner
 // field other than "id", and either account="accountId" or
-// organizationOwnedConcept. Never an owner-held kind, an access code or its
-// session, or an authority record (account, group, membership, invitation,
-// user).
+// organizationOwnedConcept. Never an access code or its session, or an
+// authority record (account, group, membership, invitation, user).
 func organizationKind(concept string) bool {
 	concept = strings.TrimSpace(concept)
-	if _, held := ownerHeld[concept]; held || visitorAccessKinds[concept] || authorityRecordKinds[concept] {
+	if visitorAccessKinds[concept] || authorityRecordKinds[concept] {
 		return false
 	}
 	decl := rowAuthzDeclFor(concept)

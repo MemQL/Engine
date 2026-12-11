@@ -6,10 +6,11 @@ package memql
 
 import (
 	"encoding/json"
-	concept "github.com/MemQL/Engine/component/database/memory-nodes"
-	languageParser "github.com/MemQL/Engine/component/language/parser"
 	"strings"
 	"testing"
+
+	concept "github.com/MemQL/Engine/component/database/memory-nodes"
+	languageParser "github.com/MemQL/Engine/component/language/parser"
 )
 
 func loadFlipProbe(t *testing.T, doc, annot string) *Function {

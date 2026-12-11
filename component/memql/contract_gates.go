@@ -108,11 +108,10 @@ func contractGateOptions(functions *FunctionRegistry) dslgate.Options {
 // real parser's answer to a probe, so the gate and the runtime cannot disagree
 // about the rule even if the rule changes.
 //
-// Empty is the case worth catching. A profile-`object` builtin declared with
-// an empty body is a shape somebody writes on purpose --
-// "@args(profile=object)" reads like a house style rather than a claim about
-// the call -- and the automation beside it is then dead for as long as it is
-// deployed.
+// Empty is the case worth catching. A profile-`object` builtin with a
+// required field, called with nothing, is well-formed on each side -- the
+// declaration and the call live in different files -- and the automation
+// beside it is then dead for as long as it is deployed.
 func builtinStepRefusal(functions *FunctionRegistry) func(string, string) (string, bool) {
 	return func(name, args string) (string, bool) {
 		if functions == nil {

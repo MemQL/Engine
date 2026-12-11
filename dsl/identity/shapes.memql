@@ -1,0 +1,565 @@
+/// Full projection of v1:identity:account -- an operator-managed customer record. Carries the two
+/// @pii contact fields, so every query binding this shape must constrain its caller; both account
+/// reads do, via the `row.ownerUserId == actor.userId` conjunct that the concept's owned tier also injects.
+/// ownerUserId is projected deliberately: it names who manages the customer and is the row's authz
+/// key, so hiding it would make the tier invisible to every reader that depends on it.
+@row
+shape account accountFull {
+  row.id
+  ownerUserId
+  name
+  status
+  description
+  primaryContactName
+  primaryContactEmail
+  externalRef
+  archivedAt
+  updatedAt
+  row.createdAt
+}
+
+/// Full projection of v1:identity:accessRequest including review state and risk signals.
+@row
+shape accessRequest accessRequestFull {
+  row.id
+  email
+  name
+  additionalContext
+  status
+  riskScore
+  riskSignals
+  sourceIP
+  userAgent
+  reviewedBy
+  reviewedAt
+  reviewerNote
+  invitationId
+  row.createdAt
+}
+
+/// Full projection of v1:identity:auditEvent including actor, target, and source attribution.
+@row
+shape auditEvent auditEventFull {
+  row.id
+  occurredAt
+  category
+  action
+  actorUserId
+  actorEmail
+  actorRole
+  actorIdentityId
+  targetType
+  targetId
+  targetEmail
+  detail
+  sourceIP
+  userAgent
+  correlationId
+  outcome
+  failureReason
+  prevEventHash
+  row.createdAt
+}
+
+/// Full projection of v1:identity:authActivity -- the routine authentication mechanics log.
+/// retiredTokenHash IS projected: it is the digest of a token that can no longer be
+/// used, so it discloses nothing a live credential would, and an operator investigating a replay
+/// needs to see which rotation retired the hash the security signal names.
+@row
+shape authActivity authActivityFull {
+  row.id
+  occurredAt
+  action
+  sessionId
+  actorUserId
+  actorEmail
+  actorRole
+  actorIdentityId
+  sourceIP
+  userAgent
+  clientLabel
+  outcome
+  failureReason
+  retiredTokenHash
+  detail
+  row.createdAt
+}
+
+/// Full projection of v1:identity:authCode. Only the SHA-256 hash exists to project -- no
+/// plaintext code is stored -- so a query result can never be replayed at the token endpoint.
+@row
+shape authCode authCodeFull {
+  row.id
+  codeHash
+  clientId
+  redirectURI
+  state
+  userId
+  identityId
+  magicLinkRequestId
+  expiresAt
+  consumedAt
+  consumedFromIP
+  row.createdAt
+}
+
+/// Full projection of v1:identity:oauthClient -- a dynamically-registered (RFC 7591) public OAuth
+/// client. No secret field; public clients only.
+@row
+shape oauthClient oauthClientFull {
+  row.id
+  clientId
+  clientName
+  redirectURIsJSON
+  grantTypes
+  responseTypes
+  tokenEndpointAuthMethod
+  registeredAt
+  corsOriginsJSON
+  row.createdAt
+}
+
+/// The credentialed-CORS allowance alone -- the client id and the granted origins,
+/// nothing else. Narrower than oauthClientFull on purpose: the origin decision is made on an
+/// unauthenticated preflight, and a projection that also carried redirectURIsJSON would put the
+/// registration metadata of every granted client on a code path that needs neither.
+@row
+shape oauthClient oauthClientCORSGrant {
+  row.id
+  clientId
+  corsOriginsJSON
+}
+
+/// Full projection of v1:identity:authSession including revocation state.
+@row
+shape authSession authSessionFull {
+  row.id
+  userId
+  identityId
+  subject
+  tokenHash
+  refreshTokenHash
+  previousRefreshTokenHash
+  previousRotatedAt
+  source
+  clientLabel
+  expiresAt
+  lastRefreshedAt
+  firstAuthenticatedAt
+  lastActivityAt
+  revokedAt
+  revokedReason
+  row.createdAt
+}
+
+/// Self-service projection of v1:identity:authSession -- what a person may see about their own
+/// sessions.
+///
+/// NO TOKEN HASHES, and that is the whole reason this shape exists rather than reusing
+/// authSessionFull. A session list is read by the signed-in person it describes; authSessionFull
+/// carries tokenHash, refreshTokenHash and previousRefreshTokenHash, and a projection that reaches a
+/// client must not carry the digests the auth hot path looks rows up BY. They are not the plaintext
+/// -- but they are the lookup key, and there is no reason for a session list to know them.
+@row
+shape authSession authSessionSelf {
+  row.id
+  source
+  clientLabel
+  firstAuthenticatedAt
+  lastActivityAt
+  lastRefreshedAt
+  expiresAt
+  row.createdAt
+}
+
+/// Another person's sessions, as an owner or admin reads them.
+///
+/// NO TOKEN HASHES, for the reason authSessionSelf states and one more. authSessionSelf omits them
+/// because a person reading their OWN sessions has no use for the digests the auth hot path looks
+/// rows up by; this shape omits them because it is read ACROSS accounts, so a projection that
+/// carried them would hand every session digest in the cluster to any admin who wanted a count.
+///
+/// It carries what authSessionSelf deliberately does not -- `userId`, `subject`, `revokedAt` and
+/// `revokedReason` -- because the reader is looking at somebody else: a row has to name whose it is,
+/// and a session list that cannot show revoked state cannot tell "signed in on three devices" from
+/// "signed in once and revoked twice".
+@row
+shape authSession authSessionAdminSummary {
+  row.id
+  userId
+  subject
+  source
+  clientLabel
+  firstAuthenticatedAt
+  lastActivityAt
+  lastRefreshedAt
+  expiresAt
+  revokedAt
+  revokedReason
+  row.createdAt
+}
+
+/// Full projection of v1:identity:clusterSettings -- the singleton runtime-editable cluster
+/// configuration row.
+@row
+shape clusterSettings clusterSettingsFull {
+  row.id
+  registrationMode
+  registrationDomains
+  internalDomains
+  internalDefaultRole
+  brandName
+  brandPrimaryColor
+  brandLogoDataURI
+  registeredClientsJSON
+  accessRequestNotifyEmails
+  accessRequestNotifyThrottleMins
+  bootstrapEmail
+  bootstrappedAt
+  authoredAutomationsEnabled
+  row.createdAt
+}
+
+/// Comprehensive identity projection: a credential set owned by a user. Use userFull for the
+/// person.
+@row
+shape identity identityFull {
+  row.id
+  userId
+  identityType
+  credentials
+  label
+  active
+  lastUsedAt
+  row.createdAt
+}
+
+/// Compact identity projection with the identifying fields only. The full credentials object lives
+/// on identityFull.
+@row
+shape identity identitySummary {
+  row.id
+  userId
+  identityType
+  label
+  active
+}
+
+/// Comprehensive invitation projection
+@row
+shape invitation invitationFull {
+  row.id
+  kind
+  active
+  inviterId
+  inviterName
+  inviteeId
+  inviteeEmail
+  inviteeName
+  inviteeRole
+  tokenHash
+  previousTokenHash
+  bindingHash
+  expiresAt
+  status
+  respondedAt
+  accountId
+  accountRole
+  groupIds
+  row.createdAt
+}
+
+/// An invitation as an operator reads it: who was invited, at what role, by whom, whether the mail
+/// went out, and when it expires.
+///
+/// NO TOKEN HASHES -- not `tokenHash`, not `previousTokenHash`, not `bindingHash` -- and that is the
+/// whole reason this exists beside invitationFull. A read that declares no shape projects the
+/// concept's every field, all three digests included. They are not the plaintext token, but they
+/// are the key the resolve path looks an invitation up BY, and a list of pending invitations has no
+/// use for them. Same rule authSessionSelf records for sessions.
+///
+/// It ADDS the three delivery fields invitationFull does not carry. Whether the
+/// invitation email was attempted, sent or failed is the first thing an operator needs from this
+/// row -- an invitation that looks issued and was never delivered is the failure this list exists to
+/// make visible -- and `deliveryState` alone cannot say it: `not_attempted` means no mail is wired
+/// on this cluster, which is a configuration statement, while `failed` plus `deliveryError` is an
+/// incident.
+@row
+shape invitation invitationAdminSummary {
+  row.id
+  kind
+  active
+  inviterId
+  inviterName
+  inviteeId
+  inviteeEmail
+  inviteeName
+  inviteeRole
+  expiresAt
+  status
+  respondedAt
+  deliveryState
+  deliveryError
+  deliveryAttemptedAt
+  accountId
+  // The role the invitee takes in accountId, so a reader can say what an
+  // invitation gives and a re-send can name it again. Absent on an
+  // invitation that names no account role.
+  accountRole
+  // The groups this person JOINS on acceptance. PROJECTED because the readers
+  // of pending invitations need them: an invited person is one who has not
+  // arrived yet, and a group's future members come from this same read. A
+  // concept field is not a readable field -- only a shape reaches a client --
+  // so without this line an invitation's groups cannot be named, which reads
+  // as an invitation that carries none.
+  groupIds
+  row.createdAt
+}
+
+/// Full projection of v1:identity:magicLinkRequest including consume state.
+@row
+shape magicLinkRequest magicLinkRequestFull {
+  row.id
+  email
+  tokenHash
+  expiresAt
+  consumedAt
+  consumedFromIP
+  oauthCtxJSON
+  sourceIP
+  userAgent
+  invitationId
+  bindingHash
+  approvedAt
+  approvedFromIP
+  approvedUserAgent
+  row.createdAt
+}
+
+/// Lightweight PAT (api_key identity) projection for listings. Excludes credentials entirely so
+/// neither the keyHash nor any future per-variant secret material lands in a client-facing payload.
+@row
+shape identity patSummary {
+  row.id
+  userId
+  label
+  active
+  lastUsedAt
+  row.createdAt
+}
+
+/// Account-token (account_token identity) projection for the operator's per-account token list.
+/// Projects the credential's non-secret leaves BY PATH rather than projecting `credentials`
+/// wholesale, which is the whole difference between this shape and identityFull: a shape keys each
+/// projected path by its terminal segment, so credentials.accountId arrives as accountId and
+/// keyHash is simply never named. That is load-bearing rather than tidy -- identityFull projects
+/// the whole object, keyHash included, and the reads over this shape are wire-reachable by
+/// design, so the projection is the boundary rather than the call origin.
+@row
+shape identity accountTokenSummary {
+  row.id
+  userId
+  label
+  active
+  credentials.accountId
+  credentials.mintedBy
+  credentials.expiresAt
+  lastUsedAt
+  row.createdAt
+}
+
+/// Credential-free projection of a node_token identity, for an operator's token listing. The
+/// node fields an operator needs -- which node, which type, who minted it, when
+/// it last connected -- and nothing else.
+///
+/// The PROJECTION is the boundary, exactly as accountTokenSummary's note argues: a shape keys each
+/// path by its terminal segment, so credentials.nodeId arrives as nodeId and `keyHash` is simply
+/// never named. That is what makes a wire-reachable read of this concept safe, and it is why this
+/// exists rather than a reuse of identityFull, which projects the credentials object wholesale
+/// and is why nodeTokenIdentities is @serverOnly.
+@row
+shape identity nodeTokenSummary {
+  row.id
+  userId
+  active
+  credentials.nodeId
+  credentials.nodeType
+  credentials.mintedBy
+  credentials.expiresAt
+  credentials.lastConnectAt
+  credentials.bootstrappedAt
+  row.createdAt
+}
+
+/// Management projection of a passkey identity: the fields a user needs to recognise
+/// one of their own authenticators in a list, plus the two flags that decide whether losing the
+/// device loses the account.
+///
+/// Omits publicKey and signCount deliberately. Not because they are secret -- a passkey's stored
+/// material is public by construction, which is what separates this variant from every keyHash one
+/// -- but because they are VERIFIER state: the assertion path reads them through identityFull, and
+/// no client is helped by carrying a COSE blob and a counter it cannot interpret. Same reasoning as
+/// accountTokenSummary, one step weaker: there the projection is a boundary, here it is a contract
+/// about what the listing is for.
+@row
+shape identity passkeySummary {
+  row.id
+  userId
+  label
+  active
+  credentials.credentialId
+  credentials.aaguid
+  credentials.transports
+  credentials.backupEligible
+  credentials.backupState
+  credentials.registeredBy
+  credentials.lastUsedAt
+  row.createdAt
+}
+
+/// Comprehensive user projection: the person behind one or more identities.
+@row
+shape user userFull {
+  row.id
+  displayName
+  firstName
+  lastName
+  primaryEmail
+  avatar
+  phone
+  primaryRole
+  gender
+  birthdate
+  role
+  preferences
+  active
+  suspendedAt
+  suspendedReason
+  lastSeenAt
+  revocationEpoch
+  sharedMailbox
+  signInPolicy
+  row.createdAt
+}
+
+/// Minimal, PII-free projection of a v1:identity:user row: enough to put a
+/// name to someone's id, and nothing else.
+///
+/// This shape is the client-callable half of a split. userFull above carries
+/// primaryEmail / phone / birthdate / gender / role / preferences --
+/// directory-grade PII -- and a read keyed on a CALLER-SUPPLIED id rather than
+/// on the actor would hand it to any authenticated caller passing any user id.
+///
+/// EVERY FIELD ADDED HERE IS A PII LEAK on a query clients can call for
+/// arbitrary users; if you are here to add a field, add it to userFull and
+/// gate the read instead.
+@row
+shape user userDisplayCard {
+  row.id
+  displayName
+}
+
+/// Row id and nothing else. Backs usersForSeedSweep -- the startup per-user seed sweep
+/// (component/memql/seed_materializer.go listUserIds) needs one id per active user to key
+/// materialization by, and needs no other field.
+///
+/// The point of a dedicated shape is what it does NOT carry. The sweep reads EVERY active user
+/// under the system actor with no caller scope; projecting userFull there would pull every user's
+/// primaryEmail / phone / birthdate into a process-wide Go slice at boot in order to use one field
+/// of it. If you are here to add a field, ask what the sweep would do with it first.
+@row
+shape user userIdRef {
+  row.id
+}
+
+/// One user's legal-acceptance history and nothing else: `legalAcceptance`
+/// beside the row's id and version (row.createdAt). Backs
+/// userLegalAcceptanceById, the read the identity service makes before a
+/// sign-in appends the versions in force, and when a person reads their own
+/// history.
+///
+/// A shape of its own for two reasons: neither read should pay for, or
+/// expose, userFull's directory fields, and the history must not ride along
+/// on every other user read -- it grows with every published version.
+@row
+shape user userLegalAcceptance {
+  row.id
+  legalAcceptance
+  row.createdAt
+}
+
+/// Full projection of a v1:identity:deviceCode row (RFC 8628). Backs BOTH lookups: the polling
+/// path (by deviceCodeHash) and the verification step at /device (by userCodeHash). The two hashes ARE
+/// projected -- they are the lookup keys, they are already digests rather than credentials, and the
+/// caller compares nothing against them; what never exists server-side, and so cannot be projected,
+/// is either plaintext.
+@row
+shape deviceCode deviceCodeFull {
+  row.id
+  clientId
+  deviceCodeHash
+  userCodeHash
+  status
+  scope
+  codeChallenge
+  codeChallengeMethod
+  expiresAt
+  intervalSeconds
+  lastPolledAt
+  approvedByUserId
+  approvedAt
+  deniedAt
+  redeemedAt
+  sourceIP
+  userAgent
+  row.createdAt
+}
+
+/// Full projection of a v1:identity:enrolmentToken row. Backs the /enroll redeem path's validation
+/// (expired / already-used / revoked are three DISTINCT rejections, so all three stamps have to
+/// come back on one read) and the passkey-registration authorization that follows it.
+@row
+shape enrolmentToken enrolmentTokenFull {
+  row.id
+  userId
+  tokenHash
+  issuedBy
+  invitationId
+  expiresAt
+  consumedAt
+  consumedFromIP
+  revokedAt
+  sourceIP
+  row.createdAt
+}
+
+/// Full projection of a group. Names every field of the concept, so a reader can tell an
+/// account-kind group from a custom one and an active one from history without a second read.
+@row
+shape group groupFull {
+  row.id
+  name
+  description
+  kind
+  accountId
+  status
+  archivedAt
+  row.createdAt
+}
+
+/// Full projection of one membership. `origin` is projected deliberately: when somebody asks why a
+/// person can reach a client's work, "an invitation carried this group" and "their email domain
+/// matched" are different answers, and this field says which.
+@row
+shape groupMembership groupMembershipFull {
+  row.id
+  accountId
+  groupId
+  userId
+  origin
+  addedBy
+  status
+  removedAt
+  removedBy
+  row.createdAt
+}

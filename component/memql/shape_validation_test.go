@@ -9,9 +9,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	languageParser "github.com/MemQL/Engine/component/language/parser"
+	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
 // quietLogger keeps the loader's boot chatter out of test output.
@@ -43,6 +45,101 @@ func convertShape(t *testing.T, source string) (*ShapeDefinition, error) {
 		t.Fatalf("ParseShapeDecl(%q): %v", source, err)
 	}
 	return shapeDeclToShapeDefinition(decl, "test:shapes.memql")
+}
+
+// TestShapeBodiesAgreeWithBoundConcept is THE gate: every shape of the tree
+// projects only what its bound concept declares. It catches two defects:
+//
+//	a bare row intrinsic      projects payload property "createdAt" (meant row.createdAt)
+//	an undeclared property    projects a payload property the concept does not declare
+//
+// Both produce the RIGHT wire key with the WRONG value -- null -- so nothing
+// else in a query's path notices them.
+func TestShapeBodiesAgreeWithBoundConcept(t *testing.T) {
+	shapes, concepts := loadCorpusShapes(t)
+
+	violations := validateShapeConceptBindings(shapes, concepts)
+	for _, v := range violations {
+		t.Errorf("shape %s (%s): %s", v.Shape, v.Origin, v.Detail)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("%d shape(s) disagree with the concept they bind", len(violations))
+	}
+
+	// Fail loudly if the gate ever scans nothing: an empty registry would
+	// pass vacuously and report a meaningless zero.
+	bound := 0
+	for _, s := range shapes.List() {
+		if s != nil && len(s.UseConcepts) > 0 {
+			bound++
+		}
+	}
+	if bound == 0 {
+		t.Fatal("scanned zero concept-bound shapes -- the gate is not looking at the tree")
+	}
+}
+
+// TestShapeConceptValidatorNamesTheTwoDefects builds a body with each of the
+// two defects and asserts each is reported, with the correction the author
+// needs.
+func TestShapeConceptValidatorNamesTheTwoDefects(t *testing.T) {
+	_, concepts := loadCorpusShapes(t)
+
+	cases := []struct {
+		name      string
+		shape     *ShapeDefinition
+		wantParts []string
+	}{
+		{
+			name: "rbac roleFull bare createdAt",
+			shape: &ShapeDefinition{
+				Name:        "roleFullBareCreatedAt",
+				Origin:      "unified:rbac/shapes.memql",
+				KindRow:     true,
+				UseConcepts: []string{"role"},
+				Template: map[string]any{
+					"slug":      `node(\"payload.slug\")`,
+					"createdAt": `node(\"payload.createdAt\")`,
+				},
+			},
+			// The hint is the whole value here: both spellings render the
+			// key `createdAt`, so "not declared" alone reads as nonsense
+			// against a body that plainly says createdAt.
+			wantParts: []string{"createdAt", "ROW INTRINSIC", "row.createdAt"},
+		},
+		{
+			name: "identity authSessionFull sessionLabel",
+			shape: &ShapeDefinition{
+				Name:        "authSessionFullUndeclared",
+				Origin:      "unified:identity/shapes.memql",
+				KindRow:     true,
+				UseConcepts: []string{"authSession"},
+				Template: map[string]any{
+					"userId":       `node(\"payload.userId\")`,
+					"sessionLabel": `node(\"payload.sessionLabel\")`,
+				},
+			},
+			wantParts: []string{"sessionLabel", "v1:identity:authSession", "clientLabel"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			shapes := newShapeRegistry()
+			if err := shapes.Upsert(tc.shape); err != nil {
+				t.Fatalf("Upsert: %v", err)
+			}
+			violations := validateShapeConceptBindings(shapes, concepts)
+			if len(violations) != 1 {
+				t.Fatalf("violations = %d, want 1: %+v", len(violations), violations)
+			}
+			for _, want := range tc.wantParts {
+				if !strings.Contains(violations[0].Detail, want) {
+					t.Errorf("detail %q missing %q", violations[0].Detail, want)
+				}
+			}
+		})
+	}
 }
 
 // TestShapeTerminalKeyCollisionRefused pins the terminal-key collision.
@@ -239,5 +336,158 @@ func TestShapeBoundConceptMustResolve(t *testing.T) {
 	}
 	if !strings.Contains(violations[0].Detail, "does not resolve") {
 		t.Fatalf("detail = %q, want it to say the binding does not resolve", violations[0].Detail)
+	}
+}
+
+// TestAmbiguousShapeBindingResolvesByDomain: a shape that binds a bare name
+// ambiguous cluster-wide resolves it through the shape's domain. With an
+// explicit body the binding is consulted only by the default-projection
+// expansion, so an empty-body shape (the encouraged form) over an ambiguous
+// name would otherwise expand to an EMPTY projection and a log line. An origin
+// carrying no domain is reported rather than silently empty.
+func TestAmbiguousShapeBindingResolvesByDomain(t *testing.T) {
+	_, concepts := loadCorpusShapes(t)
+
+	// Precondition: `account` really is ambiguous by bare name
+	// (v1:accounts:account and v1:identity:account).
+	if _, err := resolveConceptByTrailingSegment(concepts, "account"); err == nil {
+		t.Skip("`account` is no longer an ambiguous trailing segment; the hole this pins is gone")
+	}
+
+	shapes := newShapeRegistry()
+	if err := shapes.Upsert(&ShapeDefinition{
+		Name:              "accountFullDefaulted",
+		Origin:            "unified:accounts/shapes.memql",
+		KindRow:           true,
+		UseConcepts:       []string{"account"},
+		Template:          map[string]any{},
+		DefaultProjection: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	if violations := validateShapeConceptBindings(shapes, concepts); len(violations) != 0 {
+		t.Fatalf("domain-hinted binding must resolve, got %+v", violations)
+	}
+
+	if expanded := expandDefaultShapeProjections(quietLogger(), shapes, concepts); expanded != 1 {
+		t.Fatalf("expanded = %d, want 1 -- an ambiguous binding must resolve through the shape's domain", expanded)
+	}
+	got, _ := shapes.Get("accountFullDefaulted")
+	if got == nil || len(got.Template) == 0 {
+		t.Fatal("default projection is empty -- the ambiguous binding silently produced nothing")
+	}
+	if _, ok := got.Template["memqlDomain"]; !ok {
+		t.Fatalf("expanded template %v does not look like v1:accounts:account (no `memqlDomain`)", sortedTemplateKeys(got.Template))
+	}
+
+	// Same binding, no domain in the origin: unresolvable, and now LOUD.
+	orphan := newShapeRegistry()
+	if err := orphan.Upsert(&ShapeDefinition{
+		Name:              "accountFullNoDomain",
+		Origin:            "unified:shapes.memql",
+		KindRow:           true,
+		UseConcepts:       []string{"account"},
+		Template:          map[string]any{},
+		DefaultProjection: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	violations := validateShapeConceptBindings(orphan, concepts)
+	if len(violations) != 1 {
+		t.Fatalf("violations = %d, want 1 for an ambiguous binding with no domain: %+v", len(violations), violations)
+	}
+	if !strings.Contains(violations[0].Detail, "ambiguous") {
+		t.Fatalf("detail = %q, want it to name the ambiguity", violations[0].Detail)
+	}
+}
+
+// pinnedNestedFixtureDomain holds a NESTED directory, generated/, whose
+// namespace.pin names the domain itself: its concepts assemble as
+// v1:probe:*, while NamespaceFromFilePath answers "probe/generated" for a
+// file there. pinnedNestedRivalDomain declares a concept of the same bare
+// name, so the name is ambiguous cluster-wide.
+const (
+	pinnedNestedFixtureDomain = "probe"
+	pinnedNestedRivalDomain   = "catalog"
+)
+
+// mountPinnedNestedDomainFixture mounts both domains before the concepts are
+// loaded, and restores the process-wide concept registry afterwards.
+func mountPinnedNestedDomainFixture(t *testing.T) {
+	t.Helper()
+	before := memoryNodes.All()
+	memqldsl.RegisterTree(pinnedNestedFixtureDomain, withLanguageLine(fstest.MapFS{
+		"generated/namespace.pin": {Data: []byte(pinnedNestedFixtureDomain + "\n")},
+		"generated/concepts.memql": {Data: []byte(`@belongsTo(cluster)
+concept channel {
+  gid    string!  @description("The channel's identifier upstream.")
+  title  string   @description("A display name.")
+}
+`)},
+	}))
+	memqldsl.RegisterTree(pinnedNestedRivalDomain, withLanguageLine(fstest.MapFS{
+		"concepts.memql": {Data: []byte(`@belongsTo(cluster)
+concept channel {
+  kind   string!  @description("What kind of channel this is.")
+  title  string   @description("A display name.")
+}
+`)},
+	}))
+	t.Cleanup(func() {
+		memqldsl.UnregisterTree(pinnedNestedFixtureDomain)
+		memqldsl.UnregisterTree(pinnedNestedRivalDomain)
+		memoryNodes.ReplaceAll(before)
+	})
+}
+
+// TestAmbiguousShapeBindingInAPinnedNestedDomainResolvesThroughThePin pins the
+// third arm of the domain hint: a shape in a NESTED domain that a
+// namespace.pin names. The fixture's probe/generated pins "probe", so its
+// concepts are v1:probe:*, but its directory answers NamespaceFromFilePath
+// with "probe/generated" -- no concept's namespace. Hinting with the directory
+// alone would leave the shape unresolvable as soon as another domain declares
+// a concept of the same bare name, while a query beside it resolves through
+// the pin the signature path reads. The shape reads the same pin.
+func TestAmbiguousShapeBindingInAPinnedNestedDomainResolvesThroughThePin(t *testing.T) {
+	mountPinnedNestedDomainFixture(t)
+	_, concepts := loadCorpusShapes(t)
+
+	// Precondition: `channel` really is ambiguous by bare name
+	// (v1:probe:channel and v1:catalog:channel). The fixture makes it so;
+	// anything else means the fixture did not load.
+	if _, err := resolveConceptByTrailingSegment(concepts, "channel"); err == nil {
+		t.Fatal("`channel` is not an ambiguous trailing segment; the fixture domains did not load")
+	}
+
+	shapes := newShapeRegistry()
+	if err := shapes.Upsert(&ShapeDefinition{
+		Name:              "channelMirrorDefaulted",
+		Origin:            "unified:probe/generated/channel.memql",
+		KindRow:           true,
+		UseConcepts:       []string{"channel"},
+		Template:          map[string]any{},
+		DefaultProjection: true,
+	}); err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+
+	if violations := validateShapeConceptBindings(shapes, concepts); len(violations) != 0 {
+		t.Fatalf("a shape in a pinned nested domain must resolve through the pin, got %+v", violations)
+	}
+	if expanded := expandDefaultShapeProjections(quietLogger(), shapes, concepts); expanded != 1 {
+		t.Fatalf("expanded = %d, want 1", expanded)
+	}
+	got, _ := shapes.Get("channelMirrorDefaulted")
+	if got == nil {
+		t.Fatal("shape vanished from the registry")
+	}
+	// gid is v1:probe:channel's; kind is v1:catalog:channel's. Binding the
+	// wrong one of the two would project the other's fields.
+	if _, ok := got.Template["gid"]; !ok {
+		t.Fatalf("expanded template %v does not look like v1:probe:channel (no `gid`)", sortedTemplateKeys(got.Template))
+	}
+	if _, ok := got.Template["kind"]; ok {
+		t.Fatalf("expanded template %v carries `kind` -- it bound v1:catalog:channel", sortedTemplateKeys(got.Template))
 	}
 }

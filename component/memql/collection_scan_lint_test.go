@@ -145,3 +145,17 @@ func TestInMemoryScanWarnsThroughDirectiveWrapper(t *testing.T) {
 		t.Fatalf("expected 1 finding through a shape wrapper, got %d: %+v", len(findings), findings)
 	}
 }
+
+// TestInMemoryScanOverFullDSL runs the lint over the full shipped DSL tree
+// (same load path as TestEngineInitLoadsFullDSL) and reports any shipped logic
+// that trips the warning. Informative: findings are logged, never failed --
+// the lint is a warning and must not break load.
+func TestInMemoryScanOverFullDSL(t *testing.T) {
+	eng := sharedDblessEngine(t)
+
+	findings := InMemoryCollectionScanFindings(eng.Functions().Snapshot())
+	for _, f := range findings {
+		t.Logf("WARNING: %s", f.Message())
+	}
+	t.Logf("collection-scan lint findings over shipped DSL: %d", len(findings))
+}

@@ -64,6 +64,31 @@ builtin probeExplicitDisabled {
 	}
 }
 
+// The embedded tree's builtins carry no @disabled, so every one must register
+// enabled.
+func TestLoadUnifiedBuiltins_EmbeddedTreeAllEnabled(t *testing.T) {
+	registry := newFunctionRegistry()
+	if _, err := LoadUnifiedBuiltins(builtinFlagDiscardLogger(), registry); err != nil {
+		t.Fatalf("LoadUnifiedBuiltins: %v", err)
+	}
+	total := 0
+	for name, fn := range registry.Snapshot() {
+		if fn == nil || fn.Type != FunctionTypeBuiltin {
+			continue
+		}
+		total++
+		if !fn.Enabled {
+			t.Errorf("embedded builtin %q registered disabled; the tree carries no functional @disabled", name)
+		}
+		if fn.FunctionKind != FunctionTypeBuiltin {
+			t.Errorf("embedded builtin %q: FunctionKind = %q, want %q (functions() rows must carry a truthful kind)", name, fn.FunctionKind, FunctionTypeBuiltin)
+		}
+	}
+	if total < 55 {
+		t.Fatalf("expected the embedded tree to register its builtins, got %d -- the loader is not reading the tree", total)
+	}
+}
+
 // A bare top-level call is the primary way to invoke a builtin, so the
 // meta-command short-circuit must not skip the Enabled gate: a @disabled
 // builtin would execute as `help()` while rejecting when nested. A disabled

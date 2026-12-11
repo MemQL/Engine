@@ -1,0 +1,220 @@
+// Organization registry reads and account-specific views of related rows.
+// True organization-owned concepts are filtered by the engine's current
+// membership and scoped-permission boundary.
+
+use common.traits.{ isNotArchived, isNotDeleted, statusIsActive }
+use identity.concepts.{ invitation }
+use identity.shapes.{ invitationAdminSummary }
+
+/// Accounts authorized for this caller, including clients a cluster operator
+/// may manage. Organization members read through the same query.
+/// Archived rows are excluded unless includeArchived is explicitly true;
+/// omitted and false both return only current organizations.
+@actor
+query account clientAccountsAll {
+  args {
+    includeArchived  boolean
+  }
+  filter  row => isNotArchived(row) || args.includeArchived == true
+  shape   clientAccountFull
+  sort    "name", "asc"
+}
+
+/// Ten recent authorized clients; searching is applied before cursor paging.
+@actor
+@cache(0)
+query account clientAccountsBrowse {
+  args {
+    search string
+    includeArchived boolean
+  }
+  filter row => (isNotArchived(row) || args.includeArchived == true)
+             && (args.search == nil || trim(args.search) == ""
+                 || row.name.includes(trim(args.search), true)
+                 || row.domain.includes(trim(args.search), true)
+                 || row.primaryContactName.includes(trim(args.search), true)
+                 || row.primaryContactEmail.includes(trim(args.search), true)
+                 || row.notes.includes(trim(args.search), true))
+  shape clientAccountFull
+  sort "row.createdAt", "desc", "row.id", "asc"
+  paginate 10
+}
+
+/// Resolve one account by its own row id -- the read that puts a name on an
+/// account id a row holds.
+@unbounded("account by id -- bounded to a single row (id is the row's own primary key)")
+@actor
+query account clientAccountById {
+  args {
+    accountId  string!
+  }
+  filter  row => row.id == args.accountId
+  shape   clientAccountFull
+}
+
+/// The `self` singleton, if it has been materialized. The boot seed's existence
+/// probe, and nothing else calls it.
+///
+/// IT CARRIES THE COMPOSITE TIER, AND THE AUTOMATION MUST BE ELEVATED TO MATCH.
+/// The tier conjunct is in the filter even though the caller is a boot
+/// automation with no signed-in person behind it, and the row-authz land gate
+/// is right to require it: enforcement ANDs the tier into every read of this
+/// concept whatever the filter says, so omitting it does not make the read
+/// unscoped -- it makes the read SILENTLY narrowed, and the `self` row is
+/// cluster-owned (ownerUserId empty), which the owned branch can never match.
+///
+/// A narrowed read costs more here than in a maintenance sweep
+/// (component/auth/maintenance_actor.go), and in the opposite direction. A
+/// narrowed sweep skips work and looks idle. A narrowed probe here reports the
+/// row ABSENT -- and absent means CREATE, so the seed would re-run on every
+/// boot forever, which is precisely what the absence gate exists to prevent.
+/// `seedSelfAccount` therefore needs the maintenance allowlist, which runs an
+/// automation as RoleOwner: the cluster-owner escape is the only branch that
+/// can see this row.
+///
+/// @serverOnly is the other half. An ungated read projecting contact fields is
+/// the `searchUsers` shape the PII gate exists to refuse, and a client has no
+/// business calling this one -- it reads the same row through
+/// `clientAccountById`, which carries the same tier and is on the wire.
+///
+/// WHY actor.userId SCOPING IS NOT THE FIX. There is no actor and there is no
+/// owner. The caller is a boot automation, so no person is signed in for
+/// `actor.userId` to name; and the row it looks for is CLUSTER-OWNED --
+/// `ownerUserId` is empty by design, because the owner's own company is the
+/// deployment's row rather than whichever principal happened to boot it, and
+/// sameRowAuthzOwner refuses an empty owner outright. So a self-scoped filter
+/// would match zero rows for the only caller this query will ever have, and
+/// borrowing one user's authority (auth.ContextWithUserActor) would not help
+/// either: there is no owner to borrow. The cluster-owner escape is the only
+/// branch that can see this row, which is why the automation needs the
+/// maintenance list rather than this query being scoped.
+@actor
+@serverOnly
+@unbounded("the self account singleton -- bounded to a single row (literal id)")
+query account existingSelfAccount {
+  filter  row => row.id == "v1:accounts:account:self"
+              && (row.ownerUserId == actor.userId || actor.isClusterOwner == true)
+  shape   clientAccountFull
+}
+
+/// The guest invitations sent on behalf of one account.
+///
+/// `invitationAdminSummary`, NEVER `invitationFull`: `invitationFull` projects
+/// `tokenHash`, `previousTokenHash` and `bindingHash` -- not the plaintext
+/// token, but the key the resolve path looks an invitation up BY -- and a
+/// rollup that says how many guests a client has never needs them.
+///
+/// `@requiresRank("developer")` is `pendingUserInvitations`' own gate, carried
+/// here for the same reason: the invitation concept declares no row tier, so
+/// this floor IS the authorization on this read, and a rollup that dropped it
+/// would be the shortest path to reading every invitation in the cluster. It
+/// FOLLOWS that gate rather than restating one, which is what keeps the two in
+/// step. Below the floor the CALL is refused rather than the result emptied,
+/// which is the more honest answer: an empty list is indistinguishable from
+/// "nobody is waiting".
+@actor
+@requiresRank("developer")
+query invitation invitationsForAccount {
+  args {
+    accountId  string!
+  }
+  filter  row => row.accountId == args.accountId
+  shape   invitationAdminSummary
+  sort    "row.createdAt", "desc"
+}
+
+/// Every active account, for the boot backfill that gives each one its group.
+///
+/// A SWEEP SET, not a page, and NOT clientAccountsAll. That query answers a
+/// caller on the wire, filtered and projected for a person; a sweep running
+/// under the seed materializer's system actor at boot has no requesting user
+/// for actor.userId to name and needs only the active accounts' ids.
+/// usersForSeedSweep is the same argument for the same reason one rung down.
+@actor
+@serverOnly
+@unbounded("the boot backfill must see EVERY active account -- a truncated page leaves an account with no group, which is a client whose people can reach none of their work, and nothing reports it")
+query account accountsForGroupSweep {
+  filter  row => actor.isClusterOwner == true && statusIsActive(row)
+  shape   accountIdRef
+}
+
+/// Every active account whose domain is set and whose ownership is not yet proven.
+///
+/// THE WALK'S WHOLE COST CONTROL. A verified account never comes back from this
+/// read, so a cluster whose clients are all verified spends one query per tick
+/// and no DNS lookups at all -- which is what makes a frequent schedule
+/// affordable. The walk must re-state the same two conditions as a guard
+/// rather than trust this filter, so a widening here cannot silently start
+/// spending lookups on rows that are done.
+///
+/// actor.userId scoping is not the fix and is not available: the walk runs on
+/// a schedule under the engine's own actor, where actor.userId names nobody --
+/// and scoping it to one person would leave every other client's domain
+/// unverified forever.
+@actor
+@serverOnly
+@unbounded("the domain walk must see EVERY account still waiting on its DNS record -- a truncated page leaves a client's domain unverified indefinitely, and nobody can tell that from a record typed wrong")
+query account accountsForDomainWalk {
+  filter  row => actor.isClusterOwner == true
+              && statusIsActive(row)
+              && row.domainStatus != "verified"
+              && row.domain != ""
+  shape   accountDomainWalk
+}
+
+/// Every active account that HOLDS a reserved MemQL name -- the account front door's work list.
+///
+/// IT RETURNS EVERY ACCOUNT WITH A NAME, HELD OR NOT, and the reader splits them -- because the
+/// sweep has two jobs over one set and a second query would read the same rows twice. HELD is
+/// `memqlReservedAt`, NOT `memqlDomain`: the reservation is stamped in the SAME write that verifies
+/// the domain, and only when the name also passed the guardrails, so a non-empty memqlDomain with
+/// no memqlReservedAt is a name somebody typed that this cluster has not agreed to serve. Opening a
+/// door for one would request a certificate for three hosts whose ownership is unproven. The unheld
+/// ones get memqlReservationReason written instead, so a reader can say WHY rather than infer it.
+///
+/// SHARES accountDomainWalk's shape rather than adding one: the sweep reads four of its fields (the
+/// id, the name, whether it is held, and the reason it last recorded), and a second shape over the
+/// same fields would be a second thing to keep in step.
+///
+/// actor.userId scoping is not the fix and is not available, accountsForDomainWalk's reasoning: the
+/// sweep runs on a schedule under the engine's own actor, where actor.userId names nobody, and
+/// scoping it to one person would leave every other client's front door unreconciled.
+@actor
+@serverOnly
+@unbounded("the account front-door sweep must see EVERY held reservation -- a truncated page leaves a client's door unopened, or worse leaves a withdrawn one serving, and nobody can tell either from a record typed wrong")
+query account accountsWithAReservedName {
+  filter  row => actor.isClusterOwner == true && statusIsActive(row) && row.memqlDomain != ""
+  shape   accountDomainWalk
+}
+
+/// The account, if any, that has PROVEN this domain and switched joining on.
+///
+/// ALL THREE CONDITIONS ARE HERE rather than in the Go that calls it: active,
+/// `row.domainStatus == "verified"`, and joinOnDomain. A condition checked in
+/// Go after a broader read is one somebody can drop while the read keeps
+/// working -- and each of these is the difference between a
+/// client's group and a stranger's.
+///
+/// SORTED, so a cluster where two accounts happen to name one domain gives one
+/// stable answer rather than a different one per replica. Two accounts CAN name
+/// the same domain -- nothing stops an operator typing it twice -- and joining
+/// somebody to both would hand one person reach into two clients on an
+/// ambiguity nobody declared.
+///
+/// actor.userId scoping is not the fix and would break the feature: this runs at
+/// ARRIVAL, from the invitation-acceptance and first-sign-in seams, where the
+/// caller is the person being provisioned and they own no account at all.
+@actor
+@serverOnly
+query account accountForDomainJoin {
+  args {
+    domain  string!
+  }
+  filter  row => actor.isClusterOwner == true
+              && row.domain == args.domain
+              && statusIsActive(row)
+              && row.domainStatus == "verified"
+              && row.joinOnDomain == true
+  shape   accountIdRef
+  sort    "row.createdAt", "asc"
+}

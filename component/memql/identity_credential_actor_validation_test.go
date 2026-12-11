@@ -2,8 +2,8 @@ package memql
 
 // Tests for the identity credential-row actor-scope guard:
 // a user actor must not be able to forge a machine-credential
-// v1:identity:identity row (badge / worker_token / node_token /
-// voice_agent_token / service_account) over the raw mutation surface.
+// v1:identity:identity row (badge / node_token / service_account) over
+// the raw mutation surface.
 
 import (
 	"context"
@@ -23,16 +23,16 @@ func userActorCtx(subject, role string) (context.Context, string) {
 
 func systemActorCtx() (context.Context, string) {
 	tok := &auth.TokenInfo{
-		Subject: "system:planner",
-		Claims:  map[string]any{"sub": "system:planner", "role": "system"},
+		Subject: "system:test",
+		Claims:  map[string]any{"sub": "system:test", "role": "system"},
 	}
-	return auth.ContextWithToken(context.Background(), tok), "system:planner"
+	return auth.ContextWithToken(context.Background(), tok), "system:test"
 }
 
 func TestValidateIdentityCredentialActorScope(t *testing.T) {
 	e := &MemQLEngine{}
 
-	machineTypes := []string{"badge", "worker_token", "node_token", "voice_agent_token", "service_account"}
+	machineTypes := []string{"badge", "node_token", "service_account"}
 
 	// A user actor is rejected for every machine-credential type.
 	for _, it := range machineTypes {

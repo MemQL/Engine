@@ -1,14 +1,10 @@
 package memql
 
 import (
-	"context"
 	"fmt"
 	"net"
 	"regexp"
 	"strings"
-
-	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
-	"github.com/uptrace/bun"
 )
 
 var assignedDomainLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -78,31 +74,5 @@ func normalizeAccountCreationDomains(payload map[string]any) error {
 		return fmt.Errorf("account_domain_default: choose a default from this account's assigned domains")
 	}
 	payload["domains"], payload["defaultDomain"] = names, selected
-	return nil
-}
-
-func (e *MemQLEngine) validateAccountCreationDefaults(ctx context.Context, accountID string, payload map[string]any) error {
-	if err := normalizeAccountCreationDomains(payload); err != nil {
-		return err
-	}
-	id := strings.TrimSpace(stringFromAny(payload["defaultSenderIdentityId"]))
-	if id == "" {
-		return nil
-	}
-	const concept = "v1:campaigns:senderIdentity"
-	db := e.database()
-	if db == nil {
-		return fmt.Errorf("account_sender_unavailable: the sender registry could not be read")
-	}
-	var rows []memorynodes.MemoryNode
-	if err := db.NewSelect().Model(&rows).Where("concept = ?", concept).
-		Where("id IN (?)", bun.In([]string{id, BareShortId(id), concept + ":" + BareShortId(id)})).
-		OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx); err != nil {
-		return fmt.Errorf("account_sender_unavailable: %w", err)
-	}
-	if len(rows) == 0 || !organizationAccountsAgree(accountID, stringFromAny(accountRowPayload(rows[0])["accountId"])) {
-		return fmt.Errorf("account_sender_mismatch: choose a sender belonging to this account")
-	}
-	payload["defaultSenderIdentityId"] = concept + ":" + BareShortId(id)
 	return nil
 }

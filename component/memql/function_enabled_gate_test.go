@@ -1,6 +1,8 @@
 package memql
 
 import (
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -92,6 +94,33 @@ func TestExpandFunctionCall_BuiltinLifecycleGated(t *testing.T) {
 	require.NoError(t, resolvePlanFunctions(plan, reg, nil))
 	_, ok := plan.Root.(*BuiltinFunctionExpression)
 	require.True(t, ok, "expected the builtin dispatch branch, got %T", plan.Root)
+}
+
+// The sweep is scoped to ENABLED builtins (a legitimately @disabled one is
+// SUPPOSED to reject): every enabled builtin in the real boot registry must
+// clear the gate. This is the pin that catches a Type-discriminator or loader
+// drift that would mass-reject builtins in production while unit fixtures
+// stay green. Arg-validation errors are tolerated; only the gate's error
+// fails the test.
+func TestExpandFunctionCall_EnabledBuiltinsClearTheGate(t *testing.T) {
+	registry := newFunctionRegistry()
+	if _, err := LoadUnifiedBuiltins(slog.Default(), registry); err != nil {
+		t.Fatalf("LoadUnifiedBuiltins: %v", err)
+	}
+	builtins := 0
+	for name, fn := range registry.Snapshot() {
+		if fn == nil || fn.Type != FunctionTypeBuiltin || !fn.Enabled {
+			continue
+		}
+		builtins++
+		plan := &QueryPlan{Root: &FunctionCallExpression{Name: name, Args: map[string]any{}}}
+		if err := resolvePlanFunctions(plan, registry, nil); err != nil && strings.Contains(err.Error(), "is disabled") {
+			t.Errorf("builtin %q rejected by the enabled gate: %v", name, err)
+		}
+	}
+	if builtins < 55 {
+		t.Fatalf("expected the embedded tree to register its builtins, got %d -- loader path changed?", builtins)
+	}
 }
 
 // Parity guard: the gate leaves an enabled query's expansion untouched.

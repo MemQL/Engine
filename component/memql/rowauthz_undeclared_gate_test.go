@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 // rowauthz_undeclared_gate_test.go -- the ratchet over the query constructs
@@ -92,7 +94,7 @@ const undeclaredSelfScopedReason = "self-scoped on actor.userId; v1:identity:ide
 // The tier cannot simply be declared: the credential-read inventory
 // (identity_credential_rowauthz_inventory_test.go) classifies every read of
 // the credential concept, including the ones that run BEFORE an actor is
-// resolved (magic-link verification, PAT/worker/service-account/node token
+// resolved (magic-link verification, PAT/service-account/node token
 // checks), and enforceRowAuthzOnPlan gives no cluster-owner escape, so a
 // wrong tier on this concept fails auth cluster-wide rather than leaking.
 const undeclaredAccountTokenReason = "account-token reads; v1:identity:identity declares no tier"
@@ -119,26 +121,6 @@ const undeclaredAccountTokenReason = "account-token reads; v1:identity:identity 
 // It is on this list anyway, and that is the point the sibling reasons make:
 // a per-query predicate is exactly the author-enforced thing the tier exists to
 // stop depending on, and `v1:identity:identity` declares no tier.
-
-// undeclaredWorkerRecheckReason covers workerTokenIdentityById, the read a
-// live stream authenticated by a worker token makes to re-resolve the
-// credential that admitted it and to rotate it in place.
-//
-// It carries its own reason rather than the grandfather marker, the
-// distinction that marker exists to draw.
-//
-// IT CANNOT BE CALLER-SCOPED, and not for the usual "no actor yet" reason. An
-// actor exists -- the stream is authenticated -- but the authenticated party
-// is a MACHINE whose subject is `worker:<identityId>` rather than a user, so
-// `userId == actor.userId` matches nothing for the only caller there is.
-//
-// What bounds it instead is the argument: it is keyed on the CREDENTIAL'S OWN
-// ID, which the auth path resolved from a presented token, so unlike
-// workerTokensForUser beside it there is no user id to supply and nothing to
-// enumerate. What keeps it on this list anyway is the concept:
-// v1:identity:identity declares no tier, so the engine measures nothing about
-// it, and unmeasured is not the same as safe.
-const undeclaredWorkerRecheckReason = "a live stream re-checking and rotating its own credential, keyed on the credential id; v1:identity:identity declares no tier"
 
 const undeclaredNodeTokenAdminReason = "role-gated node-credential listing reachable from a client; v1:identity:identity declares no tier"
 
@@ -218,7 +200,7 @@ const undeclaredOidcReason = "upstream-provider link lookup, pre-actor: it runs 
 //   - `deviceCodeByUserCodeHash` DOES run for a signed-in human, and is
 //     still not owner-scopable: the row is minted by a device with no user
 //     attached, so `approvedByUserId` is empty at exactly the moment the
-//     verification page has to find it. The field names the eventual
+//     verification step has to find it. The field names the eventual
 //     approver, not a pre-existing owner -- the same "the field is not an
 //     ownership claim" finding the credential-read inventory records for
 //     the credential concept.
@@ -226,13 +208,13 @@ const undeclaredOidcReason = "upstream-provider link lookup, pre-actor: it runs 
 // What bounds the two reads instead is the credential itself: each is a
 // lookup by the SHA-256 digest of an unguessable secret (a 256-bit
 // device_code, a ~50-bit user_code), returning at most one row, behind a
-// per-IP limiter on both entry points. That is the same shape as
-// `workerPairingCodeByHash`, and it is a bound, not a measurement -- which
-// is why the entries are here.
-const undeclaredDeviceCodeReason = "device-grant credential lookups; the polling read is pre-actor and approvedByUserId is empty when the page read runs, so no owner tier fits"
+// per-IP limiter on both entry points. That is the same shape as the
+// `*ByKeyHash` lookups, and it is a bound, not a measurement -- which is
+// why the entries are here.
+const undeclaredDeviceCodeReason = "device-grant credential lookups; the polling read is pre-actor and approvedByUserId is empty when the verification read runs, so no owner tier fits"
 
-// undeclaredEnrolmentReason covers enrolmentTokenByHash, the /enroll redeem
-// lookup.
+// undeclaredEnrolmentReason covers enrolmentTokenByHash, the enrolment
+// redeem lookup.
 //
 // It carries its own reason rather than the grandfather marker, for the same
 // reason as the entries above.
@@ -245,13 +227,13 @@ const undeclaredDeviceCodeReason = "device-grant credential lookups; the polling
 // against an empty actor.userId and return nothing, turning every redeem into
 // a confident "invalid link"; enforceRowAuthzOnPlan has no cluster-owner
 // escape on the read path, so a wrong tier here fails the flow closed rather
-// than leaking. The same circularity keeps magicLinkRequest's and
-// workerPairingCode's lookups untiered.
+// than leaking. The same circularity keeps magicLinkRequest's lookups
+// untiered.
 //
 // What bounds it instead is arithmetic rather than authorship: the filter is
 // equality on a SHA-256 digest of 32 CSPRNG bytes, so the read resolves to at
 // most one row and only for a caller who already holds the plaintext.
-const undeclaredEnrolmentReason = "/enroll redeem lookup; pre-actor by construction (the token IS the credential), so no owner tier can be compared against"
+const undeclaredEnrolmentReason = "enrolment redeem lookup; pre-actor by construction (the token IS the credential), so no owner tier can be compared against"
 
 // undeclaredMagicLinkByIdReason covers the by-id read the device-bound
 // magic-link flow makes.
@@ -356,7 +338,7 @@ const undeclaredMagicLinkByIdReason = "device-bound flow's by-id read; pre-actor
 // address exactly in Go.
 const undeclaredPendingAccessRequestReason = "the store's pending-request read before it files a waiting person; pre-actor by construction AND the row names an email rather than a user, so no owner field exists to compare; @serverOnly"
 
-// undeclaredInvitationReason covers the console read of pending user
+// undeclaredInvitationReason covers the administrative read of pending user
 // invitations.
 //
 // The concept CANNOT declare a tier, for the reason it shares with
@@ -368,10 +350,10 @@ const undeclaredPendingAccessRequestReason = "the store's pending-request read b
 //
 // The read itself is NOT unguarded. pendingUserInvitations carries
 // requiresOwnerOrAdmin as a top-level conjunct in its own filter, so the engine
-// empties it for a caller below the floor -- the same shape the admin console's
-// other reads take, and the reason they are written that way rather than as a
-// concept browse.
-const undeclaredInvitationReason = "owner/admin console read; the concept cannot carry a tier because its redeem lookup is pre-actor (see undeclaredEnrolmentReason), and this query gates itself with requiresOwnerOrAdmin instead"
+// empties it for a caller below the floor -- the same shape the other
+// administrative reads take, and the reason they are written that way rather
+// than as a concept browse.
+const undeclaredInvitationReason = "owner/admin read; the concept cannot carry a tier because its redeem lookup is pre-actor (see undeclaredEnrolmentReason), and this query gates itself with requiresOwnerOrAdmin instead"
 
 // undeclaredUserInvitationReason covers the kind="user" half of the redeem
 // lookup, separate from invitationByTokenHash.
@@ -438,8 +420,8 @@ const undeclaredUserInvitationReason = "the kind=\"user\" half of the redeem loo
 // stated.
 const undeclaredRecoveryKeyReason = "owner break-glass recovery-key reads; the redeem lookup is pre-actor (the key IS the credential) and the mint invariant runs under the system actor at boot, so no owner tier can be compared against"
 
-// undeclaredSignInRoutesReason covers signInIdentitiesForSelf, read by the
-// passkey management surface.
+// undeclaredSignInRoutesReason covers signInIdentitiesForSelf, read when a
+// person manages their own passkeys.
 //
 // `signInIdentitiesForSelf` filters `userId==actor.userId`, so it is the same
 // self-scoped shape as `passkeysForSelf` and `badgesForSelf` and lands here
@@ -453,7 +435,7 @@ const undeclaredRecoveryKeyReason = "owner break-glass recovery-key reads; the r
 // somebody their account is recoverable on the strength of a stranger's
 // credentials. Self-scoping is the correctness property here, not only the
 // authorization one.
-const undeclaredSignInRoutesReason = "self-scoped sign-in-route count behind the last-credential warning; v1:identity:identity declares no tier"
+const undeclaredSignInRoutesReason = "self-scoped sign-in-route count taken before a passkey is revoked; v1:identity:identity declares no tier"
 
 // undeclaredClaimedOwnerReason covers signInIdentitiesForUser.
 //
@@ -478,20 +460,6 @@ const undeclaredSignInRoutesReason = "self-scoped sign-in-route count behind the
 // the sole caller stamps internal origin, which the engine enforces against
 // auth.CallOrigin.
 const undeclaredClaimedOwnerReason = "pre-actor owner-claim check at identity boot; v1:identity:identity cannot carry a tier"
-
-// undeclaredCodeMetricReason covers codeMetricsInWindow, the
-// prefix-scoped client read over the continuous-aggregate rollups.
-//
-// Listed rather than declared, and carrying its own reason rather than the
-// grandfather marker. It has the read gate codeMetric's generic concept
-// browse has, which admits every row of an undeclared, PII-free concept to
-// any authenticated caller, and it is strictly no wider -- it is the same
-// rows behind a prefix + bucket + window predicate. Declaring a tier on
-// v1:observability:codeMetric is an authorization judgment about the
-// observability domain as a whole (codeProfile and invocation declare
-// nothing either), and making it as a side effect of a read-shape change is
-// the quiet scope change this gate exists to surface.
-const undeclaredCodeMetricReason = "prefix-scoped codeMetric read for clients, no wider than the generic browse; a tier on v1:observability:codeMetric is the observability domain's decision"
 
 // undeclaredCORSGrantsReason covers oAuthClientCORSGrants, the read that
 // serves identity's CORS allowlist from the rows rather than from a boot-time
@@ -545,14 +513,6 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	// v1:cluster:cluster
 	"existingCluster": {"v1:cluster:cluster", undeclaredGrandfatherReason},
 
-	// v1:cluster:deployment
-	"deploymentById":        {"v1:cluster:deployment", undeclaredGrandfatherReason},
-	"deploymentsForCluster": {"v1:cluster:deployment", undeclaredGrandfatherReason},
-	"supersededDeployments": {"v1:cluster:deployment", undeclaredGrandfatherReason},
-
-	// v1:cluster:deploymentNodeSpec
-	"nodeSpecsForDeployment": {"v1:cluster:deploymentNodeSpec", undeclaredGrandfatherReason},
-
 	// v1:cluster:node
 	"clusterNodes":         {"v1:cluster:node", undeclaredGrandfatherReason},
 	"nodesForDeployment":   {"v1:cluster:node", undeclaredGrandfatherReason},
@@ -574,9 +534,6 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	"expiredPendingAccessRequests":  {"v1:identity:accessRequest", undeclaredGrandfatherReason},
 	"pendingAccessRequests":         {"v1:identity:accessRequest", undeclaredGrandfatherReason},
 	"pendingAccessRequestsForEmail": {"v1:identity:accessRequest", undeclaredPendingAccessRequestReason},
-
-	// v1:identity:accountEntitlement
-	"accountEntitlement": {"v1:identity:accountEntitlement", undeclaredGrandfatherReason},
 
 	// v1:identity:auditEvent is not listed: the concept declares
 	// @rowAuthz(clusterOwner). The cluster-wide security log is OWNER-ONLY,
@@ -605,11 +562,6 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	"deviceCodeByDeviceCodeHash": {"v1:identity:deviceCode", undeclaredDeviceCodeReason},
 	"deviceCodeByUserCodeHash":   {"v1:identity:deviceCode", undeclaredDeviceCodeReason},
 
-	// v1:identity:delegation
-	"activeDelegationsByIdentitySubject": {"v1:identity:delegation", undeclaredGrandfatherReason},
-	"delegationsByIdentity":              {"v1:identity:delegation", undeclaredGrandfatherReason},
-	"expiredActiveDelegations":           {"v1:identity:delegation", undeclaredGrandfatherReason},
-
 	// v1:identity:identity
 	"accountTokenById":           {"v1:identity:identity", undeclaredAccountTokenReason},
 	"accountTokensForAccount":    {"v1:identity:identity", undeclaredAccountTokenReason},
@@ -630,9 +582,6 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	"signInIdentitiesForSelf":    {"v1:identity:identity", undeclaredSignInRoutesReason},
 	"signInIdentitiesForUser":    {"v1:identity:identity", undeclaredClaimedOwnerReason},
 	"patIdentityByKeyHash":       {"v1:identity:identity", undeclaredGrandfatherReason},
-	"workerTokenByKeyHash":       {"v1:identity:identity", undeclaredGrandfatherReason},
-	"workerTokensForUser":        {"v1:identity:identity", undeclaredGrandfatherReason},
-	"workerTokenIdentityById":    {"v1:identity:identity", undeclaredWorkerRecheckReason},
 
 	// v1:identity:enrolmentToken
 	"enrolmentTokenByHash": {"v1:identity:enrolmentToken", undeclaredEnrolmentReason},
@@ -666,20 +615,10 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	"usersInDeletionCooldown":   {"v1:identity:user", undeclaredGrandfatherReason},
 	"usersScheduledForDeletion": {"v1:identity:user", undeclaredGrandfatherReason},
 
-	// v1:identity:workerPairingCode
-	"workerPairingCodeByHash": {"v1:identity:workerPairingCode", undeclaredGrandfatherReason},
-
-	// v1:observability:codeMetric
-	"codeMetricsInWindow": {"v1:observability:codeMetric", undeclaredCodeMetricReason},
-
 	// v1:platform:globalVariable
 	"globalVariable":  {"v1:platform:globalVariable", undeclaredGrandfatherReason},
 	"globalVariables": {"v1:platform:globalVariable", undeclaredGrandfatherReason},
 	"userDefaults":    {"v1:platform:globalVariable", undeclaredGrandfatherReason},
-
-	// v1:platform:missingCapability
-	"missingCapabilitiesByStatus":    {"v1:platform:missingCapability", undeclaredGrandfatherReason},
-	"missingCapabilityByKindAndName": {"v1:platform:missingCapability", undeclaredGrandfatherReason},
 
 	// v1:rbac:capability
 	"activeCapabilities":          {"v1:rbac:capability", undeclaredGrandfatherReason},
@@ -710,6 +649,32 @@ type undeclaredWorld struct {
 	conceptDeclares map[string]bool
 }
 
+// deriveUndeclaredWorld reads the world off the loaded registries.
+func deriveUndeclaredWorld(registry *FunctionRegistry) undeclaredWorld {
+	w := undeclaredWorld{
+		queryConcept:    map[string]string{},
+		conceptLoaded:   map[string]bool{},
+		conceptDeclares: map[string]bool{},
+	}
+	for _, fn := range registry.List() {
+		if fn == nil || fn.FunctionKind != "query" {
+			continue
+		}
+		concept := strings.TrimSpace(fn.BoundConcept)
+		w.queryConcept[fn.Name] = concept
+		if concept == "" {
+			continue
+		}
+		c, err := memoryNodes.Get(concept)
+		if err != nil || c == nil {
+			continue
+		}
+		w.conceptLoaded[concept] = true
+		w.conceptDeclares[concept] = c.RowAuthz != nil
+	}
+	return w
+}
+
 // undeclaredDebt is the population the list pins: query constructs bound
 // to a loaded concept that declares no tier, as construct -> concept.
 func undeclaredDebt(w undeclaredWorld) map[string]string {
@@ -732,7 +697,7 @@ type undeclaredFindings struct {
 	newDebt []string
 	// debtPaid: listed, and the concept now declares a tier. Delete it.
 	debtPaid []string
-	// gone: listed, and the construct no longer exists. Delete it.
+	// gone: listed, and the construct does not exist. Delete it.
 	gone []string
 	// unresolvable: listed, the construct still exists, and its concept
 	// could not be resolved at all. NOT the same as debt paid -- see
@@ -753,7 +718,7 @@ func (f undeclaredFindings) empty() bool {
 //
 // # THE CLASSIFICATION THAT MUST NOT BE MADE
 //
-// A pinned entry that is no longer in the derived debt set has stopped
+// A pinned entry that is not in the derived debt set has stopped
 // being debt for one of several reasons, and they are NOT interchangeable:
 //
 //   - the concept declares a tier now -- debt paid, delete the entry;
@@ -812,6 +777,133 @@ func classifyUndeclared(pinned map[string]undeclaredEntry, w undeclaredWorld) un
 		sort.Strings(l)
 	}
 	return f
+}
+
+// TestUndeclaredRowAuthzPopulationOnlyShrinks is the ratchet.
+func TestUndeclaredRowAuthzPopulationOnlyShrinks(t *testing.T) {
+	// Load SKIPS are load-bearing, exactly as they are for the sibling
+	// owner gate: a construct that failed to parse is a construct this
+	// gate cannot see, and silence must not read as a pass. Worse here than there -- a skipped construct would be
+	// classified as "gone" and its entry deleted, converting a parse
+	// error into a permanent hole in the ratchet.
+	conceptCount, conceptSkips, err := LoadUnifiedConceptsWithSkips(nil)
+	if err != nil {
+		t.Fatalf("LoadUnifiedConceptsWithSkips: %v", err)
+	}
+	if len(conceptSkips) > 0 {
+		t.Fatalf("%d concept(s) failed to load, so this gate cannot see them: %v",
+			len(conceptSkips), conceptSkips)
+	}
+	if conceptCount == 0 {
+		t.Fatal("no concepts loaded")
+	}
+
+	registry := newFunctionRegistry()
+	report := newLoadReport()
+	if _, _, err := LoadUnifiedFunctions(nil, registry, memoryNodes.DefaultRegistry(), report); err != nil {
+		t.Fatalf("LoadUnifiedFunctions: %v", err)
+	}
+	if len(report.Skipped) > 0 {
+		t.Fatalf("%d construct(s) were skipped at load, so this gate cannot see them and would "+
+			"report their pinned entries as gone:\n  %v", len(report.Skipped), report.Skipped)
+	}
+
+	world := deriveUndeclaredWorld(registry)
+	if len(world.queryConcept) == 0 {
+		t.Fatal("no query constructs loaded -- the derivation saw nothing, so every pinned entry " +
+			"would classify as gone. That is a broken run, not a paid-off ratchet.")
+	}
+	if len(undeclaredDebt(world)) == 0 && len(undeclaredRowAuthzConstructs) > 0 {
+		t.Fatal("the derived undeclared set is EMPTY while the pinned list is not. Either every " +
+			"concept in the tree now declares a tier -- in which case this whole file should be " +
+			"deleted in a change that says so -- or the derivation broke. Do not empty the list " +
+			"on this signal alone; it is the only record of the population.")
+	}
+
+	f := classifyUndeclared(undeclaredRowAuthzConstructs, world)
+
+	if len(f.newDebt) > 0 {
+		t.Errorf(`%d query construct(s) read a concept that declares no @rowAuthz tier and are not on the list:
+
+  %s
+
+This list only shrinks. A construct here is a new read over an unmeasured concept -- the
+population a declared tier exists to close, on the surface where the credential concepts
+live.
+
+Two fixes, and they are different decisions:
+  - Declare a tier on the concept (@rowAuthz(...)) -- the one that actually pays the debt,
+    and the reason this gate exists.
+  - Add the construct here WITH ITS OWN REASON, if a declaration is genuinely blocked. The
+    seed entries share a grandfather marker precisely so a new entry carrying its own
+    reason stands out from them.`,
+			len(f.newDebt), strings.Join(f.newDebt, "\n  "))
+	}
+
+	if len(f.debtPaid) > 0 {
+		t.Errorf(`%d entry(ies) name a concept that DECLARES a tier now:
+
+  %s
+
+Delete them. The debt is paid, and a stale entry is as bad as a missing gate -- it
+suppresses that construct for whoever writes the next query over it.`,
+			len(f.debtPaid), strings.Join(f.debtPaid, "\n  "))
+	}
+
+	if len(f.gone) > 0 {
+		t.Errorf(`%d entry(ies) name a construct that is not in the tree:
+
+  %s
+
+Delete them.`, len(f.gone), strings.Join(f.gone, "\n  "))
+	}
+
+	if len(f.unresolvable) > 0 {
+		t.Errorf(`%d entry(ies) name a construct whose bound concept does not resolve:
+
+  %s
+
+This is NOT "debt paid" and these entries must not be deleted on this signal. A concept
+that fails to resolve makes its constructs unjudgeable, not safe. Find out why the concept
+is missing first -- an entry wrongly kept costs one investigation, an entry wrongly deleted
+costs the ratchet's only record of the population.`,
+			len(f.unresolvable), strings.Join(f.unresolvable, "\n  "))
+	}
+
+	if len(f.rebound) > 0 {
+		t.Errorf(`%d entry(ies) are listed against one concept but bound to another:
+
+  %s
+
+The construct moved. Re-point the entry only after checking the new concept -- a construct
+re-bound to a different undeclared concept is a different authorization question from the
+one that was grandfathered.`, len(f.rebound), strings.Join(f.rebound, "\n  "))
+	}
+
+	if len(f.missingReason) > 0 {
+		t.Errorf(`%d entry(ies) carry no reason:
+
+  %s
+
+Every entry accounts for itself: the shared grandfather marker for the seed, its own
+reason for anything added after it. An entry with no reason is how a ratchet turns into
+decoration.`, len(f.missingReason), strings.Join(f.missingReason, "\n  "))
+	}
+
+	if f.empty() {
+		t.Logf("%d pinned construct(s) over %d undeclared concept(s); list and tree agree exactly",
+			len(undeclaredRowAuthzConstructs), countUndeclaredConcepts(world))
+	}
+}
+
+// countUndeclaredConcepts reports how many distinct concepts the pinned
+// population spans, for the pass-case log line.
+func countUndeclaredConcepts(w undeclaredWorld) int {
+	seen := map[string]bool{}
+	for _, concept := range undeclaredDebt(w) {
+		seen[concept] = true
+	}
+	return len(seen)
 }
 
 // ---- classifier unit tests ----

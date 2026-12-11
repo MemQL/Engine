@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -50,5 +51,22 @@ spec actorEnvelope specWithMisplacedAnnotation = actor => actor.role == "admin"`
 	}
 	if !strings.Contains(err.Error(), "@public is not valid on a spec or trait") || !strings.HasSuffix(err.Error(), "[annotation_misplaced]") {
 		t.Fatalf("want the registry's misplaced refusal, got: %v", err)
+	}
+}
+
+// TestUnifiedSpecs_RegistersShapeAnnotatedSpec: an annotated context-spec --
+// a doc comment, bound to an @actor shape imported by `use` -- registers
+// through the unified loader rather than being silently skipped by the load
+// gate. The engine's tree declares no context-spec, so the fixture domain
+// (mountContextSpecFixture) provides one, written the way a domain writes it.
+func TestUnifiedSpecs_RegistersShapeAnnotatedSpec(t *testing.T) {
+	mountContextSpecFixture(t)
+	logger := slog.New(slog.DiscardHandler)
+	reg := newSpecRegistry()
+	if _, err := LoadUnifiedSpecs(logger, reg); err != nil {
+		t.Fatalf("LoadUnifiedSpecs: %v", err)
+	}
+	if !reg.Has(contextSpecFixtureName) {
+		t.Errorf("%s not registered: an annotated, shape-bound context-spec was silently dropped at load", contextSpecFixtureName)
 	}
 }

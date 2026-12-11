@@ -1,0 +1,198 @@
+@executor("integration.auth.checkPermission")
+@args(profile="object")
+@description("Check if the current authenticated user has a specific role. Returns boolean result.")
+builtin authCheckPermission {
+  role  string!
+}
+
+// Resolve the current authenticated user from request context.
+// Returns user identity (subject, email, name, role).
+
+@executor("integration.auth.resolveUser")
+@args(profile="object")
+@description("Resolve the current authenticated user from request context. Returns user identity.")
+builtin authResolveUser {
+}
+
+// Returns metadata for all registered concepts.
+// Optionally filter by pattern.
+
+@executor("concepts")
+@args(profile="optionalString", stringKey="pattern")
+@description("Returns metadata for all registered concepts.")
+builtin concepts {
+  pattern  string
+}
+
+// Predict the content-addressed ID for a concept+payload
+// without inserting. Uses the same algorithm as insert().
+
+@executor("contentId")
+@args(profile="object")
+@description("Predict the content-addressed ID for a concept+payload without inserting. Uses the same algorithm as insert().")
+builtin contentId {
+  concept  string!
+  payload  object!
+}
+
+// Check database connectivity and return status with response time.
+
+@executor("integration.database.healthCheck")
+@args(profile="object")
+@description("Check database connectivity. Returns healthy/unhealthy status and response time in milliseconds.")
+builtin databaseHealthCheck {
+}
+
+// Return database connection pool statistics.
+
+@executor("integration.database.stats")
+@args(profile="object")
+@description("Return database connection pool statistics (open, idle, in use, wait count).")
+builtin databaseStats {
+}
+
+// Returns a minimal list of all registered functions
+// with name and description only. Use help(name) for full details.
+
+@executor("functions")
+@description("Returns a minimal list of all registered functions with name and description only. Use help(name) for full details.")
+builtin functions {
+}
+
+// Returns full details for a specific function by name.
+// Includes all metadata, schema, and configuration.
+
+@executor("help")
+@args(profile="stringOrObject", stringKey="name")
+@description("Returns full details for a specific function by name. Includes all metadata, schema, and configuration.")
+builtin help {
+  name  string!
+}
+
+// The generated BNF for the authoring grammar. Generated from the parser, the
+// annotation registry and the function catalog at call time, so it cannot
+// disagree with what THIS cluster accepts -- which is the whole reason to ask
+// a cluster for its grammar rather than read a committed copy.
+
+@executor("memqlGrammar")
+@description("Returns the generated BNF for this cluster's MemQL authoring grammar, with the edition and grammar version it was built from.")
+builtin memqlGrammar {
+}
+
+// Every construct, annotation, keyword, operator, field type, function and
+// builtin this cluster knows, each with a description. The grammar says what
+// may be written; this says what it means.
+//
+// An unknown `kind` is REFUSED and the refusal names the kinds there are. An
+// empty list would read as "this cluster has no annotations", which a caller
+// would believe.
+
+@executor("memqlVocabulary")
+@description("Returns every construct, annotation, keyword, operator, field type, function and builtin with its description: the vocabulary that goes with the grammar.")
+builtin memqlVocabulary {
+  kind  string  @description("Narrow to one kind: construct, annotation, keyword, operator, fieldType, function or builtin. Omitted, every kind is returned.")
+}
+
+// Validate payload, predict ID, and check if record exists -
+// without inserting. Returns structured validation result.
+
+@executor("previewInsert")
+@args(profile="object")
+@description("Validate payload, predict ID, and check if record exists - without inserting. Returns structured validation result.")
+builtin previewInsert {
+  concept  string!
+  payload  object!
+}
+
+// Returns the current MemQL service version.
+
+@executor("serviceVersion")
+@alias("memqlVersion")
+@description("Returns the current MemQL service version.")
+builtin serviceVersion {
+}
+
+// Get full details for a shape template by name,
+// including template structure and inputSchema.
+
+@executor("shapeHelp")
+@args(profile="stringOrObject", stringKey="name")
+@description("Get full details for a shape template by name, including template structure and inputSchema.")
+builtin shapeHelp {
+  name  string!
+}
+
+// List available shape templates, optionally filtered by concept.
+// Returns name and description for each shape.
+
+@executor("shapeTemplates")
+@args(profile="optionalStringOrObject", stringKey="concept")
+@description("List available shape templates, optionally filtered by concept. Returns name and description for each shape.")
+builtin shapeTemplates {
+  concept  string
+}
+
+// Validates a payload against a concept's JSON schema.
+// Returns validation result with valid flag, errors, schema info,
+// required fields, and provided fields.
+
+@executor("validate")
+@args(profile="object")
+@description("Validates a payload against a concept's JSON schema. Returns validation result with valid flag, errors, schema info, required fields, and provided fields.")
+builtin validate {
+  concept  string!
+  payload  object!
+}
+
+// Computes the calendar date in the given IANA timezone (e.g.
+// "America/Los_Angeles"). Returns one row whose payload is
+// `{dateKey: "2026-05-18", tzUsed: "America/Los_Angeles"}`. Falls
+// back to UTC on empty / unparseable timezone -- the handler never
+// errors on a bad tz string, so a caller always gets *some* date
+// back instead of crashing on a typo'd user pref.
+
+@executor("integration.timeutil.dateKeyInTimezone")
+@description("Compute today's YYYY-MM-DD date key in the given IANA timezone. Falls back to UTC on empty/invalid timezone.")
+builtin dateKeyInTimezone {
+  timezone  string
+  now       string
+}
+
+// ---- The data-origins inventory ----
+//
+// @sdk: most builtins are internal and stay out of the generated SDKs, but
+// this one is read by operators, and a typed method is what keeps a caller
+// from hand-building call strings.
+//
+// Engine-native, and here rather than in dsl/platform because every
+// other registry-projecting builtin -- concepts, functions -- is here too.
+// The concept it projects onto (v1:platform:dataOrigin) lives in platform,
+// which is where the row SHAPE belongs; the reader belongs with its siblings.
+
+@sdk
+@executor("dataOrigins")
+@description("List every registered concept with its data state (mirror | origin | native), the system where its changes are made, and the connectors it depends on. Produced from the live concept registry, never persisted.")
+builtin dataOrigins { }
+
+// ---- The language this cluster speaks ----
+//
+// @sdk: a typed method keeps a caller from hand-building a call string. It
+// reads no row -- the line, the edition and its status are language
+// constants, the forms are the deprecation table, and the uses are what the
+// answering node's last load found -- so there is no tier to gate it and the
+// capability IS the wall, enforced before the executor runs.
+//
+// @requiresCapability rather than @requiresRank because a BUILTIN's annotation
+// set carries no rank floor. The resource is seeded on owner, developer and admin.
+
+/// The MemQL line this cluster speaks, the forms it deprecates, and where the DSL it loaded still
+/// spells one. ONE row: language, edition, status (frozen or draft), grammarVersion, editorRelease,
+/// deprecationWindowMinors, and forms[] with rule, spelling, replacement, migrator, deprecatedIn,
+/// refusedFrom (a floor, not a date), state (deprecated | refused) and uses[] (file, line, column,
+/// text). The uses are the answering node's last load; every mesh node mounts the same tree, so any
+/// of them answers for the cluster.
+@sdk
+@executor("languageStatus")
+@requiresCapability("read", "app:settings/language")
+builtin languageStatus { }
+

@@ -1,0 +1,140 @@
+/// A MemQL cluster -- the top-level deployment unit consisting of a shared database and seed nodes.
+/// Partitions exist within a cluster for data isolation.
+// NO `status=` SLOT: the cluster stores no health verdict (see the note in
+// the body), and a display card with no status slot says nothing about
+// health, which is the true statement.
+@displayCard(primary="name", secondary="provider", tertiary="region")
+@belongsTo(cluster)
+concept cluster {
+  name              string! @description("Cluster name (e.g., 'development', 'staging-us-central1').")
+  region            string  @description("Cloud region (e.g., 'us-central1') or 'local' for development.")
+  seedNodeTypes     []string  @description("Required node types for this cluster (e.g., ['bff']).")
+  // NO `status` FIELD, and this note is here so one is not added.
+  //
+  // Nothing could keep it true. The cluster row has one writer --
+  // `createCluster`, which `bootstrapCluster` calls once -- and there is no
+  // `updateCluster` anywhere, so a stored verdict would be the literal it was
+  // created with: "healthy" with every node down.
+  //
+  // A cluster health verdict is not impossible -- `seedNodeTypes` here plus
+  // `v1:cluster:node` health is a real aggregate -- but it must be DERIVED
+  // at read time, never stored, or it acquires exactly that staleness.
+  // Probe live and say when you looked.
+  databaseId        string  @description("Node ID of the v1:cluster:database record for this cluster's database.")
+  identityProviderId  string  @description("Node ID of the v1:cluster:identityProvider record.")
+  version           string  @description("MemQL version running on this cluster.")
+  provider          string  @description("Cloud provider / deploy target backing this cluster, as the deploy driver names it (e.g. 'docker-local' for local Docker). Empty until stamped by the deploy driver.")
+
+  @relationship(type="owns", field="databaseId", target=database, direction="outgoing")
+  @relationship(type="owns", field="identityProviderId", target=identityProvider, direction="outgoing")
+}
+
+/// A PostgreSQL database instance backing a MemQL cluster. Tracks connection info, engine version,
+/// and installed extensions.
+/// # NO `status` FIELD, AND THERE CANNOT BE ONE
+///
+/// A stored health verdict here is not a refresher away from true -- the field would be
+/// STRUCTURALLY incapable of carrying the answer.
+///
+/// This row lives IN the database it describes. Reading it requires that database to be reachable,
+/// so a successful read could only ever return `healthy`, and an unreachable database returns no row
+/// at all rather than `unreachable`. The one value the field would exist to communicate is the one
+/// value it could never be observed holding.
+///
+/// A reader that wants database health observes the CONNECTION, which already knows. Do not
+/// add this field.
+@displayCard(primary="dbName", secondary="engine", tertiary="host")
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept database {
+  host              string! @description("Database hostname (e.g., 'postgres', 'db.example.com').")
+  port              int @description("Database port.")
+  dbName            string! @description("Database name (e.g., 'memql').")
+  engine            string! @description("Database engine identifier (e.g., 'postgresql').")
+  engineVersion     string  @description("Engine version (e.g., '16.4').")
+  extensions        []string  @description("Installed extensions (e.g., ['timescaledb', 'vector', 'uuid-ossp', 'pgcrypto']).")
+  extensionVersions object  @description("Extension version map (e.g., {'timescaledb': '2.25.2', 'vector': '0.8.2'}).")
+  sslMode           string  @description("SSL mode: 'disable', 'require', 'verify-full'.")
+  clusterId         string  @description("Node ID of the parent v1:cluster:cluster record.")
+
+  @relationship(type="parent", field="clusterId", target=cluster, direction="outgoing")
+}
+
+/// An identity provider used for authentication and user management in a MemQL cluster. Typically
+/// the in-house identity service, recorded as part of the cluster's topology.
+/// # NO `status` OR `lastVerifiedAt` FIELD
+///
+/// Written once at bootstrap and refreshed by nothing, they would report `connected` for a cluster
+/// whose IdP had been unreachable for a week.
+///
+/// Unlike database health this one is not structurally impossible: the IdP is a different system,
+/// so a node CAN observe it. It is not stored because no writer is honest at this granularity. Every
+/// node runs a verifier that refreshes JWKS on a five-minute timer, so writing from all of them is
+/// a write per node per five minutes forever for a single-row fact -- the volume reasoning that
+/// keeps `lastSeenAt` off the broadcast rules. Electing one writer makes the row report THAT node's
+/// view rather than the cluster's. And a stored freshness stamp decays: "connected as of five
+/// minutes ago", read an hour later, is not a health signal.
+///
+/// A reader that wants IdP health probes it, and says when it looked. Add these only with a
+/// named writer and a stated staleness contract.
+@displayCard(primary="name", secondary="providerType", tertiary="issuerUrl")
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept identityProvider {
+  name              string! @description("Provider name (e.g., 'MemQL Identity').")
+  providerType      enum("oidc", "saml", "ldap")! @description("Authentication protocol.")
+  issuerUrl         string! @description("Token issuer URL (e.g., 'https://auth.example.com/').")
+  clientIdPrefix    string  @description("First 8 characters of the OAuth client ID (non-secret, for identification). Empty for the in-house identity service.")
+  acceptedAudiences []string  @description("List of accepted token audiences.")
+  redirectUrl       string  @description("OAuth callback URL configured for this provider.")
+  jwksUrl           string  @description("URL of the public-key JWKS document used for token verification.")
+  clusterId         string  @description("Node ID of the parent v1:cluster:cluster record.")
+
+  @relationship(type="parent", field="clusterId", target=cluster, direction="outgoing")
+}
+
+/// A registered node in the MemQL cluster. The record is written on registration and updated on
+/// every health transition (connecting, healthy, degraded, draining, offline, stopped). States
+/// mirror the health enum the node runtime reports -- that enum is the source of truth.
+@displayCard(primary="id", secondary="nodeType", tertiary="address", status="health")
+@belongsTo(cluster)
+concept node {
+  nodeType      string! @description("Node role (e.g. bff).")
+  flavor        string  @description("Domain flavor within the node type. Empty for single-flavor types.")
+  address       string! @description("Advertised NodeService gRPC address for peer connections.")
+  parentId      string  @description("Node ID of the peer this node discovered via DB-based topology. Empty for the first node in a cluster.")
+  health        enum("connecting", "healthy", "degraded", "draining", "offline", "stopped") @description("Last known health status, as the node runtime reports it.")
+  lastSeen      datetime  @description("ISO 8601 timestamp of the most recent heartbeat (or registration if none received yet).")
+  capabilities  []string  @description("Fully qualified capability names this node offers (e.g. integration.retention.sweep).")
+  labels        object  @description("Arbitrary metadata key-value pairs.")
+  deploymentId  string  @description("Stable id of the deployment that created this node. Injected at registration from the rollout (MEMQL_DEPLOYMENT_ID; downward-API pod/rollout template hash in k8s, 'local' in dev). A plain string key -- a deployment's topology is every node with the same deploymentId, and a node whose deploymentId != the cluster's current deployment is an orphan from a previous deploy (what nodesNotInDeployment answers).")
+  provider      string  @description("Cloud provider / deploy target backing this node, as the deploy driver names it (e.g. 'docker-local' for local Docker). Stamped at registration from the system.startup payload.")
+  region        string  @description("Cloud region (e.g. 'us-central1') or 'local'. Stamped at registration from MEMQL_REGION.")
+  mesh          object  @description("What this node hears of the cluster's broadcast events: its links -- each peer it holds a stream to and which side opened it (dialed, accepted, both) -- and its counts since it started (heard, duplicates, originated, relayed, dropped, hopLimited), with since and lastHeardAt (absent until the first event). receives is false only on identity, which takes no mesh events by design. Written by the node about itself on its one-minute heartbeat; another node recording this one's health leaves it as it was. Absent on a node that has not reported.")
+}
+
+/// Definition of a node type and its expected capabilities.
+@displayCard(primary="name", secondary="description", tertiary="image")
+@belongsTo(cluster)
+concept nodeType {
+  name          string! @description("Node type identifier: one of the node runtime's roles (e.g. bff).")
+  description   string  @description("Human-readable description of this node type's purpose.")
+  image         string  @description("Container image reference for this node type (e.g. registry.example.com/memql-bff:v1.2.3).")
+  capabilities  []string  @description("Expected capability FQNs that nodes of this type should expose.")
+  defaultLabels object  @description("Default labels applied to spawned instances of this type.")
+  codeReference string  @description("Optional architecture-model node id linking this node type to its code-side identity: the role's service, 'service:<type>' (e.g. 'service:bff'). The join from a live node type to a static architecture graph.")
+}
+
+/// Lifecycle event recording node state transitions (started, stopped, failed). Used for audit
+/// trail and cluster state recovery. The name stays for data compatibility: stored rows carry it.
+@displayCard(primary="action", secondary="nodeId", tertiary="reason", status="action")
+@belongsTo(cluster)
+concept spawnEvent {
+  nodeId        string! @description("ID of the node this event pertains to.")
+  nodeType      string! @description("Type of the node: one of the node runtime's roles (e.g. bff).")
+  action        enum("spawned", "stopped", "failed")! @description("What happened to the node.")
+  initiatorId   string  @description("ID of the node that triggered this event.")
+  reason        string  @description("Human-readable reason for the event (e.g. shutdown signal, health check failure).")
+  metadata      object  @description("Additional context about the event.")
+}
+

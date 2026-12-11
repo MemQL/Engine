@@ -1,0 +1,173 @@
+/// Instance-wide encrypted secret. The cleartext value is NEVER stored -- only a NaCl secretbox
+/// ciphertext (base64(nonce||ct)) under MEMQL_MASTER_KEY and a short fingerprint. Used for
+/// instance-level API keys, OAuth client secrets, etc. For per-tenant overrides use
+/// v1:platform:partitionSecret; the resolver falls back partition -> global automatically.
+///
+/// clusterOwner tier, plain: a secret is the deployment's own row, with no owner field and no
+/// reader below the cluster owner. Nothing else reads the ROW -- every other reader wants the
+/// VALUE, and gets it from the engine's resolvers (ResolveSecret / ResolveSystemSecret, and
+/// secret() / systemSecret() in a body), which read as the deployment whatever context they were
+/// handed. A write is the cluster owner's, the operator credential's, or server code that has
+/// authorized its caller and stamps internal origin for the one write; the raw insert literal is
+/// judged by the same tier. No rankFloor, deliberately: the fields are a ciphertext and the last
+/// characters of what it seals.
+@displayCard(primary="name", secondary="kind", tertiary="fingerprint", status="active")
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept globalSecret {
+  name            string!  @description("Secret name (uppercase with underscores by convention).")
+  encryptedValue  string!  @secret  @description("Base64-encoded nonce || NaCl-secretbox ciphertext, sealed under MEMQL_MASTER_KEY. Opaque -- never rendered to humans. @secret redacts a rejected value in the function-args validator ONLY, and matches by ARGUMENT NAME, so a mutation writing encryptedValue: args.somethingElse is not covered -- see Concept.SecretFields for the full scope.")
+  fingerprint     string!  @description("Last 4 chars of the cleartext, prefixed with '...'. Lets operators tell rotated secrets apart without leaking the value.")
+  kind            string    @description("Optional tag to group secrets by type. Examples: 'vendor_api_key', 'oauth_secret', 'smtp_password'.")
+  description     string    @description("Human-readable description of the secret's purpose.")
+  addedBy         string    @description("Identity subject that wrote the secret.")
+  active          bool  @description("When false the resolver skips this row and falls back. Useful for rotating a key without deleting history.")
+  lastUsedAt      datetime  @description("Last time the resolver decrypted this secret. Empty until first use.")
+  rotatedAt       datetime  @description("Timestamp of the most recent rotation (optional).")
+}
+
+/// Instance-wide plaintext configuration variable, visible to every tenant. Used for instance-level
+/// defaults like feature flags, log levels, and tuning knobs. For per-tenant overrides use
+/// v1:platform:partitionVariable. For sensitive values use v1:platform:globalSecret.
+///
+/// READ BY EVERYONE SIGNED IN, WRITTEN BY THE DEPLOYMENT. No @rowAuthz tier, deliberately: clients,
+/// DSL logic and engine readers holding no caller identity all read these rows, and a tier
+/// decides reads as well as writes. The write side is the engine's own rule
+/// (component/memql platform_variable_write_guard.go), because the resolver reads a row by name
+/// ahead of the environment: a row is written by a cluster owner (which is what the operator
+/// credential admits), or by server code that has authorized its caller and stamps internal origin
+/// for the one write -- a settings save, which derives the row's name itself. The raw insert
+/// literal is judged by the same rule as setGlobalVariable.
+@displayCard(primary="name", secondary="value", tertiary="description", status="active")
+@belongsTo(cluster)
+concept globalVariable {
+  name         string!  @description("Variable name (uppercase with underscores by convention).")
+  value        string!  @description("Variable value, always stored as string. Callers parse if they need typed data.")
+  description  string  @description("Human-readable description of the variable's purpose.")
+  active       bool  @description("When false the resolver ignores this row.")
+}
+
+// No secret is seeded. v1:platform:globalSecret and v1:platform:partitionSecret
+// rows are written at runtime through the setGlobalSecret / setPartitionSecret
+// mutations, by the audience the concepts' cluster-owner tier names: a cluster
+// owner (which is what the operator credential admits), or server code that has
+// authorized its caller and stamps internal origin for the one write (a
+// credential save). The secrets a node boots with (MEMQL_MASTER_KEY,
+// DATABASE_DSN, TLS certs, ...) are a DIFFERENT layer: they reach it through its
+// environment, not as graph rows. Seeding a secret as a row would require
+// committing ciphertext, which requires a static MEMQL_MASTER_KEY --
+// antithetical to per-install keys.
+
+/// Partition-scoped encrypted secret. Holds per-tenant sensitive values (API keys, SMTP
+/// credentials, etc.). Same wire shape as v1:platform:globalSecret, different scope. The cleartext
+/// value is NEVER stored -- only a NaCl secretbox ciphertext under MEMQL_MASTER_KEY and a
+/// fingerprint. When the partition-scoped resolver (resolveSecret) cannot find a row, it falls back
+/// to v1:platform:globalSecret so a tenant's own key wins over the instance default but the
+/// instance default is always available.
+///
+/// clusterOwner tier, plain, for the reason written on v1:platform:globalSecret: the row is the
+/// deployment's, its value is read through the resolvers, and its fields are sealed.
+@displayCard(primary="name", secondary="kind", tertiary="fingerprint", status="active")
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept partitionSecret {
+  name            string!  @description("Secret name (uppercase with underscores by convention).")
+  encryptedValue  string!  @secret  @description("Base64-encoded nonce || NaCl-secretbox ciphertext, sealed under MEMQL_MASTER_KEY. Opaque -- never rendered to humans. @secret redacts a rejected value in the function-args validator ONLY, and matches by ARGUMENT NAME, so a mutation writing encryptedValue: args.somethingElse is not covered -- see Concept.SecretFields for the full scope.")
+  fingerprint     string!  @description("Last 4 chars of the cleartext, prefixed with '...'.")
+  kind            string    @description("Optional tag to group secrets by type. Examples: 'vendor_api_key', 'oauth_secret'.")
+  description     string    @description("Human-readable description of the secret's purpose.")
+  addedBy         string    @description("Identity subject that wrote the secret.")
+  active          bool  @description("When false the resolver skips this row and falls back to the global v1:platform:globalSecret.")
+  lastUsedAt      datetime  @description("Last time the resolver decrypted this secret. Empty until first use.")
+  rotatedAt       datetime  @description("Timestamp of the most recent rotation (optional).")
+}
+
+/// Partition-scoped plaintext configuration variable. Holds per-tenant non-sensitive overrides
+/// (default language, feature flags scoped to a single tenant, etc.). Same wire shape as
+/// v1:platform:globalVariable, different scope. When the partition-scoped resolver
+/// (resolveVariable) cannot find a row, it falls back to v1:platform:globalVariable so a tenant's
+/// override wins over the instance default but the instance default is always available.
+///
+/// Read by everyone signed in and written by the deployment, for the reasons written on
+/// v1:platform:globalVariable: a cluster owner, or server code stamped for the write.
+@displayCard(primary="name", secondary="value", tertiary="description", status="active")
+@belongsTo(cluster)
+concept partitionVariable {
+  name         string!  @description("Variable name (uppercase with underscores by convention).")
+  value        string!  @description("Variable value, always stored as string. Callers parse if they need typed data.")
+  description  string  @description("Human-readable description of the variable's purpose.")
+  active       bool  @description("When false the resolver skips this row and falls back to the global v1:platform:globalVariable.")
+}
+
+/// A staged outbound delivery: the durable outbox row a product automation or logic body creates
+/// when it decides something must leave the cluster (an email, a webhook call). The engine-owned
+/// outbound worker drains pending/retrying rows, performs the delivery through the
+/// deploy-configured transport (per-medium allowlists, credentials from env/globalSecret -- NEVER
+/// from this row), and stamps the status transitions back, so delivery state is ordinary graph
+/// state products can query and react to.
+@displayCard(primary="target", secondary="subject", tertiary="medium", status="status")
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept outboundRequest {
+  htmlBody string @description("For email, the HTML alternative sent alongside the text body. Limited to 2 MiB by the outbound worker.")
+  medium        enum("email", "webhook")! @description("Delivery transport. 'email' delivers via the engine email integration, over the transport the deployment configures. 'webhook' POSTs the payload as JSON to the target URL.")
+  target        string! @description("Where to deliver: a recipient email address for medium='email', an absolute URL for medium='webhook'. Must match the deployment's per-medium allowlist or the row fails fast.")
+  subject       string  @description("Email subject line. Ignored for medium='webhook'.")
+  body          string! @description("What to deliver: the email text body, or the JSON body POSTed to a webhook. Capped by MEMQL_OUTBOUND_MAX_PAYLOAD_BYTES at drain time. Never secret material. (Named body, not payload: shape paths reserve the payload prefix.)")
+  status        enum("pending", "sending", "sent", "retrying", "failed") @description("Delivery lifecycle. 'pending' = staged, awaiting the worker. 'sending' = a replica claimed it and is delivering. 'sent' = transport accepted it (sentAt stamped). 'retrying' = a retryable failure; eligible again at nextAttemptAt. 'failed' = permanent failure or attempts exhausted (see lastError).")
+  attempts      int @description("Delivery attempts made so far. Incremented on each failure; bounded by MEMQL_OUTBOUND_MAX_ATTEMPTS.")
+  lastError     string  @description("Most recent delivery error, truncated to 4KB. Empty on success.")
+  nextAttemptAt datetime @description("When a 'retrying' row becomes eligible again (bounded exponential backoff with jitter). Compared Go-side by the worker.")
+  sentAt        datetime @description("When the transport accepted the delivery.")
+  dedupeKey     string  @description("Optional caller idempotency key, passed through to the receiver (webhook: X-Memql-Dedupe-Key header) so external systems can deduplicate at-least-once redelivery.")
+  requestedBy   string  @description("Provenance: which product automation/logic staged this row. Free-form; surfaces in delivery audit queries.")
+  targetSecret  string  @description("For a webhook row staged by server code only: the v1:platform:globalSecret NAME whose value is the URL to POST to. The worker resolves it at send time and never writes the value back; `target` then holds the descriptor secret:<NAME>, so the row, its audit and every error name the secret and never the URL. A name matches ^[A-Z][A-Z0-9_]{0,63}$. A row naming a secret is server-written end to end: staged through stageOutboundRequestToSecret and its delivery state stamped by the outbound worker, both under internal origin. @serverOnly bars only that named stage, so the engine's write guard refuses every write without internal origin, a raw insert() or a status stamp included, that sets or changes this field or touches a row naming a secret.")
+  serverStaged  bool    @description("True when server code staged the row, through stageServerOutboundRequest or stageOutboundRequestToSecret, both @serverOnly: a delivery whose outcome a server reports -- server code that says a notification was delivered when its row reads `sent`. Such a row is server-written end to end, its delivery state stamped by the outbound worker under internal origin, and the engine's write guard refuses every write to it without internal origin -- a re-stage, a status stamp, a raw insert() -- as it refuses any write that sets or clears this field. Absent on a row a product or a client staged.")
+}
+
+/// A verified inbound delivery: the durable inbox row the engine's inbound receiver stages when a
+/// third party POSTs to /inbound/{source} and the request passes the deployment's source allowlist
+/// and signature check. Product DSL reacts with an ordinary automation on node.created -- no
+/// product Go. The counterpart to v1:platform:outboundRequest: outbound is the outbox a product
+/// stages and the engine drains, inbound is the inbox the engine stages and a product drains.
+/// Credentials are NEVER on this row -- the signing secret lives in env/globalSecret and only the
+/// verdict is recorded.
+@displayCard(primary="source", secondary="medium", tertiary="dedupeKey", status="status")
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept inboundRequest {
+  source        string! @description("Which allowlisted sender this arrived from -- the {source} path segment, matched against MEMQL_INBOUND_SOURCE_ALLOWLIST. Products filter their automation on it. Never caller-chosen beyond the allowlist: an unlisted source is refused before a row exists.")
+  medium        enum("webhook", "mailbox")! @description("How it arrived. 'webhook' is a third party POSTing to /inbound/{source}. 'mailbox' is the NDR reader staging a delivery-status report it read out of the deployment's OWN sending mailbox -- which is why those rows are stamped signatureVerified even though nobody signed anything: provenance IS the verification there.")
+  body          string! @description("The verified raw request body, exactly as signed. Capped by MEMQL_INBOUND_MAX_BODY_BYTES at receive time -- a larger request is refused with 413 and no row is staged. Never secret material. (Named body, not payload: shape paths reserve the payload prefix.)")
+  contentType   string  @description("The request's Content-Type, so a product automation can branch on JSON vs form-encoded without re-sniffing the body.")
+  status        enum("received", "processing", "processed", "failed") @description("Product-side handling lifecycle, NOT delivery state -- the delivery already succeeded by the time a row exists. 'received' = staged, awaiting the product automation. 'processing'/'processed'/'failed' are stamped by the product as it works the row.")
+  dedupeKey     string  @description("The sender's own idempotency key when it supplies one via MEMQL_INBOUND_SOURCE_<NAME>_DEDUPE_HEADER, otherwise the SHA-256 of the raw body. RECORDED for a product automation to read; it does NOT decide the row id. Identity is the digest of the SIGNED payload, because the sender signs the body and not this header -- an id derived from an unsigned header would let one captured delivery mint unbounded rows.")
+  signatureVerified bool @description("Whether the HMAC signature was checked and matched. Supplied by the receiver through stageInboundRequest rather than stamped; an absent value reads as false. Only ever true, or false for a source explicitly configured scheme='none'; a FAILED check is refused at the edge and never staged, so this records which sources are running unverified rather than which requests failed.")
+  receivedAt    datetime @description("When the receiver accepted the request.")
+  headersJson   string @description("Allowlisted non-secret delivery headers as a JSON object with lowercase keys. Header values are metadata, not proof of identity; body HMAC does not sign them.")
+  verifiedBy    enum("env", "registered", "connector") @description("Which tier's secret verified the delivery: an operator's env pin, a source the cluster registered for itself, or the connector that owns the source. A row whose source a connector claims is dispatched to it only when this is 'connector', so a system connected between staging and dispatch never receives a body another secret verified as its own. Kept from the delivery that created the row. Absent on a row the mailbox reader staged.")
+  processedAt   datetime @description("When the product finished handling the row.")
+  lastError     string  @description("Most recent product-side handling error, truncated to 4KB. Empty on success.")
+  attempts      int     @description("How many times this delivery has been tried for the connector that owns its source, every try counted, the first included. A connector's source gets four at most: the first, then retries 1, 5 and 30 minutes after the try before. Absent on a row no connector has tried. A requeue sets it back to 0.")
+  nextAttemptAt datetime @description("When a retry pass may try this failed delivery again. Set only on a failed try worth another one, before the fourth; absent once a delivery is processed, refused for a reason no retry changes, or given up. While a pass works a row it is moved forward by the claim window, so a second pass leaves it alone.")
+}
+
+/// Virtual projection of one concept's DATA-ORIGINS declaration: what MemQL's relationship to that
+/// concept's data is. Never persisted -- rows are produced at query time by the `dataOrigins`
+/// builtin from the live concept registry. Lives in the concept registry so the engine can shape
+/// results without a database round-trip.
+///
+/// This is the INVENTORY: what each concept declares. Sync HEALTH -- backfill cursors, lag, drift
+/// counts -- is per-(concept, connector) operational state that accumulates over time and is not
+/// part of this row. Serving both from one place would make a staleness bug in either look like the
+/// other.
+@displayCard(primary="conceptId", secondary="dataState", tertiary="origin")
+@belongsTo(cluster)
+concept dataOrigin {
+  conceptId   string!  @description("Canonical id of the concept this row describes. Also the row id -- there is exactly one row per concept and the concept is what it is about. Named conceptId rather than concept because `concept` is a reserved row intrinsic; a payload field by that name is refused at load.")
+  dataState   enum("mirror", "origin", "native")!  @description("MemQL's relationship to this concept's data. mirror: an external system owns it and MemQL holds a faithful read-only copy. origin: MemQL owns it and pushes changes out to the systems in mirroredTo. native: MemQL owns it and nobody else has a copy. There is no fourth state -- two systems both authoring one domain is the option the model rejects.")
+  origin      string!  @description("The system where changes to this concept are made. Never empty: a concept that declared nothing reports \"memql\", so no client re-derives the default. Not to be confused with a CONSTRUCT's origin, which is where its source file lives.")
+  mirroredTo  []string  @description("External systems MemQL pushes this concept's changes out to. Empty unless dataState is \"origin\".")
+  connectors  []string  @description("Every connector name this concept depends on -- its external origin plus every mirror target, sorted. Never contains \"memql\": MemQL is not a connector. This is the set the engine resolves at boot, and an unresolvable name refuses it.")
+}
+

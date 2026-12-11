@@ -1,0 +1,73 @@
+/// Comprehensive configuration variable projection. Used for both v1:platform:partitionVariable
+/// (partition-scoped) and v1:platform:globalVariable (global) -- the two concepts share the same
+/// field layout, so one shape serves both.
+@row
+shape partitionVariable variableFull {
+  row.id
+  name
+  value
+  description
+  row.createdAt
+}
+
+/// Full outbound-request projection. Backs the worker's drain scan and any operator or product
+/// read that audits delivery state. targetSecret is here because the drain scan is how the worker
+/// learns a row names its URL by secret; a row whose scan dropped it would be delivered to the
+/// descriptor secret:<NAME> as if that were the URL, and fail.
+@row
+shape outboundRequest outboundRequestFull {
+  htmlBody
+  row.id
+  medium
+  target
+  subject
+  body
+  status
+  attempts
+  lastError
+  nextAttemptAt
+  sentAt
+  dedupeKey
+  requestedBy
+  targetSecret
+  row.createdAt
+}
+
+/// Full inbound-request projection. Backs the product automation's read of a staged row and any
+/// operator read that audits what arrived.
+@row
+shape inboundRequest inboundRequestFull {
+  row.id
+  source
+  medium
+  body
+  contentType
+  headersJson
+  status
+  dedupeKey
+  signatureVerified
+  verifiedBy
+  receivedAt
+  processedAt
+  lastError
+  attempts
+  nextAttemptAt
+  row.createdAt
+}
+
+/// An inbound request without its body: what a list of failed deliveries carries and routes on.
+/// headersJson stays, because a given-up delivery is routed by its topic header, and the body --
+/// often the largest thing on the row -- is read only when a delivery is tried again.
+@row
+shape inboundRequest inboundRequestBrief {
+  row.id
+  source
+  status
+  attempts
+  nextAttemptAt
+  lastError
+  receivedAt
+  headersJson
+  row.createdAt
+}
+

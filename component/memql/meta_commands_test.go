@@ -1,6 +1,8 @@
 package memql
 
 import (
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -212,6 +214,84 @@ func TestParseMetaCommandArgs_Profiles(t *testing.T) {
 			}
 			if !mapDeepEqual(args, c.wantArgs) {
 				t.Errorf("args = %#v, want %#v", args, c.wantArgs)
+			}
+		})
+	}
+}
+
+func TestParseMetaCommand_LangparserFlagDoesNotMatter(t *testing.T) {
+	engine := newParserTestEngine(t)
+
+	queries := []string{
+		`help("myFunction")`,
+		`help({"name": "myFunction"})`,
+		`memqlGrammar()`,
+		`concepts()`,
+		`concepts("v1:")`,
+		`validate({"concept": "v1:test:concept", "payload": {}})`,
+		`functions()`,
+		`dataOrigins()`,
+		`serviceVersion()`,
+		`memqlVersion()`,
+		`shapeTemplates()`,
+		`shapeHelp("myShape")`,
+		`shapeHelp({"name": "myShape"})`,
+		`contentId({"concept": "v1:test:concept", "payload": {}})`,
+		`previewInsert({"concept": "v1:test:concept", "payload": {}})`,
+	}
+
+	// The shim runs ABOVE the parser, so the same query must produce the
+	// same plan every time it is parsed: the registry decides the dispatch,
+	// and no parser state can change it.
+	for _, q := range queries {
+		t.Run(q, func(t *testing.T) {
+			planFirst, errFirst := engine.Parse(q)
+			if errFirst != nil {
+				t.Fatalf("first Parse error: %v", errFirst)
+			}
+			planSecond, errSecond := engine.Parse(q)
+			if errSecond != nil {
+				t.Fatalf("second Parse error: %v", errSecond)
+			}
+
+			gotFirst, ok := planFirst.Root.(*BuiltinFunctionExpression)
+			if !ok {
+				t.Fatalf("first Parse root = %T, want *BuiltinFunctionExpression", planFirst.Root)
+			}
+			gotSecond, ok := planSecond.Root.(*BuiltinFunctionExpression)
+			if !ok {
+				t.Fatalf("second Parse root = %T, want *BuiltinFunctionExpression", planSecond.Root)
+			}
+			if gotFirst.Executor != gotSecond.Executor || gotFirst.Name != gotSecond.Name {
+				t.Errorf("parse-dependent dispatch: first=%+v second=%+v", gotFirst, gotSecond)
+			}
+		})
+	}
+}
+
+func TestParseMetaCommand_PropagatesArgErrors(t *testing.T) {
+	engine := newParserTestEngine(t)
+
+	cases := []struct {
+		query      string
+		wantSubstr string
+	}{
+		// Matched name + bad args must NOT fall through to the parser.
+		{`help()`, "help"},
+		{`help({"other": "x"})`, "help"},
+		{`validate("just a string")`, "validate"},
+	}
+	for _, c := range cases {
+		t.Run(c.query, func(t *testing.T) {
+			_, err := engine.Parse(c.query)
+			if err == nil {
+				t.Fatalf("expected parse error for %q", c.query)
+			}
+			if !errors.Is(err, ErrInvalidArgument) {
+				t.Errorf("expected ErrInvalidArgument, got %v", err)
+			}
+			if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(c.wantSubstr)) {
+				t.Errorf("error %q missing substring %q", err.Error(), c.wantSubstr)
 			}
 		})
 	}

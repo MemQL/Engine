@@ -1,9 +1,13 @@
 package memql
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/language/parser"
 )
 
 // platform_secret_annotation_test.go pins the reach of the @secret
@@ -16,14 +20,14 @@ import (
 //
 // DELIBERATELY NOT ANNOTATED, with the reason:
 //   - globalSecret.fingerprint / partitionSecret.fingerprint -- last 4 chars,
-//     and the schema says "For UI display only; lets operators tell rotated
-//     secrets apart". It exists to be shown. Redacting it would remove the
-//     only thing the field is for.
+//     which the schema says "Lets operators tell rotated secrets apart
+//     without leaking the value". It exists to be read. Redacting it would
+//     remove the only thing the field is for.
 //   - the v1:identity:identity credential family (keyHash for api_key,
-//     worker_token, node_token, badge; the oauth variant) -- every member is
-//     a SHA-256 digest whose schema states "Plaintext never stored", AND they
-//     are nested under `credentials`, which SecretFields() structurally
-//     cannot see (see TestSecretFieldsIsTopLevelOnly below).
+//     node_token, badge, account_token; the oauth variant) -- every member is
+//     a SHA-256 digest of a plaintext that is never stored, AND they are
+//     nested under `credentials`, which SecretFields() structurally cannot
+//     see (see TestSecretFieldsIsTopLevelOnly below).
 //
 // SCOPE, restated here because this file is where someone adding an
 // annotation will land: @secret is NOT blanket protection. It redacts a
@@ -32,6 +36,36 @@ import (
 // `encryptedValue: args.blob` leaves `blob` unredacted. Concept.SecretFields'
 // doc comment carries the authoritative surface list.
 
+// conceptFromRealTree parses ONE named concept out of a real dsl/ file.
+// ParseConceptMemQL returns the file's FIRST concept, which is no use for the
+// per-namespace files this tree uses, so this walks the declarations and
+// builds the one asked for.
+func conceptFromRealTree(t *testing.T, relPath, declName, conceptID string) *memoryNodes.Concept {
+	t.Helper()
+
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("read %s: %v", relPath, err)
+	}
+	file, err := parser.ParseFile(string(raw))
+	if err != nil {
+		t.Fatalf("parse %s: %v", relPath, err)
+	}
+	for _, def := range file.Definitions {
+		cd, ok := def.(*parser.ConceptDecl)
+		if !ok || cd.Name != declName {
+			continue
+		}
+		c, err := memoryNodes.BuildConceptFromDecl(cd, conceptID)
+		if err != nil {
+			t.Fatalf("build concept %s from %s: %v", declName, relPath, err)
+		}
+		return c
+	}
+	t.Fatalf("concept %q not found in %s", declName, relPath)
+	return nil
+}
+
 func hasField(list []string, name string) bool {
 	for _, f := range list {
 		if f == name {
@@ -39,6 +73,52 @@ func hasField(list []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// The shipped tree annotates the credential-bearing fields, and only those.
+func TestRealTreeAnnotatesItsSecretFields(t *testing.T) {
+	for _, tc := range []struct {
+		relPath   string
+		declName  string
+		conceptID string
+		wantS     string   // the field that MUST be @secret
+		wantNotS  []string // fields that must deliberately NOT be
+	}{
+		{
+			relPath:   "dsl/platform/concepts.memql",
+			declName:  "globalSecret",
+			conceptID: "v1:platform:globalSecret",
+			wantS:     "encryptedValue",
+			wantNotS:  []string{"fingerprint", "name", "kind", "description"},
+		},
+		{
+			relPath:   "dsl/platform/concepts.memql",
+			declName:  "partitionSecret",
+			conceptID: "v1:platform:partitionSecret",
+			wantS:     "encryptedValue",
+			wantNotS:  []string{"fingerprint", "name", "kind", "description"},
+		},
+	} {
+		t.Run(tc.conceptID, func(t *testing.T) {
+			c := conceptFromRealTree(t, tc.relPath, tc.declName, tc.conceptID)
+			secret := c.SecretFields()
+
+			if !hasField(secret, tc.wantS) {
+				t.Errorf("%s.%s is NOT @secret in %s (SecretFields = %v).\n\n"+
+					"That field holds credential material. Without the annotation "+
+					"markSecretArgsFields stamps nothing and the args validator's "+
+					"redaction branch never fires for it.",
+					tc.conceptID, tc.wantS, tc.relPath, secret)
+			}
+			for _, f := range tc.wantNotS {
+				if hasField(secret, f) {
+					t.Errorf("%s.%s is @secret, but it is on the deliberately-not-annotated "+
+						"list (see this file's header for the reason). If that decision "+
+						"changed, change the record here too.", tc.conceptID, f)
+				}
+			}
+		})
+	}
 }
 
 // SecretFields() reads TOP-LEVEL properties only. Anyone annotating a nested
@@ -68,5 +148,88 @@ concept wrapper {
 			"'top-level only' caveat in Concept.SecretFields and in "+
 			"platform_secret_annotation_test.go all need "+
 			"updating together -- do not let it silently half-work.", got)
+	}
+}
+
+// End to end through the REAL concept: load a mutation bound to the shipped
+// v1:platform:globalSecret, feed it a bad encryptedValue, and confirm the
+// value is gone from the message.
+//
+// Proven to bite: drop `@secret` from encryptedValue in
+// dsl/platform/concepts.memql and this fails, because mustNotLeak requires
+// BOTH that the value is absent AND that the placeholder is present.
+func TestRealTreeSecretRedactionEndToEnd(t *testing.T) {
+	const conceptID = "v1:platform:globalSecret"
+	real := conceptFromRealTree(t, "dsl/platform/concepts.memql", "globalSecret", conceptID)
+	registry := newMemoryRegistry(map[string]*memoryNodes.Concept{conceptID: real})
+
+	src := `use platform.concepts.{ globalSecret }
+mutation globalSecret storeGlobalSecret {
+	args {
+		encryptedValue  string  @required  @pattern("^[A-Za-z0-9+/=]+$")
+		name            string  @required  @pattern("^[A-Z_]+$")
+	}
+	insert {
+		id: args.name
+		encryptedValue: args.encryptedValue
+	}
+}`
+
+	fn, err := tryParseNewFunctionSyntax("storeGlobalSecret", "mutation", src, "dsl/platform/mutations.memql", registry)
+	if err != nil {
+		t.Fatalf("load mutation: %v", err)
+	}
+	if fn.BoundConcept != conceptID {
+		t.Fatalf("BoundConcept = %q, want %q -- the stamp resolves through it", fn.BoundConcept, conceptID)
+	}
+	if !fieldByName(t, fn, "encryptedValue").Secret {
+		t.Fatal("args field \"encryptedValue\" was NOT stamped Secret from the real concept")
+	}
+
+	v := &functionValidator{}
+	mustNotLeak(t, v.validateFunctionArgs(fn, map[string]any{
+		"encryptedValue": secretValue,
+		"name":           "MY_SECRET",
+	}))
+
+	// Control on the same loaded function: a non-secret arg still reports its
+	// value, so the redaction is targeted rather than blanket.
+	err = v.validateFunctionArgs(fn, map[string]any{
+		"encryptedValue": "QUJD",
+		"name":           "not-upper",
+	})
+	if err == nil {
+		t.Fatal("expected a validation error for the bad name")
+	}
+	if !strings.Contains(err.Error(), "not-upper") {
+		t.Errorf("a non-secret value must still appear in the message, got:\n  %s", err.Error())
+	}
+}
+
+// v1:identity:authCode must store NO plaintext credential.
+//
+// Redemption at /oauth/token hashes the presented code and looks the row up
+// BY codeHash, which already proves the presenter holds the preimage. A
+// plaintext `code` column would buy no property and would be the tree's only
+// stored-cleartext credential.
+//
+// This guards against one being added, which nothing else would notice.
+func TestAuthCodeStoresNoPlaintext(t *testing.T) {
+	c := conceptFromRealTree(t, "dsl/identity/concepts.memql", "authCode", "v1:identity:authCode")
+
+	raw, ok := c.Schemas["definition"]
+	if !ok || len(raw) == 0 {
+		t.Fatal("authCode has no definition schema")
+	}
+	if strings.Contains(string(raw), `"code"`) {
+		t.Errorf("v1:identity:authCode declares a `code` property.\n\n" +
+			"Redemption verifies by looking the row up by " +
+			"sha256(presented) == codeHash, which already proves the " +
+			"presenter holds the preimage, so a plaintext column buys no property. " +
+			"If one is genuinely needed, say what it provides that the digest " +
+			"does not -- and mark it @secret.")
+	}
+	if !strings.Contains(string(raw), `"codeHash"`) {
+		t.Error("authCode lost codeHash, which IS the redemption lookup key")
 	}
 }

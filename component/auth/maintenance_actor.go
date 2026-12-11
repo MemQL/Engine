@@ -104,6 +104,19 @@ var maintenanceAutomations = map[string]string{
 		"the principal is the native handler's own cluster-owner floor (it spends the installation's I/O and WAL, dry runs " +
 		"included), which the ordinary scheduled reader actor would be refused by every night, leaving the space deletes " +
 		"free in closed chunks never returned",
+	"auditEventRetentionSweep": "retention sweep over v1:identity:auditEvent, which declares the clusterOwner " +
+		"tier. This sweep is OBSERVATION-ONLY: it publishes a candidate COUNT, so an unauthorized read does not " +
+		"fail, it reports zero -- and a retention window nobody enforces is indistinguishable from one with " +
+		"nothing to do",
+	"seedSelfAccount": "the boot seed for v1:accounts:account:self, whose concept declares the composite " +
+		"owner tier. It reads existingSelfAccount to decide whether the owner's own company " +
+		"has been created yet, and the row is CLUSTER-OWNED -- ownerUserId empty -- so the owned branch of the " +
+		"tier can never match it and only the cluster-owner escape can see it at all. The failure this prevents " +
+		"is sharper than a sweep's, and in the opposite direction: a narrowed read here does not skip " +
+		"work, it reports the row ABSENT, and absent means CREATE. The seed would therefore re-run on every " +
+		"boot forever and overwrite a person's edits to the row, which a seed must never do. " +
+		"@createOnly on createClientAccount is the second guard, and it would hold -- but a probe that is " +
+		"wrong on every call is not something to leave standing behind a guard",
 }
 
 // AutomationOrigin is where an automation's definition came from, as the

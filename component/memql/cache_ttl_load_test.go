@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"log/slog"
 	"testing"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -75,3 +76,59 @@ func TestLoad_NoCacheAnnotationNoHint(t *testing.T) {
 	hints := loadCachedQueryHints(t, `@description("no cache")`)
 	require.Empty(t, hints, "a query without @cache must produce no cache hint (cache stays off)")
 }
+
+// TestLoad_EmbeddedCachedQueriesCarryHint loads the REAL embedded DSL
+// through the same unified loader the engine runs and asserts every query
+// annotated with @cache(N) actually carries the per-concept cache hint,
+// an explicit 0 included. If an edit drops the @cache annotation, the
+// wiring, or the annotation allow-list entry, the corresponding query stops
+// caching silently -- this test fails instead.
+func TestLoad_EmbeddedCachedQueriesCarryHint(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(nullWriter{}, &slog.HandlerOptions{Level: slog.LevelError}))
+
+	if _, err := LoadUnifiedConcepts(logger); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	concepts := memoryNodes.DefaultRegistry()
+
+	functionRegistry, err := loadEmbeddedFunctions(logger, concepts)
+	if err != nil {
+		t.Fatalf("loadEmbeddedFunctions: %v", err)
+	}
+	if _, _, err := LoadUnifiedFunctions(logger, functionRegistry, concepts); err != nil {
+		t.Fatalf("LoadUnifiedFunctions: %v", err)
+	}
+
+	// query name -> expected TTL seconds (the values authored in dsl/).
+	want := map[string]int64{
+		"activeRoles":          300,
+		"roleBySlug":           300,
+		"activeCapabilities":   300,
+		"capabilitiesForRole":  300,
+		"clientAccountsBrowse": 0,
+		"groupsBrowse":         0,
+	}
+
+	for name, ttl := range want {
+		fn, err := functionRegistry.Get(name)
+		if err != nil {
+			t.Errorf("%s: not registered: %v", name, err)
+			continue
+		}
+		hints := map[string]int64{}
+		collectCacheHints(fn.Expr, hints)
+		if len(hints) == 0 {
+			t.Errorf("%s: @cache hint missing -- caching is silently OFF for this query", name)
+			continue
+		}
+		for _, got := range hints {
+			if got != ttl {
+				t.Errorf("%s: cache hint = %ds, want %ds", name, got, ttl)
+			}
+		}
+	}
+}
+
+type nullWriter struct{}
+
+func (nullWriter) Write(p []byte) (int, error) { return len(p), nil }

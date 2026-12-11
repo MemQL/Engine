@@ -34,7 +34,7 @@ import (
 // (EmbeddedManifest below). It is not a domain, and every walker reads only
 // .memql files, so nothing loads it but EmbeddedManifest.
 //
-//go:embed memql.toml
+//go:embed memql.toml all:accounts all:cluster all:common all:identity all:platform all:rbac
 var embedFS embed.FS
 
 // EmbeddedManifestPath is where the embedded tree's language line lives in the

@@ -1,0 +1,91 @@
+// A CONCEPT FIELD IS NOT A READABLE FIELD, and the omission is silent. A query
+// with no shape projects every field of its concept; a query WITH one projects
+// exactly what the shape names, and a field left out is invisible to every
+// client with nothing on any path saying so: a read that selects on it finds
+// no row carrying it, and its empty answer looks true.
+//
+// So clientAccountFull names every field of v1:accounts:account except the two
+// access fields, allowedApps and accessRevision. There is nothing
+// credential-adjacent on the concept to withhold: the contact fields are
+// facts the operator typed about a client, which is the whole point of
+// recording them.
+
+/// Full projection of v1:accounts:account -- what the registry's reads answer.
+///
+/// NAMED clientAccountFull, NOT accountFull, and the collision is real rather
+/// than stylistic: `dsl/identity/shapes.memql` already declares
+/// `shape account accountFull` over `v1:identity:account`, the paying account
+/// of the isolation model. Shape names resolve across namespaces -- the
+/// cross-namespace-import gate reads a bare `accountFull` as
+/// whichever namespace declared it -- so a second one would make every
+/// existing identity query's projection ambiguous. `client` is the
+/// disambiguator because it is the word for what this concept is.
+///
+/// ONE shape rather than a list/detail pair, deliberately. The row is small
+/// fields only; a "lite" projection would save nothing measurable and would
+/// buy a second thing to keep in step with the concept. The moment a field
+/// arrives that a list should not carry -- a long note, an attachment -- that
+/// is the day to split it, and not before.
+@row
+shape account clientAccountFull {
+  row.id
+  ownerUserId
+  name
+  domain
+  domains
+  defaultDomain
+  primaryContactName
+  primaryContactEmail
+  notes
+  status
+  domainToken
+  domainStatus
+  domainFailureReason
+  domainFailureDetail
+  domainLastCheckedAt
+  domainVerifiedAt
+  joinOnDomain
+  memqlDomain
+  memqlReservedAt
+  memqlReservationReason
+  configuredAt
+  row.createdAt
+}
+
+/// Id-only projection for the boot group backfill. The sweep needs nothing but
+/// the id -- it hands each one to groupEnsureForAccount, which reads the row
+/// it needs for itself.
+@row
+shape account accountIdRef {
+  row.id
+}
+
+/// The slice of an account the two account sweeps read: the domain walk's name
+/// to check, the token to check it with, the reservation it stamps on success
+/// and the answer it last recorded (status, failure and when it looked), and the
+/// front-door sweep's reserved name, whether it is held and the reason it last
+/// recorded for one that is not.
+///
+/// The walk reads its own last answer so that a failure it finds again is not
+/// written again: it rewrites an unchanged failure only once the stored
+/// domainLastCheckedAt is thirty minutes old.
+///
+/// EVERY FIELD EITHER SWEEP READS MUST BE HERE, for the reason this file's
+/// header gives: a field the shape leaves out reads as absent, and nothing says
+/// so. A sweep that compares the reason it is about to write with one it cannot
+/// read sees "" on every pass: it rewrites the same reason every time (one new
+/// version of the row each time) and never clears the reason of a name that
+/// became held.
+@row
+shape account accountDomainWalk {
+  row.id
+  domain
+  domainToken
+  domainStatus
+  domainFailureReason
+  domainFailureDetail
+  domainLastCheckedAt
+  memqlDomain
+  memqlReservedAt
+  memqlReservationReason
+}

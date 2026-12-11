@@ -1,0 +1,73 @@
+// =============================================================================
+// Trait shapes -- concept-agnostic row scaffolds
+// =============================================================================
+//
+// These shapes carry @row WITHOUT a concept binding in the signature
+// (i.e. `shape <name>`, not `shape <Concept> <name>`), which is what
+// makes them concept-agnostic. Specs bind to a trait shape via the
+// two-identifier signature form -- `spec <traitShapeName> <name> {
+// return <bool> }` (e.g. `spec activeRowTrait isActive { ... }`) --
+// when they want to filter rows by a predicate that applies across
+// many different concepts (e.g. "active row", "cancelled row").
+//
+// Trait shapes project ONLY the payload fields their predicates check,
+// so the engine knows the predicate's field-reference universe without
+// committing to a single concept's schema.
+
+/// Concept-agnostic scaffold for predicates that check `row.active`.
+@row
+shape activeRowTrait {
+  active
+}
+
+/// Concept-agnostic scaffold for predicates that check `row.status`.
+@row
+shape statusRowTrait {
+  status
+}
+
+/// Concept-agnostic scaffold for predicates that check `row.deleted` (soft-delete flag).
+@row
+shape deletedRowTrait {
+  deleted
+}
+
+/// Concept-agnostic scaffold for predicates that check `row.archivedAt` (archive timestamp).
+@row
+shape archivedRowTrait {
+  archivedAt
+}
+
+/// Concept-agnostic scaffold for predicates that check `row.savedAt` (save timestamp).
+@row
+shape savedRowTrait {
+  savedAt
+}
+
+/// Concept-agnostic scaffold for predicates that check the validation lifecycle
+/// (`row.validationStatus`, `row.checkedAt` and `row.confirmedAt`).
+@row
+shape validationRowTrait {
+  validationStatus
+  checkedAt
+  confirmedAt
+}
+
+// =============================================================================
+// Actor shape -- auth-envelope projection
+// =============================================================================
+//
+// @actor shapes project the engine's auth envelope rather than row
+// fields. Context-specs (caller predicates) bind here via their
+// SIGNATURE -- `spec actorEnvelope <name> { return <bare key> }` -- and
+// read the projected key by bare name.
+
+/// Actor envelope projection: authenticated actor, role, and now.
+@actor
+shape actorEnvelope {
+  actor.userId
+  actor.role
+  actor.identityId
+  actor.isClusterOwner
+  actor.now
+}

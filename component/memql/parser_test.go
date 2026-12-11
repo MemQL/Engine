@@ -139,6 +139,102 @@ func TestParseNestedDirectives(t *testing.T) {
 	assertComparison(t, andExpr.Right)
 }
 
+func TestParseValidateFunction(t *testing.T) {
+	// Valid validate() call with concept and payload
+	plan := mustParse(t, `validate({"concept": "v1:catalog:item", "payload": {"email": "test@example.com"}})`)
+	require.NotNil(t, plan.Root)
+	validateExpr, ok := plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected BuiltinFunctionExpression, got %T", plan.Root)
+	require.Equal(t, "validate", validateExpr.Name)
+	require.Equal(t, BuiltinExecutorValidate, validateExpr.Executor)
+	require.NotNil(t, validateExpr.Args, "Args should not be nil, got validateExpr: %+v", validateExpr)
+	require.Equal(t, "v1:catalog:item", validateExpr.Args["concept"])
+	payload, ok := validateExpr.Args["payload"].(map[string]any)
+	require.True(t, ok, "expected payload to be map[string]any")
+	require.Equal(t, "test@example.com", payload["email"])
+}
+
+// TestParseFunctionArgs_UnquotedKeys pins the canonical function-call
+// argument syntax: identifier keys are bare (not quoted), nested objects
+// recurse with the same rule, and quoted string keys still parse so
+// JSON-serialized calls remain compatible. A call written with bare keys
+// must never fail with 'function argument keys must be strings'.
+func TestParseFunctionArgs_UnquotedKeys(t *testing.T) {
+	engine := newParserTestEngine(t)
+
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{
+			name:  "canonical unquoted keys",
+			query: `validate({concept: "v1:catalog:item", payload: {email: "x@y.z"}})`,
+		},
+		{
+			name:  "quoted keys still accepted",
+			query: `validate({"concept": "v1:catalog:item", "payload": {"email": "x@y.z"}})`,
+		},
+		{
+			name:  "mixed: top-level unquoted, nested quoted",
+			query: `validate({concept: "v1:catalog:item", payload: {"email": "x@y.z"}})`,
+		},
+		{
+			name:  "mixed: top-level quoted, nested unquoted",
+			query: `validate({"concept": "v1:catalog:item", payload: {email: "x@y.z"}})`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := engine.Parse(tc.query)
+			require.NoError(t, err)
+			expr, ok := plan.Root.(*BuiltinFunctionExpression)
+			require.True(t, ok)
+			require.Equal(t, "v1:catalog:item", expr.Args["concept"])
+			payload, ok := expr.Args["payload"].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "x@y.z", payload["email"])
+		})
+	}
+}
+
+func TestParseValidateFunctionErrors(t *testing.T) {
+	engine := newParserTestEngine(t)
+
+	// Every validate() arg-shape failure wraps ErrInvalidArgument
+	// (the sentinel category). Asserting message substrings would
+	// couple the test surface to a single parser's error wording;
+	// errors.Is decouples the category from the message, so the
+	// parser-side wording can change without breaking the test.
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{"missing concept field", `validate({"payload": {}})`},
+		{"missing payload field", `validate({"concept": "v1:test"})`},
+		{"non-object argument", `validate("not-an-object")`},
+		{"no arguments", `validate()`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := engine.Parse(tc.query)
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrInvalidArgument,
+				"validate() arg-shape errors must wrap ErrInvalidArgument; got %v", err)
+		})
+	}
+}
+
+func TestParseFunctionsBuiltin(t *testing.T) {
+	plan := mustParse(t, `functions()`)
+	require.NotNil(t, plan.Root)
+	expr, ok := plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected BuiltinFunctionExpression, got %T", plan.Root)
+	require.Equal(t, "functions", expr.Name)
+	require.Equal(t, BuiltinExecutorFunctions, expr.Executor)
+	require.Nil(t, expr.Args)
+}
+
 func TestParseBuiltinFromRegistryMetadata(t *testing.T) {
 	reg := newFunctionRegistry()
 	require.NoError(t, reg.add(&Function{
@@ -165,6 +261,62 @@ func TestParseBuiltinFromRegistryMetadata(t *testing.T) {
 	require.Equal(t, "customBuiltin", expr.Name)
 	require.Equal(t, "help", expr.Executor)
 	require.Equal(t, "x", expr.Args["name"])
+}
+
+func TestParseServiceVersionBuiltins(t *testing.T) {
+	plan := mustParse(t, `memqlVersion()`)
+	require.NotNil(t, plan.Root)
+	expr, ok := plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected BuiltinFunctionExpression, got %T", plan.Root)
+	require.Equal(t, "memqlVersion", expr.Name)
+	require.Equal(t, BuiltinExecutorServiceVersion, expr.Executor)
+	require.Nil(t, expr.Args)
+
+	plan = mustParse(t, `serviceVersion()`)
+	require.NotNil(t, plan.Root)
+	expr, ok = plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected BuiltinFunctionExpression, got %T", plan.Root)
+	require.Equal(t, "memqlVersion", expr.Name)
+	require.Equal(t, BuiltinExecutorServiceVersion, expr.Executor)
+	require.Nil(t, expr.Args)
+}
+
+func TestParseHelpBuiltin(t *testing.T) {
+	// JSON object argument
+	plan := mustParse(t, `help({"name": "myFunction"})`)
+	require.NotNil(t, plan.Root)
+	expr, ok := plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected BuiltinFunctionExpression, got %T", plan.Root)
+	require.Equal(t, "help", expr.Name)
+	require.Equal(t, BuiltinExecutorHelp, expr.Executor)
+	require.NotNil(t, expr.Args)
+	require.Equal(t, "myFunction", expr.Args["name"])
+
+	// String shorthand argument
+	plan = mustParse(t, `help("otherFunction")`)
+	require.NotNil(t, plan.Root)
+	expr, ok = plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected BuiltinFunctionExpression, got %T", plan.Root)
+	require.Equal(t, "help", expr.Name)
+	require.Equal(t, "otherFunction", expr.Args["name"])
+}
+
+func TestParseHelpBuiltinErrors(t *testing.T) {
+	engine := newParserTestEngine(t)
+
+	// help() arg-shape failures wrap ErrInvalidArgument (the
+	// rationale is TestParseValidateFunctionErrors' above).
+	for _, query := range []string{
+		`help()`,
+		`help({"other": "value"})`,
+	} {
+		t.Run(query, func(t *testing.T) {
+			_, err := engine.Parse(query)
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrInvalidArgument,
+				"help() arg-shape errors must wrap ErrInvalidArgument; got %v", err)
+		})
+	}
 }
 
 func TestParseInsertMutation(t *testing.T) {

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	languageParser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/component/memql/baseloader"
 )
 
 // undeclared_args_test.go -- a body READING an `args.X` that the args block
@@ -187,6 +189,62 @@ logic zzargProbeLogicEvent {
 	if !strings.Contains(err.Error(), "does not declare an `event` input") {
 		t.Errorf("the event-binding message is the better one for this case and must survive; got: %v", err)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// The corpus sweep -- the evidence that this stays clean
+// ---------------------------------------------------------------------------
+
+// TestCorpusHasNoUndeclaredArgsReferences walks every function-shaped slice in
+// the tree the way LoadUnifiedFunctions does and asserts none reads an
+// undeclared `args.X`. It keeps the tree clean as a standing guard, so the
+// hole cannot be re-opened by a construct that merely happens not to be
+// exercised by a test.
+func TestCorpusHasNoUndeclaredArgsReferences(t *testing.T) {
+	var offenders []string
+	seen := 0
+
+	for _, raw := range baseloader.ReadAll(nil) {
+		for _, slice := range ExtractFunctionSlices(raw.Content) {
+			src := slice.Source
+			if rewritten, rerr := languageParser.NormaliseAll(src); rerr == nil {
+				src = rewritten
+			}
+			lexer := languageParser.NewLexer(src)
+			tokens, lerr := lexer.Tokenize()
+			if lerr != nil {
+				continue
+			}
+			p := languageParser.NewParser(tokens)
+			p.SetDocComments(lexer.DocComments())
+			parsed, perr := p.Parse()
+			if perr != nil {
+				continue
+			}
+			file, ok := parsed.(*languageParser.File)
+			if !ok {
+				continue
+			}
+			for _, def := range file.Definitions {
+				fd, ok := def.(*languageParser.FunctionDef)
+				if !ok {
+					continue
+				}
+				seen++
+				if err := validateArgsReferencesAreDeclared(extractFunctionBody(src), fd); err != nil {
+					offenders = append(offenders, raw.Path+": "+err.Error())
+				}
+			}
+		}
+	}
+
+	if seen == 0 {
+		t.Fatal("no function-shaped constructs walked -- the sweep would assert nothing")
+	}
+	if len(offenders) > 0 {
+		t.Fatalf("%d construct(s) read an undeclared args.X:\n  %s", len(offenders), strings.Join(offenders, "\n  "))
+	}
+	t.Logf("swept %d function-shaped constructs; none reads an undeclared args.X", seen)
 }
 
 // TestALambdaParameterNamedArgsIsNotAnArgsRead: a bare name resolves to a

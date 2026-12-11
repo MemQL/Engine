@@ -17,10 +17,11 @@ const GateBuiltinStepArgs Gate = "builtin-step-args"
 //
 // # What it catches
 //
-// A builtin declared `@args(profile="object")` with an EMPTY body, called by a
-// scheduled automation as `builtin someSweep ()`: the `object` profile refuses
-// an empty argument list, so the step dies at parse every time it runs, on a
-// schedule nobody is watching, with a WARN line as the only evidence.
+// A builtin declared `@args(profile="object")` with a required field, called
+// by a scheduled automation as `builtin someSweep ()`: the profile refuses an
+// argument list without that field, so the step dies at parse every time it
+// runs, on a schedule nobody is watching, with a WARN line as the only
+// evidence. An `object` builtin that requires nothing takes the empty call.
 //
 // The declaration is in `builtins.memql` and the call is in
 // `automations.memql`, and each is well-formed on its own. Nothing loads the

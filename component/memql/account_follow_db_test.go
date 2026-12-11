@@ -41,3 +41,18 @@ func progressXmins(t *testing.T, db *bun.DB) map[string]string {
 	}
 	return out
 }
+
+func changeRecordsFor(t *testing.T, db *bun.DB, id string) []string {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `SELECT from_account || '>' || to_account FROM account_follow_tasks
+		WHERE parent_id = ? ORDER BY id`, id)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := []string{}
+	for rows.Next() {
+		var line string
+		require.NoError(t, rows.Scan(&line))
+		out = append(out, line)
+	}
+	return out
+}

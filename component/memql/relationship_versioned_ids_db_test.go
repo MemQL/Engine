@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
 // relationship_versioned_ids_db_test.go covers executeFilterQuery's collapse
@@ -21,8 +23,7 @@ import (
 // differently:
 //
 //   - executeCombinedFilterQuery is the FILTER path -- concept==, payload
-//     predicates, the paginated concept browser. The keyset cursor lives
-//     there.
+//     predicates, paginated concept reads. The keyset cursor lives there.
 //   - executeFilterQuery is what the RELATIONSHIP path resolves ids through.
 //     fetchNodesByIds / fetchNodesByJSONFieldValues / fetchNodesByNodeFieldValues
 //     (executor_mutation.go) each hand it a bounded `id IN (...)` or
@@ -48,15 +49,39 @@ import (
 // window collapse to a full result by luck, and hides a short window
 // completely.
 //
-// Postgres-gated: skips when no DB is reachable, reusing sharedReadMergeEngine.
+// Postgres-gated: skips when no DB is reachable.
 
-// relParentConcept is the concept the fixture rows are seeded under. It
-// declares NO @rowAuthz TIER, so a row that does not come back was DROPPED by
-// the scan rather than withheld from the actor, which is the only reading that
-// makes the assertions below mean what they say.
+// relParentConcept is the concept the fixture rows are seeded under, and
+// relChildConcept the concept whose rows name one of them as their parent.
+// Neither declares an @rowAuthz TIER, so a row that does not come back was
+// DROPPED by the scan rather than withheld from the actor, which is the only
+// reading that makes the assertions below mean what they say.
 const (
 	relParentConcept = "v1:test:record"
+	relChildConcept  = "v1:test:entry"
 )
+
+// relVersionsDomain mounts the parent/child pair parentOf walks, for the test
+// that walks it. The child declares exactly one parent edge, to the record,
+// and follows the record's account.
+const relVersionsDomain = "test"
+
+const relVersionsConcepts = `/// A parent row.
+@belongsTo(account)
+concept record {
+  label      string
+  accountId  string
+}
+
+/// A child row naming one record as its parent.
+@belongsTo(account, via="recordId")
+concept entry {
+  recordId   string!
+  accountId  string
+
+  @relationship(type="parent", field="recordId", target=record, direction="outgoing")
+}
+`
 
 // seedRawRow inserts ONE append-only row at a fixed createdAt, bypassing the
 // mutation validators. The relationship resolvers read `concept`, `id` and the
@@ -87,6 +112,67 @@ func seedRawRow(
 		On(`CONFLICT (id, "createdAt") DO NOTHING`).
 		Exec(ctx)
 	require.NoError(t, err, "seed %s row %s", conceptName, id)
+}
+
+// TestRelationshipParentOf_ClusteredVersionsReachesEveryParent pins the
+// collapse end to end through Execute.
+//
+// 10 entry rows, each naming a DISTINCT record as its parent, each record
+// carrying 10 clustered versions. `parentOf(...)` must return all 10 parents.
+//
+// resolveParentOf collects the 10 parent ids and asks fetchNodesByIds for
+// them. A scan that took `10 * 2 = 20` RAW rows ordered `createdAt DESC` over
+// `id IN (<the 10>)` would get the 20 newest versions, all belonging to the two
+// most recently written records, and the other 8 would be logged as missing
+// references and dropped.
+func TestRelationshipParentOf_ClusteredVersionsReachesEveryParent(t *testing.T) {
+	before := memorynodes.All()
+	memqldsl.RegisterTree(relVersionsDomain, withLanguageLine(fstest.MapFS{
+		"concepts.memql": {Data: []byte(relVersionsConcepts)},
+	}))
+	t.Cleanup(func() {
+		memqldsl.UnregisterTree(relVersionsDomain)
+		memorynodes.ReplaceAll(before)
+	})
+	eng, db, _ := readMergeTestEngine(t)
+	ctx := clusterOwnerCtx("u-rel-versions-parent")
+	sfx := uniqueSuffix("rel-versions-parent")
+	owner := "fixture:" + sfx
+
+	const (
+		parents  = 10
+		versions = 10
+	)
+
+	base := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	wantParents := make([]string, 0, parents)
+	tick := 0
+	for i := 0; i < parents; i++ {
+		recordID := fmt.Sprintf("%s:%s-%02d", relParentConcept, sfx, i)
+		wantParents = append(wantParents, recordID)
+		for v := 0; v < versions; v++ {
+			// Clustered: every version of record i occupies a contiguous
+			// createdAt run.
+			seedRawRow(t, ctx, db, relParentConcept, recordID,
+				base.Add(time.Duration(tick)*time.Second), owner,
+				map[string]any{"label": fmt.Sprintf("p-%02d-v%d", i, v)})
+			tick++
+		}
+		// One entry row per record, single version, pointing at it.
+		seedRawRow(t, ctx, db, relChildConcept,
+			fmt.Sprintf("%s:%s-%02d", relChildConcept, sfx, i),
+			base.Add(time.Duration(tick)*time.Second), owner,
+			map[string]any{"recordId": recordID})
+		tick++
+	}
+
+	res, err := eng.Execute(ctx, fmt.Sprintf(
+		`parentOf(concept==%s&&createdBy==%q)`, relChildConcept, owner))
+	require.NoError(t, err)
+
+	require.ElementsMatch(t, wantParents, pageIDs(t, res),
+		"parentOf must resolve every parent; a raw-row window of target*2 collapses onto the "+
+			"most-recently-written ids and the rest are dropped as dangling references")
 }
 
 // TestExecuteFilterQuery_ClusteredVersionsFillsTheTarget pins the seam itself,

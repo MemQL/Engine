@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -45,6 +46,46 @@ func TestConceptSchemaDecodesOncePerDocument(t *testing.T) {
 	}
 	if got := conceptSchemaDecodes.Load() - before; got != 1 {
 		t.Errorf("six reads of one schema document decoded it %d times, want 1", got)
+	}
+}
+
+// TestConceptSchemaReadsAreWhatADecodeReads: the memoized answers are the
+// decode's, for every concept of the embedded tree and the fixture -- the
+// memo changes when the work is done, never what it finds.
+func TestConceptSchemaReadsAreWhatADecodeReads(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	concepts := append(memoryNodes.DefaultRegistry().List(), schemaMemoConcept(t, "schemaMemoEquiv", ""))
+	if len(concepts) < 28 {
+		t.Fatalf("%d concepts; the comparison needs the tree", len(concepts))
+	}
+	closedSeen := 0
+	for _, c := range concepts {
+		raw, err := c.DefinitionSchema()
+		if err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", c.Name, err)
+		}
+		wantFields, wantClosed := map[string]conceptFieldShape{}, map[string]bool{}
+		collectConceptSchemaFields("", doc, wantFields)
+		collectClosedObjectPaths("", doc, wantClosed)
+
+		gotFields, err := flattenConceptFields(c)
+		if err != nil || !reflect.DeepEqual(gotFields, wantFields) {
+			t.Errorf("%s: flattenConceptFields = %v, %v; a decode reads %v", c.Name, gotFields, err, wantFields)
+		}
+		gotClosed, err := closedObjectPaths(c)
+		if err != nil || !reflect.DeepEqual(gotClosed, wantClosed) {
+			t.Errorf("%s: closedObjectPaths = %v, %v; a decode reads %v", c.Name, gotClosed, err, wantClosed)
+		}
+		closedSeen += len(wantClosed)
+	}
+	if closedSeen == 0 {
+		t.Fatal("no concept closes a block; closedObjectPaths was compared over nothing")
 	}
 }
 

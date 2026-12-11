@@ -1,0 +1,164 @@
+/// Create the cluster record
+mutation cluster createCluster {
+  args {
+    /// The singleton row id. Deterministic on purpose -- see the note in bootstrapCluster.
+    clusterId           string!
+    name                string!
+    region              string
+    databaseId          string
+    identityProviderId  string
+    version             string
+    provider            string
+  }
+  insert {
+    id: args.clusterId
+    args.name
+    args.region
+    seedNodeTypes: ["bff"]
+    args.databaseId
+    args.identityProviderId
+    args.version
+    provider: args.provider ?? ""
+  }
+}
+
+// Register the cluster's database in the graph.
+
+/// Register the cluster's database in the graph
+mutation database createDatabase {
+  args {
+    /// The singleton row id. Deterministic on purpose -- see the note in bootstrapCluster.
+    databaseId        string!
+    host              string!
+    dbName            string!
+    sslMode           string
+    /// From the DSN, so a cluster whose Postgres listens anywhere but 5432 records its real port.
+    /// 5432 only when the caller passes none.
+    port              int
+    engineVersion     string
+    extensions        []string
+    extensionVersions object
+    clusterId         string
+  }
+  insert {
+    accept { host, dbName, sslMode, engineVersion, extensions, extensionVersions, clusterId }
+    stamp {
+      id: args.databaseId
+      port: args.port ?? 5432
+      engine: "postgresql"
+    }
+  }
+}
+
+// Register the cluster's identity provider in the graph.
+
+/// Register the cluster's identity provider in the graph
+mutation identityProvider createIdentityProvider {
+  args {
+    /// The singleton row id. Deterministic on purpose -- see the note in bootstrapCluster.
+    identityProviderId  string!
+    name                string!
+    issuerUrl           string!
+    clientIdPrefix      string
+    redirectUrl         string
+    /// With jwksUrl, computed at startup with the rest of the provider's details and forwarded by
+    /// bootstrapCluster.
+    acceptedAudiences   []string
+    jwksUrl             string
+    clusterId           string
+  }
+  insert {
+    accept { name, issuerUrl, clientIdPrefix, redirectUrl, acceptedAudiences, jwksUrl, clusterId }
+    stamp {
+      id: args.identityProviderId
+      providerType: "oidc"
+    }
+  }
+}
+
+// Register a node in the cluster graph. The `id` arg is the node's
+// NodeId so the health rows written for it later (via updateNodeHealth)
+// share the same time-series timeline -- one concept row per real node,
+// not one per observer.
+
+/// Register a node in the cluster
+mutation node createNode {
+  args {
+    id            string
+    nodeType      string!
+    address       string
+    health        string
+    lastSeen      string
+    capabilities  []string
+    labels        object
+    deploymentId  string
+    provider      string
+    region        string
+  }
+  insert {
+    // Per-part hashing, no separator. Joining the raw parts with ":" would
+    // alias: the leading part is caller-supplied with no constraint, and an
+    // RFC3339 `now` trailing part ALWAYS carries colons -- so
+    // ("bff", "2026-01-01T00:00:00Z") and ("bff:2026-01-01T00", "00:00Z")
+    // would derive one node id. Fixed-width sha256 digests concatenate
+    // unambiguously, so there is nothing to alias on.
+    id: args.id ?? ("node-" + hash(hash(args.nodeType) + hash(now)))
+    args.nodeType
+    address: args.address ?? ""
+    parentId: ""
+    health: args.health ?? "healthy"
+    lastSeen: args.lastSeen ?? now
+    capabilities: args.capabilities ?? []
+    labels: args.labels ?? {}
+    deploymentId: args.deploymentId ?? ""
+    provider: args.provider ?? ""
+    region: args.region ?? ""
+  }
+}
+
+// Record a node lifecycle event (spawned, stopped, failed).
+
+/// Record a node lifecycle event
+mutation spawnEvent createSpawnEvent {
+  args {
+    nodeId       string!
+    nodeType     string!
+    action       string!
+    initiatorId  string
+    reason       string
+    metadata     object
+  }
+  insert {
+    accept { nodeId, nodeType, action, initiatorId, reason, metadata }
+  }
+}
+
+// Record a health transition for an existing cluster node. Called by
+// the node runtime whenever a peer crosses a heartbeat threshold
+// (healthy -> degraded -> offline) or recovers.
+//
+// The `id` argument is the peer's NodeId so that all
+// transitions for the same node form a time-series under the same
+// record. Subsequent inserts with the same id append new payload
+// versions, and the engine's CDC path emits
+// graph.node.created.<partition>.v1:cluster:node, which a subscriber
+// follows for live topology updates.
+
+/// Record a node health transition. Read-merges the existing v1:cluster:node row (created on
+/// startup by registerNode under the same NodeId) so only health + lastSeen change;
+/// nodeType/address/parentId/capabilities/labels inherit from the persisted row instead of being
+/// wiped when a caller omits them. `mesh` is the node's own delivery report, sent only by the node
+/// about itself on its heartbeat; a write that omits it -- another node recording this one's
+/// health -- keeps the stored report.
+mutation node updateNodeHealth {
+  args {
+    id        string!
+    health    string!
+    lastSeen  string!
+    mesh      object
+  }
+  update {
+    accept { id, health, lastSeen, mesh }
+  }
+}
+

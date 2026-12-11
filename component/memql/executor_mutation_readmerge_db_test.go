@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -32,8 +33,8 @@ import (
 // would either reject with `'' does not validate ... missing properties` or
 // silently wipe omitted fields.
 //
-// These tests boot a REAL engine against a REAL Postgres (same New + Init
-// path app.Run runs), seed a row via the create mutation, then issue the
+// These tests boot a REAL engine against a REAL Postgres (the same New + Init
+// path a node runs at boot), seed a row via the create mutation, then issue the
 // MINIMAL update/revoke/delete (only the id + changed field) and assert both
 // halves: the call succeeds without re-supplying the record, and the omitted
 // fields equal their prior values.
@@ -302,4 +303,208 @@ func uniqueSuffix(name string) string {
 	// Deterministic-but-unique within a run: the test name + pid. Avoids
 	// colliding with rows left by a prior local run of the same test.
 	return fmt.Sprintf("%s-%d", name, os.Getpid())
+}
+
+// TestReadMerge_RevokeNodeTokenIdentity_PreservesOmittedFields covers a soft
+// delete of a row that carries an object field (v1:identity:identity, a node
+// token). revokeNodeTokenIdentity with ONLY the identity id must flip
+// active=false while every other field (userId, identityType, label and the
+// credentials object) is inherited from the persisted row.
+func TestReadMerge_RevokeNodeTokenIdentity_PreservesOmittedFields(t *testing.T) {
+	eng, db, ctx := sharedReadMergeEngine(t)
+	const conceptName = "v1:identity:identity"
+	identityId := "ident-" + uniqueSuffix("nodetoken")
+
+	storedId := runMutation(t, ctx, eng, "createNodeTokenIdentity", map[string]any{
+		"identityId": identityId,
+		"userId":     "user-readmerge",
+		"nodeId":     "bff-readmerge",
+		"nodeType":   "bff",
+		"keyHash":    "feedfacecafe",
+		"mintedBy":   "user-readmerge",
+	})
+	before := latestPayload(t, ctx, db, conceptName, storedId)
+
+	// A MINIMAL delete -- id only, no required identity fields.
+	runMutation(t, ctx, eng, "revokeNodeTokenIdentity", map[string]any{
+		"identityId": identityId,
+	})
+
+	p := latestPayload(t, ctx, db, conceptName, storedId)
+	require.Equal(t, false, p["active"], "delete must flip active=false")
+	// Omitted required fields inherited from the prior row.
+	// Compare against the before-snapshot rather than against the literals
+	// passed in, so that any engine-side normalization of a field on the way in
+	// is compared like with like instead of tripping the test.
+	require.Equal(t, before["label"], p["label"])
+	require.Equal(t, before["identityType"], p["identityType"])
+	require.Equal(t, before["userId"], p["userId"])
+	require.Equal(t, before["credentials"], p["credentials"], "credentials object preserved")
+}
+
+// TestReadMerge_RevokePATIdentity_PreservesOmittedFields covers the
+// identity/token family (v1:identity:identity). A minimal revoke (id only)
+// must flip active=false while the discriminator (identityType=api_key),
+// nested credentials.keyHash, and label survive.
+func TestReadMerge_RevokePATIdentity_PreservesOmittedFields(t *testing.T) {
+	eng, db, ctx := sharedReadMergeEngine(t)
+	const conceptName = "v1:identity:identity"
+	identityId := "ident-" + uniqueSuffix("pat")
+
+	storedId := runMutation(t, ctx, eng, "createPATIdentity", map[string]any{
+		"identityId": identityId,
+		"userId":     "user-readmerge",
+		"label":      "ci-token",
+		"keyHash":    "deadbeefcafe",
+	})
+
+	// A MINIMAL revoke -- id only, no identityType/credentials/label.
+	runMutation(t, ctx, eng, "revokePATIdentity", map[string]any{
+		"identityId": identityId,
+	})
+
+	p := latestPayload(t, ctx, db, conceptName, storedId)
+	require.Equal(t, false, p["active"], "revoke must flip active=false")
+	require.Equal(t, "api_key", p["identityType"], "discriminator preserved")
+	require.Equal(t, "ci-token", p["label"], "label preserved")
+	creds, ok := p["credentials"].(map[string]any)
+	require.True(t, ok, "credentials object preserved")
+	require.Equal(t, "deadbeefcafe", creds["keyHash"], "credentials.keyHash preserved")
+}
+
+// TestReadMerge_UpdateNodeHealth_PreservesAddress covers a health transition:
+// updateNodeHealth must not wipe `address` (or capabilities/labels) when they
+// are omitted. A minimal health transition (id + health + lastSeen) must update
+// those two fields and PRESERVE address + nodeType.
+func TestReadMerge_UpdateNodeHealth_PreservesAddress(t *testing.T) {
+	eng, db, ctx := sharedReadMergeEngine(t)
+	const conceptName = "v1:cluster:node"
+	nodeId := "node-" + uniqueSuffix("health")
+
+	storedId := runMutation(t, ctx, eng, "createNode", map[string]any{
+		"id":       nodeId,
+		"nodeType": "bff",
+		"address":  "10.0.0.7:50051",
+		"health":   "healthy",
+	})
+
+	// A MINIMAL health transition -- id + health + lastSeen, NO address.
+	runMutation(t, ctx, eng, "updateNodeHealth", map[string]any{
+		"id":       nodeId,
+		"health":   "degraded",
+		"lastSeen": "2026-06-18T00:00:00Z",
+	})
+
+	p := latestPayload(t, ctx, db, conceptName, storedId)
+	require.Equal(t, "degraded", p["health"], "health must update")
+	require.Equal(t, "2026-06-18T00:00:00Z", p["lastSeen"], "lastSeen must update")
+	// A replacement write would blank address on every transition.
+	require.Equal(t, "10.0.0.7:50051", p["address"], "address must be preserved when omitted")
+	require.Equal(t, "bff", p["nodeType"], "nodeType preserved")
+}
+
+// ---------------------------------------------------------------------------
+// Engine-level read-merge for ALL non-create mutations.
+//
+// The read-merge lives in ONE engine chokepoint (executeWrite, shared by
+// executeInsert + executeUpdate), so a write onto an existing id read-merges
+// REGARDLESS of whether the mutation was authored as insert{} or update{}.
+//
+// Two proofs follow: a decision authored as update{} that forces its terminal
+// state, and -- the load-bearing half -- the concept-agnostic proof that a RAW
+// insert() onto an existing id read-merges. That one covers the
+// authored-as-insert{} arm: it reaches the same executeWrite chokepoint a named
+// insert{} mutation does, without depending on any particular mutation staying
+// in the tree.
+// ---------------------------------------------------------------------------
+
+// TestReadMerge_RejectAccessRequest_PreservesFields covers rejectAccessRequest
+// (dsl/identity/mutations.memql). The mutation is authored as an update{}
+// (read-merge) that AUTHORITATIVELY forces `status: "rejected"` and stamps the
+// decision's time regardless of caller input: the caller supplies only
+// requestId, the reviewer and an optional note, never the terminal state. The
+// engine-level read-merge inherits every omitted field from the stored request
+// while its status turns to rejected.
+func TestReadMerge_RejectAccessRequest_PreservesFields(t *testing.T) {
+	eng, db, ctx := sharedReadMergeEngine(t)
+	const conceptName = "v1:identity:accessRequest"
+	// The decision is @serverOnly, so it runs the way its callers reach it:
+	// with internal origin.
+	ctx = auth.ContextWithInternalOrigin(ctx)
+
+	storedId := runMutation(t, ctx, eng, "createAccessRequest", map[string]any{
+		"requestId":         "req-" + uniqueSuffix("reject"),
+		"email":             "person-a-" + uniqueSuffix("reject") + "@example.com",
+		"name":              "Person A",
+		"additionalContext": "evaluating the cluster",
+		"riskScore":         12,
+		"riskSignals":       "velocity_per_ip",
+		"sourceIP":          "203.0.113.7",
+		"userAgent":         "probe/1.0",
+	})
+	before := latestPayload(t, ctx, db, conceptName, storedId)
+	require.Equal(t, "pending", before["status"], "seed request starts pending")
+
+	// The caller passes ONLY the reviewer + note; it never supplies `status`.
+	// The mutation forces status=rejected itself, so the terminal state cannot
+	// depend on (or be subverted by) caller input.
+	decidedFrom := time.Now().UTC().Add(-time.Second)
+	runMutation(t, ctx, eng, "rejectAccessRequest", map[string]any{
+		"requestId":    storedId,
+		"reviewedBy":   "reviewer-a",
+		"reviewerNote": "not a fit",
+	})
+
+	p := latestPayload(t, ctx, db, conceptName, storedId)
+	require.Equal(t, "rejected", p["status"], "reject must authoritatively set status=rejected")
+	reviewedAt, ok := p["reviewedAt"].(string)
+	require.True(t, ok, "reviewedAt must be stamped, got %v", p["reviewedAt"])
+	stamped, err := time.Parse(time.RFC3339Nano, reviewedAt)
+	require.NoError(t, err, "reviewedAt must be stamped as a time")
+	require.False(t, stamped.Before(decidedFrom), "reviewedAt must be stamped by the decision, got %s", reviewedAt)
+	require.Equal(t, "v1:identity:user:reviewer-a", p["reviewedBy"], "reviewedBy must be recorded")
+	require.Equal(t, "not a fit", p["reviewerNote"], "reviewerNote must be recorded")
+	// Omitted fields inherited from the prior row.
+	require.Equal(t, before["email"], p["email"], "email preserved")
+	require.Equal(t, before["name"], p["name"], "name preserved")
+	require.Equal(t, before["additionalContext"], p["additionalContext"], "additionalContext preserved")
+	require.Equal(t, before["riskScore"], p["riskScore"], "riskScore preserved")
+	require.Equal(t, before["riskSignals"], p["riskSignals"], "riskSignals preserved")
+	require.Equal(t, before["sourceIP"], p["sourceIP"], "sourceIP preserved")
+	require.Equal(t, before["userAgent"], p["userAgent"], "userAgent preserved")
+}
+
+// TestReadMerge_RawInsertOntoExistingId_ReadMerges is the concept-agnostic
+// systemic proof: a RAW insert() (not a named mutation) whose id already names
+// a stored row read-merges. This is the engine behaviour that makes the whole
+// non-create class safe without touching any mutation's DSL, and it holds
+// whichever individual mutations the tree carries. The partial insert omits
+// BOTH required node fields (nodeType + address); it must inherit them, rather
+// than reject as "missing properties", and only flip health.
+func TestReadMerge_RawInsertOntoExistingId_ReadMerges(t *testing.T) {
+	eng, db, ctx := sharedReadMergeEngine(t)
+	const conceptName = "v1:cluster:node"
+
+	storedId := runMutation(t, ctx, eng, "createNode", map[string]any{
+		"id":       "node-" + uniqueSuffix("rawmerge"),
+		"nodeType": "bff",
+		"address":  "10.0.0.9:50051",
+		"health":   "healthy",
+	})
+	before := latestPayload(t, ctx, db, conceptName, storedId)
+
+	// A RAW insert() onto the existing canonical id with a partial payload
+	// that omits the @required nodeType + address. JSON object literals are
+	// valid MemQL call-arg syntax; the id is a plain string literal (the
+	// canonical id carries colons but no quotes).
+	expr := fmt.Sprintf(`insert("%s", id="%s", payload={"health":"degraded"})`, conceptName, storedId)
+	res, err := eng.Execute(ctx, expr)
+	require.NoError(t, err,
+		"raw insert() onto an existing id with a partial payload must read-merge, not reject")
+	require.NotNil(t, res)
+
+	p := latestPayload(t, ctx, db, conceptName, storedId)
+	require.Equal(t, "degraded", p["health"], "the supplied field wins")
+	require.Equal(t, before["nodeType"], p["nodeType"], "omitted @required nodeType inherited")
+	require.Equal(t, before["address"], p["address"], "omitted @required address inherited")
 }

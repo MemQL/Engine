@@ -119,3 +119,26 @@ func TestCanonicalizeNestedRelationshipComparison(t *testing.T) {
 	require.True(t, ok, "a nested relationship field must canonicalize on the filter path")
 	require.Equal(t, "v1:identity:identity:id-abc", got)
 }
+
+// TestShippedNestedRelationshipsNowFire is the acceptance check on the tree's
+// own declarations: every nested relationship the embedded tree ships must
+// actually canonicalize.
+//
+// It runs against the REAL embedded concepts rather than a fixture, because a
+// declaration can be written in good faith, pass every gate, and still do
+// nothing; the mechanism working in isolation does not show that the
+// declarations the tree carries reach it.
+func TestShippedNestedRelationshipsNowFire(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	engine := newTestEngineWithConcepts(t, memoryNodes.All())
+	ctx := context.Background()
+
+	t.Run("identity.credentials.boundOwnerUserId", func(t *testing.T) {
+		payload := map[string]any{"credentials": map[string]any{"boundOwnerUserId": "owner-1"}}
+		require.NoError(t, engine.canonicalizeRelationshipFields(ctx, "v1:identity:identity", payload))
+		require.Equal(t, "v1:identity:user:owner-1",
+			payload["credentials"].(map[string]any)["boundOwnerUserId"])
+	})
+}

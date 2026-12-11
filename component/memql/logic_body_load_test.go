@@ -1,10 +1,14 @@
 package memql
 
 import (
+	"sort"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	languageParser "github.com/MemQL/Engine/component/language/parser"
 )
 
 // logic_body_load_test.go -- an edition-2026 logic body compiles at LOAD:
@@ -84,4 +88,50 @@ func TestNativeLogicProblemsRefuseTheLoad(t *testing.T) {
 			}
 		})
 	}
+}
+
+// corpusLogic loads every logic construct of the tree through the loader's
+// entry point, keyed by path and name. It fails the test on any construct
+// that does not load.
+func corpusLogic(t *testing.T) map[string]*Function {
+	t.Helper()
+	files := corpusFiles(t, false) // the tree as it is
+
+	out := map[string]*Function{}
+	var failures []string
+	for _, f := range files {
+		for _, slice := range ExtractFunctionSlices(f.Content) {
+			if slice.Kind != languageParser.FunctionTypeLogic {
+				continue
+			}
+			fn, err := dispatchPerConstructParser(slice, "unified:"+f.Path, memoryNodes.DefaultRegistry())
+			if err != nil {
+				failures = append(failures, f.Path+" "+slice.Name+": "+err.Error())
+				continue
+			}
+			out[f.Path+" "+slice.Name] = fn
+		}
+	}
+	require.Emptyf(t, failures, "%d logic constructs do not load:\n%s", len(failures), strings.Join(failures, "\n"))
+	return out
+}
+
+// TestV1CorpusLogicBodiesBuild: every logic construct of the tree loads, as
+// a statement body (fn.LogicBody): one runner runs every logic, whether its
+// body is one `return` or many statements.
+func TestV1CorpusLogicBodiesBuild(t *testing.T) {
+	_, err := LoadUnifiedConcepts(nil)
+	require.NoError(t, err)
+	v1 := corpusLogic(t)
+	require.Greater(t, len(v1), 7, "the walk must reach the tree's logic constructs; a small count means it went blind")
+
+	var off []string
+	for key, n := range v1 {
+		if n.LogicBody == nil {
+			off = append(off, key)
+		}
+	}
+	sort.Strings(off)
+	require.Emptyf(t, off, "%d logic constructs do not load as a statement body:\n%s", len(off), strings.Join(off, "\n"))
+	t.Logf("%d logic constructs, every one a statement body", len(v1))
 }

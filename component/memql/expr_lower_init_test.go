@@ -31,6 +31,22 @@ concept ticket {
 }
 `
 
+const lowerInitSpecs = `use lowerinit.concepts.{ ticket }
+use common.shapes.{ actorEnvelope }
+
+/// Matches open tickets.
+spec ticket isOpenTicket = row => row.status == "open"
+
+/// Matches tickets that owe a report: a comparison of two of the row's fields.
+spec ticket owesReport = row => row.overage > row.reported
+
+/// Matches tickets tagged urgent, on any concept that has tags.
+trait isUrgentTicket = row => "urgent" in row.tags
+
+/// The caller holds the owner role.
+spec actorEnvelope callerIsOwner = actor => actor.role == "owner"
+`
+
 // bootLowerTree mounts files as the `lowerinit` domain over the embedded tree
 // and runs Init. Cleanup restores the embedded-only tree and registry.
 func bootLowerTree(t *testing.T, files map[string]string) (*MemQLEngine, error) {
@@ -81,6 +97,70 @@ func lowerInitSkips(eng *MemQLEngine) []string {
 	return out
 }
 
+func TestInit_LowersEditionTwentySixFiltersSpecsAndTraits(t *testing.T) {
+	eng, err := bootLowerTree(t, map[string]string{
+		"concepts.memql": lowerInitConcepts,
+		"specs.memql":    lowerInitSpecs,
+		"queries.memql": `use lowerinit.concepts.{ ticket }
+use lowerinit.specs.{ isOpenTicket, owesReport, isUrgentTicket, callerIsOwner }
+
+/// Open tickets at or above a priority floor, owing a report, not urgent.
+@actor
+query ticket openAbove {
+  args {
+    floor  int!
+  }
+  filter   row => isOpenTicket(row) && row.priority >= args.floor && owesReport(row) && !isUrgentTicket(row) || callerIsOwner(actor)
+  sort     "row.createdAt", "desc"
+  paginate 20
+}
+
+/// Tickets whose title mentions a word, refined in process over the page.
+query ticket titled {
+  args {
+    word  string!
+  }
+  filter   row => row.status != nil
+  sort     "row.createdAt", "desc"
+  paginate 20
+  refine   row => lower(row.title).includes(lower(args.word)) && isOpenTicket(row)
+}
+`,
+	})
+	require.NoError(t, err, "a tree of edition-2026 filters, specs and traits boots")
+	require.Empty(t, lowerInitSkips(eng))
+
+	fn, err := eng.Functions().Get("openAbove")
+	require.NoError(t, err)
+	require.NotNil(t, fn.V1Filter, "the filter as written is kept for the Init pass's second lowering")
+	// The references come back QUALIFIED: resolveConstructReferences, which
+	// runs after the lowering, qualifies a lowered spec reference like any
+	// other -- the lowering emits the same IR node.
+	require.Equal(t,
+		`AND(OR(AND(!(spec(lowerinit.isurgentticket)),payload.priority>=&{floor},spec(lowerinit.isopenticket),spec(lowerinit.owesreport)),spec(lowerinit.callerisowner)),concept=="v1:lowerinit:ticket")`,
+		canonicalExpression(unwrapToFilter(fn.Expr)),
+		"the v1 filter is lowered and joined onto the query's resolved concept binding")
+
+	open, err := eng.specs.Get("isOpenTicket")
+	require.NoError(t, err)
+	require.Equal(t, SpecKindRow, open.Kind)
+	require.Equal(t, `payload.status=="open"`, canonicalExpression(open.Expr), "the spec body is lowered at Init, against its concept")
+	owes, err := eng.specs.Get("owesReport")
+	require.NoError(t, err)
+	require.Equal(t, `payload.overage>field(payload.reported)`, canonicalExpression(owes.Expr))
+	urgent, err := eng.specs.Get("isUrgentTicket")
+	require.NoError(t, err)
+	require.Equal(t, `payload.tagshas"urgent"`, canonicalExpression(urgent.Expr))
+	owner, err := eng.specs.Get("callerIsOwner")
+	require.NoError(t, err)
+	require.Equal(t, SpecKindContext, owner.Kind)
+	require.Equal(t, `actor.role=="owner"`, canonicalExpression(owner.Expr), "a context spec reads the envelope through its @actor shape")
+
+	titled, err := eng.Functions().Get("titled")
+	require.NoError(t, err)
+	require.NotNil(t, refineIn(titled.Expr), "the refine clause is part of the registered query")
+}
+
 func TestInit_RefusesAnInProcessFunctionOverTheRowNamingTheFix(t *testing.T) {
 	eng, err := bootLowerTree(t, map[string]string{
 		"concepts.memql": lowerInitConcepts,
@@ -102,6 +182,49 @@ query ticket byLoweredTitle {
 	require.Contains(t, skips, "byLoweredTitle")
 	require.Contains(t, skips, "`lower(row.title)` does not lower in a query filter: `lower` runs in process and reads the row")
 	require.Contains(t, skips, "Compare against a computed value instead: `row.title == lower(args.q)`")
+}
+
+func TestInit_RefusesWhatOnlyTheRegistryCanRefuse(t *testing.T) {
+	eng, err := bootLowerTree(t, map[string]string{
+		"concepts.memql": lowerInitConcepts,
+		"specs.memql":    lowerInitSpecs,
+		"queries.memql": `use lowerinit.concepts.{ ticket }
+use lowerinit.specs.{ callerIsOwner, isOpenTicket }
+
+/// Refused at Init: a context spec applied to the row.
+query ticket misKinded {
+  filter   row => callerIsOwner(row)
+  paginate 20
+}
+
+/// Refused at Init: a refine applying a context spec to the row.
+query ticket refinesAContextSpec {
+  filter   row => isOpenTicket(row)
+  paginate 20
+  refine   row => callerIsOwner(row)
+}
+
+/// Refused at Init: a refine whose nested scans exceed the static cost bound.
+query ticket refinesTooMuch {
+  filter   row => isOpenTicket(row)
+  paginate 20
+  refine   row => row.tags.any(a => row.tags.any(b => row.tags.any(c => a == b && b == c)))
+}
+`,
+	})
+	require.Error(t, err)
+	skips := strings.Join(lowerInitSkips(eng), "\n")
+	require.Contains(t, skips, "misKinded")
+	require.Contains(t, skips, "`callerIsOwner(row)` does not lower in a query filter: `callerIsOwner` is a context spec over the actor")
+	require.Contains(t, skips, "`callerIsOwner(actor)`")
+	// The refine's half of the kind check: only the registry knows
+	// callerIsOwner is over the actor. (A refine applying a spec with no
+	// edition-2026 body is the check's other registry-only arm; no spec in a
+	// tree can be one, so refine_test.go pins it over a registry.)
+	require.Contains(t, skips, "refinesAContextSpec")
+	require.Contains(t, skips, "does not lower in a refine clause: `callerIsOwner` is a context spec over the actor, not a predicate over rows")
+	require.Contains(t, skips, "refinesTooMuch")
+	require.Contains(t, skips, "above tiers.MaxStaticCost")
 }
 
 func TestInit_RefusesASpecBodyThatDoesNotLower(t *testing.T) {

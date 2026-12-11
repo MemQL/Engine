@@ -1,0 +1,180 @@
+// Every graph write in the cluster automations is the automation's own
+// statement, so the `logic` they call stays pure:
+//   - deregisterNode / registerNode -- the createSpawnEvent / createNode writes
+//     are `mutation` statements.
+//   - bootstrapCluster -- the pure `bootstrapCluster` logic decides whether to
+//     create the cluster row; the conditional creates are `if`-gated
+//     `mutation` statements.
+//   - pruneStaleClusterNodes -- the pure `pruneStaleClusterNodes` logic returns
+//     the rows past the stale window (window math pushed into the query via
+//     olderThan); the per-row terminal write is a `for` statement.
+
+// Bootstrap cluster, database, and identity provider records on startup.
+// The pure bootstrapCluster logic decides whether to create (existingCluster()
+// empty AND the startup node's type is "bff"), and `decide` gates the cluster
+// create, so that row is written once; clusterInfraRefresh gates the database
+// and identity-provider creates on every bff start, and the
+// identityProvider row lands only when the startup envelope carries one. Every
+// create field binds an explicit key + a `??` fallback (a multi-segment path
+// like args.database.host is nil when absent, and a nil @required arg trips
+// validation), mirroring registerNode/deregisterNode.
+/// Bootstrap cluster, database, and identity provider records on first startup
+@trigger(event="system.startup")
+automation bootstrapCluster {
+  args {
+    database any
+    identityProvider any
+    node any
+    provider any
+  }
+
+  decide := logic bootstrapCluster(event: event)
+  // The infrastructure rows answer a DIFFERENT question from the cluster row,
+  // so they get a different gate. `decide` is "create the cluster",
+  // once per lifetime; this is "what is true about the infrastructure now",
+  // every time a bff starts. Under one shared gate these rows would be
+  // written once and never brought up to date.
+  refreshInfra := logic clusterInfraRefresh(event: event)
+  // ===========================================================================
+  // THE THREE IDS ARE LITERALS, AND THAT IS WHAT MAKES THE LINKS POSSIBLE
+  // ===========================================================================
+  // Each of these rows is a SINGLETON -- one cluster, one database, one
+  // identity provider -- so a deterministic id is not a shortcut, it is the
+  // accurate statement.
+  //
+  // It is also the only way the cross-links -- `cluster.databaseId`,
+  // `cluster.identityProviderId` and both children's `clusterId`, the paths
+  // between the cluster singleton and either row -- can be written here at
+  // all. Filling them from generated ids would need each write to hand its
+  // inserted id to the next; with literals every write already knows all
+  // three.
+  //
+  // The ids are spelled out at each call. A statement could bind each once
+  // (`clusterId := "v1:cluster:cluster:self"`); a constant that appears three
+  // times is still one decision, and each write stays readable alone.
+  if refreshInfra == true {
+    databaseRecord := mutation createDatabase(
+      databaseId:        "v1:cluster:database:primary",
+      clusterId:         "v1:cluster:cluster:self",
+      host:              args.database.host ?? "localhost",
+      dbName:            args.database.dbName ?? "memql",
+      sslMode:           args.database.sslMode ?? "disable",
+      // Forwarded rather than stamped: the DSN parse has the real value in
+      // this very payload.
+      port:              args.database.port ?? 5432,
+      // Probed from the live connection at startup. Absent
+      // when the probe could not run, which is why each has a fallback
+      // rather than making the write conditional -- a database row with no
+      // version is still worth having.
+      engineVersion:     args.database.engineVersion ?? "",
+      extensions:        args.database.extensions ?? [],
+      extensionVersions: args.database.extensionVersions ?? {}
+    )
+  }
+  if refreshInfra == true && args.identityProvider != nil {
+    idpRecord := mutation createIdentityProvider(
+      identityProviderId: "v1:cluster:identityProvider:primary",
+      clusterId:          "v1:cluster:cluster:self",
+      name:               args.identityProvider.name ?? "memql-identity",
+      issuerUrl:          args.identityProvider.issuerUrl ?? "",
+      clientIdPrefix:     args.identityProvider.clientIdPrefix ?? "",
+      redirectUrl:        args.identityProvider.redirectUrl ?? "",
+      acceptedAudiences:  args.identityProvider.acceptedAudiences ?? [],
+      jwksUrl:            args.identityProvider.jwksUrl ?? ""
+    )
+  }
+  if decide == true {
+    cluster := mutation createCluster(
+      clusterId:          "v1:cluster:cluster:self",
+      name:               "memql",
+      region:             "local",
+      provider:           args.provider ?? "",
+      version:            args.node.version ?? "",
+      // The cluster's half of the cross-links (see THE THREE IDS above).
+      databaseId:         "v1:cluster:database:primary",
+      identityProviderId: "v1:cluster:identityProvider:primary"
+    )
+  }
+}
+
+// Record node shutdown in the graph: append a v1:cluster:spawnEvent with
+// action="stopped", reason="system.shutdown". Every field is
+// bound with an explicit key + a `??` fallback: a multi-segment path like
+// args.node.id evaluates to nil when absent, and passing nil for a @required
+// mutation arg (nodeId / nodeType / action) trips "required argument missing"
+// at validation; `?? ""` guarantees a non-nil string.
+/// Record node shutdown in the graph
+@trigger(event="system.shutdown")
+automation deregisterNode {
+  args {
+    node any
+  }
+
+  persist := mutation createSpawnEvent(
+    nodeId:   args.node.id ?? "",
+    nodeType: args.node.type ?? "",
+    action:   "stopped",
+    reason:   "system.shutdown"
+  )
+}
+
+// Register this node in the graph when it starts up: a v1:cluster:node record
+// + a spawn event. Runs on ALL node types; safe to run on every restart. The
+// peer's NodeId is passed as the explicit concept id (createNode.id) so later
+// health rows (via updateNodeHealth) share the same time-series
+// timeline -- one concept row per real node. Every field is bound with an
+// explicit key + a `??` fallback for the same reason as deregisterNode above: a
+// multi-segment path is nil when absent and would trip the @required check.
+// version/address are not createSpawnEvent args (they already live on the node
+// record from createNode), so the `spawn` statement carries only the flat event fields.
+/// Register this node in the graph on startup
+@trigger(event="system.startup")
+automation registerNode {
+  args {
+    deploymentId any
+    node any
+    provider any
+    region any
+  }
+
+  record := mutation createNode(
+    id:           args.node.id ?? "",
+    nodeType:     args.node.type ?? "",
+    address:      args.node.address ?? "",
+    deploymentId: args.deploymentId ?? "",
+    provider:     args.provider ?? "",
+    region:       args.region ?? ""
+  )
+  spawn := mutation createSpawnEvent(
+    nodeId:   args.node.id ?? "",
+    nodeType: args.node.type ?? "",
+    action:   "spawned",
+    reason:   "system.startup"
+  )
+}
+
+// Heartbeat-based prune of departed cluster nodes. Every 10 minutes,
+// mark v1:cluster:node rows whose latest lastSeen is older than
+// MEMQL_NODE_STALE_PRUNE_MINUTES (default 30) as health="stopped" so topology
+// readers stop treating dead pods as live. BACKSTOP to the node runtime's fast
+// reconciler; both append the same idempotent terminal health="stopped".
+// Six-field cron (sec min hour dom mon dow): minute 0,10,20,30,40,50.
+//
+// The pure pruneStaleClusterNodes logic decides WHICH rows to retire (cutoff =
+// now - window, pushed into staleClusterNodes via olderThan) and returns that
+// node list. A `for` over the returned nodes appends the terminal
+// health="stopped" row per node. updateNodeHealth needs only id / health / lastSeen.
+/// Every 10 min: mark departed cluster nodes (lastSeen older than MEMQL_NODE_STALE_PRUNE_MINUTES,
+/// default 30) as health='stopped'.
+@trigger(schedule="0 */10 * * * *")
+automation pruneStaleClusterNodes {
+  decide := logic pruneStaleClusterNodes(event: event)
+  for node in decide {
+    mutation updateNodeHealth(
+      id:       node.id,
+      health:   "stopped",
+      lastSeen: now
+    )
+  }
+}
+

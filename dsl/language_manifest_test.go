@@ -20,7 +20,11 @@ func TestEmbeddedManifestDeclaresBothKeys(t *testing.T) {
 	if m.Language == "" || m.Edition == "" {
 		t.Fatalf("dsl/memql.toml must declare both keys, got %+v", m)
 	}
-	for _, d := range coreDomains() {
+	domains := coreDomains()
+	if len(domains) == 0 {
+		t.Fatal("no core domain found, so the IsCoreDomain checks below examine nothing")
+	}
+	for _, d := range domains {
 		if !IsCoreDomain(d) {
 			t.Errorf("IsCoreDomain(%q) = false for a directory the embedded tree ships", d)
 		}

@@ -28,6 +28,108 @@ import (
 //   - an INSERT, where @mergeFields is a load-time error, makes the destroying
 //     call unspellable instead: the leaf args are @required.
 
+// passkeyOptionalLeafArgs are the five leaves of the `credentials` object that
+// recordPasskeyAssertion takes as optional args, so a minimal call omits them.
+var passkeyOptionalLeafArgs = []string{"signCount", "aaguid", "transports", "backupEligible", "backupState"}
+
+// TestRecordPasskeyAssertion_MergesCredentials renders the mutation with
+// exactly the @required set and then runs the engine's own read-merge, which
+// is where the leaves would die.
+func TestRecordPasskeyAssertion_MergesCredentials(t *testing.T) {
+	reg := loadTreeFunctions(t)
+
+	fn, err := reg.Get("recordPasskeyAssertion")
+	require.NoError(t, err)
+	require.NotNil(t, fn.MutationTemplate)
+
+	// The stored row, as the register ceremony wrote it.
+	stored := map[string]any{
+		"credentials": map[string]any{
+			"credentialId":   "cred-1",
+			"publicKey":      "pk-1",
+			"signCount":      float64(0),
+			"aaguid":         "aaguid-1",
+			"transports":     []any{"internal", "hybrid"},
+			"backupEligible": true,
+			"backupState":    true,
+			"registeredBy":   "webauthn",
+			"lastUsedAt":     "",
+		},
+	}
+
+	// A minimal LEGAL call: every @required arg, no optional one.
+	delta := renderPayload(t, reg, "recordPasskeyAssertion", map[string]any{
+		"identityId":   "id-1",
+		"credentialId": "cred-1",
+		"publicKey":    "pk-1",
+		"registeredBy": "webauthn",
+		"lastUsedAt":   "2026-08-12T00:00:00Z",
+	})
+
+	// The delta really is missing the leaves -- this is the mechanism, not a
+	// defect: the merge below is what keeps them.
+	deltaCreds, ok := delta["credentials"].(map[string]any)
+	require.True(t, ok, "credentials must render as an object")
+	for _, leaf := range passkeyOptionalLeafArgs {
+		require.NotContains(t, deltaCreds, leaf,
+			"an absent optional arg omits its key from the nested object (the container rule)")
+	}
+
+	// Now the engine's own read-merge, with the mutation's declared merge set.
+	mergePayloadFields(stored, delta, fn.MutationTemplate.MergeFields)
+	merged, ok := stored["credentials"].(map[string]any)
+	require.True(t, ok)
+
+	require.Equal(t, true, merged["backupEligible"],
+		"backupEligible must survive a call that did not pass it. Without "+
+			`@mergeFields("credentials") the top-level object is replaced wholesale and the `+
+			"leaf is GONE -- it then reads back false, a synced authenticator asserts true, "+
+			"and WebAuthn refuses.")
+	require.Equal(t, true, merged["backupState"], "backupState must survive an unpassed call")
+	require.Equal(t, "aaguid-1", merged["aaguid"], "aaguid must survive an unpassed call")
+	require.Equal(t, []any{"internal", "hybrid"}, merged["transports"],
+		"transports must survive an unpassed call")
+
+	// What the mutation exists to write must still move.
+	require.Equal(t, "2026-08-12T00:00:00Z", merged["lastUsedAt"],
+		"lastUsedAt is what the mutation exists to write; the merge must not block it")
+}
+
+// TestRecordPasskeyAssertion_DeclaresCredentialsMerge pins the annotation
+// itself, so removing it fails here as well as through the behaviour above.
+func TestRecordPasskeyAssertion_DeclaresCredentialsMerge(t *testing.T) {
+	reg := loadTreeFunctions(t)
+	fn, err := reg.Get("recordPasskeyAssertion")
+	require.NoError(t, err)
+	require.NotNil(t, fn.MutationTemplate)
+	require.Contains(t, fn.MutationTemplate.MergeFields, "credentials",
+		`recordPasskeyAssertion must declare @mergeFields("credentials") -- it rebuilds a `+
+			"nested object out of optional args")
+}
+
+// TestCreatePasskeyIdentity_LeafArgsAreRequired is the insert-kind half.
+// @mergeFields is a load-time error on an insert, so the remedy is to make the
+// destroying call unspellable.
+func TestCreatePasskeyIdentity_LeafArgsAreRequired(t *testing.T) {
+	reg := loadTreeFunctions(t)
+	fn, err := reg.Get("createPasskeyIdentity")
+	require.NoError(t, err)
+	require.NotNil(t, fn.ArgsSchema)
+
+	byName := map[string]*FunctionArgsField{}
+	for _, f := range fn.ArgsSchema.Fields {
+		byName[f.Name] = f
+	}
+	for _, name := range passkeyOptionalLeafArgs {
+		f, ok := byName[name]
+		require.Truef(t, ok, "createPasskeyIdentity must declare arg %q", name)
+		require.Falsef(t, f.Optional,
+			"createPasskeyIdentity arg %q must be @required: it is a LEAF of the rebuilt "+
+				"`credentials` object, and an insert cannot carry @mergeFields, so an optional "+
+				"leaf is a spelling that silently drops it", name)
+	}
+}
+
 // knownNestedObjectRebuilds is the ACCEPTED inventory of that shape: mutations
 // the detector flags where a human has looked and judged wholesale replace to
 // be what the field means.

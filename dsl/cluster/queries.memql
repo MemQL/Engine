@@ -1,0 +1,119 @@
+/// Returns all registered cluster node types (bff, ...)
+@unbounded("node-type registry -- a tiny bounded topology set consumed whole")
+query nodeType clusterNodeTypes {
+}
+
+// Returns all registered cluster nodes.
+//
+// Note: this returns EVERY row in the time-series, not just the latest
+// per node. Callers collapse them to "latest-per-id" themselves. We can't
+// use `asOf(..., latest)` here because it's a query-level directive and
+// the function-loader validator treats it as an unknown function call.
+
+/// Returns all cluster node rows (callers dedupe to latest per id)
+@unbounded("registered cluster nodes -- a bounded topology set consumed whole")
+query node clusterNodes {
+}
+
+// All cluster nodes belonging to a given deployment. A
+// deployment's topology = every node stamped with its deploymentId at
+// registration (registerNode). `asOf latest` collapses the
+// append-only v1:cluster:node stream to one row per node id (its current
+// state), mirroring staleClusterNodes -- so this returns the live
+// membership of the deployment, not every historical health row.
+//
+// Authz: no user-scope field is referenced (filters on row.deploymentId,
+// infrastructure topology), so this lands in the conformance "other" bucket
+// alongside clusterNodes / staleClusterNodes -- no caller-check
+// needed.
+
+/// Latest-per-id cluster node rows for one deploymentId -- the live topology of that deployment.
+/// asOf latest collapses the append-only node stream to current state per node.
+@unbounded("nodes in one deployment -- a bounded topology set consumed whole")
+query node nodesForDeployment {
+  args {
+    deploymentId  string!
+  }
+  filter  row => row.deploymentId == args.deploymentId
+  asOf    latest
+}
+
+// Orphan-node detector: latest-per-id cluster nodes whose
+// deploymentId differs from the caller-supplied current deployment id.
+// These are still-running pods left over from a PREVIOUS deploy -- the
+// stale-node clutter the node runtime's reaper reconciles. The caller
+// passes the cluster's CURRENT deploymentId
+// (MemQL has no subquery, so "the active deployment" is resolved by the
+// consumer and passed in). `asOf latest` -> current state per node so a
+// node that has since re-registered under the current deployment drops out.
+//
+// Authz: filters on row.deploymentId only (infrastructure topology, no
+// user-scope field) -> conformance "other" bucket, same as clusterNodes.
+
+/// Latest-per-id cluster nodes outside the supplied current deployment
+/// (`row.deploymentId != args.deploymentId`) -- orphans
+/// from a previous deploy, for the reaper to reconcile.
+@unbounded("nodes outside a deployment -- a bounded topology set for drain/cutover, consumed whole")
+query node nodesNotInDeployment {
+  args {
+    deploymentId  string!
+  }
+  filter  row => row.deploymentId != args.deploymentId
+  asOf    latest
+}
+
+// Returns all cluster spawn events (node lifecycle: spawned, stopped, failed).
+// Read to discover nodes via their spawn history.
+
+/// Returns all cluster spawn events
+query spawnEvent clusterSpawnEvents {
+  // Pagination: bounded first page + keyset cursor over
+  // (createdAt, id) instead of a full-table pull. Literal page size -- the
+  // struct-query paginate directive only accepts an integer literal.
+  sort     "row.createdAt", "desc"
+  paginate 50
+}
+
+// Returns the existing cluster record, if any.
+// Used by bootstrapCluster to check if cluster is already initialized.
+
+/// Returns the existing cluster record, if any
+@unbounded("the cluster singleton row -- bounded to a single row")
+query cluster existingCluster {
+}
+
+// staleClusterNodes
+// ======================
+//
+// Returns the LATEST row per node id whose health is not already a
+// terminal "stopped" marker. Used by the pruneStaleClusterNodes cron
+// to find departed pods whose v1:cluster:node rows are still
+// hanging around after a K8s rollover.
+//
+// Why `asOf latest`: the v1:cluster:node store is append-only -- every
+// health transition (updateNodeHealth) appends a new row under
+// the same id, so a plain scan would return every historical row. The
+// struct-form `asOf latest` directive collapses to one row per id (the
+// most recent), which is exactly what the prune needs:
+//   - it makes the cron idempotent -- once a node's latest row is
+//     "stopped" it's excluded, so we never re-stop the same id and never
+//     grow the table unbounded; and
+//   - it reflects the node's CURRENT state, so a node that recovered
+//     (latest row healthy again) is re-evaluated on its fresh lastSeen.
+//
+// The staleness cutoff is computed in the pruneStaleClusterNodes logic
+// (now minus the window, addDuration with a negative ISO-8601 duration)
+// and passed in as `olderThan`, so the comparison runs here.
+
+/// Latest-per-id cluster node rows whose health is not already 'stopped'. When olderThan is
+/// supplied, restricts to rows whose lastSeen is strictly before it (RFC3339 cutoff). Drives the
+/// stale-node prune cron.
+@unbounded("stale-node reaper sweep -- an internal sweep that must see all stale nodes")
+query node staleClusterNodes {
+  args {
+    olderThan  string
+  }
+  filter  row => row.health != "stopped" && (args.olderThan == nil || row.lastSeen < args.olderThan)
+  asOf    latest
+}
+

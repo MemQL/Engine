@@ -3,11 +3,84 @@ package memql
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	languageParser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/core/repowalk"
 )
+
+// treeFunctionSlices is every function slice of the tree under dsl/.
+func treeFunctionSlices(t *testing.T) []FunctionSlice {
+	t.Helper()
+	var out []FunctionSlice
+	err := filepath.WalkDir("../../dsl", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && repowalk.SkipDir(d.Name()) {
+			return filepath.SkipDir
+		}
+		if d.IsDir() || !strings.HasSuffix(path, ".memql") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		out = append(out, ExtractFunctionSlices(string(raw))...)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking dsl/: %v", err)
+	}
+	if len(out) < 175 {
+		t.Fatalf("found %d function slices; the comparison needs the tree", len(out))
+	}
+	return out
+}
+
+// errText is an error's message, or "" for none.
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// TestSliceTextFactsAreWhatTheTextReads: for every function slice of the
+// tree, what the memo answers is what the four text steps answer when asked
+// directly -- the memo changes when the work is done, never what it finds.
+func TestSliceTextFactsAreWhatTheTextReads(t *testing.T) {
+	for _, s := range treeFunctionSlices(t) {
+		got := sliceTextFactsOf(s.Source)
+		legacy := languageParser.RejectLegacyProceduralAuthorForm(s.Source)
+		if errText(got.legacyForm) != errText(legacy) {
+			t.Fatalf("%s: legacy-form refusal %q, the text reads %q", s.Name, errText(got.legacyForm), errText(legacy))
+		}
+		if legacy != nil {
+			continue
+		}
+		if want := extractAllSignatureConceptNames(s.Source); !reflect.DeepEqual(got.signatureConcepts, want) {
+			t.Errorf("%s: signature concepts %v, the text reads %v", s.Name, got.signatureConcepts, want)
+		}
+		normalised, rerr := languageParser.NormaliseAll(s.Source)
+		if got.normalised != normalised || errText(got.rewriteErr) != errText(rerr) {
+			t.Errorf("%s: the memoized rewrite differs from NormaliseAll's", s.Name)
+		}
+		if rerr != nil {
+			continue
+		}
+		authored := s.Source[:s.BodyOffset] + languageParser.AnchorSource(s.Source[s.BodyOffset:], s.Line)
+		if got, want := positionLoweringOf(authored, normalised), languageParser.PositionLowering(authored, normalised); got != want {
+			t.Errorf("%s: the memoized position lowering differs from PositionLowering's", s.Name)
+		}
+	}
+}
 
 // TestSliceTextIsReadOncePerText: the text steps run once per distinct text,
 // asserted as a count; the position lowering once per (authored, lowered)

@@ -1,0 +1,262 @@
+/// Matches records whose active field is true.
+trait isActiveRecord = row => row.active == true
+
+// Reusable filter that matches records with cancelled status.
+// Cancelled records were scheduled but did not complete.
+//
+// Usage in a query filter:
+//   filter row => isCancelled(row)
+//
+/// Matches records with cancelled status
+trait isCancelled = row => row.status == "cancelled"
+
+// Reusable filter that matches data records in checked validation state.
+// Checked records have been synthetically validated but not yet confirmed
+// by a human identity. May be usable if the concept's policy allows it.
+//
+// Usage in a query filter:
+//   filter row => isChecked(row)
+//
+/// Matches active data records in checked validation state
+trait isChecked = row => row.active == true && row.validationState == "checked"
+
+// Reusable filter that matches records with completed status.
+//
+// Usage in a query filter:
+//   filter row => isCompleted(row)
+//
+/// Matches records with completed status
+trait isCompleted = row => row.status == "completed"
+
+// Reusable filter that matches data records in confirmed validation state.
+// Confirmed records have been validated by a human identity and are always
+// considered usable.
+//
+// Usage in a query filter:
+//   filter row => isConfirmed(row)
+//
+/// Matches active data records in confirmed validation state
+trait isConfirmed = row => row.active == true && row.validationState == "confirmed"
+
+// Reusable filter that matches data records in draft validation state.
+// Draft records are being worked on and are not yet usable.
+//
+// Usage in a query filter:
+//   filter row => isDraft(row)
+//
+/// Matches active data records in draft validation state
+trait isDraft = row => row.active == true && row.validationState == "draft"
+
+// Reusable filter that matches records with inProgress status.
+// InProgress records are actively being worked on or executed.
+//
+// Usage in a query filter:
+//   filter row => isInProgress(row)
+//
+/// Matches records with inProgress status
+trait isInProgress = row => row.status == "inProgress"
+
+// Reusable filter that matches records that are NOT archived.
+// Used to exclude archived items from active queries.
+//
+// Usage in a query filter:
+//   filter row => isNotArchived(row)
+//
+/// Matches records that are not archived
+trait isNotArchived = row => row.status != "archived"
+
+// Reusable filter that excludes records whose deleted field is true.
+// Deleted records have been permanently removed by the user and
+// should not appear in any listing. This is distinct from
+// isActiveRecord, which checks active status -- a record can be
+// inactive (deactivated) but still listed.
+//
+// Usage in a query filter:
+//   filter row => isNotDeleted(row)
+//
+/// Excludes records whose deleted field is true.
+trait isNotDeleted = row => row.deleted != true
+
+// Reusable filter that matches records with open status.
+// Open records require action and haven't been resolved yet.
+//
+// Usage in a query filter:
+//   filter row => isOpen(row)
+//
+/// Matches records with open status requiring action
+trait isOpen = row => row.status == "open"
+
+// Reusable filter that matches records with scheduled status.
+// Scheduled records are pending execution at a future time.
+//
+// Usage in a query filter:
+//   filter row => isScheduled(row)
+//
+/// Matches records with scheduled status
+trait isScheduled = row => row.status == "scheduled"
+
+// Reusable filter that matches data records that may be usable.
+// Matches both checked and confirmed records. Whether checked records
+// are actually usable depends on the concept's policy. Policy-aware
+// filtering happens at the query level.
+//
+// The body is a negation: a record is usable if it is active AND its
+// validation state is not "draft", which matches "checked" and
+// "confirmed" -- and, since `!=` is null-safe, a row with no validation
+// state at all.
+//
+// Usage in a query filter:
+//   filter row => isUsable(row)
+//
+/// Matches active data records in checked or confirmed validation state
+trait isUsable = row => row.active == true && row.validationState != "draft"
+
+// No caller predicate lives here: a caller predicate is a `spec` bound to an
+// @actor shape, and a trait is the deliberately-unbound row predicate over
+// payload fields. A role question is `@requiresRank` or `@requiresCapability`
+// rather than any predicate, because a slug comparison cannot see a custom
+// role.
+
+// Reusable filter that matches records with active status.
+//
+// Usage in a query filter:
+//   filter row => statusIsActive(row)
+//
+/// Matches records with active status
+trait statusIsActive = row => row.status == "active"
+
+// Reusable filter that matches records whose status is "archived".
+// Counterpart to isNotArchived (which excludes archived rows from
+// active lists).
+//
+// Usage in a query filter:
+//   filter row => statusIsArchived(row)
+//
+/// Matches records whose status is "archived".
+trait statusIsArchived = row => row.status == "archived"
+
+// Reusable filter that matches records whose status is "saved".
+//
+// Usage in a query filter:
+//   filter row => statusIsSaved(row)
+//
+/// Matches records whose status is "saved".
+trait statusIsSaved = row => row.status == "saved"
+
+// ---- statusIsPending ----
+//
+// Reusable filter that matches records whose status is "pending".
+// Used by identity flows (access requests, invitations) where pending
+// rows are queued for action by an admin or the original requester.
+
+/// Matches records whose status is "pending".
+trait statusIsPending = row => row.status == "pending"
+
+// ---- statusIsRunning ----
+//
+// Reusable filter that matches records whose status is "running".
+
+/// Matches records whose status is "running".
+trait statusIsRunning = row => row.status == "running"
+
+// ---- identityIsApiKey ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType field is "api_key". Distinct from the other credential
+// classes so callers can scope per-credential-class queries explicitly.
+
+/// Matches v1:identity:identity rows whose identityType is "api_key".
+trait identityIsApiKey = row => row.identityType == "api_key"
+
+// ---- identityIsNodeToken ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType field is "node_token". Node tokens authenticate
+// inter-node NodeService.Stream peer calls; this trait scopes per-node
+// credential lookups used by the bootstrap-minted identity-row
+// persistence path.
+
+/// Matches v1:identity:identity rows whose identityType is "node_token".
+trait identityIsNodeToken = row => row.identityType == "node_token"
+
+// ---- identityIsBadge ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType field is "badge". Badges are registered operator
+// credentials for shared terminals: the identity service's
+// POST /auth/badge/grant exchange looks rows up by
+// credentials.keyHash to mint a short-lived class="badge" grant
+// token for the owning user.
+
+/// Matches v1:identity:identity rows whose identityType is "badge".
+trait identityIsBadge = row => row.identityType == "badge"
+
+// ---- identityIsMagicLink ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType field is "magic_link". One row per (user, verified
+// email), stamped by the magic-link consume path.
+//
+// What makes this worth a trait of its own rather than an inline
+// comparison: it is the row that answers "can this person still get
+// in by email". Passkey management counts it before it lets a user
+// revoke their last authenticator, so a revocation that would leave
+// no sign-in route is warned about rather than silently performed.
+
+/// Matches v1:identity:identity rows whose identityType is "magic_link".
+trait identityIsMagicLink = row => row.identityType == "magic_link"
+
+// ---- identityIsPasskey ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType field is "passkey" -- a registered WebAuthn
+// discoverable credential. The registration ceremony looks rows up
+// by credentials.credentialId to reject a duplicate enrolment, and
+// the login ceremony resolves a usernameless assertion through the
+// same key.
+
+/// Matches v1:identity:identity rows whose identityType is "passkey".
+trait identityIsPasskey = row => row.identityType == "passkey"
+
+// ---- identityIsOidc ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType is "oidc" -- the link to an upstream identity provider.
+// It stores NO SECRET: the credential lives at the provider, and this
+// row holds only the (issuer, subject) pair the provider asserted,
+// which is what lands a returning person on their existing user row
+// rather than a duplicate.
+
+/// Matches v1:identity:identity rows whose identityType is "oidc".
+trait identityIsOidc = row => row.identityType == "oidc"
+
+// ---- identityIsRecoveryKey ----
+//
+// Concept-targeted trait for v1:identity:identity rows whose
+// identityType field is "recovery_key" -- the owner break-glass
+// credential. One active row per cluster, bound to one owner,
+// redeemed exactly once to register a passkey for an owner who has
+// lost every sign-in route.
+//
+// IT SITS BESIDE identityIsMagicLink AND identityIsPasskey AND IS
+// DELIBERATELY NOT USED WHERE THEY ARE. Those two are the sign-in
+// ROUTES: signInIdentitiesForUser matches them, and the break-glass
+// gate refuses redemption whenever that query returns a row. A
+// recovery key is not a route -- it is what you reach for when you
+// have none -- so adding it to that query's filter would make the key
+// permanently refuse itself. That is the single likeliest way to
+// break this feature while every individual edit looks reasonable, so
+// it is written down in three places: here, on the concept's
+// identityType description, and on the query itself.
+
+/// Matches v1:identity:identity rows whose identityType is "recovery_key".
+trait identityIsRecoveryKey = row => row.identityType == "recovery_key"
+
+// ---- isDeletionScheduled ----
+//
+// Matches records that carry a non-empty deletionScheduledAt field.
+// Used by the user-deletion cooldown sweep to enumerate identities
+// queued for hard delete after the retention window expires.
+
+/// Matches records that have a deletion scheduled (deletionScheduledAt is set).
+trait isDeletionScheduled = row => row.deletionScheduledAt != ""

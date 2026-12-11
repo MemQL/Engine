@@ -3,6 +3,9 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +13,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
 // The client boundary's own functions (client_boundary.go), each measured
@@ -101,6 +105,90 @@ func storedRoleAsked(ctx context.Context, user string) bool {
 	return asked
 }
 
+// boundaryShape renders a lowered boundary predicate so a test can state the
+// tree it expects in one line.
+func boundaryShape(n ExpressionNode) string {
+	switch v := n.(type) {
+	case nil:
+		return "nil"
+	case *constantBoolExpression:
+		return fmt.Sprintf("const(%v)", v.value)
+	case *accountScopeMatch:
+		flags := ""
+		if v.allowUntied {
+			flags += " orNone"
+		}
+		if v.rowID {
+			flags += " rowID"
+		}
+		if v.everyAccount {
+			flags += " every"
+		}
+		return fmt.Sprintf("%s in [%s]%s", v.field, strings.Join(v.accounts, " "), flags)
+	case *LogicalExpression:
+		op := "AND"
+		if v.Op == LogicalOr {
+			op = "OR"
+		}
+		return fmt.Sprintf("%s(%s, %s)", op, boundaryShape(v.Left), boundaryShape(v.Right))
+	case *NotExpression:
+		return fmt.Sprintf("NOT(%s)", boundaryShape(v.Target))
+	default:
+		return fmt.Sprintf("%T", n)
+	}
+}
+
+// TestTheRowsThatFollowAnOrganizationRowAreClassified holds every kind whose
+// rows follow an organization row and name a person to a decision: each is the
+// server's record of that row, which is never its owner's own row, or a row
+// its owner makes for themselves, which always is
+// (serverRecordOfAnOrganizationRow). A new such kind is on neither list and
+// fails here until somebody decides which it is, and makes its declaration say
+// so: a record is @serverWritten, and a row a person makes is not. The tree
+// declares no such kind, so both lists are empty.
+func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
+	if _, err := LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+	// records: kind -> true. ownRows: kind -> why its owner makes it.
+	records := map[string]bool{}
+	ownRows := map[string]string{}
+	seen := map[string]bool{}
+	for _, concept := range sortedConceptNames() {
+		c, err := memorynodes.Get(concept)
+		if err != nil || c == nil || organizationKind(concept) {
+			continue
+		}
+		parent := accountParentConcept(c)
+		decl := rowAuthzDeclFor(concept)
+		if parent == "" || !organizationKind(parent) || decl == nil || decl.Tier != langparser.RowAuthzOwned {
+			continue
+		}
+		if owner := strings.TrimSpace(decl.Owner); owner == "" || owner == langparser.RowAuthzSelfOwnedField {
+			continue
+		}
+		seen[concept] = true
+		_, own := ownRowField(concept)
+		switch {
+		case records[concept]:
+			require.True(t, c.ServerWritten, "%s is listed as the server's record of its %s, so its declaration must say @serverWritten", concept, parent)
+			require.False(t, own, "%s is the server's record of its %s, never its owner's own row", concept, parent)
+		case ownRows[concept] != "":
+			require.False(t, c.ServerWritten, "%s is listed as a row its owner makes (%s), so it cannot be @serverWritten", concept, ownRows[concept])
+			require.True(t, own, "%s stays its maker's own row: %s", concept, ownRows[concept])
+		default:
+			t.Errorf("%s follows a %s row and names a person, and nobody has decided what it is: if the server writes it for the row, declare it @serverWritten and list it in records; if a person makes it for themselves, list it in ownRows and say why", concept, parent)
+		}
+	}
+	for concept := range records {
+		require.True(t, seen[concept], "%s is listed as the server's record of an organization row but does not follow one, or names no person", concept)
+	}
+	for concept := range ownRows {
+		require.True(t, seen[concept], "%s is listed as a row its owner makes under an organization row but does not follow one", concept)
+	}
+	t.Logf("%d kinds follow an organization row and name a person: %d records, %d rows their owners make", len(seen), len(records), len(ownRows))
+}
+
 func TestWhoTheBoundaryJudges(t *testing.T) {
 	previous := auth.InstalledCapabilityCatalog()
 	auth.SetCapabilityCatalog(staffCatalog{})
@@ -187,6 +275,87 @@ func TestTheBoundaryJudgesANestedActorForItself(t *testing.T) {
 	require.False(t, e.humanContentOperator(viewer), "the outer actor's answer changed")
 }
 
+// One expression is evaluated twice: compiled to SQL for the scan and run in
+// Go by the row gate. This holds the Go half to the stated verdicts, row shape
+// by row shape, on the catalog kinds (mountCatalogKinds): an offer has neither
+// a list nor an owner arm, a sheet has an owner arm, and an item has both.
+func TestTheBoundarySqlAndThePostFilterAgree(t *testing.T) {
+	mountCatalogKinds(t)
+	ctx := boundaryTestSession(t, "u", auth.RoleOwner,
+		map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}})
+
+	// The account shapes a stored row takes. listed says whether the row is
+	// admitted by a kind that reads accountIds when accountId records nothing.
+	shapes := []struct {
+		name             string
+		fields           map[string]any
+		recorded, listed bool
+	}{
+		{"no accountId", map[string]any{}, true, true},
+		{"accountId null", map[string]any{"accountId": nil}, true, true},
+		{"accountId empty", map[string]any{"accountId": ""}, true, true},
+		{"accountId acme", map[string]any{"accountId": "acme"}, true, true},
+		{"accountId acme, canonical", map[string]any{"accountId": "v1:accounts:account:acme"}, true, true},
+		{"accountId self", map[string]any{"accountId": "self"}, true, true},
+		{"accountId other", map[string]any{"accountId": "other"}, false, false},
+		{"accountIds empty, no accountId", map[string]any{"accountIds": []any{}}, true, true},
+		{"accountIds other, no accountId", map[string]any{"accountIds": []any{"other"}}, true, false},
+		{"accountIds acme, no accountId", map[string]any{"accountIds": []any{"acme"}}, true, true},
+		{"accountIds acme and other, no accountId", map[string]any{"accountIds": []any{"other", "acme"}}, true, true},
+		// The recorded account decides before the list is read.
+		{"accountId other, accountIds acme", map[string]any{"accountId": "other", "accountIds": []any{"acme"}}, false, false},
+		{"accountId acme, accountIds other", map[string]any{"accountId": "acme", "accountIds": []any{"other"}}, true, true},
+		{"accountId empty, accountIds other", map[string]any{"accountId": "", "accountIds": []any{"other"}}, true, false},
+	}
+	kinds := []struct {
+		concept string
+		// list: the kind's account= names accountIds. own: it has an owner arm.
+		list, own bool
+	}{
+		{catalogOffer, false, false},
+		{catalogSheet, false, true},
+		{catalogItem, true, true},
+	}
+	for _, kind := range kinds {
+		for _, shape := range shapes {
+			for _, owner := range []string{"somebody", "u", "v1:identity:user:u"} {
+				payload := map[string]any{"ownerUserId": owner, "title": "t"}
+				for k, v := range shape.fields {
+					payload[k] = v
+				}
+				raw, err := json.Marshal(payload)
+				require.NoError(t, err)
+				want := shape.recorded
+				if kind.list {
+					want = shape.listed
+				}
+				if kind.own && owner != "somebody" {
+					want = true
+				}
+				got := contentRowAllowed(ctx, kind.concept, "row-1", raw)
+				require.Equal(t, want, got, "%s, %s, owned by %s", kind.concept, shape.name, owner)
+			}
+		}
+	}
+
+	// A kind the boundary does not cover is never cut, whatever it records.
+	other, err := json.Marshal(map[string]any{"accountId": "other"})
+	require.NoError(t, err)
+	require.True(t, contentRowAllowed(ctx, conceptAccount, "other", other))
+	// A row whose payload cannot be read is not shown to a judged reader.
+	require.False(t, contentRowAllowed(ctx, catalogOffer, "row-1", []byte(`{"accountId":`)))
+	// Without a request memo there is no engine to ask who the person is in,
+	// so only the primary account and rows that record none pass.
+	bare := ownSessionContext(t, context.Background(), "u", auth.RoleOwner)
+	acme, err := json.Marshal(map[string]any{"accountId": "acme"})
+	require.NoError(t, err)
+	primary, err := json.Marshal(map[string]any{"accountId": "self"})
+	require.NoError(t, err)
+	require.False(t, contentRowAllowed(bare, catalogOffer, "row-1", acme))
+	require.True(t, contentRowAllowed(bare, catalogOffer, "row-1", primary))
+	require.True(t, contentRowAllowed(bare, catalogOffer, "row-1", []byte(`{}`)))
+}
+
 // The empty list is no account, and so is a blank string: a lowered account
 // node that admits untied rows admits both, in the row gate and in the SQL it
 // compiles to. A node that does not admit untied rows still matches nothing
@@ -257,6 +426,50 @@ func TestTheBoundaryNodeIsNotAnAccountNode(t *testing.T) {
 	}
 }
 
+func TestAnUnattendedAccountJoinsTheAllowedSet(t *testing.T) {
+	mountCatalogKinds(t)
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}, "v": {}}
+	plain := boundaryTestSession(t, "u", auth.RoleOwner, in)
+	e := contentEngine(plain)
+	beta, err := json.Marshal(map[string]any{"accountId": "beta"})
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"acme", "self"}, e.approvedOperatorAccounts(plain))
+	require.False(t, e.MayAccessAccountContent(plain, "beta"))
+	require.False(t, contentRowAllowed(plain, catalogOffer, "q", beta))
+
+	// The mark adds its account to the person's own set; it does not replace it.
+	marked := auth.ContextWithUnattendedAccount(plain, "v1:accounts:account:beta")
+	require.Equal(t, []string{"acme", "beta", "self"}, e.approvedOperatorAccounts(marked))
+	require.True(t, e.MayAccessAccountContent(marked, "beta"))
+	require.True(t, e.MayAccessAccountContent(marked, "acme"))
+	require.True(t, contentRowAllowed(marked, catalogOffer, "q", beta))
+
+	// The marked and the unmarked context carry ONE actor and one request
+	// memo. The predicate memoised for the first must not answer the second.
+	require.False(t, contentRowAllowed(plain, catalogOffer, "q", beta), "the unmarked context read the marked predicate from the memo")
+	require.True(t, contentRowAllowed(marked, catalogOffer, "q", beta))
+	gamma := auth.ContextWithUnattendedAccount(plain, "gamma")
+	require.False(t, contentRowAllowed(gamma, catalogOffer, "q", beta), "a mark for another account read this account's predicate from the memo")
+
+	// The mark belongs to the actor it was set for. Another person acting
+	// inside the marked work, here in a session of their own, does not get
+	// its account.
+	another := ownSessionContext(t, marked, "v", auth.RoleOwner)
+	require.Equal(t, []string{"self"}, e.approvedOperatorAccounts(another))
+	require.False(t, e.MayAccessAccountContent(another, "beta"))
+	require.False(t, contentRowAllowed(another, catalogOffer, "q", beta))
+
+	// An account the person is already in is listed once.
+	require.Equal(t, []string{"acme", "self"}, e.approvedOperatorAccounts(auth.ContextWithUnattendedAccount(plain, "acme")))
+
+	// Nobody the boundary does not judge has an allowed set, marked or not.
+	viewer := boundaryTestSession(t, "u", auth.Role("viewer"), in)
+	require.Empty(t, e.approvedOperatorAccounts(viewer))
+	require.Empty(t, e.approvedOperatorAccounts(auth.ContextWithUnattendedAccount(viewer, "beta")))
+	require.Empty(t, e.approvedOperatorAccounts(boundaryTestRequest(in)))
+}
+
 // Who may put a row in an account: the allowed set for a judged person, and
 // for everybody else exactly what the account stamp asks
 // (callerMayWriteAccount).
@@ -292,6 +505,54 @@ func TestAccessToAnAccountsContentFollowsTheAllowedSet(t *testing.T) {
 	var none *MemQLEngine
 	require.False(t, none.MayAccessAccountContent(member, "acme"), "no engine")
 	require.True(t, none.MayAccessAccountContent(ownSessionContext(t, context.Background(), "u", auth.RoleOwner), "self"), "a judged person's primary account needs no engine")
+}
+
+func TestAFailedRoleReadOpensNothing(t *testing.T) {
+	mountCatalogKinds(t)
+	// Borrowed authority on an engine with no database: the stored role cannot
+	// be read. Nobody knows that this person is primary staff, so they are
+	// judged and given neither the primary account nor any client account,
+	// even one the memo says they are in.
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountOwner}}
+	borrowed := auth.ContextWithUserActor(boundaryTestRequest(in), "u")
+	e := contentEngine(borrowed)
+	_, found, err := e.contentIdentityRole(borrowed, "u")
+	require.Error(t, err)
+	require.False(t, found)
+
+	require.True(t, e.humanContentOperator(borrowed))
+	require.Empty(t, e.approvedOperatorAccounts(borrowed))
+	require.False(t, e.MayAccessAccountContent(borrowed, "self"))
+	require.False(t, e.MayAccessAccountContent(borrowed, "acme"))
+
+	row := func(fields map[string]any) []byte {
+		raw, err := json.Marshal(fields)
+		require.NoError(t, err)
+		return raw
+	}
+	require.False(t, contentRowAllowed(borrowed, catalogOffer, "q", row(map[string]any{"accountId": "self"})), "a row under the primary account")
+	require.False(t, contentRowAllowed(borrowed, catalogOffer, "q", row(map[string]any{"accountId": "acme"})))
+	require.False(t, contentRowAllowed(borrowed, catalogItem, "g", row(map[string]any{"ownerUserId": "somebody", "accountIds": []any{"acme"}})))
+	// What this step never touches still passes: a row that records no
+	// account, and the person's own row.
+	require.True(t, contentRowAllowed(borrowed, catalogOffer, "q", row(map[string]any{})))
+	require.True(t, contentRowAllowed(borrowed, catalogSheet, "n", row(map[string]any{"ownerUserId": "u", "accountId": "acme"})))
+
+	// Marked unattended, the set is exactly the marked account.
+	marked := auth.ContextWithUnattendedAccount(borrowed, "acme")
+	require.Equal(t, []string{"acme"}, e.approvedOperatorAccounts(marked))
+	require.True(t, e.MayAccessAccountContent(marked, "acme"))
+	require.False(t, e.MayAccessAccountContent(marked, "self"))
+	require.True(t, contentRowAllowed(marked, catalogOffer, "q", row(map[string]any{"accountId": "acme"})))
+	require.False(t, contentRowAllowed(marked, catalogOffer, "q", row(map[string]any{"accountId": "self"})))
+
+	// The same with no request memo at all, and with no engine.
+	bare := auth.ContextWithUserActor(context.Background(), "u")
+	var none *MemQLEngine
+	require.True(t, none.humanContentOperator(bare))
+	require.Empty(t, none.approvedOperatorAccounts(bare))
+	require.Equal(t, []string{"acme"}, none.approvedOperatorAccounts(auth.ContextWithUnattendedAccount(bare, "acme")))
+	require.False(t, contentRowAllowed(bare, catalogOffer, "q", row(map[string]any{"accountId": "self"})))
 }
 
 func TestTheBoundaryFingerprintFollowsTheAccountsAndTheRoles(t *testing.T) {
@@ -593,4 +854,59 @@ func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
 	own := boundaryTestSession(t, "u", auth.Role("viewer"), nil)
 	require.False(t, judged(own))
 	require.False(t, storedRoleAsked(own, "u"))
+}
+
+// One answer per actor feeds the cache key and the predicates. The allowed set
+// can change within a request: a stored-role read of the same person that
+// fails part way leaves every context asked after it with the marked account
+// alone. A predicate lowered before that keeps the earlier set, so a
+// fingerprint built afterwards from a fresh answer would key the earlier set's
+// rows under the narrow set's key. Each actor is therefore answered once, at
+// its first ask, and the predicate, the fingerprint and MayAccessAccountContent
+// all read that answer; a new actor of the same person asked after the failure
+// gets the narrow set in all three.
+func TestOneActorsKeyAndPredicateShareOneAllowedAccountSet(t *testing.T) {
+	mountCatalogKinds(t)
+	const bin = catalogBin
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
+	first := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
+	e := contentEngine(first)
+
+	// The person's own session asks first, before any read failed.
+	wide := boundaryShape(e.scopedContentPredicate(first, bin))
+	require.Contains(t, wide, "acme", "the own session's first answer holds the account the person is in")
+	key := e.clientBoundaryFingerprint(first)
+	require.True(t, e.MayAccessAccountContent(first, "acme"))
+
+	// Later in the request the server borrows the same person: a new actor,
+	// judged by the stored role, whose read fails on this engine.
+	borrowed := auth.ContextWithUserActor(first, "u")
+	require.True(t, e.humanContentOperator(borrowed))
+	require.Empty(t, e.approvedOperatorAccounts(borrowed), "the borrow asked after the failure has the marked account alone")
+	require.NotEqual(t, wide, boundaryShape(e.scopedContentPredicate(borrowed, bin)))
+
+	// The first actor still answers from its first answer, all three ways.
+	require.Equal(t, wide, boundaryShape(e.scopedContentPredicate(first, bin)), "the predicate lowered first is unchanged")
+	require.Equal(t, key, e.clientBoundaryFingerprint(first), "the cache key still names the set the predicate was lowered from")
+	require.True(t, e.MayAccessAccountContent(first, "acme"), "and so does the membership boundary")
+
+	// A new actor of the same person, after the failure: the narrow set in
+	// every answer.
+	fresh := ownSessionContext(t, first, "u", auth.RoleDeveloper)
+	require.True(t, e.humanContentOperator(fresh))
+	require.Empty(t, e.approvedOperatorAccounts(fresh))
+	require.NotEqual(t, wide, boundaryShape(e.scopedContentPredicate(fresh, bin)), "the new actor's predicate is the narrow set")
+	require.NotEqual(t, key, e.clientBoundaryFingerprint(fresh), "and its key says so")
+	require.Equal(t, e.clientBoundaryFingerprint(borrowed), e.clientBoundaryFingerprint(fresh), "the two narrow answers are one key")
+	require.False(t, e.MayAccessAccountContent(fresh, "acme"))
+	require.False(t, e.MayAccessAccountContent(fresh, "self"))
+}
+
+func sortedConceptNames() []string {
+	names := []string{}
+	for name := range memorynodes.All() {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }

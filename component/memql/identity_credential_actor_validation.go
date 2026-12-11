@@ -55,13 +55,11 @@ const conceptIdentityIdentity = "v1:identity:identity"
 // credential rows can also deactivate the owner's magic-link and passkey
 // identities, which is precisely the state that OPENS that gate.
 var machineCredentialIdentityTypes = map[string]bool{
-	"badge":             true,
-	"worker_token":      true,
-	"node_token":        true,
-	"voice_agent_token": true,
-	"service_account":   true,
-	"passkey":           true,
-	"recovery_key":      true,
+	"badge":           true,
+	"node_token":      true,
+	"service_account": true,
+	"passkey":         true,
+	"recovery_key":    true,
 }
 
 // validateIdentityCredentialActorScope rejects a NON-system actor

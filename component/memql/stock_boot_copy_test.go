@@ -2,10 +2,13 @@ package memql
 
 import (
 	"embed"
+	"io"
+	"log/slog"
 	"testing"
 	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqldsl "github.com/MemQL/Engine/dsl"
@@ -46,4 +49,14 @@ func TestCanCopyStockLoadRefusesAnOverlay(t *testing.T) {
 	memqldsl.RegisterTree(domain, fstest.MapFS{"concepts.memql": {Data: []byte("")}})
 	t.Cleanup(func() { memqldsl.UnregisterTree(domain) })
 	require.False(t, canCopyStockLoad(), "an engine copied from the stock load would not see the mounted domain")
+}
+
+// newQuietEngineOn is newQuietEngine over a database.
+func newQuietEngineOn(t *testing.T, db *bun.DB) *MemQLEngine {
+	t.Helper()
+	e, err := New(db)
+	require.NoError(t, err)
+	t.Cleanup(e.cache.close)
+	e.Logger = slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	return e
 }

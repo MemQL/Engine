@@ -801,13 +801,6 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			if err := e.unplacedWriteAllowed(ctx, conceptMeta.Name, id, priorPayload, priorCreatedAt); err != nil {
 				return nil, meta, err
 			}
-			// An owner-held row never changes hands, whoever writes
-			// (owner_held_write_guard.go). Here, before the merge,
-			// for the reason the row-authz guard is: after it the stored owner is
-			// gone.
-			if err := guardOwnerHeld(conceptMeta.Name, priorPayload, payload); err != nil {
-				return nil, meta, err
-			}
 			organizationPrior = maps.Clone(priorPayload)
 			if err := e.validateOrganizationTransfer(ctx, conceptMeta.Name, id, priorPayload, payload); err != nil {
 				return nil, meta, err
@@ -1105,7 +1098,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if err := e.validateSelfAccountNotArchived(ctx, mutation.ID, payload); err != nil {
 			return nil, meta, err
 		}
-		if err := e.validateAccountCreationDefaults(ctx, mutation.ID, payload); err != nil {
+		if err := normalizeAccountCreationDomains(payload); err != nil {
 			return nil, meta, err
 		}
 	}

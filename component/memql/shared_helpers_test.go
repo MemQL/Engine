@@ -2,11 +2,18 @@ package memql
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"testing"
+	"time"
 
 	"github.com/MemQL/Engine/component/auth"
 	memqldsl "github.com/MemQL/Engine/dsl"
+	"github.com/stretchr/testify/require"
 )
 
 // Helpers several test files share.
@@ -83,4 +90,61 @@ func mountOverlayDomains(root fs.FS) (unmount func()) {
 		}
 		mounted = nil
 	}
+}
+
+// repoRoot ascends from this file's directory to the repository root, the
+// directory holding go.work.
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	_, thisFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot resolve caller path")
+	}
+	dir := filepath.Dir(thisFile)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.work")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("go.work not found walking up from test file")
+		}
+		dir = parent
+	}
+}
+
+// queryIds runs a query and returns the ids of the returned rows.
+func queryIds(t *testing.T, ctx context.Context, eng *MemQLEngine, q string) []string {
+	t.Helper()
+	res, err := eng.Execute(ctx, q)
+	require.NoError(t, err, "query must not error: %s", q)
+	require.NotNil(t, res)
+	ids := []string{}
+	if res.Bundle != nil {
+		for _, n := range res.Bundle.Nodes {
+			ids = append(ids, n.GetId())
+		}
+	}
+	return ids
+}
+
+// contains reports whether ids holds want, as the bare or the canonical id.
+func contains(ids []string, want string) bool {
+	for _, id := range ids {
+		if id == want || strings.HasSuffix(id, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// testRunNonce makes a row id unique to this run: the test database is
+// long-lived and rows are append-only, so an id from the test name alone
+// would collect a version per run.
+var testRunNonce = fmt.Sprintf("%d", time.Now().UnixNano())
+
+// actorCtx is a context carrying claims and the token built from them.
+func actorCtx(claims map[string]any) context.Context {
+	ctx := auth.ContextWithClaims(context.Background(), claims)
+	return auth.ContextWithToken(ctx, auth.BuildTokenInfo(claims))
 }

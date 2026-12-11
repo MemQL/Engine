@@ -1,0 +1,172 @@
+/// Reassign every row one principal owns to another, except rows that keep the owner they were
+/// stamped with.
+///
+/// THE COUNTERPART TO RANK-STRICT WRITES. Rank-strict writes make peer rows
+/// read-only at every rung -- owner-to-owner included -- so an owner who leaves
+/// the company leaves rows no living principal can edit. This closes that, and
+/// a break-glass WRITE ESCAPE deliberately does not: an escape is available to
+/// everyone who can reach it, which is the whole cluster-owner tier, and it
+/// would hollow out the rank rule. A
+/// transfer names a new owner and leaves the rank rules untouched -- the row
+/// simply has a different owner afterward, and every predicate keeps its
+/// meaning.
+///
+/// Cluster-owner only. Refused when the destination principal does not exist
+/// or is deactivated, because transferring into a void recreates the problem
+/// silently: the rows are still there, still unwritable, now with an audit
+/// trail saying they were handed over. Cluster-owned rows (empty owner) are
+/// SKIPPED rather than transferred -- `v1:accounts:account:self` has no
+/// meaningful second owner, and handing the deployment's own company to a
+/// person is a downgrade, not a transfer.
+///
+/// A transfer FINISHES, and its answer names each row it found as moved (`rows`)
+/// or left where it was (`skipped`, each with a reason). `client_account`: the row
+/// is recorded under a client account that has not admitted the person running the
+/// transfer, or admitted them as a Viewer, so it is not written. `unplaced_row`: the
+/// row records no account, the account assignment job has judged it, and only its
+/// owner and the primary owner may change it until it is placed in one, so it is
+/// not written. `owner_kept`: the row was written and still names its owner when
+/// read back, as an organization's row recorded under an account always does:
+/// the engine keeps its owner. Any other failure
+/// stops the transfer where it stands.
+///
+/// Audited once for the whole transfer on v1:identity:auditEvent -- the
+/// DECISIONS log -- not once per row moved: the decision was taken once, by
+/// one person, about one pair of principals. The rows it left are listed there
+/// beside the rows it moved.
+@description("Reassign every row one principal owns to another, except a person's API keys and the rows that keep the owner they were stamped with. Cluster-owner only; audited.")
+@executor("integration.identity.transferRowOwnership")
+builtin transferRowOwnership {
+  /// The principal whose rows are being handed over.
+  fromUserId  string!
+  /// The principal receiving them. Must exist and be active.
+  toUserId    string!
+  /// Narrow the transfer to a single concept. Absent transfers every concept declaring an owned tier, except a person's API keys with the engine's record of them and the concepts whose rows keep the owner they were stamped with. Naming any of those moves nothing.
+  concept     string
+  /// Narrow the transfer to a single row. Offboarding is per-user; a single stuck row is not.
+  rowId       string
+}
+
+/// Rename an existing user's display name without changing any other profile
+/// or authorization fields. Resolve the user through a bounded directory read
+/// before calling; the result identifies the saved name and its audit event.
+/// The handler rechecks the owner/admin gate on every invocation.
+@description("Change, update or rename an existing user's display name. Owner/admin only; audited. Takes the resolved userId and new displayName. Preserves roles, permissions, sign-in settings, email, contact details and preferences.")
+@requiresCapability("update", "principal")
+@executor("integration.identity.setUserDisplayName")
+builtin setUserDisplayName {
+  userId string!
+  displayName string!
+}
+
+// ---- Groups ----
+//
+// Six verbs, all executed in Go and all writing under internal origin:
+// v1:identity:group and v1:identity:groupMembership are UNOWNED rows, so there
+// is no owned tier for a caller-reachable mutation to write through, and every
+// guard below is a Go check against the caller's AccessContext rather than
+// something a mutation body could state.
+//
+// Each refusal is a TYPED CODE a client keys its message on, which is why they
+// read as identifiers rather than sentences.
+
+@sdk
+@executor("integration.groups.groupCreate")
+@description("Create a custom group, optionally tied to an account. Requires `create` on `group`; a named account must exist and be active. Returns {groupId, name, accountId, kind, status}. The group's KIND is always \"custom\" -- the account-kind group is written by the ensureAccountGroup automation and never by a caller, so a person cannot mint a second one and split an account's membership across two rows.")
+builtin groupCreate {
+  /// Display name, as a person would say it.
+  name         string!
+  /// What the group is for. Optional.
+  description  string
+  /// The v1:accounts:account this group grants. Omit for a group that grants nothing and exists to organize.
+  accountId    string
+}
+
+@sdk
+@executor("integration.groups.groupUpdate")
+@description("Rename a group or change its description. Requires `update` on `group`. Refuses `group_not_active` on an archived group -- an archived group grants nothing, and editing one reads as reviving it. Returns {groupId, name, description}.")
+builtin groupUpdate {
+  groupId      string!
+  /// New display name. Omit to leave it.
+  name         string
+  /// New description. Omit to leave it.
+  description  string
+}
+
+@sdk
+@executor("integration.groups.groupArchive")
+@description("Archive a group and remove its memberships. Requires `update` on `group`. Refuses `group_account_active` on an account-kind group whose account is still active -- that group is the account's, and archiving it alone would leave the account with no way for its people to reach its work while still looking configured. Archive the ACCOUNT instead, and the cascade takes the group with it. Returns {groupId, status, membershipsRemoved}.")
+builtin groupArchive {
+  groupId  string!
+}
+
+@sdk
+@executor("integration.groups.groupMemberAdd")
+@description("Place a person in a group. Requires `update` on `group`, refuses `group_self_add_refused` when the target is the caller (nobody adds themselves), and refuses `group_member_rank_not_below_caller` unless the target ranks STRICTLY below the caller. Re-adding somebody who was removed writes a new version at the same derived id rather than a second row. Returns {membershipId, groupId, userId, origin, status}.")
+builtin groupMemberAdd {
+  groupId  string!
+  userId   string!
+}
+
+@sdk
+@executor("integration.groups.groupMemberRemove")
+@description("Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rank rule applies. Returns {membershipId, groupId, userId, status}.")
+builtin groupMemberRemove {
+  groupId  string!
+  userId   string!
+}
+
+// ---- The account lifecycle's two ----
+//
+// THESE TWO CARRY THEIR GATE AS AN ANNOTATION, because a top-level builtin call
+// returns from the engine's own branch before the plan-level refusal runs, so
+// the builtin executor asks the question itself
+// (component/memql/requires_capability.go, refuseBuiltinBelowRequiredCapability). It runs BEFORE the handler, which is
+// what makes a refusal say nothing about whether the named account exists.
+//
+// THE ABSENCE OF @sdk IS NOT A GATE. It is a generator marker with no engine
+// effect -- it keeps a name out of the generated SDKs and out of nothing else.
+// The capability below is what decides who may drive these.
+//
+// INTERNAL ORIGIN PASSES, which is the point rather than a loophole. Every
+// caller in this tree is the engine -- the ensureAccountGroup and
+// archiveAccountGroup automations (dsl/accounts/automations.memql) and the
+// seed materializer's boot backfill -- and trusted server-side Go stamped for
+// one call is not a principal. A gate that refused them would leave an
+// archived account's people still holding its groups.
+
+@requiresCapability("create", "group")
+@executor("integration.groups.groupEnsureForAccount")
+@description("Ensure the account-kind group for one account exists, at the derived id acct-<accountShortId>. Requires `create` on `group`, the verb groupCreate checks, because this writes a group row -- and the account-KIND one groupCreate itself refuses to mint. Called by the ensureAccountGroup automation on account creation and by the seed materializer's boot backfill for every active account -- so it must be idempotent, and it is: a re-run on an account that already has an active group writes nothing. NOT @sdk: this is the engine placing a row, never a person. Returns {accountId, groupId, created}.")
+builtin groupEnsureForAccount {
+  accountId  string!
+}
+
+/// Ownership completion calls this after the required passkey succeeds, while
+/// holding the cross-replica claim lock. Reuses self and its derived group.
+@executor("integration.groups.configureSelfAccount")
+@description("Configure the cluster organization and ensure its claiming owner belongs to its membership group. Internal ownership completion only; retries preserve unrelated account details and grant no new role.")
+builtin configureSelfAccount {
+  name         string!
+  ownerUserId  string!
+}
+
+@executor("integration.groups.groupEnsureOperatorMembership")
+@description("Ensure a global cluster operator belongs to the configured cluster organization. Internal lifecycle only, checked by the handler; scoped client roles never join the cluster organization. Idempotent, grants no role.")
+builtin groupEnsureOperatorMembership {
+  userId  string!
+}
+
+@sdk
+@executor("integration.groups.groupPeople")
+@description("List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; for a client account's group and a caller who is primary staff, also that the account's own roster shows them its people, which it does for its managers and the primary owner. Never enumerates unrelated users.")
+builtin groupPeople {
+  groupId  string!
+}
+
+@requiresCapability("update", "group")
+@executor("integration.groups.groupArchiveForAccount")
+@description("Archive every group tied to one account and remove their memberships -- the archiveAccountGroup cascade. Requires `update` on `group`, the same verb groupArchive checks, because this is that archive taken over every group one account has. BOTH KINDS, not just the account-kind one: a custom group tied to an archived account grants access to a client that is gone, so leaving it active would mean the archive changed how the account looks and not what the people can reach. NOT @sdk -- the cascade is the engine's. Returns {accountId, groupsArchived, membershipsRemoved}.")
+builtin groupArchiveForAccount {
+  accountId  string!
+}

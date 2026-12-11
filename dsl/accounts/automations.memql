@@ -1,0 +1,166 @@
+// The boot seed: the owner's own company, as the first account.
+//
+// SEEDED, not special-cased: an instance whose registry opens empty gives its
+// owner nothing to recognize -- the first thing they should see is themselves,
+// already in it. It also gives anything tied to an account a target on a
+// cluster where nobody has typed anything yet.
+//
+// ===========================================================================
+// AN AUTOMATION RATHER THAN A `seed` BLOCK, AND THE REASON IS MECHANICAL
+// ===========================================================================
+// The declarative seed path would have been the obvious home for this. It is
+// not available: the SeedMaterializer derives the mutation it calls from the
+// CONCEPT name -- `"create" + ucFirst(conceptName)` (seed_materializer.go) --
+// so a `seed account self { ... }` block resolves to `createAccount`, which
+// `dsl/identity/mutations.memql` owns and which writes an entirely different
+// concept. There is no hook to point it at `createClientAccount`, and renaming
+// the concept to reach one would change `v1:accounts:account:self`, the id
+// stored rows and every reader of them key on.
+//
+// So the seed takes the other shape the engine already has for a literal-id
+// singleton: `bootstrapCluster`'s startup-triggered, absence-gated create
+// (dsl/cluster/automations.memql). Same machinery, opposite gate -- see
+// dsl/accounts/logic.memql.
+use identity.builtins.{ groupEnsureForAccount, groupArchiveForAccount }
+
+/// Materialize the owner's own company on first startup
+@trigger(event="system.startup")
+automation seedSelfAccount {
+  args {
+    node any
+  }
+
+  decide := logic selfAccountAbsent(event: event)
+
+  // THE ID IS A LITERAL, and that is the accurate statement rather than a
+  // shortcut: there is exactly one company that is this instance's owner.
+  // It is also what makes the gate above meaningful -- a minted id would be
+  // absent on every boot forever.
+  //
+  // `name` is a STARTER, not a claim. Nothing a boot can read knows what this
+  // company is called, so the row says so plainly and a person is asked.
+  // `configuredAt` is left unwritten, and that absence is what says nobody
+  // has answered yet.
+  //
+  // The installation hostname is infrastructure, not a claim about the
+  // company's domain, so `domain` stays absent until a person supplies one;
+  // ownership of a domain is proven by its TXT record, never assumed. In
+  // particular, memql.<installation-domain> is reserved cluster space.
+  if decide == true {
+    selfAccount := mutation createClientAccount(
+      accountId: "v1:accounts:account:self",
+      name:      "My company"
+    )
+  }
+}
+
+// ---- The account's own group ----
+//
+// Every account gets one, and the two writers below are the whole lifecycle:
+// created with the account, archived with it. The third writer is the boot
+// backfill in component/memql/seed_materializer.go, which calls the SAME
+// builtin for every active account -- so the property that matters is
+// idempotency, and it comes from the derived id acct-<accountShortId> rather
+// than from any of the three callers being careful.
+
+// ---- Why these two fire rarely and leave nothing behind when they write nothing ----
+//
+// EVERY WRITE TO AN ACCOUNT PUBLISHES node.created, carrying `firstVersion`
+// (the store is append-only: component/memql/executor_mutation.go), and every
+// update() also publishes node.updated. Unfiltered, ensureAccountGroup would
+// run on every version of every account, beside refreshAccountGroup, and both
+// are event handlers whose runs are journaled: an account that periodic checks
+// write a thousand times a day would start two thousand journaled runs, each
+// finding its group already in place.
+//
+// So ensureAccountGroup fires on an account's FIRST version only. Nothing is
+// lost by it: refreshAccountGroup still calls the same idempotent builtin on
+// every later write to an active account, and the boot backfill covers every
+// active account whatever was missed.
+//
+// And both carry @journalOnWrite: a run whose builtin wrote nothing -- the
+// group already exists and its name already matches -- leaves no run or step
+// rows at all. groupEnsureForAccount writes its group through the engine, so
+// a run that does create or rename one still opens its journal at that write,
+// and a failure is journaled. Allowed here: neither is @journalRequired, a
+// before-write hook or triggered by the journal's own rows.
+
+/// Give a new account its group, on the account's first version.
+@trigger(event="node.created", concept="v1:accounts:account")
+@filter(row => args.firstVersion == true)
+@journalOnWrite
+automation ensureAccountGroup {
+  args {
+    firstVersion bool
+    id any
+  }
+
+  ensure := builtin groupEnsureForAccount(accountId: args.id)
+}
+
+/// Keep the same derived group when a company is renamed. The builtin writes
+/// nothing when the name already matches, and never adds permissions.
+@trigger(event="node.updated", concept="v1:accounts:account")
+@filter(row => row.status == "active")
+@journalOnWrite
+automation refreshAccountGroup {
+  args { id any }
+  ensure := builtin groupEnsureForAccount(accountId: args.id)
+}
+
+/// Archive an account's groups when the account is archived, and remove their
+/// memberships.
+///
+/// THE FILTER IS WHAT MAKES THIS CORRECT, not a refinement of it. `node.updated`
+/// fires on every write to an account -- the domain walk alone restamps
+/// domainLastCheckedAt every thirty minutes while an unverified account's check
+/// keeps failing -- so without the status test this would run a cascade on a
+/// live account dozens of times a day, and each run would find nothing to do
+/// only because the groups it walks are already active. The one time it
+/// mattered would be indistinguishable from the noise.
+@trigger(event="node.updated", concept="v1:accounts:account")
+@filter(row => row.status == "archived")
+automation archiveAccountGroup {
+  args {
+    id any
+  }
+
+  cascade := builtin groupArchiveForAccount(accountId: args.id)
+}
+
+// accountNotices
+// ==============
+//
+// Send the account notices that are owed: the previous and the new owner of a
+// client account whose owner was replaced or handed on, the owner of one
+// somebody was placed in, and the owner of one the client boundary pass placed
+// primary staff in. The change wrote its notice in its own transaction and
+// sent nothing; this tells.
+//
+// EVERY MINUTE, at second 15, so nobody waits long to hear about a change
+// to an account they own or were in, and away from the other passes that
+// start on the minute.
+//
+// ON ONE BFF REPLICA, behind its own lease: the bff is the node that already
+// sends invitations, so it is known to reach the mail sender. The lease is a
+// placement and not the guarantee. What keeps two replicas from each telling
+// a person is the claim, which takes each notice in the statement that stamps
+// it (component/memql/account_notices.go).
+//
+// The builtin answers to this automation and to nothing else, by the mark the
+// engine puts on its own automations. An automation of the same name in a
+// mounted bundle does not carry it.
+
+/// Every minute: mail each account notice that is owed, once.
+@trigger(schedule="15 * * * * *", node="bff", lease="account-notices")
+automation accountNotices {
+  told := builtin accountNoticesSend()
+}
+
+/// Display text for an account's derived group. Membership and authority remain native invariants.
+@template
+automation accountGroupPresentation {
+ args { accountId string! name string! }
+ name := args.name == "" ? "Account " + args.accountId : args.name
+ return { name: name, description: "Everyone who works on " + name + "." }
+}

@@ -1,19 +1,47 @@
 package memql
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	languageParser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/component/memql/baseloader"
 )
 
 // keyword_slices_memo_test.go -- the slicers are memoized per process by
-// source (sourceMemo), which is what took the per-boot slicing cost out of
-// every engine boot. A memo is only sound over a pure function, and only as
-// long as nothing a caller does to its answer can reach the next caller's; these
-// pin both, over the whole embedded tree.
+// source (sourceMemo), which is what keeps a file from being sliced again on
+// every engine boot in a process. A memo is only sound over a pure function,
+// and only as long as nothing a caller does to its answer can reach the next
+// caller's; these pin both, over the whole embedded tree.
+
+// TestSlicingMemoAgreesWithTheSlicersOverTheTree: for every file of the
+// tree and every keyword the loaders slice, the memoized answer is the
+// slicer's own -- on the first ask and on the next, which is the hit.
+func TestSlicingMemoAgreesWithTheSlicersOverTheTree(t *testing.T) {
+	files := baseloader.ReadAll(nil)
+	require.NotEmpty(t, files)
+	keywords := []string{"concept", "shape", "spec", "trait", "builtin", "seed", "action"}
+	compared := 0
+	for _, f := range files {
+		for _, kw := range keywords {
+			want := sliceDeclarations(f.Content, kw)
+			for i := 0; i < 2; i++ {
+				got := constructDeclarationSlices(f.Content, kw)
+				require.True(t, reflect.DeepEqual(want, got), "%s %s (ask %d): the memo's slices differ from the slicer's", f.Path, kw, i+1)
+			}
+			compared += len(want)
+		}
+		want := extractFunctionSlices(f.Content)
+		for i := 0; i < 2; i++ {
+			require.True(t, reflect.DeepEqual(want, ExtractFunctionSlices(f.Content)), "%s (ask %d): the memo's function slices differ from the slicer's", f.Path, i+1)
+		}
+		compared += len(want)
+	}
+	require.Greater(t, compared, 382, "the comparison reached the tree's declarations")
+}
 
 // TestSlicingMemoHandsOutCopies: what one caller does to its slices -- append,
 // reorder, overwrite an element -- never reaches the next caller's.

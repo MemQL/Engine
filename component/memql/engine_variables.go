@@ -12,13 +12,13 @@ import (
 	"github.com/MemQL/Engine/component/secret"
 )
 
-// The concepts that hold the deployment's configuration: plaintext variables
-// and encrypted secrets, each global or per partition.
+// The concepts that hold the deployment's plaintext variables, global and per
+// partition, as the write guard names them. The resolvers below name every
+// concept they read as a literal, which is what
+// TestEveryConceptAResolverReadsHasItsWritersDecided reads.
 const (
 	conceptGlobalVariable    = "v1:platform:globalVariable"
 	conceptPartitionVariable = "v1:platform:partitionVariable"
-	conceptGlobalSecret      = "v1:platform:globalSecret"
-	conceptPartitionSecret   = "v1:platform:partitionSecret"
 )
 
 // ResolveVariable fetches a plaintext variable value from the partition's
@@ -27,13 +27,13 @@ func (e *MemQLEngine) ResolveVariable(ctx context.Context, name string) (string,
 	if !e.canResolve() {
 		return "", ErrEngineNotInitialized
 	}
-	if v, err := e.readVariable(ctx, conceptPartitionVariable, name); err == nil {
+	if v, err := e.readVariable(ctx, "v1:platform:partitionVariable", name); err == nil {
 		return v, nil
 	} else if !isNotFoundVariable(err) {
 		return "", err
 	}
 	// Fall back to global.
-	return e.readVariable(ctx, conceptGlobalVariable, name)
+	return e.readVariable(ctx, "v1:platform:globalVariable", name)
 }
 
 // ResolveSystemVariable fetches a plaintext variable value from the
@@ -43,7 +43,7 @@ func (e *MemQLEngine) ResolveSystemVariable(ctx context.Context, name string) (s
 	if !e.canResolve() {
 		return "", ErrEngineNotInitialized
 	}
-	return e.readVariable(ctx, conceptGlobalVariable, name)
+	return e.readVariable(ctx, "v1:platform:globalVariable", name)
 }
 
 // ResolveSecret fetches an encrypted secret value from the
@@ -55,12 +55,12 @@ func (e *MemQLEngine) ResolveSecret(ctx context.Context, name string) (string, e
 	if !e.canResolve() {
 		return "", ErrEngineNotInitialized
 	}
-	if v, err := e.readSecret(ctx, conceptPartitionSecret, name); err == nil {
+	if v, err := e.readSecret(ctx, "v1:platform:partitionSecret", name); err == nil {
 		return v, nil
 	} else if !isNotFoundVariable(err) {
 		return "", err
 	}
-	return e.readSecret(ctx, conceptGlobalSecret, name)
+	return e.readSecret(ctx, "v1:platform:globalSecret", name)
 }
 
 // ResolveSystemSecret fetches an encrypted secret value from the
@@ -70,7 +70,7 @@ func (e *MemQLEngine) ResolveSystemSecret(ctx context.Context, name string) (str
 	if !e.canResolve() {
 		return "", ErrEngineNotInitialized
 	}
-	return e.readSecret(ctx, conceptGlobalSecret, name)
+	return e.readSecret(ctx, "v1:platform:globalSecret", name)
 }
 
 // canResolve reports whether the engine has enough wiring to run a

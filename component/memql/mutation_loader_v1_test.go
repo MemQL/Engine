@@ -9,6 +9,7 @@ import (
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/ast"
 	languageParser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/component/memql/baseloader"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
@@ -268,4 +269,29 @@ func TestCanonicalIdQuotedShortNameResolves(t *testing.T) {
 	}
 	_, err := r.ResolveCanonicalIdConceptRefsInNamespace(header+`id: canonicalId(args.c, "itme")`, "other", "other")
 	require.ErrorContains(t, err, `concept "itme" is neither imported nor a same-domain concept`)
+}
+
+// corpusFiles reads the tree the engine loads, as it is or as the codemod
+// leaves it -- CollectPredicates over every file, then RewriteExpressions per
+// file, which is what memqlmigrate --rewrite=expressions runs. The tree is
+// migrated, so the rewrite is its idempotence check as much as anything.
+func corpusFiles(t *testing.T, migrated bool) []baseloader.RawFile {
+	t.Helper()
+	files := baseloader.ReadAll(nil)
+	require.NotEmpty(t, files, "the tree reads no .memql file")
+	if !migrated {
+		return files
+	}
+	byPath := make(map[string][]byte, len(files))
+	for _, f := range files {
+		byPath[f.Path] = []byte(f.Content)
+	}
+	preds, err := languageParser.CollectPredicates(byPath)
+	require.NoError(t, err)
+	for i, f := range files {
+		out, err := languageParser.RewriteExpressions([]byte(f.Content), preds)
+		require.NoErrorf(t, err, "the codemod refuses %s", f.Path)
+		files[i].Content = string(out)
+	}
+	return files
 }

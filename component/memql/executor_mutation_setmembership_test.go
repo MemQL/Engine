@@ -13,11 +13,11 @@ import (
 // Set membership on the update path.
 //
 // The gap these close: `update{}` read-merges, `@appendFields` adds to an
-// array, and NOTHING removed from one. So an owner-editable set had exactly
-// one expressible form -- read the list, change one member, write the whole
-// thing back -- which is correct for one console and carries a race nothing in
-// the DSL declares: two windows changing two different members at the same
-// instant clobber, and the loser is never told.
+// array, and NOTHING else removes from one. Without them an owner-editable set
+// has exactly one expressible form -- read the list, change one member, write
+// the whole thing back -- which is correct for one writer and carries a race
+// nothing in the DSL declares: two writers changing two different members at
+// the same instant clobber, and the loser is never told.
 //
 // The tests below are written against the two properties that make `add` and
 // `remove` inverses of each other, because that is what a toggle needs and

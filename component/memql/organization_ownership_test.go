@@ -1,6 +1,8 @@
 package memql
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -52,6 +54,22 @@ func TestOrganizationPlanBoundaryCompilesAndMatches(t *testing.T) {
 	}
 }
 
+// TestRawWritesCannotAdministerOrganizations: an account, a group or a group
+// membership changes only through its governed management actions, and the
+// account labels of a row no organization owns stay labels.
+func TestRawWritesCannotAdministerOrganizations(t *testing.T) {
+	engine := &MemQLEngine{}
+	ctx := accountCtx(t, "member", accountScopeWith("acme"))
+	for _, concept := range []string{conceptAccountsAccount, conceptIdentityGroup, conceptIdentityGroupMembership} {
+		if err := engine.validateOrganizationOwnership(ctx, concept, map[string]any{"accountId": "acme"}, false); err == nil {
+			t.Fatalf("raw membership/organization administration allowed on %s", concept)
+		}
+	}
+	if err := engine.validateOrganizationOwnership(context.Background(), "v1:catalog:item", map[string]any{"accountIds": []string{"beta"}}, false); err != nil {
+		t.Fatal("multi-account labels became sole ownership")
+	}
+}
+
 func TestOrganizationReferencesRefuseMixedOrMissingOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string
@@ -60,5 +78,28 @@ func TestOrganizationReferencesRefuseMixedOrMissingOwnership(t *testing.T) {
 		if organizationAccountsAgree(tc.a, tc.b) != tc.want {
 			t.Fatalf("%q versus %q", tc.a, tc.b)
 		}
+	}
+}
+
+// A write to a row that exists in an organization the caller may not change is
+// refused with an exported value, so that a caller can say it in words of its own
+// (an id another organization holds) without matching the text, and its words
+// are what they always were for anyone who reads them.
+func TestAWriteToARowInAnotherOrganizationIsTheExportedRefusal(t *testing.T) {
+	engine := &MemQLEngine{}
+	ctx := accountCtx(t, "member", accountScopeWith("acme"))
+	prior := map[string]any{"accountId": "beta"}
+
+	err := engine.validateOrganizationTransfer(ctx, conceptIdentityGroup, "g1", prior, map[string]any{"accountId": "acme"})
+	if !errors.Is(err, ErrOrganizationRowForbidden) {
+		t.Fatalf("a member of acme writing over beta's row: %v, want ErrOrganizationRowForbidden", err)
+	}
+	const words = "organization_forbidden: you cannot change data in the existing organization"
+	if err.Error() != words {
+		t.Errorf("the refusal says %q, want %q", err.Error(), words)
+	}
+	// A concept that is not organization-owned is not judged by it.
+	if err := engine.validateOrganizationTransfer(ctx, "v1:common:attachment", "a1", prior, map[string]any{"accountId": "acme"}); err != nil {
+		t.Errorf("a concept no organization owns was refused: %v", err)
 	}
 }

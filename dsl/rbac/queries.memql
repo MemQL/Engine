@@ -1,0 +1,147 @@
+// rbac domain -- role + capability catalog reads.
+//
+// Authz tier: PUBLIC reference data. The role + capability catalog is global,
+// immutable, deployment-wide configuration -- it carries no per-user
+// ownership, so every authenticated principal may read it. That is what
+// lets ANY node resolve "does role R hold capability (verb,resourceType)?"
+// locally without a per-row owner check (the cross-node enforcement
+// requirement). None of these queries reference a user-scope payload
+// field, so the per-row-authz classifier does not flag them; they are
+// nonetheless explicitly @public to document the intent.
+//
+// The catalog is a small registry consumed whole, so the list reads are
+// @unbounded + @cache.
+
+use common.traits.{ isActiveRecord }
+
+/// List every active role in the catalog -- the base roles plus any custom roles. The role list,
+/// and the ladder a custom role's rank is chosen against. Higher rank == more privileged. Small
+/// registry consumed whole.
+@public
+@unbounded("rbac role catalog -- a small bounded registry consumed whole")
+@cache(300)
+query role activeRoles {
+  filter  row => isActiveRecord(row)
+  shape   roleFull
+}
+
+/// Resolve a single role by its stable slug. Used to look up a principal's role row (rank + grants)
+/// on the auth/enforcement path and by the rank-bound check (a creator's own rank). roleSlug
+/// matches role.slug, not the node id.
+@public
+@unbounded("role by unique slug -- bounded to a single row")
+@cache(300)
+query role roleBySlug {
+  args {
+    slug  string!
+  }
+  filter  row => row.slug == args.slug && isActiveRecord(row)
+  shape   roleFull
+}
+
+/// List every active capability row across all roles -- the whole RBAC grant catalog, and the bulk
+/// read the enforcement resolver warms its per-node decision cache from. Small seed-defined registry
+/// consumed whole.
+@public
+@unbounded("rbac capability catalog -- a small seed-defined bounded registry consumed whole")
+@cache(300)
+query capability activeCapabilities {
+  filter  row => isActiveRecord(row)
+  shape   capabilityFull
+}
+
+/// List the active capability grants for a single role, by its slug. The per-role grant set whose
+/// union IS the role's effective authorization. The resolver calls this (or reads it out of the
+/// warmed activeCapabilities cache) to answer 'does role R hold an allow for (verb,resourceType)
+/// with no overriding deny?'. roleSlug is a plain string FK into the role catalog.
+@public
+@unbounded("capabilities for one role -- bounded to that role's grant set")
+@cache(300)
+query capability capabilitiesForRole {
+  args {
+    roleSlug  string!
+  }
+  filter  row => row.roleSlug == args.roleSlug && isActiveRecord(row)
+  shape   capabilityFull
+}
+
+/// Resolve the active capability rows for a single (role, verb, resourceType) triple. The precise
+/// lookup an enforcement decision needs: if it returns an allow row and no deny row, the role is
+/// granted that verb on that resource type. Returns a (usually tiny) row set rather than a single
+/// row because a role may legally carry both an allow and an overriding deny for the same triple --
+/// the resolver inspects effect to decide.
+@public
+@unbounded("capabilities for one (role, verb, resourceType) triple -- bounded to at most the allow+deny pair")
+query capability capabilityGrant {
+  args {
+    roleSlug      string!
+    verb          string!
+    resourceType  string!
+  }
+  filter  row => row.roleSlug == args.roleSlug
+              && row.verb == args.verb
+              && row.resourceType == args.resourceType
+              && isActiveRecord(row)
+  shape   capabilityFull
+}
+
+/// List every active capability across all roles for a single resource type -- e.g. 'who can do
+/// anything to a principal?'. The per-resource audit read, and what lets governance reason about
+/// all principal-targeting grants in one read. Bounded to the (small) set of grants naming that
+/// resource type.
+@public
+@unbounded("capabilities for one resource type -- bounded to that resource's grant set")
+query capability capabilitiesForResourceType {
+  args {
+    resourceType  string!
+  }
+  filter  row => row.resourceType == args.resourceType && isActiveRecord(row)
+  shape   capabilityFull
+}
+
+// GRANTS: ADMIN AND ABOVE, on both halves. v1:rbac:grant declares
+// `@rowAuthz(clusterOwner, rankFloor="admin")` -- administrative to write,
+// readable from admin down -- and every read here carries the surface floor to
+// match. Neither read is @public: a grant is a decision about a named person,
+// and the catalog's "every principal reads the whole ladder" argument does not
+// extend to who has been singled out.
+//
+// THE ENGINE DOES NOT READ THESE. Resolution (component/auth.CapableFor) reads
+// v1:rbac:grant rows through component/memql's graph-backed GrantSource under
+// the engine's own identity, per request, exactly as the role catalog is read
+// -- a read floored at admin could not serve a user-role actor their own
+// deny.
+
+/// Every active grant naming one subject -- the by-person / by-group view.
+@requiresRank("admin")
+query grant grantsForSubject {
+  args {
+    subjectKind  enum("user", "group")!
+    subjectId    string!
+  }
+  filter  row => row.subjectKind == args.subjectKind && row.subjectId == args.subjectId && isActiveRecord(row)
+  sort    "resourceType", "asc"
+  shape   grantCard
+}
+
+/// Every active grant over one resource -- the by-app view: who currently holds it, or is barred.
+@requiresRank("admin")
+query grant grantsForResource {
+  args {
+    resourceType  string!
+  }
+  filter  row => row.resourceType == args.resourceType && isActiveRecord(row)
+  sort    "subjectId", "asc"
+  shape   grantCard
+}
+
+/// One grant by its derived row id -- what grantRevoke reads before it acts, and the detail read.
+/// Answers the newest version whether active or revoked; `active` says which.
+@requiresRank("admin")
+query grant grantById {
+  args {
+    grantId  string!
+  }
+  filter  row => row.id == args.grantId
+  shape   grantCard
+}

@@ -409,6 +409,45 @@ func TestCanonicalSeedConceptID(t *testing.T) {
 	})
 }
 
+// TestSeedMaterializerActorCanReseedAClusterOwnerTierConcept: the seed
+// materializer's own actor context passes the row-authz write guard of a
+// clusterOwner-tier concept.
+//
+// RE-materializing an existing seed row (every boot after the first) walks
+// guardRowAuthzWrite with existed=true -- the SAME path update/delete take,
+// regardless of whether the mutation was authored as insert{} or update{}
+// (executor_mutation.go's executeWrite). rowAuthzIsClusterOwner reads the
+// AccessContext only, so a materializer context carrying a TokenInfo but no
+// AccessContext is refused every time. A seed of an UNDECLARED concept goes
+// through guardRowAuthzWrite's `decl == nil` branch whatever the actor, which
+// is why only a declared tier shows the gap.
+//
+// Uses the declared-clusterOwner-tier fixture (writeGuardClusterOwnerConcept,
+// rowauthz_write_guard_test.go) rather than standing up an engine to reach a
+// real concept of that tier, because the property under test -- does the
+// materializer's own actor context satisfy this guard -- is concept-agnostic
+// once a tier is declared.
+func TestSeedMaterializerActorCanReseedAClusterOwnerTierConcept(t *testing.T) {
+	// withDeclaredTierConcepts registers the fixture, and declFor asserts it
+	// really does declare a tier -- without them this test would false-pass
+	// whenever run in isolation (rowAuthzDeclFor reads a registry no other test
+	// in this file happens to have populated first), which is exactly the kind
+	// of run-order-dependent false green this test must not rest on.
+	withDeclaredTierConcepts(t)
+	declFor(t, writeGuardClusterOwnerConcept)
+
+	ctx := systemActorContext(context.Background())
+	err := guardRowAuthzWrite(ctx, writeGuardClusterOwnerConcept,
+		writeGuardClusterOwnerConcept+":a-call", map[string]any{"disposition": "completed"},
+		priorExists, isInsert)
+	if err != nil {
+		t.Fatalf("the seed materializer's own actor context was refused re-materializing "+
+			"an existing row of a clusterOwner-tier concept: %v\n"+
+			"Every boot after the first re-inserts the SAME seed id, so a seed of a "+
+			"clusterOwner-tier concept depends on this to re-seed at boot.", err)
+	}
+}
+
 // TestSeedMaterializerActorContextIsAdditive: the AccessContext stamp must
 // not REPLACE the TokenInfo/claims surface isSystemActor and every
 // validator built on it (rbac_role_immutable_validation.go, ...) read to

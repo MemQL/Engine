@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,8 @@ import (
 // filter and the row gate are to share, and what the row half answers over
 // one row. unplaced_rows_db_test.go holds what needs rows: the state read from
 // the job's progress, on one replica and on another, and the primary owner.
+// Beside the tree's own kinds, the tests read the catalog kinds
+// (mountCatalogKinds) for the shapes the tree does not declare.
 
 // unplacedTestEngine is an engine with no database and state as its copy of
 // the rule's state (nil leaves it unread, as a node is before its first
@@ -38,6 +41,45 @@ func unplacedTestEngine(t *testing.T, state *unplacedRowState) *MemQLEngine {
 // bareActorCtx puts a bare actor on a fresh context.
 func bareActorCtx(ac *auth.AccessContext) context.Context {
 	return auth.ContextWithAccess(context.Background(), ac)
+}
+
+func TestTheRuleCoversEngineManagedKindsTheClusterDoesNotProvide(t *testing.T) {
+	mountCatalogKinds(t)
+	for concept, why := range map[string]string{
+		catalogSheet:           "a root",
+		catalogBin:             "a root",
+		catalogItem:            "a root",
+		catalogEntry:           "follows an item, a root",
+		catalogPart:            "follows an entry, which follows an item",
+		catalogDispatch:        "follows a group, a stated kind that is not shared",
+		"v1:common:attachment": "a root that declares no tier",
+		catalogComment:         "follows an item, a root, and declares no tier",
+		catalogSupplier:        "a root on the cluster-owner tier",
+	} {
+		if !unplacedRuleConcept(concept) {
+			t.Errorf("%s is a kind whose leftovers the rule decides (%s), and unplacedRuleConcept answers false", concept, why)
+		}
+	}
+	for concept, why := range map[string]string{
+		catalogCategory:          "shared: its rows with no account are the cluster's for everybody",
+		catalogPreset:            "shared, and on the public tier",
+		catalogTag:               "follows a role, which is shared",
+		catalogListing:           "follows a category, which is shared",
+		catalogBookmark:          "the id decides which concept its parent is, row by row",
+		catalogBookmarkGrant:     "follows a bookmark, whose parent the id decides",
+		catalogBookmarkNotice:    "follows a bookmark grant, which follows a bookmark",
+		conceptIdentityGroup:     "stated: an absent account keeps its own meaning",
+		"v1:rbac:role":           "stated and shared: a role with no account is a cluster-wide role",
+		"v1:identity:invitation": "stated",
+		"v1:cluster:node":        "cluster-wide: it has no account",
+		"v1:identity:auditEvent": "cluster-wide",
+		"v1:nowhere:nothing":     "not a concept",
+		"":                       "no concept",
+	} {
+		if unplacedRuleConcept(concept) {
+			t.Errorf("%q is not a kind the rule decides (%s), and unplacedRuleConcept answers true", concept, why)
+		}
+	}
 }
 
 func TestWhoTheRuleBinds(t *testing.T) {
@@ -85,6 +127,82 @@ func TestWhoTheRuleBinds(t *testing.T) {
 		require.False(t, engine.unplacedReaderExempt(ownSessionContext(t, background, "po", auth.RoleOwner)), "%s: po is exempt although nothing names him the primary owner", name)
 		require.True(t, engine.unplacedReaderExempt(auth.ContextWithSystemActor(background, "x")), "%s: the cluster acting is bound", name)
 	}
+}
+
+func TestTheRowHalfAnswersTheStatedVerdicts(t *testing.T) {
+	mountCatalogKinds(t)
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	e := unplacedTestEngine(t, &unplacedRowState{
+		verifiedThrough: map[string]time.Time{catalogSheet: vt, "v1:common:attachment": vt},
+		primaryOwner:    "po",
+	})
+	reader := contextWithAccountScopeMemo(bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")}), e)
+
+	accounts := []struct {
+		name string
+		set  func(map[string]any)
+		tied bool
+	}{
+		{"accountId acme", func(p map[string]any) { p["accountId"] = "acme" }, true},
+		{"no accountId", func(map[string]any) {}, false},
+		{"accountId empty", func(p map[string]any) { p["accountId"] = "" }, false},
+		{"accountId null", func(p map[string]any) { p["accountId"] = nil }, false},
+	}
+	ages := []struct {
+		name  string
+		at    time.Time
+		fresh bool
+	}{
+		{"written before the job's last look", vt.Add(-time.Hour), false},
+		{"written just before the slack the job reads again", vt.Add(-assignmentLateCommitSlack - time.Second), false},
+		{"written within the slack the job reads again", vt.Add(-assignmentLateCommitSlack / 2), true},
+		{"written at the job's last look", vt, true},
+		{"written after the job's last look", vt.Add(time.Minute), true},
+		{"of unknown age", time.Time{}, false},
+	}
+	owners := []struct {
+		name  string
+		owner string
+		own   bool
+	}{
+		{"owned by the reader", "u", true},
+		{"owned by the reader, canonical", conceptIdentityUser + ":u", true},
+		{"owned by somebody else", "other", false},
+	}
+	for _, concept := range []string{catalogSheet, "v1:common:attachment"} {
+		ownerArm := concept == catalogSheet
+		for _, account := range accounts {
+			for _, age := range ages {
+				for _, owner := range owners {
+					payload := map[string]any{"ownerUserId": owner.owner}
+					account.set(payload)
+					raw, err := json.Marshal(payload)
+					require.NoError(t, err)
+					node := memorynodes.MemoryNode{ID: concept + ":n", Concept: concept, CreatedAt: age.at, Payload: raw}
+					// The verdict, written out: a row that records an account is
+					// untouched; one the job has not judged yet reads as before;
+					// a leftover is its owner's, where the kind names an owner.
+					want := account.tied || age.fresh || (ownerArm && owner.own)
+					require.Equal(t, want, unplacedRowAllowed(reader, node), "%s, %s, %s, %s", concept, account.name, age.name, owner.name)
+				}
+			}
+		}
+	}
+
+	leftover := memorynodes.MemoryNode{ID: catalogSheet + ":n", Concept: catalogSheet, CreatedAt: vt.Add(-time.Hour), Payload: json.RawMessage(`{"ownerUserId":"other"}`)}
+	require.False(t, unplacedRowAllowed(reader, leftover), "the leftover the cases below are measured against")
+	require.True(t, unplacedRowAllowed(bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")}), leftover),
+		"with no request memo there is no engine to ask, which is the rule's no state")
+	require.True(t, unplacedRowAllowed(contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), "po", auth.RoleOwner), e), leftover),
+		"the primary owner")
+	require.True(t, unplacedRowAllowed(contextWithAccountScopeMemo(auth.ContextWithSystemActor(context.Background(), "x"), e), leftover),
+		"the cluster acting for itself")
+	broken := leftover
+	broken.Payload = json.RawMessage(`{not json`)
+	require.False(t, unplacedRowAllowed(reader, broken), "a leftover whose payload cannot be read is refused")
+	unruled := leftover
+	unruled.Concept, unruled.ID = catalogPreset, catalogPreset+":n"
+	require.True(t, unplacedRowAllowed(reader, unruled), "a kind the rule does not cover")
 }
 
 // The walk's branches that no shipped kind reaches, on concepts registered for
@@ -166,6 +284,73 @@ func TestOnlyThePrimaryAccountNamesThePrimaryOwner(t *testing.T) {
 // THE READ PATH, without a database: where the node is AND-ed, which
 // kind of node it is, the fold, and the cache term.
 
+// unplacedNodeFor is the rule's node for concept in a tree, or nil.
+func unplacedNodeFor(expr ExpressionNode, concept string) *AccountScopeExpression {
+	switch n := expr.(type) {
+	case *AccountScopeExpression:
+		if n.UnplacedConcept == concept {
+			return n
+		}
+	case *LogicalExpression:
+		if found := unplacedNodeFor(n.Left, concept); found != nil {
+			return found
+		}
+		return unplacedNodeFor(n.Right, concept)
+	case *NotExpression:
+		return unplacedNodeFor(n.Target, concept)
+	}
+	return nil
+}
+
+func TestTheRuleNodeIsAndedOntoEveryBoundReadOfARuledKind(t *testing.T) {
+	mountCatalogKinds(t)
+	authored := func() ExpressionNode {
+		return &ComparisonExpression{Field: FieldReference{Raw: "payload.name", Parts: []string{"payload", "name"}}, Operator: OpEq, Value: "x"}
+	}
+	for _, tc := range []struct {
+		concept string
+		node    bool
+		why     string
+	}{
+		{catalogBin, true, "a ruled kind on the owned tier"},
+		{catalogDispatch, true, "a ruled kind on the cluster-owner tier"},
+		{"v1:common:attachment", true, "a ruled kind that declares no tier"},
+		{catalogPreset, false, "shared"},
+		{conceptIdentityGroup, false, "stated"},
+		{"v1:cluster:node", false, "cluster-wide"},
+	} {
+		plan := &QueryPlan{Root: authored(), BoundConcept: tc.concept}
+		require.NoError(t, enforceRowAuthzOnPlan(plan))
+		require.Equal(t, tc.node, unplacedNodeFor(plan.Root, tc.concept) != nil, "%s (%s): the rule's node", tc.concept, tc.why)
+		require.Equal(t, tc.node, treeHasUnplacedRule(plan.Root), "%s: treeHasUnplacedRule", tc.concept)
+		// The node is AND-ed and never OR-ed: from the root down to it every
+		// operator is an AND, so it can only take away.
+		if tc.node {
+			require.True(t, onlyAndsAbove(plan.Root, unplacedNodeFor(plan.Root, tc.concept)), "%s: the node is a conjunct of the read", tc.concept)
+		}
+	}
+	// A kind that declares no tier keeps RowAuthzInjected off, so its shared
+	// cache entries stay shared (the actor is not folded into its key).
+	plan := &QueryPlan{Root: authored(), BoundConcept: "v1:common:attachment"}
+	require.NoError(t, enforceRowAuthzOnPlan(plan))
+	require.False(t, plan.RowAuthzInjected)
+	bin := &QueryPlan{Root: authored(), BoundConcept: catalogBin}
+	require.NoError(t, enforceRowAuthzOnPlan(bin))
+	require.True(t, bin.RowAuthzInjected, "a declared tier still folds the actor in")
+}
+
+// onlyAndsAbove reports whether target sits under nothing but ANDs in expr.
+func onlyAndsAbove(expr ExpressionNode, target ExpressionNode) bool {
+	if expr == target {
+		return true
+	}
+	n, ok := expr.(*LogicalExpression)
+	if !ok || n.Op != LogicalAnd {
+		return false
+	}
+	return onlyAndsAbove(n.Left, target) || onlyAndsAbove(n.Right, target)
+}
+
 func TestTheRuleNodeIsItsOwnKindOfNode(t *testing.T) {
 	node := &AccountScopeExpression{UnplacedConcept: "v1:catalog:item"}
 	require.True(t, treeHasUnplacedRule(node))
@@ -175,6 +360,43 @@ func TestTheRuleNodeIsItsOwnKindOfNode(t *testing.T) {
 	require.False(t, treeHasClientBoundary(node), "nor the client boundary")
 	require.False(t, treeHasUnplacedRule(&AccountScopeExpression{ContentConcept: "v1:catalog:item"}))
 	require.False(t, treeHasUnplacedRule(&AccountScopeExpression{Field: accountField}))
+}
+
+func TestTheRuleFoldsForAReadPinnedToTheCaller(t *testing.T) {
+	mountCatalogKinds(t)
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	e := unplacedTestEngine(t, &unplacedRowState{
+		verifiedThrough: map[string]time.Time{catalogSheet: vt, "v1:common:attachment": vt},
+		primaryOwner:    "po",
+	})
+	reader := bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")})
+	owner := func(field, value string) ExpressionNode {
+		return &ComparisonExpression{Field: FieldReference{Raw: "payload." + field, Parts: []string{"payload", field}}, Operator: OpEq, Value: value}
+	}
+	read := func(filter ExpressionNode, concept string) ExpressionNode {
+		return &LogicalExpression{Op: LogicalAnd, Left: filter, Right: &AccountScopeExpression{UnplacedConcept: concept}}
+	}
+	lowered := func(expr ExpressionNode) ExpressionNode {
+		return e.lowerAccountScope(reader, expr).(*LogicalExpression).Right
+	}
+	always := &constantBoolExpression{value: true}
+
+	for _, spelling := range []string{"u", conceptIdentityUser + ":u"} {
+		require.Equal(t, always, lowered(read(owner("ownerUserId", spelling), catalogSheet)),
+			"a read that requires the owner field to be the caller (%s) returns only the caller's own rows, which the owner arm admits", spelling)
+	}
+	require.Equal(t, always, lowered(read(&ComparisonExpression{Field: FieldReference{Raw: "payload.ownerUserId", Parts: []string{"payload", "ownerUserId"}}, Operator: OpIn, Value: []any{"u", conceptIdentityUser + ":u"}}, catalogSheet)),
+		"a membership naming only the caller's spellings")
+	for name, filter := range map[string]ExpressionNode{
+		"another owner":                 owner("ownerUserId", "other"),
+		"the caller beside another":     &ComparisonExpression{Field: FieldReference{Raw: "payload.ownerUserId", Parts: []string{"payload", "ownerUserId"}}, Operator: OpIn, Value: []any{"u", "other"}},
+		"the caller under an OR":        &LogicalExpression{Op: LogicalOr, Left: owner("ownerUserId", "u"), Right: owner("title", "x")},
+		"another field naming the user": owner("title", "u"),
+	} {
+		require.IsType(t, &LogicalExpression{}, lowered(read(filter, catalogSheet)), "%s: not folded, the rule stands", name)
+	}
+	require.IsType(t, &LogicalExpression{}, lowered(read(owner("uploadedBy", "u"), "v1:common:attachment")),
+		"a kind with no owner arm is never folded: its leftovers are not the caller's however the read is pinned")
 }
 
 // The SQL twin of a blank account trims exactly the runes strings.TrimSpace

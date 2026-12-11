@@ -1,0 +1,256 @@
+// The writes the registry takes. Apart from the two server-side writes
+// (configureClusterAccount, recordAccountDomainCheck), nothing here is
+// @serverOnly: an account carries no credential, gates no read and admits
+// nobody, so the authorization that matters is the concept's own composite
+// tier plus guardRowAuthzWrite -- which resolves the target row and admits its
+// owner, with the cluster-owner path as the separate explicit escape in
+// rowAuthzWriteEscape. A user edits their own accounts, an operator edits
+// any, and a cross-user write is refused before the merge.
+
+/// The claim coordinator names the existing cluster organization and records
+/// the real claiming principal. Only trusted ownership completion may choose
+/// this owner; an ordinary account form never accepts an ownership override.
+/// actor.userId scoping is insufficient: this runs before a completed owner
+/// session exists, after the server validates the passkey and coordinates the
+/// claim across replicas. The internal coordinator supplies the verified user.
+@serverOnly
+mutation account configureClusterAccount {
+  args {
+    name         string! @maxLength(200)
+    ownerUserId  string!
+  }
+  update {
+    accept { name, ownerUserId }
+    stamp {
+      id:           "v1:accounts:account:self"
+      configuredAt: now
+    }
+  }
+}
+
+/// Add a client to the registry -- and, once per cluster lifetime, materialize
+/// the owner's own company as `v1:accounts:account:self`.
+///
+/// ===========================================================================
+/// WHY THIS IS NOT NAMED createAccount
+/// ===========================================================================
+/// `createAccount` is TAKEN. `dsl/identity/mutations.memql` declares it, with
+/// `updateAccount`, `archiveAccount` and the query `accountById` -- they write
+/// `v1:identity:account`, the PAYING account of the isolation model, which
+/// shares a word with this concept and nothing else. Function names resolve in
+/// one flat registry and the first registration wins, so a second
+/// `createAccount` would not conflict loudly: it would simply never register,
+/// and every call in this domain would reach identity's mutation instead.
+///
+/// So the four names carry `client`, which is the word for what this concept
+/// is (see the disambiguation note in concepts.memql). The CONCEPT keeps its
+/// name -- `v1:accounts:account`, and the singleton `v1:accounts:account:self`
+/// -- because stored rows and every reader of them key on that id, and because
+/// a concept id is namespaced where a function name is not.
+///
+/// ===========================================================================
+/// @createOnly IS THE SECOND HALF OF CREATE-IF-ABSENT
+/// ===========================================================================
+/// The `self` row is materialized by the `seedSelfAccount` automation, which
+/// gates on the row's absence -- so on an ordinary boot this mutation is not
+/// called at all. `@createOnly` closes the narrow race that gate cannot: two
+/// bff replicas boot together, both read absent, one creates, an operator
+/// edits the name, and the slow replica's create then lands on a row that is
+/// no longer empty. Naming every payload field here drops them all from that
+/// delta, so the read-merge inherits the operator's values and the late write
+/// is a no-op rather than a silent revert.
+///
+/// It is a property of the WRITE, so it holds for any caller, not just the
+/// boot path. Every payload field is named, `status` included: an operator
+/// who archived their own company row must not find it active again after a
+/// restart. `ownerUserId` is absent because it is not accepted -- it is
+/// stamped, and executeWrite undoes the stamp for a system actor, which is how
+/// the seeded row lands cluster-owned.
+///
+/// `configuredAt` IS NOT STAMPED HERE. Its absence says nobody has yet answered
+/// the one question a boot cannot -- what is this company called -- and
+/// `updateClientAccount` stamping the field is what records the answer. A
+/// create-time stamp would record an answer nobody gave.
+///
+/// `name` is `string!` on the concept and required here; everything else is
+/// optional and sits in accept{} rather than stamp{}, so an omitted argument
+/// is OMITTED FROM THE PAYLOAD rather than written as an explicit blank
+/// (missing args are dropped -- mutation_templates.go). `args.domain ?? ""`
+/// would put an empty string in the delta, which reads back as "we asked and
+/// they have no domain" rather than "nobody has said".
+///
+/// THE WRITE FLOOR. `@requiresRank("admin")` is rank >= 200 -- {admin,
+/// developer, owner} -- and it is stated on each of the registry's caller
+/// writes rather than inherited from anywhere.
+///
+/// The boot seed clears it without an exemption: seedSelfAccount needs the
+/// MaintenanceActor (see existingSelfAccount), which carries RoleOwner, and an
+/// unranked actor is not exempt from a rank floor -- RoleOwner simply clears
+/// this one.
+@actor
+@createOnly("name", "domain", "primaryContactName", "primaryContactEmail", "notes", "status")
+@requiresRank("admin")
+mutation account createClientAccount {
+  args {
+    accountId            string!
+    name                 string!  @maxLength(200)
+    domain               string   @maxLength(253)
+    primaryContactName   string   @maxLength(200)
+    primaryContactEmail  string   @maxLength(320)
+    notes                string
+  }
+  insert {
+    accept { name, domain, primaryContactName, primaryContactEmail, notes }
+    stamp {
+      id:           args.accountId
+      ownerUserId:  actor.userId
+      status:       "active"
+      // SUPPLIED HERE, not left to the concept's @default. A concept @default
+      // is never applied on insert, so a @required field carrying one fails
+      // JSON-schema validation on every call -- which is a mutation that
+      // cannot succeed at all, not a field that arrives empty.
+      domainStatus: "unverified"
+    }
+  }
+}
+
+/// Correct a client's facts, and record that a human said so.
+///
+/// THE configuredAt STAMP IS THE POINT, not a side effect. The seeded `self`
+/// row carries facts a boot derived and a name nobody chose; the moment this
+/// write lands, the row has been stated by a person. Only this write and
+/// configureClusterAccount stamp the field.
+///
+/// EVERY EDITABLE FIELD IS IN accept{} AND NONE IS REQUIRED, because `update{}`
+/// read-merges the persisted row: an omitted field inherits rather than
+/// blanking, so a caller can send only what changed and two people editing
+/// different fields do not overwrite each other. `name` is omissible here even
+/// though the concept declares it `string!` -- the merge supplies the stored
+/// value, and requiring it would invite callers to pass back a row they read a
+/// moment ago, which is a lost update waiting for two concurrent writers.
+///
+/// `status` is deliberately NOT here. Archiving is its own write below,
+/// because it is its own decision.
+@requiresRank("admin")
+mutation account updateClientAccount {
+  args {
+    accountId            string!
+    name                 string   @maxLength(200)
+    domain               string   @maxLength(253)
+    primaryContactName   string   @maxLength(200)
+    primaryContactEmail  string   @maxLength(320)
+    notes                string
+    /// Whether a person arriving with a VERIFIED address on this domain joins
+    /// this account's group. It is a DECISION somebody makes, so it needs a
+    /// caller-reachable path: without this argument nothing could set the
+    /// flag.
+    ///
+    /// It is legal only on a row whose STORED domainStatus is "verified" -- a
+    /// comparison against the stored row that a mutation body cannot make, so
+    /// the guard belongs to Go, not here.
+    joinOnDomain         bool
+    /// The name this account is reserved under on this cluster. Never under
+    /// the cluster's own domain or equal to a front-door host; that guard
+    /// belongs to Go as well.
+    memqlDomain          string   @maxLength(253)
+  }
+  update {
+    accept { name, domain, primaryContactName, primaryContactEmail, notes, joinOnDomain, memqlDomain }
+    stamp {
+      id:           args.accountId
+      configuredAt: now
+    }
+  }
+}
+
+/// Configure the domains used as defaults for new work in this account.
+/// Assignment is configuration, not DNS proof.
+@requiresRank("admin")
+mutation account configureAccountDomains {
+  args {
+    accountId string!
+    domains []string!
+    defaultDomain string!
+  }
+  update {
+    accept { domains, defaultDomain }
+    stamp { id: args.accountId }
+  }
+}
+
+/// File a client away.
+///
+/// A STATUS FLIP, never a delete, and the ties are the reason. Rows of other
+/// concepts carry an optional reference to this row, and every one of them
+/// keeps resolving after this write: an invitation still names who it was for.
+/// Unfiling a client must not rewrite the record of what was done for them.
+///
+/// There is no unarchive mutation and that is not an omission -- `updateClientAccount`
+/// cannot reach `status`, so bringing a client back is deliberately a second
+/// decision rather than a field on the ordinary edit. Restoring one means an
+/// operator write.
+@requiresRank("admin")
+mutation account archiveClientAccount {
+  args {
+    accountId  string!
+  }
+  update {
+    stamp {
+      id:     args.accountId
+      status: "archived"
+    }
+  }
+}
+
+/// Record one pass of the account domain check.
+///
+/// EVERY FIELD IS OPTIONAL and only the ones supplied are written, because the
+/// check advances a row by at most one state per pass and the fields it touches
+/// differ per state: minting writes a token and a status, a failure writes a
+/// reason and a detail, success writes two dates and possibly a reservation. A
+/// mutation taking the whole set would have to invent values for the ones the
+/// current state says nothing about, and the natural invention -- the empty
+/// string -- would clear the previous pass's answer on every tick.
+///
+/// @serverOnly, and actor.userId scoping is not the fix: the check runs on a
+/// schedule under the engine's own actor, so there is no caller to scope to.
+/// The account rows themselves stay on their composite owner tier, which is
+/// what decides who can READ what this writes.
+@serverOnly
+mutation account recordAccountDomainCheck {
+  args {
+    accountId            string!
+    domainToken          string
+    domainStatus         string
+    domainFailureReason  string
+    domainFailureDetail  string
+    domainLastCheckedAt  string
+    domainVerifiedAt     string
+    memqlReservedAt      string
+    memqlReservationReason  string
+  }
+  update {
+    stamp {
+      id:                   args.accountId
+      domainToken:          args.domainToken
+      domainStatus:         args.domainStatus
+      domainFailureReason:  args.domainFailureReason
+      domainFailureDetail:  args.domainFailureDetail
+      domainLastCheckedAt:  args.domainLastCheckedAt
+      domainVerifiedAt:     args.domainVerifiedAt
+      memqlReservedAt:      args.memqlReservedAt
+      // BARE, AND NEVER `?? ""`. Every field in this block is written bare on
+      // purpose: an OMITTED optional argument leaves the key absent from the
+      // delta, so the read-merge inherits the stored value -- while
+      // `args.X ?? ""` materialises an explicit empty string that is PRESENT
+      // in the delta and wins the merge (dropNoUnsetFields, executor_mutation.go).
+      //
+      // Callers pass a subset: the domain check advances one state per pass,
+      // and the reservation check writes this field alone. Adding `?? ""` to
+      // any line here for tidiness would blank that field on every pass that
+      // does not set it -- the ownership token on one, the reservation reason
+      // on the other.
+      memqlReservationReason: args.memqlReservationReason
+    }
+  }
+}

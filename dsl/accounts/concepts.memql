@@ -1,0 +1,42 @@
+// Organizations serviced by this installation. `self` is the cluster operator's
+// own organization; the identity namespace's paying account is a different model.
+// Account membership and operator-granted scoped roles authorize organization
+// work. An account record alone grants nothing: a user must belong to an active
+// group for it, and hold the applicable app/action permission.
+
+use identity.concepts.{ user }
+
+/// An organization: the cluster operator's own company or one of its clients.
+/// The engine admits authorized organization members and cluster operators.
+/// Creating/archive operations remain cluster-operator decisions; scoped client
+/// administration never becomes cluster administration.
+@rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner)
+@displayCard(primary="name", secondary="domain", tertiary="primaryContactEmail", status="status")
+@composable(as="client", fields="name,domain,primaryContactEmail,status", list="clientAccountsAll")
+@belongsTo(cluster)
+concept account {
+  allowedApps []string @description("App ceiling assigned only by the primary account owner. Client roles and grants cannot exceed it. An absent value derives from the canonical group's existing app grants.")
+  accessRevision string @description("Opaque concurrency witness for atomic account access changes; profile edits do not change it.")
+  ownerUserId  string   @description("The real principal owning this organization, stamped from the creator. The synthetic self seed starts unowned; successful ownership setup persists the verified claiming user. Group membership grants authorized organization access separately from this attribution.")
+  name         string!  @description("The client's name, as a person would say it. REQUIRED: an account whose name is a placeholder is a row nobody can pick out of a list. The seeded `self` row carries a starter value rather than a real one, and its absent configuredAt says so.")
+  domain       string   @description("The client's OWN domain (acme.com), not a hostname this cluster serves. Free text, unvalidated, and deliberately so: it is a fact about the client, recorded because somebody knows it, and refusing a typo would cost more than it saves. Recording it proves nothing: ownership is what the TXT check behind domainStatus proves.")
+  primaryContactName   string  @description("Who to talk to at the client. A FIELD ON THE ROW rather than a contact concept: nothing here needs a contact concept, and two fields are something a later concept can migrate from, while a half-designed concept is something it has to live with.")
+  domains      []string @description("Domains assigned to this organization for new work. An absent list uses the profile domain; an explicitly empty list opts out. Assignment does not prove DNS ownership, authorize sending, or enable domain joining.")
+  defaultDomain string @description("One of domains, the default for a new resource that takes an address in one of them. Existing resources retain their saved addresses.")
+  primaryContactEmail  string  @description("How to reach primaryContactName. Recorded, never sent to -- no path in this tree mails an account contact. Guest access for a client rides an invitation carrying this account's id, and the invitation carries its own inviteeEmail; the two are deliberately not the same field.")
+  notes        string   @description("Free text about the client, in the operator's own words. The place the things this schema deliberately does not model go -- the billing contact, the renewal date, the name of the person who actually answers.")
+  status       enum("active", "archived")!  @description("Two rungs, and the missing third is the decision: an account serves nothing, so there is no request for a middle rung to change the answer to -- it is a record that is either current or filed away. `archived` removes the row from the default list and archives the account's groups; a tie pointing at an archived account keeps resolving, because unfiling a client must never break the provenance of what was done for them. NOTE: @default is never applied on insert -- createClientAccount stamps this.")
+  domainToken  string   @description("The ownership token published as TXT at _memql-verify.<domain>. Minted the first time a domain with no token is checked, and PLAINTEXT on purpose: the whole point is that a person copies it into a registrar, and a value nobody can read proves nothing to anybody. Cleared when `domain` changes -- proof of one name is not proof of another.")
+  domainStatus enum("unverified", "verifying", "verified")!  @description("How far the ownership check has got. `unverified`: no check has run. `verifying`: a check ran and is failing -- read domainFailureReason. `verified`: the TXT record carried the token at least once, and this is the ONLY value at which joinOnDomain is legal and a MemQL name may be reserved. Never cleared except by a change of domain.")
+  domainFailureReason  string  @description("Why the last check failed, typed, e.g. `dns_token_missing`. NOT an enum: a resolver reports things a closed set written today does not anticipate, and a value the enum refuses is a row that will not write at all.")
+  domainFailureDetail  string  @description("What the lookup actually saw, verbatim. The half of a DNS failure a person can act on: `dns_token_missing` says the record was not there, and this says whether the zone answered with nothing, with somebody else's token, or not at all.")
+  domainLastCheckedAt  datetime  @description("When the domain check last looked, to within thirty minutes. Every new answer is written on the pass that finds it; a check that fails exactly as the row already says is written again only once this stamp is thirty minutes old, because each write is a new version of the row. It still moves on a timer, which is why it must stay out of every fingerprint of the row -- a digest built over it would change every half hour for nothing a person did.")
+  domainVerifiedAt     datetime  @description("When ownership was first proven. Never cleared while the domain stands: the check stops at a verified account, so a later DNS outage does not un-prove what was proven.")
+  joinOnDomain bool     @description("Whether a person arriving with a VERIFIED email address on this domain joins this account's group. Legal only at domainStatus == \"verified\": on an unproven name the flag would place strangers into a client's group. Never retroactive: it applies at arrival and to nobody already here.")
+  memqlDomain  string   @description("The name this account is RESERVED under on this cluster -- `memql.<domain>` by default, and editable. Recorded, and served by nothing in the engine. Never a name under this cluster's own domain or equal to a front-door host: either would be a certificate request for a host the platform already answers on.")
+  memqlReservedAt      datetime  @description("When the reservation was recorded -- stamped at the moment domainStatus becomes verified AND memqlDomain passes the guardrails. Absent means the name is not held: either ownership is unproven or the name was refused.")
+  memqlReservationReason string  @description("WHY the name is not held, when it is not -- or empty when it is held, or when nothing has looked yet. Written by the reservation check, never by a caller. An absent memqlReservedAt alone cannot say which of two things is true: `ownership_unproven` is a domain that has not passed the TXT check, while `domain_under_cluster_domain`, `domain_is_front_door_host`, `name_collides_with_site` and `name_collides_with_custom_domain` are names this cluster refuses to serve. NOT AN ENUM: a refusal the engine has never seen must still reach the row rather than being refused by its own schema. NOTE that `domain_is_front_door_host` is written by nothing on a cluster whose front-door hosts are each a single label under the cluster's own domain: the under-domain test fires first, so that branch is unreachable for any name a person would type.")
+  configuredAt datetime @description("When a person stated this organization's facts. Written by updateClientAccount or successful ownership setup. Its absence on the synthetic self seed says no person has confirmed it; boot reconciliation never invents a human confirmation.")
+
+  @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
+}

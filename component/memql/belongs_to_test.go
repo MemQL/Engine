@@ -542,6 +542,84 @@ func TestBelongsToDeclForReadsTheRegisteredDeclaration(t *testing.T) {
 // ---------------------------------------------------------------------
 // The report of concepts that declared nothing
 
+func TestUndeclaredBelongsToNamesOnlyMountedDomains(t *testing.T) {
+	concepts := []*memorynodes.Concept{
+		// Mounted (not core) and undeclared: reported.
+		{Name: "v1:acmebundle:zebra"},
+		{Name: "v1:acmebundle:ant"},
+		// A nested namespace is its top-level domain's.
+		{Name: "v1:acmebundle/sub:widget"},
+		// Mounted and declared, every way there is: not reported.
+		{Name: "v1:acmebundle:node", BelongsTo: &langparser.BelongsToDecl{Scope: langparser.BelongsToCluster}},
+		{Name: "v1:acmebundle:note", BelongsTo: &langparser.BelongsToDecl{Scope: langparser.BelongsToAccount}},
+		{Name: "v1:acmebundle:role", BelongsTo: &langparser.BelongsToDecl{Scope: langparser.BelongsToAccount, Shared: true, Stated: true}},
+		// Core and undeclared: the build's own gate answers for the engine's
+		// tree, so the load does not repeat it on every boot of every node.
+		{Name: "v1:cluster:belongsToProbe"},
+		{Name: "v1:platform:belongsToProbe"},
+		nil,
+	}
+	want := []string{"v1:acmebundle/sub:widget", "v1:acmebundle:ant", "v1:acmebundle:zebra"}
+	if got := undeclaredBelongsTo(concepts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("undeclaredBelongsTo = %v, want %v", got, want)
+	}
+	if got := undeclaredBelongsTo(nil); len(got) != 0 {
+		t.Fatalf("undeclaredBelongsTo(nil) = %v, want nothing", got)
+	}
+}
+
+// One WARN line naming every undeclared concept and the annotation to add, and
+// the gauge set to their count. One line rather than one per concept for the
+// reason the row-authz report gives: the list is the actionable part, and a
+// line per concept at every boot of every node is how a signal gets filtered
+// out of a log and stops being read.
+func TestWarnUndeclaredBelongsToLogsOnceAndSetsTheGauge(t *testing.T) {
+	concepts := []*memorynodes.Concept{
+		{Name: "v1:acmebundle:zebra"},
+		{Name: "v1:acmebundle:ant"},
+		{Name: "v1:acmebundle:note", BelongsTo: &langparser.BelongsToDecl{Scope: langparser.BelongsToAccount}},
+		{Name: "v1:cluster:belongsToProbe"},
+	}
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	metrics.BelongsToUndeclared(99) // a stale value from an earlier load
+	warnUndeclaredBelongsTo(logger, concepts, true)
+
+	if got := metrics.BelongsToUndeclaredValue(); got != 2 {
+		t.Fatalf("memql_dsl_belongs_to_undeclared = %v, want 2", got)
+	}
+	out := buf.String()
+	if n := strings.Count(strings.TrimSpace(out), "\n") + 1; n != 1 {
+		t.Fatalf("want exactly one log line, got %d:\n%s", n, out)
+	}
+	for _, want := range []string{
+		`"level":"WARN"`, `"count":2`, "v1:acmebundle:ant, v1:acmebundle:zebra",
+		"@belongsTo(account)", "@belongsTo(cluster)", "cluster-wide until",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the line must carry %s: %s", want, out)
+		}
+	}
+	for _, absent := range []string{"v1:acmebundle:note", "v1:cluster:belongsToProbe"} {
+		if strings.Contains(out, absent) {
+			t.Errorf("the line names %s, which is declared or the engine's own: %s", absent, out)
+		}
+	}
+
+	// A tree with nothing undeclared says nothing and takes the gauge to zero:
+	// a gauge that only ever rose would keep reporting a bundle that has since
+	// declared.
+	buf.Reset()
+	warnUndeclaredBelongsTo(logger, concepts[2:], true)
+	if got := metrics.BelongsToUndeclaredValue(); got != 0 {
+		t.Fatalf("memql_dsl_belongs_to_undeclared = %v after a clean load, want 0", got)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("a clean tree logged: %s", buf.String())
+	}
+}
+
 // A candidate validation (a deploy's analysis, the linter) loads a tree that
 // is not the node's, so it must not move the node's gauge: the series says
 // what THIS node loaded. It still logs, to the logger it was handed.

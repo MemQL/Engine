@@ -1,0 +1,228 @@
+use common.traits.{ isActiveRecord }
+
+// globalVariable -- Get Single Instance-Wide Configuration Variable
+// ======================================================================
+//
+// Returns a single instance-wide (global) configuration variable by
+// name from v1:platform:globalVariable. Used for system configuration
+// lookups that are NOT partition-scoped.
+//
+// Arguments:
+//   name (string, required) - The variable name to retrieve
+//
+// Returns:
+//   Array with 0 or 1 variable record:
+//   - id: Variable identifier
+//   - name: Variable name
+//   - value: Variable value (typically string or boolean)
+//
+// Usage, as the string a client sends to Execute:
+//   globalVariable(name: "MEMQL_AUTO_PROVISION_USERS")
+//
+
+/// Get a single instance-wide configuration variable by name (v1:platform:globalVariable)
+@unbounded("global variable by unique name -- bounded to a single row")
+query globalVariable globalVariable {
+  args {
+    name  string!
+  }
+  filter  row => row.name == args.name && isActiveRecord(row)
+  shape   variableFull
+}
+
+// globalVariables -- Get Multiple Instance-Wide Configuration Variables
+// ==========================================================================
+//
+// Returns multiple instance-wide (global) configuration variables by
+// name list from v1:platform:globalVariable. Used for bulk
+// system-config retrieval.
+//
+// Arguments:
+//   names (array of strings, required) - The variable names to retrieve
+//
+// Returns:
+//   Array of variable records:
+//   - id: Variable identifier
+//   - name: Variable name
+//   - value: Variable value
+//
+// Usage, as the string a client sends to Execute:
+//   globalVariables(names: ["MEMQL_DEFAULT_USER_ROLE", "MEMQL_DEFAULT_USER_LANGUAGE"])
+//
+
+/// Get multiple instance-wide configuration variables by name list (v1:platform:globalVariable)
+@unbounded("global variables by the requested name set -- bounded by the caller's name list")
+query globalVariable globalVariables {
+  args {
+    names  array!
+  }
+  filter  row => row.name in args.names && isActiveRecord(row)
+  shape   variableFull
+}
+
+// userDefaults - Query User Provisioning Variables (Internal)
+// ============================================================
+//
+// Returns the default configuration variables used when auto-provisioning new users:
+// the default values for new user accounts.
+//
+// The function queries the v1:platform:globalVariable concept
+// (instance-wide defaults) for specific named variables that control
+// user provisioning behavior and default settings.
+//
+// Variables Retrieved:
+//   MEMQL_DEFAULT_USER_ROLE     - Default role assigned to new users (e.g., "user", "admin")
+//   MEMQL_DEFAULT_USER_LANGUAGE - Default language preference for new users (e.g., "en-US", "es-MX")
+//   MEMQL_AUTO_PROVISION_USERS  - Whether to auto-create user records on first login ("true"/"false")
+//   MEMQL_UPDATE_LAST_SEEN      - Whether to track user last-seen timestamps ("true"/"false")
+//
+// Arguments:
+//   None - Returns all provisioning-related variables.
+//
+// Returns:
+//   Array of variable records with fields:
+//   - id: Variable identifier
+//   - globalVariable.name: Variable name (e.g., "MEMQL_DEFAULT_USER_ROLE")
+//   - globalVariable.value: Variable value
+//   - globalVariable.active: Whether the variable is active
+//
+// Note:
+//   This function is designed to be used when creating new user accounts,
+//   not called directly from external clients.
+//
+// Usage, as the string a client sends to Execute:
+//   userDefaults()  // Returns all user provisioning variables
+//
+
+/// Returns default configuration variables for user provisioning.
+@unbounded("user-default variables -- a fixed bounded allow-list of names consumed whole")
+query globalVariable userDefaults {
+  filter  row => isActiveRecord(row)
+              && row.name in ["MEMQL_DEFAULT_USER_ROLE", "MEMQL_DEFAULT_USER_LANGUAGE", "MEMQL_AUTO_PROVISION_USERS", "MEMQL_UPDATE_LAST_SEEN"]
+}
+
+/// Outbound requests in a given delivery status, oldest first. The outbound worker
+/// drains 'pending' and 'retrying' through this; operators and products use it to audit delivery
+/// state. The worker advances one bounded page per status per poll and starts again at exhaustion,
+/// so rows awaiting another medium or a future retry do not hide later ready work.
+@actor
+query outboundRequest outboundRequestsByStatus {
+  args {
+    status  string!
+  }
+  filter  row => actor.isClusterOwner == true && row.status == args.status
+  sort     "row.createdAt", "asc"
+  paginate 50
+  shape   outboundRequestFull
+}
+
+/// One outbound request by its id: how server code learns whether the delivery it staged was
+/// sent. This server-only receipt read and the concept's operator tier protect delivery bodies
+/// and targets. Scoping by actor.userId cannot serve the cross-owner drain: transport rows are
+/// deployment records, not personal inbox entries. The worker reads as the deployment actor.
+@serverOnly
+@actor
+query outboundRequest outboundRequestById {
+  args {
+    requestId  string!
+  }
+  filter  row => actor.isClusterOwner == true && row.id == args.requestId
+  shape   outboundRequestFull
+}
+
+/// Inbound requests in a given handling status, oldest first. Products drain
+/// 'received' through this when they prefer a sweep to the node.created automation; operators use
+/// it to audit what arrived. Bounded first page, same as the outbound counterpart.
+@actor
+query inboundRequest inboundRequestsByStatus {
+  args {
+    status  string!
+  }
+  filter  row => actor.isClusterOwner == true && row.status == args.status
+  sort     "row.createdAt", "asc"
+  paginate 50
+  shape   inboundRequestFull
+}
+
+/// The failed deliveries whose next try has come, least recently written first (the sort is the
+/// latest version's creation time, which every claim and stamp moves): what a retry pass works.
+/// A row with no nextAttemptAt -- refused for a reason no retry changes -- and a row at four tries
+/// are never answered. One bounded page; the next pass takes the rest. The full shape, because a
+/// retry needs the body.
+///
+/// Read through the failed-delivery lookup (the lookup table's key platform.inboundRequest.status.failed),
+/// which the `status == "failed"` conjunct engages: the read enumerates the deliveries that ever failed,
+/// never the inbox.
+@actor
+query inboundRequest inboundRequestsDueForRetry {
+  args {
+    asOf  datetime!
+  }
+  filter  row => actor.isClusterOwner == true && row.status == "failed" && row.attempts < 4
+              && row.nextAttemptAt != "" && row.nextAttemptAt <= args.asOf
+  sort     "row.createdAt", "asc"
+  paginate 50
+  shape   inboundRequestFull
+}
+
+/// The failed deliveries that used their four tries, most recently written first, of one source when one is
+/// named: what an operator puts back in line through requeueInboundRequest. Without the body. Read
+/// through the failed-delivery lookup, as inboundRequestsDueForRetry is.
+@actor
+query inboundRequest inboundRequestsGivenUp {
+  args {
+    source  string
+  }
+  filter  row => actor.isClusterOwner == true && row.status == "failed" && row.attempts >= 4
+              && (args.source == nil || args.source == "" || row.source == args.source)
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape   inboundRequestBrief
+}
+
+/// The HELD deliveries of one source, least recently written first: failed, with no next try, and
+/// their lastError exactly the reason named. The reason is the connector contract's own sentence for
+/// a delivery whose connector has paused recording, written with the try not counted. Such a row is
+/// answered by neither inboundRequestsDueForRetry (it has no next try) nor inboundRequestsGivenUp
+/// (its tries are below four): it waits, and what this answers is put back in line through
+/// requeueInboundRequest when recording resumes. Without the body. Read through the failed-delivery
+/// lookup, as both of those are.
+@actor
+query inboundRequest inboundRequestsHeld {
+  args {
+    source  string!
+    reason  string!
+  }
+  filter  row => actor.isClusterOwner == true && row.status == "failed" && row.source == args.source
+              && row.lastError == args.reason && row.nextAttemptAt == ""
+  sort     "row.createdAt", "asc"
+  paginate 50
+  shape   inboundRequestBrief
+}
+
+/// One staged inbound request by its row id. The read a product's handler does when an automation
+/// hands it the staged row's id (`args.id`) and it needs the body, the source and the verification
+/// bit. A by-id read returns at most one row, so it is not a list and declares no pagination.
+@unbounded("one inbound request by row id -- bounded to a single row")
+@actor
+query inboundRequest inboundRequestById {
+  args {
+    requestId  string!
+  }
+  filter  row => actor.isClusterOwner == true && row.id == args.requestId
+  shape   inboundRequestFull
+}
+
+/// Idempotency lookup the inbound receiver runs before staging: at-least-once
+/// redelivery of the same event must collapse onto the existing row rather than stage a duplicate.
+@unbounded("inbound request by the sender's dedupe key -- bounded to a single row")
+@actor
+query inboundRequest inboundRequestByDedupeKey {
+  args {
+    source     string!
+    dedupeKey  string!
+  }
+  filter  row => actor.isClusterOwner == true && row.source == args.source && row.dedupeKey == args.dedupeKey
+  shape   inboundRequestFull
+}
+
