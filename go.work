@@ -35,4 +35,5 @@ use (
 	./component/server
 	./core
 	./dsl
+	./sdk/go
 )
