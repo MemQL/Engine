@@ -11,6 +11,7 @@ require (
 	github.com/MemQL/Engine/component/config v0.0.0
 	github.com/MemQL/Engine/component/database v0.0.0
 	github.com/MemQL/Engine/component/events v0.0.0
+	github.com/MemQL/Engine/component/filestore v0.0.0
 	github.com/MemQL/Engine/component/grpc v0.0.0
 	github.com/MemQL/Engine/component/grpc/gen v0.0.0
 	github.com/MemQL/Engine/component/identity v0.0.0
@@ -89,6 +90,7 @@ replace (
 	github.com/MemQL/Engine/component/config => ./component/config
 	github.com/MemQL/Engine/component/database => ./component/database
 	github.com/MemQL/Engine/component/events => ./component/events
+	github.com/MemQL/Engine/component/filestore => ./component/filestore
 	github.com/MemQL/Engine/component/frontdoor => ./component/frontdoor
 	github.com/MemQL/Engine/component/grpc => ./component/grpc
 	github.com/MemQL/Engine/component/grpc/gen => ./component/grpc/gen

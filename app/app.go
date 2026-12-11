@@ -118,6 +118,9 @@ type App struct {
 	// Phase 4: integrations
 	// identityService is the sign-in node's own service; nil on the API node.
 	identityService *identity.Service
+	// files is the instance's file store, opened at an app's first read
+	// (storage.go).
+	files fileStore
 
 	// Phase 5: transport
 	grpcServer *memqlgrpc.Server

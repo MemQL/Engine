@@ -18,6 +18,7 @@ use (
 	./component/config
 	./component/database
 	./component/events
+	./component/filestore
 	./component/frontdoor
 	./component/grpc
 	./component/grpc/gen
