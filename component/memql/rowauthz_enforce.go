@@ -326,7 +326,7 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 	// `actor.userId` against a canonical stored `v1:identity:user:<id>`
 	// and match nothing at all.
 	if organizationOwnedConcept(conceptName) {
-		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{Field: "accountId", Organization: true, AllowUntied: true}}
+		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{Field: "accountId", Organization: true, AllowUntied: true, Resource: organizationApp(conceptName)}}
 	} else if conceptName == conceptAccountsAccount {
 		// THE DECLARED TIER STAYS IN THE PREDICATE, FOR THE OPERATORS IT BINDS.
 		// The row gate decides an account three ways (rowAuthzAdmitsMode): a
@@ -523,7 +523,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		return rowAuthzDeny
 	}
 
-	if organizationOperator(ctx) && HasOrganizationBoundary(conceptName) && !organizationReadAllowsRow(ctx, "") {
+	if organizationOperator(ctx) && HasOrganizationBoundary(conceptName) && !organizationReadAllowsRow(ctx, "", "") {
 		return rowAuthzDeny
 	}
 	// ACCOUNTS STAFF view and manage every organization's account, reads and
@@ -547,7 +547,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 			return rowAuthzDeny
 		}
 		scope := accountScopeFromContext(ctx)
-		if scope != nil && scope.admits(id) && organizationReadAllowsRow(ctx, id) {
+		if scope != nil && scope.admits(id) && organizationReadAllowsRow(ctx, id, "") {
 			return rowAuthzAdmit
 		}
 		return rowAuthzDeny
@@ -568,7 +568,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 			return rowAuthzDeny
 		}
 		account, _ := row["accountId"].(string)
-		if !organizationReadAllowsRow(ctx, account) {
+		if !organizationReadAllowsRow(ctx, account, organizationApp(conceptName)) {
 			return rowAuthzDeny
 		}
 		if strings.TrimSpace(account) != "" {

@@ -357,8 +357,8 @@ func TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount(t *testing.
 		require.False(t, e.OrganizationCapable(ctx, "client", pair.Verb, pair.Resource))
 		require.True(t, e.OrganizationCapable(ctx, "self", pair.Verb, pair.Resource), "%s %s about the primary account", pair.Verb, pair.Resource)
 	}
-	require.False(t, e.organizationReadAllows(ctx, "client"), "the read decision for client's rows")
-	require.True(t, e.organizationReadAllows(ctx, "self"), "the read decision for the primary account's rows")
+	require.False(t, e.organizationReadAllows(ctx, "client", ""), "the read decision for client's rows")
+	require.True(t, e.organizationReadAllows(ctx, "self", ""), "the read decision for the primary account's rows")
 }
 
 // Work the server marks unattended for an account is decided for that account

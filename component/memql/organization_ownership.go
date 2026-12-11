@@ -24,10 +24,9 @@ import (
 func organizationOwnedConcept(concept string) bool {
 	switch concept {
 	case "v1:identity:group", "v1:identity:groupMembership":
-
 		return true
 	}
-	return false
+	return organizationApp(concept) != ""
 }
 
 func organizationOperator(ctx context.Context) bool {
@@ -165,6 +164,9 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	// make the actor somebody else.
 	if (!organizationOperator(ctx) || judged) && !e.MayAccessAccountContent(ctx, account) {
 		return fmt.Errorf("organization_forbidden: you are not a member of the selected organization")
+	}
+	if resource := organizationApp(concept); resource != "" && !organizationOperator(ctx) && !e.organizationAppAllows(ctx, account, resource) {
+		return fmt.Errorf("organization_forbidden: this app is not available to you in this organization")
 	}
 	verb := auth.VerbCreate
 	if existed {
@@ -351,13 +353,13 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 	return e.accountHierarchyDecision(ctx, account, subject, auth.DecideFor(ctx, subject, verb, resource))
 }
 
-func organizationReadAllowsRow(ctx context.Context, account string) bool {
+func organizationReadAllowsRow(ctx context.Context, account, resource string) bool {
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
 	var engine *MemQLEngine
 	if memo != nil {
 		engine = memo.engine
 	}
-	return engine.organizationReadAllows(ctx, account)
+	return engine.organizationReadAllows(ctx, account, resource)
 }
 
 // GlobalDataCapable is the targetless transport decision. Organization-bound
@@ -387,11 +389,11 @@ func (e *MemQLEngine) GlobalDataCapable(ctx context.Context, verb string) bool {
 // client's rows are its data. The primary account keeps the global answer: it
 // is the account primary staff work in. A borrowed person is no organization
 // operator and takes the per-organization path.
-func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account string) bool {
+func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account, resource string) bool {
 	if strings.TrimSpace(account) == "" || (organizationOperator(ctx) && (!e.humanContentOperator(ctx) || BareShortId(account) == primaryAccountBareId())) {
 		return e.GlobalDataCapable(ctx, auth.VerbRead)
 	}
-	return e.organizationCapabilityAllows(ctx, account, auth.VerbRead, auth.ResourceData)
+	return e.organizationCapabilityAllows(ctx, account, auth.VerbRead, auth.ResourceData) && e.organizationAppAllows(ctx, account, resource)
 }
 
 // Borrowed authority is a real person whose role is intentionally not copied
@@ -559,7 +561,7 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 	if judged || !peersValid || len(peers) > 0 {
 		decisions["access/"+e.accountAccessFingerprint(ctx)] = struct{}{}
 	}
-	resources := []string{auth.ResourceData}
+	resources := append(organizationReadResources(), auth.ResourceData)
 	if scope != nil {
 		if scope.everyAccount {
 			for _, resource := range resources {
@@ -567,7 +569,7 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 			}
 		}
 		// The scope holds both spellings of each account (addAccountSpellings),
-		// and both ask the same three decisions: each bare id is asked once.
+		// and both ask the same decisions: each bare id is asked once.
 		bareAccounts := map[string]struct{}{}
 		for account := range scope.accounts {
 			bareAccounts[BareShortId(account)] = struct{}{}

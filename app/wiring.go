@@ -6,6 +6,7 @@ package app
 // An app's Go package registers, from its init():
 //
 //   - its DSL tree (dsl.RegisterTree) and its plug-in (memql.RegisterPlugin);
+//   - its organization-owned concepts and their app resources (memql.RegisterOrganizationOwned);
 //   - the guards of its concepts (memql.RegisterWriteGuard), and the concepts
 //     whose rows keep the owner they were created with through a transfer
 //     (memql.RegisterOwnerStampedAtBirth);

@@ -125,6 +125,7 @@ type AccountScopeExpression struct {
 	Organization bool
 	RowID        bool
 	AllowUntied  bool
+	Resource     string
 	// RankExempt makes the node a fact about the CALLER rather than a row
 	// term: it lowers to true for a caller the declared tier does not bind --
 	// anyone who is not an organization operator (the boundary decides them)
@@ -1031,7 +1032,7 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 	allowUntied := n.AllowUntied && (!n.Organization || e.GlobalDataCapable(ctx, auth.VerbRead))
 	values := make([]string, 0, len(scope.accounts))
 	for account := range scope.accounts {
-		if n.Organization && !e.organizationReadAllows(ctx, account) {
+		if n.Organization && !e.organizationReadAllows(ctx, account, n.Resource) {
 			continue
 		}
 		values = append(values, account)

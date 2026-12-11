@@ -65,6 +65,7 @@ func (a *App) databaseAndConcepts() {
 	a.registry = memoryNodesDatabase.DefaultRegistry()
 	a.checkWriteGuards()
 	a.checkOwnersStampedAtBirth()
+	a.checkOrganizationOwned()
 
 	server.RegisterConceptsEndpoint(a.mux, a.registry)
 
@@ -116,4 +117,12 @@ func (a *App) checkWriteGuards() {
 		return
 	}
 	a.fatal("an app's write guard names a concept this node did not load", "error", err)
+}
+
+// A loaded concept with an incompatible account or row tier would take a
+// different authorization path. A node cannot safely serve that registration.
+func (a *App) checkOrganizationOwned() {
+	if err := memql.CheckOrganizationOwned(a.registry); err != nil {
+		a.fatal("invalid organization ownership registration", "error", err)
+	}
 }

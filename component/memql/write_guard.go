@@ -53,9 +53,10 @@ type GuardedWrite struct {
 	// write made with the guard's context.
 	Engine QueryRunner
 
-	row       map[string]any
-	locked    map[string]struct{}
-	hostnames Hostnames
+	row                 map[string]any
+	locked              map[string]struct{}
+	hostnames           Hostnames
+	organizationCapable func(account, verb, resource string) bool
 }
 
 // Writer is who makes a guarded write.
@@ -222,11 +223,32 @@ func (e *MemQLEngine) runWriteGuard(ctx context.Context, guard WriteGuard, conce
 		row:       row,
 		locked:    engineOwnedFields(conceptMeta),
 		hostnames: e.Hostnames(),
+		organizationCapable: func(account, verb, resource string) bool {
+			base, _, _ := strings.Cut(resource, "/")
+			return e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData) &&
+				e.OrganizationCapable(ctx, account, auth.VerbRead, base) &&
+				e.OrganizationCapable(ctx, account, verb, resource)
+		},
 	}
 	if err := guard(context.WithValue(ctx, writeGuardRunKey{}, true), w); err != nil {
 		return fmt.Errorf("%s: write refused by the concept's guard: %w", conceptMeta.Name, err)
 	}
 	return nil
+}
+
+// OrganizationCapable checks the writer of this call in the named account.
+// A guard must derive the account from its authorized row. It can ask for
+// an app or one of its actions. Data read, app read and the action must all
+// be held in that account, with the writer's current grants and membership.
+func (w *GuardedWrite) OrganizationCapable(account, verb, resource string) bool {
+	if w == nil || w.organizationCapable == nil || strings.TrimSpace(account) == "" || !appResourceName.MatchString(resource) {
+		return false
+	}
+	switch verb {
+	case auth.VerbRead, auth.VerbCreate, auth.VerbUpdate, auth.VerbDelete, auth.VerbExecute:
+		return w.organizationCapable(account, verb, resource)
+	}
+	return false
 }
 
 // ClaimHostname claims hostname in the instance's register (Hostnames.Claim)

@@ -124,6 +124,11 @@ func (e *MemQLEngine) resolveOrganizationDecisions(ctx context.Context, known []
 		{Verb: auth.VerbCreate, Resource: auth.ResourceData}:  true,
 		{Verb: auth.VerbUpdate, Resource: auth.ResourceData}:  true,
 	}
+	// A registered concept asks for this app's read in each account, even
+	// when no global role declares the pair. Its grants can change standing.
+	for _, resource := range organizationReadResources() {
+		pairs[auth.VerbResource{Verb: auth.VerbRead, Resource: resource}] = true
+	}
 	for _, d := range known {
 		if strings.HasPrefix(d.Resource, "app:") {
 			if _, err := normalizeAccessApps([]string{d.Resource}); err != nil {
