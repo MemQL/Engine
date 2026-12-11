@@ -9,11 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/stretchr/testify/require"
 )
 
 // The client boundary's own functions (client_boundary.go), each measured
@@ -909,4 +908,248 @@ func sortedConceptNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func TestTheBoundaryKindsAreTheAccountRecordedKinds(t *testing.T) {
+	mountCatalogKinds(t)
+	for _, concept := range []string{
+		catalogBoard, catalogBin, catalogItem, catalogSheet, catalogOffer,
+		conceptIdentityGroup, conceptIdentityGroupMembership, catalogCategory,
+	} {
+		require.True(t, accountContentConcept(concept), "%s records an account, so its rows are behind the boundary", concept)
+	}
+	for concept, why := range map[string]string{
+		conceptAccount:               "the account row is administration: staff outside a client account still create, rename and archive it",
+		"v1:rbac:role":               "a role with no account is a cluster-wide role, and roles keep their own rules",
+		"v1:rbac:grant":              "it belongs to the cluster",
+		conceptIdentityUser:          "it belongs to the cluster",
+		"v1:cluster:node":            "it belongs to the cluster",
+		catalogPreset:                "it declares the public tier",
+		"v1:nowhere:nothing":         "it is not a concept",
+		"":                           "it names nothing",
+		"  " + conceptAccount + "  ": "the account row, padded",
+	} {
+		require.False(t, accountContentConcept(concept), "%q is not a boundary kind: %s", concept, why)
+	}
+	// Whatever the registry holds, no boundary kind belongs to the cluster.
+	kinds := 0
+	for _, concept := range sortedConceptNames() {
+		if !accountContentConcept(concept) {
+			continue
+		}
+		kinds++
+		require.True(t, belongsToDeclFor(concept).AccountScoped(), "%s", concept)
+	}
+	require.Greater(t, kinds, 15, "the boundary covers the account-recorded kinds, the engine's own and the catalog's; a count this low means the registry was not loaded")
+	t.Logf("accountContentConcept is true for %d kinds", kinds)
+}
+
+func TestTheOwnRowKindsAreTheOwnedKindsThatAreNotOrganizationKinds(t *testing.T) {
+	mountCatalogKinds(t)
+	for _, concept := range []string{
+		catalogSheet, catalogBin, catalogEntry, catalogItem, catalogBookmark,
+	} {
+		field, own := ownRowField(concept)
+		require.True(t, own, "%s is a person's own row", concept)
+		require.Equal(t, "ownerUserId", field, "%s", concept)
+	}
+	for concept, why := range map[string]string{
+		catalogBoard:         "an organization kind is the account's row whoever it names",
+		catalogOffer:         "the cluster-owner tier names no owner",
+		catalogCategory:      "it declares no tier",
+		"v1:nowhere:nothing": "it is not a concept",
+	} {
+		field, own := ownRowField(concept)
+		require.False(t, own, "%s has no owner arm: %s", concept, why)
+		require.Empty(t, field, "%s", concept)
+	}
+	// The two definitions never overlap, so no kind is both the account's row
+	// and a person's own.
+	for _, concept := range sortedConceptNames() {
+		if _, own := ownRowField(concept); own {
+			require.False(t, organizationKind(concept), "%s is an organization kind and an own-row kind at once", concept)
+		}
+	}
+}
+
+func TestTheLoweredBoundaryHasTheStatedShape(t *testing.T) {
+	mountCatalogKinds(t)
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
+	owner := boundaryTestSession(t, "u", auth.RoleOwner, in)
+	e := contentEngine(owner)
+	require.NotNil(t, e)
+
+	const (
+		allowed  = "acme self v1:accounts:account:acme v1:accounts:account:self v1:identity:account:acme v1:identity:account:self"
+		recorded = "accountId in [" + allowed + "] orNone"
+		mine     = "ownerUserId in [u v1:identity:user:u]"
+		shared   = "OR(accountId in [" + allowed + "], AND(accountId in [] orNone, accountIds in [" + allowed + "] orNone))"
+	)
+	for concept, want := range map[string]string{
+		// The cluster-owner tier names no owner: the account decides alone.
+		catalogOffer: recorded,
+		// A person's own row passes whatever account it records.
+		catalogSheet: "OR(" + recorded + ", " + mine + ")",
+		// A kind shared by a list field: the recorded account decides, and
+		// only a row that records none falls to the list.
+		catalogItem: "OR(" + shared + ", " + mine + ")",
+		// An organization kind has no owner arm: the row is the account's
+		// whoever it names.
+		catalogBoard: recorded,
+		// A kind that declares no tier at all is still cut by its account.
+		catalogCategory: recorded,
+		// Not a boundary kind: nothing is cut.
+		conceptAccount:      "const(true)",
+		conceptIdentityUser: "const(true)",
+	} {
+		require.Equal(t, want, boundaryShape(e.contentPredicate(owner, concept)), "%s", concept)
+		require.Equal(t, want, boundaryShape(e.scopedContentPredicate(owner, concept)), "%s through the request memo", concept)
+	}
+	// The symbolic node lowers to the same tree, so the SQL filter and the row
+	// gate are handed one expression.
+	lowered := e.lowerAccountScope(owner, &AccountScopeExpression{ContentConcept: catalogSheet})
+	require.Equal(t, "OR("+recorded+", "+mine+")", boundaryShape(lowered))
+
+	// Either spelling of the person owns the same rows. The owner above is an
+	// own session, whose id is always canonical, so the bare spelling comes
+	// from an actor that is not a session, judged by its stored role (stubbed).
+	bare := auth.ContextWithAccess(boundaryTestRequest(in), &auth.AccessContext{UserId: "u", Role: auth.RoleWriter})
+	withStoredRole(t, bare, "u", auth.RoleOwner)
+	require.Equal(t, "OR("+recorded+", "+mine+")", boundaryShape(e.contentPredicate(bare, catalogSheet)))
+
+	// Nobody the boundary does not judge is cut at all.
+	viewer := boundaryTestSession(t, "u", auth.Role("viewer"), in)
+	system := auth.ContextWithSystemActor(boundaryTestRequest(in), "sweep")
+	for _, concept := range []string{catalogOffer, catalogSheet, catalogItem, catalogBoard, catalogCategory} {
+		require.Equal(t, "const(true)", boundaryShape(e.contentPredicate(viewer, concept)), "%s for a viewer", concept)
+		require.Equal(t, "const(true)", boundaryShape(e.contentPredicate(system, concept)), "%s for the cluster acting", concept)
+		require.Equal(t, "const(true)", boundaryShape(e.contentPredicate(boundaryTestRequest(in), concept)), "%s for no actor", concept)
+	}
+}
+
+// The exported questions other packages ask answer "no" or "not judged"
+// without an engine, and never panic.
+func TestTheBoundarysExportedQuestionsAreSafeWithNoEngine(t *testing.T) {
+	var none *MemQLEngine
+	judged := ownSessionContext(t, context.Background(), "u", auth.RoleOwner)
+	viewer := ownSessionContext(t, context.Background(), "u", auth.Role("viewer"))
+
+	require.Equal(t, auth.AccountRole(""), none.InClientAccount(judged, "u", "acme"))
+
+	require.True(t, none.MayManageClientAccount(viewer, "acme"), "the boundary does not judge a viewer")
+	require.True(t, none.MayManageClientAccount(judged, ""))
+	require.True(t, none.MayManageClientAccount(judged, "self"))
+	require.True(t, none.MayManageClientAccount(judged, "v1:accounts:account:self"))
+	require.False(t, none.MayManageClientAccount(judged, "acme"))
+
+	ok, err := none.MayManageClientPerson(viewer, "somebody")
+	require.NoError(t, err)
+	require.True(t, ok, "the boundary does not judge a viewer")
+	ok, err = none.MayManageClientPerson(judged, "somebody")
+	require.Error(t, err, "a judged caller and a target who cannot be read")
+	require.False(t, ok)
+}
+
+// One request, one answer, in every context. A primary developer is asked
+// first in a context that is not their own session: their own actor, on their
+// own request, beside another person's claims. The read of their stored role
+// fails, so they are judged, with nothing known about them. Their own session
+// in the same request carries the same actor and inherits that judged answer,
+// so its allowed set must come from the same failed read. That is the marked
+// account alone, never the primary account or the client accounts their rows
+// place them in.
+//
+// A client's own member in the same place is never asked for a stored role:
+// their sign-in resolved a role that is not an operator's, which reaches only
+// their own account scope, so they are not judged in any context and there is
+// no read to fail (boundaryMayJudge).
+func TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest(t *testing.T) {
+	mountCatalogKinds(t)
+	in := map[string]map[string]auth.AccountRole{"d": {"acme": auth.AccountDeveloper}, "m": {"acme": auth.AccountViewer}}
+	// besideAnother is the actor on ctx, unchanged, beside the claims of a
+	// person who is not them: a call on their request that is not their own
+	// session.
+	besideAnother := func(ctx context.Context) context.Context {
+		return auth.ContextWithClaims(ctx, map[string]any{"sub": conceptIdentityUser + ":another"})
+	}
+
+	member := boundaryTestSession(t, "m", auth.Role("viewer"), in)
+	memberElsewhere := besideAnother(member)
+	require.False(t, auth.RoleIsOwnSession(memberElsewhere), "precondition: the member's actor beside another person's claims is not their own session")
+	require.False(t, contentEngine(member).humanContentOperator(memberElsewhere), "a client's member in a call on their own request that is not their session")
+	require.False(t, storedRoleAsked(memberElsewhere, "m"), "the client's member's stored role was read")
+	require.False(t, contentEngine(member).humanContentOperator(member))
+	require.Empty(t, contentEngine(member).approvedOperatorAccounts(member))
+
+	own := boundaryTestSession(t, "d", auth.RoleDeveloper, in)
+	e := contentEngine(own)
+	elsewhere := besideAnother(own)
+	require.False(t, auth.RoleIsOwnSession(elsewhere), "a call beside another person's claims is not the person's own session")
+
+	// That call asks first. The memo's engine has no database, so the read
+	// fails and the developer is judged, with no account at all.
+	require.True(t, e.humanContentOperator(elsewhere))
+	require.Empty(t, e.approvedOperatorAccounts(elsewhere))
+
+	// The developer's own session, in the same request.
+	require.True(t, e.humanContentOperator(own), "the judged answer is the request's, memoised for the actor")
+	require.Empty(t, e.approvedOperatorAccounts(own), "the developer's own session was given an allowed set on a failed read")
+	require.False(t, e.MayAccessAccountContent(own, "self"))
+	require.False(t, e.MayAccessAccountContent(own, "acme"))
+	primary, err := json.Marshal(map[string]any{"accountId": "self"})
+	require.NoError(t, err)
+	require.False(t, contentRowAllowed(own, catalogOffer, "q", primary), "a row under the primary account")
+	// Marked unattended, the set is the marked account alone.
+	require.Equal(t, []string{"beta"}, e.approvedOperatorAccounts(auth.ContextWithUnattendedAccount(own, "beta")))
+	require.Equal(t, e.clientBoundaryFingerprint(elsewhere), e.clientBoundaryFingerprint(own), "one request's answer is one key in either context")
+}
+
+// A boundary node that the read's own owner term already decides lowers to the
+// constant true for that read, and in no other case (boundaryImpliedByTheRead).
+// It keeps every owner-scoped read of an own-row kind on the filter it states,
+// so such a read walks its owner's rows newest first. The fold must be exact:
+// wherever it fires, the filter with the boundary predicate and the filter
+// with true select the same rows.
+func TestABoundaryTheReadsOwnOwnerTermDecidesLowersToTrue(t *testing.T) {
+	mountCatalogKinds(t)
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
+	session := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
+	e := contentEngine(session)
+	const sheet = catalogSheet
+	ownerIs := func(value string) ExpressionNode { return fieldCmp("payload.ownerUserId", OpEq, value) }
+	lower := func(concept string, required ExpressionNode) ExpressionNode {
+		t.Helper()
+		root := &LogicalExpression{Op: LogicalAnd, Left: required, Right: &AccountScopeExpression{ContentConcept: concept}}
+		lowered, ok := e.lowerAccountScope(session, root).(*LogicalExpression)
+		require.True(t, ok)
+		return lowered.Right
+	}
+	folded := func(n ExpressionNode) bool {
+		constant, ok := n.(*constantBoolExpression)
+		return ok && constant.value
+	}
+
+	require.True(t, folded(lower(sheet, ownerIs("v1:identity:user:u"))), "an own-row kind whose read pins the owner to the caller, canonical")
+	require.True(t, folded(lower(sheet, ownerIs("u"))), "and bare")
+	require.True(t, folded(lower(sheet, fieldCmp("payload.ownerUserId", OpIn, []any{"u", "v1:identity:user:u"}))), "a membership of the caller's spellings alone")
+
+	require.False(t, folded(lower(sheet, ownerIs("v1:identity:user:w"))), "another person's rows")
+	require.False(t, folded(lower(sheet, fieldCmp("payload.ownerUserId", OpIn, []any{"u", "w"}))), "a membership that names somebody else too")
+	require.False(t, folded(lower(sheet, ownerIs("_system:v1:identity:user:u"))), "a spelling the owner arm does not match")
+	require.False(t, folded(lower(catalogBoard, ownerIs("v1:identity:user:u"))), "an organization kind has no owner arm to imply")
+	require.False(t, folded(lower(sheet, &LogicalExpression{Op: LogicalOr, Left: ownerIs("u"), Right: fieldCmp("payload.title", OpEq, "x")})),
+		"an owner term under OR is not required by the read")
+
+	// Exact where it fires: every row the required term admits passes the
+	// whole predicate too, in any account and in either spelling of the owner.
+	predicate := e.scopedContentPredicate(session, sheet)
+	for _, account := range []any{nil, "", "self", "acme", "beta", []any{"beta"}} {
+		for _, owner := range []string{"u", "v1:identity:user:u"} {
+			payload, err := json.Marshal(map[string]any{"ownerUserId": owner, "accountId": account})
+			require.NoError(t, err)
+			ok, err := nodeMatchesExpression(memorynodes.MemoryNode{ID: "n", Payload: payload}, predicate, map[string]map[string]any{})
+			require.NoError(t, err)
+			require.True(t, ok, "a row of the caller's under account %v fails the predicate the fold replaced", account)
+		}
+	}
 }

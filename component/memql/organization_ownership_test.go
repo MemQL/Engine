@@ -103,3 +103,28 @@ func TestAWriteToARowInAnotherOrganizationIsTheExportedRefusal(t *testing.T) {
 		t.Errorf("a concept no organization owns was refused: %v", err)
 	}
 }
+
+// TestOrganizationBoundaryOverridesTheCreator: on an organization-owned kind,
+// a row the caller created in an organization outside their scope is refused
+// to them for reads and writes alike, a colleague's row in their organization
+// is theirs to work on, and a private row recorded under no organization stays
+// the creator's.
+func TestOrganizationBoundaryOverridesTheCreator(t *testing.T) {
+	const concept = conceptIdentityGroup
+	accountFixture(t, concept, "accountId")
+	ctx := accountCtx(t, "member", accountScopeWith("acme"))
+	ownButOtherOrg := rowPayload(t, map[string]any{"ownerUserId": "member", "accountId": "beta"})
+	for _, write := range []bool{false, true} {
+		if got := rowAuthzAdmitsMode(ctx, concept, "row", ownButOtherOrg, write); got != rowAuthzDeny {
+			t.Fatalf("creator bypassed org boundary, write=%v", write)
+		}
+	}
+	sameOrg := rowPayload(t, map[string]any{"ownerUserId": "colleague", "accountId": "acme"})
+	if rowAuthzAdmits(ctx, concept, "row", sameOrg) != rowAuthzAdmit {
+		t.Fatal("member cannot collaborate in authorized org")
+	}
+	untied := rowPayload(t, map[string]any{"ownerUserId": "member"})
+	if rowAuthzAdmits(ctx, concept, "untied", untied) != rowAuthzAdmit {
+		t.Fatal("a private record under no organization disappeared")
+	}
+}

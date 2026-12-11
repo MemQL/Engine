@@ -315,20 +315,6 @@ seed capability cap-owner-execute-app-accounts-move { roleSlug: "owner"  verb: "
 @description("developer: the accounts move part -- listing an account's rows, moving them between accounts and placing rows that have none.")
 seed capability cap-developer-execute-app-accounts-move { roleSlug: "developer"  verb: "execute"  resourceType: "app:accounts/move"  predefined: true }
 
-// ---- app:accounts/approval -- client approval, the cluster owner's one-time action ----
-//
-// THE OWNER ROLE ALONE: a run moves client accounts to the primary owner and
-// writes the memberships that let primary people keep their reach, across the
-// installation and once, and that is the cluster owner's to decide. `execute`
-// is what clientApprovalPreview and clientApprovalRun declare
-// (dsl/accounts/builtins.memql). Both handlers also require the caller's own
-// signed-in session and a STORED role of owner, so a role authored and given
-// this part still cannot run it.
-@description("owner: read the accounts approval part.")
-seed capability cap-owner-read-app-accounts-approval { roleSlug: "owner"  verb: "read"  resourceType: "app:accounts/approval"  predefined: true }
-@description("owner: the accounts approval part -- previewing and running client approval, the one-time pass that makes primary people's places in client accounts count.")
-seed capability cap-owner-execute-app-accounts-approval { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/approval"  predefined: true }
-
 // ---- app:accounts/placement -- placing the people who are in no account ----
 //
 // THE OWNER ROLE ALONE: the people who are in no account are the cluster

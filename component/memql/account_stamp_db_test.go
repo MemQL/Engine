@@ -7,12 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun"
-
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 )
 
 // THE ACCOUNT STAMP, END TO END (the contract is account_stamp.go's header).
@@ -524,4 +523,305 @@ func admitToAccount(t *testing.T, e *MemQLEngine, account, user string, role aut
 		seedGroup(t, e, group, BareShortId(account), "account", BareShortId(account))
 	}
 	placeStaff(t, e, account, user, role)
+}
+
+// latestLedger is a row's latest ledger line, as moveLedger prints them.
+func latestLedger(t *testing.T, db *bun.DB, id string) []string {
+	t.Helper()
+	var line string
+	require.NoError(t, db.QueryRowContext(context.Background(), `SELECT row_id || ' ' || from_account || '>' || to_account || ' ' || followers::text
+		FROM account_row_moves WHERE row_id = ? ORDER BY moved_at DESC, id DESC LIMIT 1`, id).Scan(&line))
+	return []string{line}
+}
+
+// unplacedSheet is a sheet of the member's that records no account, written
+// straight to the table so that no stamp runs on it.
+func (f *stampFixture) unplacedSheet() string {
+	f.t.Helper()
+	id := catalogSheet + ":" + f.id("sheet")
+	seedRawRow(f.t, context.Background(), f.db, catalogSheet, id, time.Now().Add(-time.Hour), "stamp-test",
+		map[string]any{"body": "hello", "ownerUserId": f.member})
+	return id
+}
+
+// TestAccountStampUpdates: an update carries the stored account forward, and the
+// call's account never fills a row that has none (only its parent may).
+func TestAccountStampUpdates(t *testing.T) {
+	f := newCatalogStampFixture(t, "stamp-updates")
+	member := f.person(f.member, auth.RoleWriter)
+
+	t.Run("an update that does not name the account keeps it", func(t *testing.T) {
+		sheet := f.createSheet(member)
+		f.updateSheet(member, sheet, map[string]any{"body": "edited"})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+		f.mustInsert(f.trusted(f.beta), catalogSheet, BareShortId(sheet), map[string]any{"body": "edited by the server for beta"})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet), "an update in another account's call moved the row")
+		require.Equal(t, "edited by the server for beta", f.stored(catalogSheet, sheet)["body"], "fixture: the update landed")
+	})
+
+	t.Run("an unassigned row is not given the editor's account", func(t *testing.T) {
+		sheet := f.unplacedSheet()
+		require.Empty(t, f.accountOf(catalogSheet, sheet), "fixture: written with no account")
+		f.updateSheet(member, sheet, map[string]any{"body": "edited"})
+		require.Empty(t, f.accountOf(catalogSheet, sheet), "the template update handed an unplaced row to its editor")
+		f.mustInsert(member, catalogSheet, BareShortId(sheet), map[string]any{"body": "raw edit"})
+		require.Empty(t, f.accountOf(catalogSheet, sheet), "the raw update handed an unplaced row to its editor")
+		f.mustInsert(f.trusted(f.beta), catalogSheet, BareShortId(sheet), map[string]any{"body": "server edit"})
+		require.Empty(t, f.accountOf(catalogSheet, sheet), "a stated call account filled an unplaced row on update")
+	})
+
+	t.Run("a parent fills an unassigned child on update", func(t *testing.T) {
+		item := f.mustInsert(f.trusted(f.acme), catalogItem, f.id("item"), itemPayload())
+		entry := catalogEntry + ":" + f.id("entry")
+		seedRawRow(t, context.Background(), f.db, catalogEntry, entry, time.Now().Add(-time.Hour), "stamp-test", entryPayload(item))
+		require.Empty(t, f.accountOf(catalogEntry, entry), "fixture: written with no account")
+		f.mustInsert(f.trusted(f.beta), catalogEntry, BareShortId(entry), map[string]any{"status": "succeeded"})
+		require.Equal(t, f.acme, f.accountOf(catalogEntry, entry), "the entry's item decides, on update as on create")
+	})
+}
+
+// TestAccountStampRawSurface: the refusals, which only the raw surface meets.
+func TestAccountStampRawSurface(t *testing.T) {
+	f := newCatalogStampFixture(t, "stamp-raw")
+	member := f.person(f.member, auth.RoleWriter)
+
+	t.Run("a stored account cannot be changed", func(t *testing.T) {
+		sheet := f.createSheet(member)
+		_, err := f.insert(member, catalogSheet, BareShortId(sheet), map[string]any{"body": "moved", "accountId": f.beta})
+		require.ErrorContains(t, err, codeAccountChangeRefused)
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+		// Restating the stored account, in either spelling, is not a change.
+		f.mustInsert(member, catalogSheet, BareShortId(sheet), map[string]any{"body": "same", "accountId": conceptAccountsAccount + ":" + f.acme})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+	})
+
+	t.Run("an explicit account the caller is not in is refused", func(t *testing.T) {
+		_, err := f.insert(member, catalogSheet, f.id("sheet"), map[string]any{"body": "x", "accountId": f.beta})
+		require.ErrorContains(t, err, "organization_forbidden")
+	})
+
+	// Entries are server-written. A part is a person-writable child of an entry.
+	newParentEntry := func(account string) string {
+		server := f.trusted(account)
+		item := f.mustInsert(server, catalogItem, f.id("item"), itemPayload())
+		return f.mustInsert(server, catalogEntry, f.id("entry"), entryPayload(item))
+	}
+	t.Run("an explicit account that differs from the parent's is refused", func(t *testing.T) {
+		entry := newParentEntry(f.beta)
+		p := partPayload(entry)
+		p["accountId"] = f.acme
+		_, err := f.insert(member, catalogPart, f.id("part"), p)
+		require.ErrorContains(t, err, codeAccountMismatch)
+		// Naming the parent's own account does not get round the membership
+		// check: the member is not in beta.
+		p["accountId"] = f.beta
+		_, err = f.insert(member, catalogPart, f.id("part"), p)
+		require.ErrorContains(t, err, "organization_forbidden")
+	})
+
+	// A raw write names its parent with nothing but an id, and the stamp reads
+	// that parent asking nobody's permission. So a person's raw child takes the
+	// parent's account only when they may write to that account; otherwise it
+	// is recorded under their own, and is not refused.
+	t.Run("a person's raw child does not take a parent's account they may not write to", func(t *testing.T) {
+		theirs := newParentEntry(f.beta)
+		part := f.mustInsert(member, catalogPart, f.id("part"), partPayload(theirs))
+		require.Equal(t, f.acme, f.accountOf(catalogPart, part), "a parent id filed the row under an account its writer is not in")
+
+		own := newParentEntry(f.acme)
+		part = f.mustInsert(member, catalogPart, f.id("part"), partPayload(own))
+		require.Equal(t, f.acme, f.accountOf(catalogPart, part), "a parent in the writer's own account is followed")
+
+		// A cluster operator is asked the same: one the parent's client account
+		// has not added files the raw child under their own account, the
+		// primary one, and one it has added follows the parent.
+		operatorID := "stamp-raw-operator-" + f.suffix
+		part = f.mustInsert(f.person(operatorID, auth.RoleOwner), catalogPart, f.id("part"), partPayload(theirs))
+		require.Equal(t, "self", f.accountOf(catalogPart, part), "a parent id filed an operator's row under a client account that has not added them")
+		seedPrincipal(t, f.engine, operatorID, auth.RoleOwner)
+		admitToAccount(t, f.engine, f.beta, operatorID, auth.AccountDeveloper)
+		part = f.mustInsert(f.person(operatorID, auth.RoleOwner), catalogPart, f.id("part"), partPayload(theirs))
+		require.Equal(t, f.beta, f.accountOf(catalogPart, part), "a cluster operator's raw child follows a parent in an account they are in")
+	})
+
+	// A template that accepts a payload passes its caller's `accountId` through,
+	// so a person's write through one is held exactly as the raw literal is.
+	t.Run("a person naming an account through a template is held to their own accounts", func(t *testing.T) {
+		sheet := f.createSheet(member)
+		_, err := f.engine.Execute(member, fmt.Sprintf(`mutation updateSheet(sheetId: %s, payload: {"accountId": %s})`,
+			langparser.QuoteString(BareShortId(sheet)), langparser.QuoteString(f.beta)))
+		require.ErrorContains(t, err, codeAccountChangeRefused)
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+
+		unassigned := f.unplacedSheet()
+		_, err = f.engine.Execute(member, fmt.Sprintf(`mutation updateSheet(sheetId: %s, payload: {"accountId": %s})`,
+			langparser.QuoteString(BareShortId(unassigned)), langparser.QuoteString(f.beta)))
+		require.ErrorContains(t, err, "organization_forbidden")
+		require.Empty(t, f.accountOf(catalogSheet, unassigned))
+
+		f.updateSheet(member, unassigned, map[string]any{"accountId": f.acme})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, unassigned), "their own account, named through the template")
+	})
+
+	t.Run("an explicit account the caller is in is accepted", func(t *testing.T) {
+		sheet := f.mustInsert(member, catalogSheet, f.id("sheet"), map[string]any{"body": "x", "accountId": f.acme})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+		// A template that names an account is the author's decision, and so is
+		// trusted Go: neither meets the refusals.
+		sheet = f.mustInsert(f.trusted(""), catalogSheet, f.id("sheet"), map[string]any{"body": "x", "accountId": f.beta, "ownerUserId": f.member})
+		require.Equal(t, f.beta, f.accountOf(catalogSheet, sheet))
+	})
+}
+
+// TestAccountStampLeavesStatedConceptsAlone: a `stated` concept's writers state
+// the account, so a write that states none records none, whatever account the
+// call is in.
+func TestAccountStampLeavesStatedConceptsAlone(t *testing.T) {
+	f := newStampFixture(t, "stamp-stated")
+
+	t.Run("a custom role created with no account stays cluster-wide", func(t *testing.T) {
+		// The seed materializer's kind of actor: the only one the custom-role
+		// rank bound lets write a rank without a resolved catalog.
+		seeder := auth.ContextWithToken(auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "stamp-test")),
+			&auth.TokenInfo{Subject: "system:stamp-test"})
+		seeder = auth.ContextWithCallAccount(seeder, f.acme)
+		id := f.id("role")
+		role := f.mustInsert(seeder, conceptRbacRole, id, map[string]any{"slug": id, "name": "Custom", "rank": 150, "active": true})
+		_, has := f.stored(conceptRbacRole, role)["accountId"]
+		require.False(t, has, "a custom role written with no account was given one")
+	})
+}
+
+// TestAccountStampStatedFirstAccountAsksForItsFollowersPasses: a row of a kind
+// that states its own account, given its first account through its own
+// mutation, asks for full passes of the kinds below it, and its children then
+// take its account. The job had left them alone while it had none.
+func TestAccountStampStatedFirstAccountAsksForItsFollowersPasses(t *testing.T) {
+	f := newCatalogStampFixture(t, "stamp-stated-first")
+	ctx := context.Background()
+	seedRawRow(t, ctx, f.db, conceptAccountsAccount, conceptAccountsAccount+":"+f.acme,
+		time.Now().Add(-2*time.Hour), "stamp-test", map[string]any{"name": f.acme, "status": "active"})
+	at := time.Now().Add(-time.Hour)
+	canonical := conceptAccountsAccount + ":" + f.acme
+	group := conceptIdentityGroup + ":" + f.id("group")
+	seedRawRow(t, ctx, f.db, conceptIdentityGroup, group, at, "stamp-test",
+		map[string]any{"name": "g", "ownerUserId": "", "kind": "custom", "status": "active"})
+	dispatch := catalogDispatch + ":" + f.id("dispatch")
+	seedRawRow(t, ctx, f.db, catalogDispatch, dispatch, at, "stamp-test", map[string]any{"groupId": group, "status": "queued"})
+	_, order, err := assignmentConcepts()
+	require.NoError(t, err)
+	require.NoError(t, ensureAssignmentProgressRows(ctx, f.db, order))
+	before := progressXmins(t, f.db)
+
+	f.mustInsert(f.server(), conceptIdentityGroup, BareShortId(group), map[string]any{"accountId": canonical})
+	require.Equal(t, f.acme, f.accountOf(conceptIdentityGroup, group), "fixture: the group took its account")
+	require.Equal(t, 1, f.followTasksFor(group), "a stated first account writes a record, which is the request")
+	require.Equal(t, before, progressXmins(t, f.db), "a write updated the job's progress rows")
+
+	runJobUntil(t, f.engine, f.db, "the dispatch took its group's account", func() bool {
+		return f.accountOf(catalogDispatch, dispatch) == f.acme
+	})
+}
+
+// TestAccountStampReinsertKeepsTheAccount: a write that re-inserts a whole row
+// under an id that already has one never loses or changes the account the row
+// records. The read-merge carries it on this path; the stamp carries it as well,
+// for writers that replace the row (account_stamp.go, source 3), and the pure
+// half of that is TestAccountStampCarriesTheStoredAccountForward.
+func TestAccountStampReinsertKeepsTheAccount(t *testing.T) {
+	f := newCatalogStampFixture(t, "stamp-reinsert")
+	member := f.person(f.member, auth.RoleWriter)
+
+	t.Run("a template re-insert in another account's call", func(t *testing.T) {
+		sheet := f.createSheet(member)
+		f.mutation(auth.ContextWithCallAccount(member, f.beta),
+			fmt.Sprintf(`mutation createSheet(sheetId: %s, body: "again")`, langparser.QuoteString(BareShortId(sheet))))
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+		require.Equal(t, "again", f.stored(catalogSheet, sheet)["body"], "fixture: the re-insert landed")
+	})
+
+	t.Run("a raw re-insert with no account in the payload", func(t *testing.T) {
+		sheet := f.createSheet(member)
+		f.mustInsert(f.trusted(f.beta), catalogSheet, BareShortId(sheet), map[string]any{"body": "whole row", "ownerUserId": f.member})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+		f.mustInsert(member, catalogSheet, BareShortId(sheet), map[string]any{"body": "whole row, raw"})
+		require.Equal(t, f.acme, f.accountOf(catalogSheet, sheet))
+	})
+
+	t.Run("a via child keeps the account it took from its parent", func(t *testing.T) {
+		item := f.mustInsert(f.trusted(f.acme), catalogItem, f.id("item"), itemPayload())
+		entry := f.mustInsert(f.trusted(f.acme), catalogEntry, f.id("entry"), entryPayload(item))
+		require.Equal(t, f.acme, f.accountOf(catalogEntry, entry))
+		// Re-inserted in beta's call, once restating the item and once naming
+		// another item that has an account of its own.
+		f.mustInsert(f.trusted(f.beta), catalogEntry, BareShortId(entry), entryPayload(item))
+		require.Equal(t, f.acme, f.accountOf(catalogEntry, entry))
+		other := f.mustInsert(f.trusted(f.beta), catalogItem, f.id("item"), itemPayload())
+		f.mustInsert(f.trusted(f.beta), catalogEntry, BareShortId(entry), entryPayload(other))
+		require.Equal(t, f.acme, f.accountOf(catalogEntry, entry), "a recorded account changed because a later write named another parent")
+	})
+
+	t.Run("a re-insert of an unassigned row is not given the editor's account", func(t *testing.T) {
+		sheet := f.unplacedSheet()
+		f.mutation(member, fmt.Sprintf(`mutation createSheet(sheetId: %s, body: "again")`, langparser.QuoteString(BareShortId(sheet))))
+		require.Empty(t, f.accountOf(catalogSheet, sheet))
+		f.mustInsert(f.trusted(f.beta), catalogSheet, BareShortId(sheet), map[string]any{"body": "whole row", "ownerUserId": f.member})
+		require.Empty(t, f.accountOf(catalogSheet, sheet))
+	})
+}
+
+// TestAccountReapplyDoesNotUndoAPersonsReTag: a root moved from a to b and then
+// re-tagged back to a by a person is not sent to b by a later ordinary write.
+// The re-tag writes a ledger line of its own, which is what the re-apply rule
+// reads, and change records are never deleted, so nothing is forgotten with
+// age either.
+func TestAccountReapplyDoesNotUndoAPersonsReTag(t *testing.T) {
+	f := newCatalogStampFixture(t, "stamp-retag-ledger")
+	ctx := context.Background()
+	for _, account := range []string{f.acme, f.beta} {
+		seedRawRow(t, ctx, f.db, conceptAccountsAccount, conceptAccountsAccount+":"+account,
+			time.Now().Add(-2*time.Hour), "stamp-test", map[string]any{"name": account, "status": "active"})
+	}
+	_, order, err := assignmentConcepts()
+	require.NoError(t, err)
+	require.NoError(t, ensureAssignmentProgressRows(ctx, f.db, order))
+	// The person re-tagging is a cluster operator both accounts have added: the
+	// client boundary refuses anybody else a write to a row of either.
+	operatorID := "stamp-retag-operator-" + f.suffix
+	seedPrincipal(t, f.engine, operatorID, auth.RoleOwner)
+	for _, account := range []string{f.acme, f.beta} {
+		admitToAccount(t, f.engine, account, operatorID, auth.AccountDeveloper)
+	}
+	operator := f.person(operatorID, auth.RoleOwner)
+	p := itemPayload()
+	p["accountIds"] = []string{f.acme}
+	item := f.mustInsert(f.trusted(""), catalogItem, f.id("item"), p)
+	require.Equal(t, f.acme, f.accountOf(catalogItem, item))
+
+	res, err := f.engine.MoveAccountRows(moveAsTheCluster(), f.db, MoveRequest{Rows: []AccountRowRef{{Concept: catalogItem, ID: item}}, To: f.beta, By: "a-person"})
+	require.NoError(t, err)
+	require.Len(t, res.Moved, 1)
+	before := progressXmins(t, f.db)
+	f.mustInsert(operator, catalogItem, BareShortId(item), map[string]any{"accountIds": []string{f.acme}})
+	require.Equal(t, f.acme, f.accountOf(catalogItem, item), "fixture: the re-tag put it back in acme")
+	require.Equal(t, before, progressXmins(t, f.db), "a re-tag updated the job's progress rows")
+	require.Equal(t, []string{item + " " + f.beta + ">" + f.acme + " 0"}, latestLedger(t, f.db, item), "a re-tag writes a ledger line")
+
+	check := func(t *testing.T) {
+		t.Helper()
+		f.mustInsert(f.trusted(""), catalogItem, BareShortId(item), map[string]any{"status": "active"})
+		makeDue(t, f.db, catalogItem)
+		runOnePassOf(t, f.engine, f.db, catalogItem)
+		require.Equal(t, f.acme, f.accountOf(catalogItem, item), "the job undid a person's re-tag")
+	}
+	check(t)
+
+	t.Run("with every change record older than a year", func(t *testing.T) {
+		_, err := f.db.ExecContext(ctx, `UPDATE account_follow_tasks SET created_at = created_at - interval '400 days',
+			done_at = COALESCE(done_at, clock_timestamp()) - interval '400 days' WHERE parent_id = ?`, item)
+		require.NoError(t, err)
+		require.NoError(t, RequestAccountFullPass(ctx, f.db, []string{catalogItem}))
+		runOnePassOf(t, f.engine, f.db, catalogItem)
+		check(t)
+	})
 }

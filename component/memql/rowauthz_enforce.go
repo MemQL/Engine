@@ -800,8 +800,7 @@ func rowAuthzOwnerValue(payload []byte, ownerField string) (string, bool) {
 // wrappers below, after the tier, and not in rowAuthzAdmitsMode beside the
 // client boundary. They are where a row the SQL did not cut is decided: the
 // post-filter of every read and the whole gate of a raw one
-// (filterRowAuthzSet), graph expansion, a top-level builtin's rows and
-// AdmitSourceRow, which integrations ask of rows they read directly. And they
+// (filterRowAuthzSet), graph expansion and a top-level builtin's rows. And they
 // hold the whole node, while rowAuthzAdmitsMode is handed a concept, an id and
 // a payload: the rule judges a row by the time of its version (node.CreatedAt),
 // the column the read's SQL compares. Two callers of rowAuthzAdmitsMode must

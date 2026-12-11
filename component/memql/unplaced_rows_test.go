@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode"
-
-	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	memqldsl "github.com/MemQL/Engine/dsl"
+	"github.com/stretchr/testify/require"
 )
 
 // The rule for rows with no account (unplaced_rows.go), measured without a
@@ -21,7 +22,138 @@ import (
 // one row. unplaced_rows_db_test.go holds what needs rows: the state read from
 // the job's progress, on one replica and on another, and the primary owner.
 // Beside the tree's own kinds, the tests read the catalog kinds
-// (mountCatalogKinds) for the shapes the tree does not declare.
+// (mountCatalogKinds) for the shapes the tree does not declare, and the rule's
+// test domain below (mountUnplacedKinds) for what the catalog does not declare.
+
+// THE RULE'S TEST DOMAIN: two ruled kinds of shapes no catalog kind has, one
+// whose tier names an owner field other than ownerUserId (pass) and one that
+// names another row of its kind by a relationship a read expands (shelf), and
+// the reads and writes of catalog kinds the rule's tests make, in the shapes
+// they need: a read pinned to its caller, a read of every row for a cluster
+// owner, a read of a kind that declares no tier, a one-row read for the
+// server's own work, and a create.
+const (
+	unplacedKindsDomain = "unplaced"
+	unplacedPass        = "v1:unplaced:pass"
+	unplacedShelf       = "v1:unplaced:shelf"
+)
+
+const unplacedKindsConcepts = `use identity.concepts.{ user }
+
+/// A person's row whose owner field is userId: the owner arm reads the field the tier names.
+@rowAuthz(owner="userId")
+@belongsTo(account)
+concept pass {
+  userId    string!
+  accountId string
+
+  @relationship(type="parent", field="userId", target=user, direction="outgoing")
+}
+
+/// A person's own row the cluster owner reaches as well, under another shelf (parentShelfId), which a read expands to.
+@rowAuthz(owner="ownerUserId", clusterOwner)
+@belongsTo(account)
+concept shelf {
+  ownerUserId    string @serverSet
+  name           string!
+  parentShelfId  string
+  accountId      string
+
+  @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
+  @relationship(type="references", field="parentShelfId", target=shelf, direction="outgoing")
+}
+`
+
+const unplacedKindsQueries = `use catalog.concepts.{ bin, sheet, comment, entry, offer }
+
+/// The caller's bins: the owner is pinned to the caller.
+@actor
+query bin ownBins {
+  filter   row => row.ownerUserId == actor.userId
+  paginate 50
+}
+
+/// The caller's sheets, newest first: the owner is pinned to the caller.
+@actor
+query sheet ownSheets {
+  filter   row => row.ownerUserId == actor.userId
+  sort     "row.createdAt", "desc"
+  paginate 50
+}
+
+/// Comments, newest first, optionally those of one text. The kind declares no tier.
+query comment commentsByText {
+  args {
+    text  string
+  }
+  filter   row => args.text == nil || row.text == args.text
+  sort     "row.createdAt", "desc"
+  paginate 50
+}
+
+/// Every entry, for a cluster owner, optionally of one status.
+@actor
+query entry allEntries {
+  args {
+    status  enum("running", "succeeded", "failed")
+  }
+  filter   row => actor.isClusterOwner == true && (args.status == nil || row.status == args.status)
+  sort     "row.createdAt", "desc"
+  paginate 200
+}
+
+/// One offer by id, for the server's own work: never sent to a client.
+@serverOnly
+@actor
+query offer offerById {
+  args {
+    rowId  string!
+  }
+  filter   row => row.id == args.rowId
+  paginate 1
+}
+`
+
+const unplacedKindsMutations = `use catalog.concepts.{ bin }
+
+/// Create a bin for the caller: ownerUserId is stamped from actor.userId.
+@actor
+mutation bin createBin {
+  args {
+    binId  string!
+    name   string!
+  }
+  insert {
+    accept { name }
+    stamp {
+      id: args.binId
+      ownerUserId: actor.userId
+    }
+  }
+}
+`
+
+// mountUnplacedKinds mounts the catalog kinds and the rule's test domain for
+// one test, and takes both away when it ends. What reads a kind's declarations
+// off the registry sees them at once; an engine serves the domain's reads and
+// writes only when it boots after this.
+func mountUnplacedKinds(t *testing.T) {
+	t.Helper()
+	mountCatalogKinds(t)
+	before := memorynodes.All()
+	memqldsl.RegisterTree(unplacedKindsDomain, withLanguageLine(fstest.MapFS{
+		"concepts.memql":  {Data: []byte(unplacedKindsConcepts)},
+		"queries.memql":   {Data: []byte(unplacedKindsQueries)},
+		"mutations.memql": {Data: []byte(unplacedKindsMutations)},
+	}))
+	t.Cleanup(func() {
+		memqldsl.UnregisterTree(unplacedKindsDomain)
+		memorynodes.ReplaceAll(before)
+	})
+	_, skips, err := LoadUnifiedConceptsWithSkips(nil)
+	require.NoError(t, err)
+	require.Empty(t, skips, "a kind of the rule's test domain failed to load")
+}
 
 // unplacedTestEngine is an engine with no database and state as its copy of
 // the rule's state (nil leaves it unread, as a node is before its first
@@ -180,7 +312,7 @@ func TestTheRowHalfAnswersTheStatedVerdicts(t *testing.T) {
 					require.NoError(t, err)
 					node := memorynodes.MemoryNode{ID: concept + ":n", Concept: concept, CreatedAt: age.at, Payload: raw}
 					// The verdict, written out: a row that records an account is
-					// untouched; one the job has not judged yet reads as before;
+					// untouched; one the job has not judged yet reads as with no rule;
 					// a leftover is its owner's, where the kind names an owner.
 					want := account.tied || age.fresh || (ownerArm && owner.own)
 					require.Equal(t, want, unplacedRowAllowed(reader, node), "%s, %s, %s, %s", concept, account.name, age.name, owner.name)
@@ -410,4 +542,78 @@ func TestTheBlankRunesAreTheOnesTrimSpaceRemoves(t *testing.T) {
 		trimmed := strings.TrimSpace(string(r)) == ""
 		require.Equal(t, trimmed, strings.ContainsRune(accountBlankRunes, r), "U+%04X", r)
 	}
+}
+
+func TestTheLoweredRuleHasTheStatedShape(t *testing.T) {
+	mountUnplacedKinds(t)
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	e := unplacedTestEngine(t, &unplacedRowState{
+		verifiedThrough: map[string]time.Time{
+			catalogSheet: vt, "v1:common:attachment": vt, catalogPreset: vt,
+			catalogDispatch: vt, unplacedPass: vt,
+		},
+		primaryOwner: "po",
+	})
+	reader := bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")})
+	recordsAnAccount := &accountScopeMatch{field: accountField, everyAccount: true}
+	// The cut is the pass's time less the job's own late-commit slack: the job
+	// reads the rows of that minute again on its next pass, so it has not
+	// judged them yet (unplacedCut).
+	notJudgedYet := &ComparisonExpression{Field: FieldReference{Raw: "createdAt", Parts: []string{"createdAt"}}, Operator: OpGe, Value: vt.Add(-assignmentLateCommitSlack).Format(time.RFC3339Nano)}
+	noAccountOrFresh := &LogicalExpression{Op: LogicalOr, Left: recordsAnAccount, Right: notJudgedYet}
+	always := &constantBoolExpression{value: true}
+
+	require.Equal(t, &LogicalExpression{Op: LogicalOr, Left: noAccountOrFresh, Right: &accountScopeMatch{
+		field: "ownerUserId", accounts: []string{"u", conceptIdentityUser + ":u"},
+	}}, e.unplacedPredicate(reader, catalogSheet), "a kind with an owner field: an account, not judged yet, or the reader's own")
+	require.Equal(t, noAccountOrFresh, e.unplacedPredicate(reader, "v1:common:attachment"),
+		"a kind with no owner field has no owner arm: only the primary owner and the cluster reach its leftovers")
+	require.Equal(t, noAccountOrFresh, e.unplacedPredicate(reader, catalogDispatch),
+		"a tier that names no owner field (the cluster-owner tier) gives no owner arm either")
+	require.Equal(t, &LogicalExpression{Op: LogicalOr, Left: noAccountOrFresh, Right: &accountScopeMatch{
+		field: "userId", accounts: []string{"u", conceptIdentityUser + ":u"},
+	}}, e.unplacedPredicate(reader, unplacedPass), "the owner arm reads the field the tier names")
+	require.Equal(t, always, e.unplacedPredicate(reader, catalogPreset), "a kind the rule does not cover")
+	require.Equal(t, always, e.unplacedPredicate(reader, catalogBin), "a ruled kind the job has not finished a pass of")
+	require.Equal(t, always, e.unplacedPredicate(bareActorCtx(&auth.AccessContext{UserId: "po", Role: auth.RoleOwner}), catalogSheet), "the primary owner")
+	require.Equal(t, always, e.unplacedPredicate(context.Background(), catalogSheet), "no actor")
+	require.Equal(t, always, (*MemQLEngine)(nil).unplacedPredicate(reader, catalogSheet), "no engine")
+}
+
+func TestTheCacheTermNamesWhatTheRuleCutsBy(t *testing.T) {
+	mountCatalogKinds(t)
+	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	state := &unplacedRowState{
+		verifiedThrough: map[string]time.Time{catalogSheet: vt, catalogBin: vt.Add(time.Hour), catalogPreset: vt},
+		primaryOwner:    "po",
+	}
+	e := unplacedTestEngine(t, state)
+	reader := func() context.Context {
+		return contextWithAccountScopeMemo(bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")}), e)
+	}
+	tree := func(concepts ...string) ExpressionNode {
+		var expr ExpressionNode = &constantBoolExpression{value: true}
+		for _, concept := range concepts {
+			expr = &LogicalExpression{Op: LogicalAnd, Left: expr, Right: &AccountScopeExpression{UnplacedConcept: concept}}
+		}
+		return expr
+	}
+	cut := func(at time.Time) string { return unplacedCut(at).Format(time.RFC3339Nano) }
+
+	require.Equal(t, "bound;"+catalogBin+"="+cut(vt.Add(time.Hour))+";"+catalogSheet+"="+cut(vt),
+		e.unplacedFingerprint(reader(), tree(catalogSheet, catalogBin, catalogSheet)),
+		"a reader the rule binds: each ruled kind of the tree once, sorted, with the cut its SQL compares")
+	require.Equal(t, "bound", e.unplacedFingerprint(reader(), tree()),
+		"a tree with no ruled kind still names a reader the rule binds: the rows an expansion reaches are decided per reader")
+	require.Equal(t, "bound", e.unplacedFingerprint(reader(), tree(catalogPreset, catalogItem)),
+		"a kind the rule does not cover, and a ruled kind with no finished pass, add nothing")
+
+	for name, ctx := range map[string]context.Context{
+		"the primary owner": contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), "po", auth.RoleOwner), e),
+		"the cluster":       contextWithAccountScopeMemo(auth.ContextWithSystemActor(context.Background(), "x"), e),
+	} {
+		require.Empty(t, e.unplacedFingerprint(ctx, tree(catalogSheet)), "%s: no term, so its keys are the ones with no rule", name)
+	}
+	require.Empty(t, unplacedTestEngine(t, &unplacedRowState{verifiedThrough: map[string]time.Time{catalogPreset: vt}}).unplacedFingerprint(reader(), tree(catalogSheet)),
+		"no ruled kind in force anywhere: no term")
 }

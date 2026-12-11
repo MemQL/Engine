@@ -8,10 +8,9 @@ import (
 	"testing"
 	"time"
 
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
-
-	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 type exactRowQueries struct {
@@ -70,4 +69,14 @@ func TestAccountRowHeadByIDUsesTheMoveAliasAndItsNewestVersion(t *testing.T) {
 			require.Equal(t, []int{2, 1}, q.width)
 		}
 	}
+}
+
+func TestAccountRowHeadByIDDoesNotReviveAMissingVersionedRow(t *testing.T) {
+	db := openAccountRowsDB(t)
+	q := &exactRowQueries{t: t, db: db}
+	require.NoError(t, AccountRowHeadByID(context.Background(), q, rowsRun, rowsRun+":missing", func(memorynodes.MemoryNode, time.Time) error {
+		t.Fatal("a missing versioned row must not be returned")
+		return nil
+	}))
+	require.Equal(t, []int{2}, q.width)
 }

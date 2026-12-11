@@ -4,11 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/stretchr/testify/require"
 )
 
 // The account stamp's decisions that need no row read: a root concept (no `via`,
@@ -102,4 +101,16 @@ func TestPickListedAccountAndSameList(t *testing.T) {
 	require.True(t, sameAccountList([]string{"a", "b"}, []string{"a", "b"}))
 	require.False(t, sameAccountList([]string{"a", "b"}, []string{"b", "a"}))
 	require.False(t, sameAccountList([]string{"a"}, nil))
+}
+
+// TestAccountStampLeavesAStatedConceptToItsWriters: the `stated` form returns
+// before the payload is touched, empty string included.
+func TestAccountStampLeavesAStatedConceptToItsWriters(t *testing.T) {
+	e := newQuietEngine(t)
+	stated := stampRootConcept(langparser.BelongsToDecl{Scope: langparser.BelongsToAccount, Stated: true})
+	for _, named := range []string{"", "beta"} {
+		payload := map[string]any{"accountId": named}
+		require.NoError(t, e.stampAccount(trustedIn("beta"), stated, payload, map[string]any{"accountId": "acme"}, captureAccountDelta(payload), false))
+		require.Equal(t, map[string]any{"accountId": named}, payload, "a stated concept is left to its writers")
+	}
 }

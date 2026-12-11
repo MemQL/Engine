@@ -4,9 +4,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/stretchr/testify/require"
 )
 
 // The owner role's operator records, with no database
@@ -16,6 +17,40 @@ import (
 // holds what the rule does to reads and writes against a database. The kinds
 // are the catalog kinds (mountCatalogKinds): an offer is an operator record, a
 // bin a person's own row.
+
+func TestOnlyAPureClusterOwnerTierKindIsAnOperatorRecord(t *testing.T) {
+	mountCatalogKinds(t)
+	// Two shapes no catalog kind declares, registered for this test alone: the
+	// pure tier on a kind that states its own account, and the owned tier with
+	// a read floor.
+	const stated, floored = "v1:operatorfixture:stated", "v1:operatorfixture:floored"
+	before := memorynodes.All()
+	memorynodes.MergeAll(map[string]*memorynodes.Concept{
+		stated: {Name: stated, NodeType: memorynodes.NodeTypeObject,
+			RowAuthz:  &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner},
+			BelongsTo: &langparser.BelongsToDecl{Scope: langparser.BelongsToAccount, Shared: true, Stated: true}},
+		floored: {Name: floored, NodeType: memorynodes.NodeTypeObject,
+			RowAuthz:  &langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId", ClusterOwnerBypass: true, Account: "accountId", RankFloor: "developer"},
+			BelongsTo: &langparser.BelongsToDecl{Scope: langparser.BelongsToAccount, Stated: true}},
+	})
+	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
+
+	for concept, want := range map[string]bool{
+		catalogSupplier: true,  // the cluster-owner tier with a read floor
+		catalogOffer:    true,  // under its supplier
+		catalogDispatch: true,  // under a group
+		stated:          true,  // a kind that states its own account
+		catalogBin:      false, // the owned tier with the cluster-owner arm
+		catalogItem:     false, // the same, shared by its list
+		catalogSheet:    false, // the owned tier alone
+		floored:         false, // owned, with a read floor
+		catalogBoard:    false, // an organization kind
+		catalogCategory: false, // declares no tier
+		conceptAccount:  false, // administration, no boundary kind
+	} {
+		require.Equal(t, want, operatorRecordConcept(concept), "%s", concept)
+	}
+}
 
 func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
 	mountCatalogKinds(t)

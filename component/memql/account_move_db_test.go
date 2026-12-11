@@ -6,13 +6,12 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/lib/pq"
-	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun"
-
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqldsl "github.com/MemQL/Engine/dsl"
+	"github.com/lib/pq"
+	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 )
 
 // THE GOVERNED MOVE, AGAINST REAL TABLES (account_move.go). Postgres-gated like
@@ -40,6 +39,8 @@ import (
 //   - preset: a shared kind on the public tier;
 //   - bookmark, bookmarkGrant and bookmarkNotice: a chain whose first parent the
 //     id decides, row by row.
+//   - board: a thing an account's people build and share, recorded under the
+//     account it states (an organization kind).
 const (
 	catalogKindsDomain = "catalog"
 
@@ -59,6 +60,7 @@ const (
 	catalogBookmark       = "v1:catalog:bookmark"
 	catalogBookmarkGrant  = "v1:catalog:bookmarkGrant"
 	catalogBookmarkNotice = "v1:catalog:bookmarkNotice"
+	catalogBoard          = "v1:catalog:board"
 )
 
 const catalogKindsConcepts = `use identity.concepts.{ user, group }
@@ -237,6 +239,19 @@ concept bookmarkNotice {
 
   @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
   @relationship(type="references", field="grantId", target=bookmarkGrant, direction="outgoing")
+}
+
+/// A thing an account's people build and share: an owned row whose account is
+/// its own accountId field, and so an organization kind.
+@rowAuthz(owner="ownerUserId", clusterOwner, account="accountId")
+@belongsTo(account, shared, stated)
+concept board {
+  ownerUserId string
+  title       string
+  status      string
+  accountId   string
+
+  @relationship(type="parent", field="ownerUserId", target=user, direction="outgoing")
 }
 `
 
@@ -644,4 +659,54 @@ func TestAccountMoveChasesAtMostThreeVersions(t *testing.T) {
 	require.Empty(t, res.Moved)
 	require.Equal(t, f.a, newestPayload(t, db, g)["accountId"])
 	require.Empty(t, moveLedger(t, db, g))
+}
+
+func TestAccountMovePreviewWritesNothing(t *testing.T) {
+	engine, db := recordingEngine(t)
+	ctx := moveAsTheCluster()
+	f := newMoveFixture(t, db, t.Name())
+	g := f.item(t, db, "item", f.a)
+	r1 := f.entry(t, db, "entry1", g, f.a)
+	f.row(t, db, catalogPart, "part", map[string]any{"ownerUserId": f.owner, "entryId": r1, "accountId": f.a})
+	before := snapshotPayloads(t, db, []string{g, r1})
+	requested := 0
+	accountFullPassRequested = func([]string) { requested++ }
+	t.Cleanup(func() { accountFullPassRequested = nil })
+
+	res, err := engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: catalogItem, ID: g}}, To: f.b, By: f.owner, Preview: true})
+	require.NoError(t, err)
+	require.Equal(t, []MoveLine{{Concept: catalogItem, Rows: 1}}, res.Moved)
+	requireFollowersNamed(t, res, catalogEntry, catalogPart)
+	require.Empty(t, res.Refused)
+	require.Equal(t, before, snapshotPayloads(t, db, []string{g, r1}))
+	require.Empty(t, moveLedger(t, db, g))
+	require.Zero(t, pendingFor(t, db, f.b))
+	require.Zero(t, requested, "a preview asked the job for passes")
+}
+
+// Placing a row awaiting a decision resolves its conflict in the move's own
+// transaction, so an export of the accounts it named stops waiting on it; a
+// preview resolves nothing.
+func TestAccountMovePlacingAConflictResolvesIt(t *testing.T) {
+	engine, db := recordingEngine(t)
+	ctx := moveAsTheCluster()
+	f := newMoveFixture(t, db, t.Name())
+	sheet := f.row(t, db, catalogSheet, "sheet", map[string]any{"ownerUserId": f.owner, "title": "t"})
+	_, err := db.ExecContext(ctx, `INSERT INTO account_assignment_conflict (concept, row_id, kind, detail, candidates)
+		VALUES (?, ?, 'planted', 'test', ?::text[])`, catalogSheet, sheet, pq.Array([]string{f.b, f.c}))
+	require.NoError(t, err)
+	naming := func() int64 {
+		n, err := ConflictsNaming(ctx, db.DB, f.c)
+		require.NoError(t, err)
+		return n
+	}
+	require.EqualValues(t, 1, naming())
+
+	_, err = engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: catalogSheet, ID: sheet}}, To: f.b, By: f.owner, Preview: true})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, naming(), "a preview resolved a conflict")
+
+	_, err = engine.MoveAccountRows(ctx, db, MoveRequest{Rows: []AccountRowRef{{Concept: catalogSheet, ID: sheet}}, To: f.b, By: f.owner})
+	require.NoError(t, err)
+	require.Zero(t, naming(), "a placed row still holds the export of the accounts its conflict named")
 }

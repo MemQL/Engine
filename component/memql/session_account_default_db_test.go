@@ -4,14 +4,12 @@ import (
 	"context"
 	"testing"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/stretchr/testify/require"
 )
 
 // THE SESSION'S ACCOUNT AS THE DEFAULT FOR A NEW ROW. These tests hold only
-// which account a NEW row records, and the default of an organization-owned
-// create.
+// which account a NEW row records; the session's account narrows no read.
 
 func sessionOf(ctx context.Context, user, account, setBy string) context.Context {
 	return auth.ContextWithSessionAccount(ctx, user, auth.SessionAccount{Account: account, SetBy: setBy})
@@ -73,4 +71,25 @@ func TestASessionAccountBoundForAnotherPersonIsIgnored(t *testing.T) {
 	// Borrowed authority replaces the actor: the other person's binding is not inherited.
 	bound := sessionOf(context.Background(), other, f.acme, auth.SessionAccountChosen)
 	require.Equal(t, f.beta, f.engine.CallAccount(auth.ContextWithUserActor(bound, multi)))
+}
+
+// The session's account says which account a new row records and nothing
+// more: it is no authorization scope. A person in two accounts whose session is
+// bound to one still reads their rows in both.
+func TestTheSessionsAccountNarrowsNoRead(t *testing.T) {
+	mountCatalogKinds(t)
+	e := sessionAccountCast(t)
+	seedRowIn(t, e, catalogSheet, "sheet-client", "ownerUserId", userRef("client-owner"), "client", map[string]any{"title": "Client", "body": "In client"})
+	seedRowIn(t, e, catalogSheet, "sheet-third", "ownerUserId", userRef("client-owner"), "third", map[string]any{"title": "Third", "body": "In third"})
+	accounts := personAccountsOf(t, e, "client-owner")
+	require.Contains(t, accountIDsOf(accounts), "client")
+	require.Contains(t, accountIDsOf(accounts), "third")
+
+	// The session is bound to client, and the binding only carries that fact:
+	// it does not turn the account into an authorization scope. Both rows remain
+	// visible through the ordinary read path.
+	ctx := sessionOf(ownSession(t, e, "client-owner", clientOwnerRole), "client-owner", "client", auth.SessionAccountChosen)
+	visible := rootsVisibleTo(t, e, ctx, rawRead(catalogSheet))
+	require.True(t, visible["sheet-client"], "the bound account's row must be visible")
+	require.True(t, visible["sheet-third"], "the other account's row must remain visible")
 }

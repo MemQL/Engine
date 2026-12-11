@@ -6,10 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/stretchr/testify/require"
 )
 
 // THE CALL'S ACCOUNT, RESOLVED.

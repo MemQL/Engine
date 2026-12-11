@@ -67,7 +67,8 @@ type AccountOwnershipRunner struct {
 
 // NewAccountOwnershipRunner builds the runner for one node. provider is
 // resolved on every tick, because the database connects and reconnects after
-// the runner is built; a tick with no database is skipped.
+// the runner is built. With no database a tick does nothing: the state's
+// refresh and the assignment batch each return at once.
 func NewAccountOwnershipRunner(e *MemQLEngine, provider func() *bun.DB, logger *slog.Logger) (*AccountOwnershipRunner, error) {
 	if e == nil || provider == nil {
 		return nil, errors.New("account ownership runner: the engine and the database provider are both required")

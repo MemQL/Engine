@@ -535,7 +535,15 @@ func (e *MemQLEngine) validateOrganizationTransfer(ctx context.Context, concept,
 // gave them, and each account's access revision). Being added to an account,
 // removed from it or given another role there changes what they may read
 // without changing who they are, and must not be answered from the entry
-// cached before. Only for them: nobody else's key changes.
+// cached before.
+//
+// A person with developer peers (developerPeerOwners) carries the same facts.
+// The row gate hides a peer's rows from them, so a colleague made a Developer
+// in one of their accounts, or no longer one, changes what they may read
+// without changing who they are. Their key carries the peers, the accounts
+// they own and each account's access revision (accountAccessFingerprint), and
+// one whose peers cannot be resolved carries that too. Nobody else's key
+// changes.
 func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) string {
 	judged := e.humanContentOperator(ctx)
 	if organizationOperator(ctx) && !judged {
@@ -547,7 +555,8 @@ func (e *MemQLEngine) organizationAuthorizationFingerprint(ctx context.Context) 
 	}
 	scope := e.accountScopeFor(ctx)
 	decisions := map[string]struct{}{fmt.Sprintf("global/read/%t", e.GlobalDataCapable(ctx, auth.VerbRead)): {}}
-	if judged {
+	peers, peersValid := e.developerPeerOwners(ctx)
+	if judged || !peersValid || len(peers) > 0 {
 		decisions["access/"+e.accountAccessFingerprint(ctx)] = struct{}{}
 	}
 	resources := []string{auth.ResourceData}

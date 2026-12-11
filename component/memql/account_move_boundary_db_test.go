@@ -9,13 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
-
-	"github.com/MemQL/Engine/component/auth"
-	"github.com/MemQL/Engine/component/database/dbtest"
 )
 
 // THE BULK TOOLS AT THE CLIENT BOUNDARY: who may handle an account's rows in
@@ -102,6 +101,94 @@ func TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk(t *testing.T) {
 	// One role per account: Developer in acme does not carry to beta, where
 	// the account made them a Viewer.
 	require.False(t, e.AccountBulkAccess(boundaryTestSession(t, "staff-dev", auth.RoleDeveloper, places), "beta"))
+}
+
+// The same rule read from the rows that place a person: the account's owner
+// reference, an approved membership, the previous owner's place after a
+// transfer, and a client's own membership written by account access
+// management. Each person is asked in their own session, on a bare context
+// (their stored role) and with no request memo at all.
+func TestBulkAccessIsReadFromTheRowsThatPlaceAPerson(t *testing.T) {
+	e, account, revision := hierarchyFixture(t)
+	state, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"developer-a"}, "role": "developer"})
+	require.NoError(t, err)
+	_, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": state["revision"], "operation": "members", "userIds": []string{"member"}, "role": "admin"})
+	require.NoError(t, err)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	placeStaff(t, e, account, "dev", auth.AccountDeveloper)
+	placeStaff(t, e, account, "adm", auth.AccountAdmin)
+
+	cases := []struct {
+		user          string
+		role          auth.Role
+		client, other bool
+	}{
+		// The previous owner's Developer place after the fixture's transfer,
+		// and the owner of `other`.
+		{"primary-owner", auth.RoleOwner, true, true},
+		{"dev", auth.RoleDeveloper, true, false},
+		{"adm", auth.RoleAdmin, false, false},
+		{"dev2", auth.RoleDeveloper, false, false},
+		{"client-owner", auth.Role("viewer"), true, false},
+		{"developer-a", auth.Role("viewer"), true, false},
+		{"member", auth.Role("viewer"), false, false},
+		{"stranger", auth.Role("viewer"), false, false},
+	}
+	for _, c := range cases {
+		for how, ctx := range map[string]context.Context{
+			"own session": ownSession(t, e, c.user, c.role),
+			"bare":        contextWithAccountScopeMemo(rankActorCtx(c.user, c.role), e),
+			"no memo":     rankActorCtx(c.user, c.role),
+		} {
+			require.Equal(t, c.client, e.AccountBulkAccess(ctx, account), "%s (%s), %s", c.user, how, account)
+			require.Equal(t, c.other, e.AccountBulkAccess(ctx, "other"), "%s (%s), other", c.user, how)
+			require.True(t, e.AccountBulkAccess(ctx, "self"), "%s (%s), self", c.user, how)
+		}
+	}
+}
+
+// A primary developer's own session carries an organization operator's role,
+// and the boundary judges it. So the opening the operator credential is given
+// is not theirs: a client account they are not in is refused them in bulk, as
+// to anybody the account did not make its Owner or a Developer, until the
+// account places them.
+func TestAJudgedPrimaryDeveloperIsRefusedAnAccountTheyAreNotIn(t *testing.T) {
+	e, account, _ := hierarchyFixture(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	own := ownSession(t, e, "dev", auth.RoleDeveloper)
+	require.True(t, organizationOperator(own), "fixture: a developer's own session carries an operator's role")
+	require.True(t, e.humanContentOperator(own), "fixture: the boundary judges it")
+	require.False(t, e.AccountBulkAccess(own, account), "a judged developer opened a client account they are not in")
+	require.False(t, e.AccountBulkAccess(own, "other"))
+	require.True(t, e.AccountBulkAccess(own, "self"))
+
+	operatorClaims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
+	operator := contextWithAccountScopeMemo(auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), operatorClaims), auth.FallbackFromClaims(operatorClaims)), e)
+	require.True(t, e.AccountBulkAccess(operator, account), "fixture: the operator credential, on the same rows, may")
+
+	placeStaff(t, e, account, "dev", auth.AccountDeveloper)
+	require.True(t, e.AccountBulkAccess(ownSession(t, e, "dev", auth.RoleDeveloper), account), "the account's Developer may")
+}
+
+// A place is read from rows on every request: one taken away through account
+// access management on one replica ends the person's bulk access on the next
+// request to another, with nothing to invalidate.
+func TestARemovalOnOneReplicaEndsBulkAccessOnTheOther(t *testing.T) {
+	a, b, _, _, _ := twoReplicaEngines(t)
+	t.Cleanup(a.cache.close)
+	t.Cleanup(b.cache.close)
+	account, _ := seedHierarchy(t, a)
+	seedPrincipal(t, a, "dev", auth.RoleDeveloper)
+	placeStaff(t, a, account, "dev", auth.AccountDeveloper)
+	require.True(t, b.AccountBulkAccess(ownSession(t, b, "dev", auth.RoleDeveloper), account), "fixture: the account's Developer")
+
+	state, err := hierarchyCall(t, a, "client-owner", auth.Role("viewer"), account, nil)
+	require.NoError(t, err)
+	_, err = hierarchyCall(t, a, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": state["revision"], "operation": "members", "userIds": []string{"dev"}, "remove": true})
+	require.NoError(t, err)
+	require.False(t, b.AccountBulkAccess(ownSession(t, b, "dev", auth.RoleDeveloper), account), "the other replica still let a removed person handle the account")
 }
 
 // bulkMoveCast is the move tests' people and account, on the shared tables the
