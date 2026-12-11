@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/events"
 )
 
 // originCapturingRegistry records the origin of the context each step is
@@ -165,5 +166,267 @@ func TestOriginForSource(t *testing.T) {
 	if got := auth.OriginFromContext(originForSource(inherited, false)); got.IsInternal() {
 		t.Errorf("an UNTRUSTED automation on an internally-stamped parent context got origin %v, "+
 			"want client -- origin must not be inheritable into untrusted source", got)
+	}
+}
+
+// TestTreeLoadedAutomationReachesDispatchTrusted is the END-TO-END link the
+// two tests above do not cover, and its absence was the review finding that
+// mattered most on this change.
+//
+// Those tests set SourceTrusted BY HAND, so the chain that actually produces
+// it -- unified loader sets Automation.Trusted, ExecuteWithEvent mirrors it
+// onto AutomationExecution.SourceTrusted, executeStep reads it -- had zero
+// coverage at any link. All three production lines could be deleted with the
+// full suite green, and deleting either of the first two silently reproduces
+// the original defect: every tree-loaded automation reverts to untrusted, the
+// stamp stops, and every @serverOnly read its steps make is refused as a
+// client call.
+//
+// This drives a REAL automation from the registered tree through the REAL
+// ExecuteWithEvent and asserts on the origin the step dispatch actually
+// receives, so each link is load-bearing for the assertion.
+func TestTreeLoadedAutomationReachesDispatchTrusted(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	loader := NewLoader(LoaderOptions{Logger: logger})
+
+	all, err := loader.LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	if len(all) == 0 {
+		t.Fatal("no automations loaded from the registered tree")
+	}
+	for _, a := range all {
+		if !a.Trusted {
+			t.Errorf("automation %q loaded from the registered tree is NOT trusted; "+
+				"every tree-loaded automation must be, or it silently loses the "+
+				"ability to reach @serverOnly constructs", a.Name)
+		}
+	}
+
+	// Drive a named automation through the real execution path.
+	//
+	// Not all[0] -- whatever the tree walk happens to yield first. That pins an
+	// arbitrary fixture: adding a domain that sorts earlier, or giving that
+	// automation a required arg, breaks this test for reasons unrelated to
+	// origin.
+	//
+	// So the fixture is chosen for being tree-loaded, single-step and
+	// argument-free: retireDeclaredConceptVersions is one builtin call with
+	// literal arguments, on a schedule. The property under test: a tree-loaded
+	// automation must dispatch its steps at INTERNAL origin, or every
+	// @serverOnly construct and builtin its steps reach is called as a client.
+	subject := automationNamed(t, all, "retireDeclaredConceptVersions")
+
+	reg := &originCapturingRegistry{}
+	e := NewExecutor(ExecutorOptions{Logger: logger, StepRegistry: reg})
+	defer e.Close()
+
+	if _, err := e.ExecuteWithEvent(context.Background(), subject, "test", nil); err != nil {
+		t.Logf("ExecuteWithEvent returned %v (fine -- the origin is what is under test)", err)
+	}
+	if !reg.called {
+		t.Fatal("no step was dispatched, so this test asserted nothing about origin")
+	}
+	if !reg.got.IsInternal() {
+		t.Fatalf("a tree-loaded automation dispatched its step with origin %v, want internal. "+
+			"One of the three links is broken: unified_loader sets Automation.Trusted, "+
+			"ExecuteWithEvent mirrors it to SourceTrusted, executeStep reads it.", reg.got)
+	}
+}
+
+// automationNamed finds one automation by name, failing loudly if the tree no
+// longer carries it. A silent fallback to "some other automation" would make
+// the caller assert against a fixture that does not exercise the property.
+func automationNamed(t *testing.T, all []*Automation, name string) *Automation {
+	t.Helper()
+	for _, a := range all {
+		if a.Name == name {
+			return a
+		}
+	}
+	names := make([]string, 0, len(all))
+	for _, a := range all {
+		names = append(names, a.Name)
+	}
+	t.Fatalf("automation %q is not in the loaded tree. This test needs SOME tree-loaded, "+
+		"single-step, argument-free automation to drive; pick another and say why here, "+
+		"rather than falling back to whatever sorts first. Loaded: %v", name, names)
+	return nil
+}
+
+// TestCompiledSourceAutomationIsUntrustedEndToEnd is the same chain from the
+// other side: source compiled at runtime -- what a caller submits -- must NOT
+// come out trusted.
+func TestCompiledSourceAutomationIsUntrustedEndToEnd(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	loader := NewLoader(LoaderOptions{Logger: logger})
+
+	src := `@trigger(event="node.created", concept="v1:identity:user")
+automation zzAttackerSubmitted {
+  steal := query userByIdSystem(userId: "v1:identity:user:victim")
+}`
+	a, err := loader.CompileSource(src, "attacker:inline")
+	if err != nil {
+		// NOT a t.Skipf. Skipping on compile failure turns a security test
+		// into a silent no-op the first time the parser tightens -- and this
+		// probe uses `query userByIdSystem(...)` inside a step, which is
+		// exactly the kind of thing that gets tightened. If the probe stops
+		// compiling, the fixture needs updating, not muting.
+		t.Fatalf("CompileSource rejected the probe: %v\nThe trust assertion below needs a "+
+			"compiling body. Update the probe source rather than skipping -- a skipped "+
+			"security test asserts nothing and looks green.", err)
+	}
+	if a.Trusted {
+		t.Fatal("an automation compiled from submitted SOURCE came out trusted -- " +
+			"this is the round-2 bypass: a caller wraps a @serverOnly read in a " +
+			"bundle and its steps run with internal origin")
+	}
+
+	reg := &originCapturingRegistry{}
+	e := NewExecutor(ExecutorOptions{Logger: logger, StepRegistry: reg})
+	defer e.Close()
+
+	// Driven from an INTERNALLY-STAMPED parent context on purpose. The
+	// untrusted path used to pass ctx through unchanged, so an untrusted body
+	// executed on a context descended from server-side Go inherited the trust
+	// it had been denied. With a plain Background() parent this test passes
+	// either way and proves nothing about laundering.
+	parent := auth.ContextWithInternalOrigin(context.Background())
+	if _, err := e.ExecuteWithEvent(parent, a, "inline", nil); err != nil {
+		t.Logf("ExecuteWithEvent returned %v (fine -- the origin is what is under test)", err)
+	}
+	if !reg.called {
+		t.Fatal("no step was dispatched, so this test asserted nothing. The zero value of " +
+			"auth.CallOrigin IS OriginClient, so the assertion below would have passed on " +
+			"an execution that never reached dispatch")
+	}
+	if reg.got.IsInternal() {
+		t.Fatalf("caller-supplied automation dispatched with origin %v, want client -- "+
+			"an untrusted body inherited internal origin from its parent context", reg.got)
+	}
+}
+
+// TestExecuteWithClientEventDoesNotGrantInternalOrigin is the memql#2888 rule,
+// pinned at the executor: against the function that actually computes the
+// trust, so it holds for every caller of ExecuteWithClientEvent.
+func TestExecuteWithClientEventDoesNotGrantInternalOrigin(t *testing.T) {
+	reg := &originCapturingRegistry{}
+	e := NewExecutor(ExecutorOptions{
+		Logger:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		StepRegistry: reg,
+	})
+
+	// Trusted: loaded from the registered DSL tree.
+	auto := &Automation{
+		Name:    "zzTreeLoadedAutomation",
+		Trusted: true,
+		Steps:   []*Step{{ID: "s1", Name: "decide", Type: StepTypeFunction}},
+	}
+	// The half the caller controls.
+	ev := &events.Event{Topic: "run.zzTreeLoadedAutomation", Payload: map[string]any{
+		"node": map[string]any{"id": "v1:identity:user:victim"},
+	}}
+
+	if _, err := e.ExecuteWithClientEvent(context.Background(), auto, "run:client", ev); err != nil {
+		t.Fatalf("ExecuteWithClientEvent: %v", err)
+	}
+	if !reg.called {
+		t.Fatal("no step was dispatched, so this asserts nothing -- OriginClient is the zero " +
+			"value, so a negative origin check passes when nothing ran")
+	}
+	if reg.got.IsInternal() {
+		t.Fatalf("a caller-parameterised run of a TRUSTED automation dispatched with origin %v, "+
+			"want client.\n\nThe client cannot choose which construct the authored body invokes, "+
+			"but it chooses that construct's ARGUMENT -- and @serverOnly exempts a construct from "+
+			"carrying any caller-scope filter, so origin is the entire authorization decision "+
+			"(memql#2888).", reg.got)
+	}
+}
+
+// TestExecuteWithEventStillGrantsInternalOriginForTrustedSource is the other
+// direction, and it matters as much: #2800's first attempt shipped broken by
+// getting this wrong. A server-originated trigger -- a graph event, a cron
+// tick -- must still reach @serverOnly constructs, or a step that reads one
+// silently does nothing.
+func TestExecuteWithEventStillGrantsInternalOriginForTrustedSource(t *testing.T) {
+	reg := &originCapturingRegistry{}
+	e := NewExecutor(ExecutorOptions{
+		Logger:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		StepRegistry: reg,
+	})
+	auto := &Automation{
+		Name:    "zzTreeLoadedAutomation",
+		Trusted: true,
+		Steps:   []*Step{{ID: "s1", Name: "decide", Type: StepTypeFunction}},
+	}
+	ev := &events.Event{Topic: "graph.node.updated.v1:identity:user"}
+
+	if _, err := e.ExecuteWithEvent(context.Background(), auto, "event", ev); err != nil {
+		t.Fatalf("ExecuteWithEvent: %v", err)
+	}
+	if !reg.called {
+		t.Fatal("no step was dispatched")
+	}
+	if !reg.got.IsInternal() {
+		t.Fatalf("a graph-event-triggered run of a TRUSTED automation dispatched with origin %v, "+
+			"want internal. Downgrading this path refuses every @serverOnly read such a step "+
+			"makes as a client call (memql#2800).", reg.got)
+	}
+}
+
+// TestExecuteWithClientEventOnUntrustedSourceIsStillClient closes the
+// combination: caller-supplied source AND caller-supplied payload. Without it,
+// the && could be written as either operand alone and one of the two tests
+// above would still pass.
+func TestExecuteWithClientEventOnUntrustedSourceIsStillClient(t *testing.T) {
+	reg := &originCapturingRegistry{}
+	e := NewExecutor(ExecutorOptions{
+		Logger:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		StepRegistry: reg,
+	})
+	auto := &Automation{ // Trusted false: compiled from submitted source.
+		Name:  "zzCallerSubmitted",
+		Steps: []*Step{{ID: "s1", Name: "steal", Type: StepTypeFunction}},
+	}
+	if _, err := e.ExecuteWithClientEvent(context.Background(), auto, "run:client", &events.Event{Topic: "t"}); err != nil {
+		t.Fatalf("ExecuteWithClientEvent: %v", err)
+	}
+	if !reg.called {
+		t.Fatal("no step was dispatched")
+	}
+	if reg.got.IsInternal() {
+		t.Fatalf("caller-supplied source AND caller-supplied payload dispatched with origin %v, "+
+			"want client", reg.got)
+	}
+}
+
+// TestExecutionRecordsTheCallerSuppliedFlag pins that the flag is ON the
+// execution: a caller-parameterised run records it, a server-originated one
+// does not.
+func TestExecutionRecordsTheCallerSuppliedFlag(t *testing.T) {
+	reg := &originCapturingRegistry{}
+	e := NewExecutor(ExecutorOptions{
+		Logger:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+		StepRegistry: reg,
+	})
+	auto := &Automation{Name: "zzAuto", Trusted: true,
+		Steps: []*Step{{ID: "s1", Name: "decide", Type: StepTypeFunction}}}
+	ev := &events.Event{Topic: "run.zzAuto"}
+
+	client, err := e.ExecuteWithClientEvent(context.Background(), auto, "run:client", ev)
+	if err != nil {
+		t.Fatalf("ExecuteWithClientEvent: %v", err)
+	}
+	if !client.CallerSuppliedPayload {
+		t.Error("a caller-parameterised run did not record CallerSuppliedPayload (memql#2888)")
+	}
+
+	server, err := e.ExecuteWithEvent(context.Background(), auto, "event", ev)
+	if err != nil {
+		t.Fatalf("ExecuteWithEvent: %v", err)
+	}
+	if server.CallerSuppliedPayload {
+		t.Error("a server-originated run recorded CallerSuppliedPayload")
 	}
 }

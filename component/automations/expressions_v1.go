@@ -31,6 +31,7 @@ package automations
 // place of the `{"$expr": ...}` map. The executors therefore never re-parse.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,13 +209,41 @@ var prepareOnDemand sync.Mutex
 // is left as it is. Without its parsed nodes a step's expressions would be
 // text nothing reads -- a condition that never gates, an argument that is
 // never passed -- which is the outcome this rules out.
+//
+// Its @loop and @mode are held to the rules the load holds them to
+// (prepareLoopAndMode). One it refuses is left unprepared, so every run
+// refuses it rather than only the first.
 func ensurePrepared(a *Automation) error {
 	prepareOnDemand.Lock()
 	defer prepareOnDemand.Unlock()
 	if a.exprsPrepared {
 		return nil
 	}
-	return PrepareExpressions(a)
+	if err := PrepareExpressions(a); err != nil {
+		return err
+	}
+	if err := prepareLoopAndMode(a); err != nil {
+		a.exprsPrepared = false
+		return err
+	}
+	return nil
+}
+
+// bindRunAmbient binds the ambient roots of a run: `config` (the allow-listed
+// configuration envelope, component/config/policy_exposable.go) and
+// `partition`, from the engine's one canonical envelope -- the source the
+// LogicRunner binds them from (bindEngineAmbientEnvelope). The run's clock
+// stays the seeded `now` (runClock), so it is not rebound here.
+func bindRunAmbient(ctx context.Context, engine *memql.MemQLEngine, evaluator *Evaluator) {
+	if evaluator == nil {
+		return
+	}
+	envelope := engine.AmbientEnvelope(ctx)
+	for _, key := range []string{"config", "partition"} {
+		if value, ok := envelope[key]; ok {
+			evaluator.SetCustom(key, value)
+		}
+	}
 }
 
 // exprPreparer carries the automation's name into every refusal.

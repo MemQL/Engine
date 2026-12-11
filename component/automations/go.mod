@@ -34,6 +34,8 @@ require (
 	github.com/MemQL/Engine/component/language/ast v0.0.0
 	github.com/MemQL/Engine/component/language/dslclause v0.0.0
 	github.com/MemQL/Engine/component/memql v0.0.0
+	github.com/MemQL/Engine/component/metrics v0.0.0
+	github.com/MemQL/Engine/component/provenance v0.0.0
 	github.com/MemQL/Engine/core v0.0.0
 	github.com/MemQL/Engine/dsl v0.0.0
 	github.com/stretchr/testify v1.12.1
@@ -49,8 +51,6 @@ require (
 	github.com/MemQL/Engine/component/config v0.0.0 // indirect
 	github.com/MemQL/Engine/component/frontdoor v0.0.0 // indirect
 	github.com/MemQL/Engine/component/language/annotations v0.0.0 // indirect
-	github.com/MemQL/Engine/component/metrics v0.0.0 // indirect
-	github.com/MemQL/Engine/component/provenance v0.0.0 // indirect
 	github.com/MemQL/Engine/component/secret v0.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

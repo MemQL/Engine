@@ -1,11 +1,15 @@
 package automations
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/language/compiler"
 )
 
@@ -262,6 +266,135 @@ func TestEvaluatePreconditions_FirstMissWins(t *testing.T) {
 }
 
 // --- executor integration: miss aborts + emits the signal ----------------
+
+func newTestExecutor(t *testing.T, bus *events.Bus) *Executor {
+	t.Helper()
+	return NewExecutor(ExecutorOptions{
+		EventBus: bus,
+	})
+}
+
+// A precondition miss must (a) abort the run with status "skipped" so NO
+// step fires, and (b) emit a healing.precondition.missed signal carrying
+// the construct identity + the failed check + the asserted literal + the
+// triggering event payload (the value that did not satisfy the check on
+// this machine).
+func TestExecutor_PreconditionMiss_AbortsAndEmits(t *testing.T) {
+	bus := events.NewBus()
+	defer bus.Close()
+
+	var mu sync.Mutex
+	var got *events.Event
+	done := make(chan struct{})
+	unsub := bus.Subscribe(events.TopicPreconditionMissed, func(ev events.Event) {
+		mu.Lock()
+		got = &ev
+		mu.Unlock()
+		close(done)
+	})
+	defer unsub()
+
+	exec := newTestExecutor(t, bus)
+	automation := &Automation{
+		Name:   "deployStaging",
+		Origin: "unified:deploypack/automations.memql:deployStaging",
+		Preconditions: []*Precondition{
+			{ID: "digestPinned", Check: `event.payload.imageDigest != nil`, Literal: "imageDigest",
+				Description: "the deploy needs a pinned image digest"},
+		},
+		// A step that, if it ran, would be observable. We rely on status to
+		// assert the abort; the step has no registered executor so running it
+		// would surface as an error rather than a clean skip.
+		Steps: []*Step{{ID: "run", Type: StepTypeFunction}},
+	}
+
+	// Trigger payload WITHOUT imageDigest -> the precondition misses.
+	ev := events.NewEvent("graph.node.updated.v1:cluster:deployment", events.KindNodeUpdated,
+		map[string]any{"imageDigest": ""})
+
+	result, err := exec.ExecuteWithEvent(context.Background(), automation, "test", &ev)
+	if err != nil {
+		t.Fatalf("ExecuteWithEvent returned error: %v", err)
+	}
+	if result.Status != "skipped" {
+		t.Fatalf("status = %q, want skipped (the miss must abort before any step)", result.Status)
+	}
+	// No step results -> no step fired.
+	if len(result.Steps) != 0 {
+		t.Fatalf("expected zero step results on a precondition miss, got %d", len(result.Steps))
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("did not receive a healing.precondition.missed signal")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got == nil {
+		t.Fatalf("miss signal not captured")
+	}
+	if got.Kind != events.KindPreconditionMissed {
+		t.Errorf("kind = %v, want KindPreconditionMissed", got.Kind)
+	}
+	assertPayload(t, got.Payload, "automationName", "deployStaging")
+	assertPayload(t, got.Payload, "preconditionId", "digestPinned")
+	assertPayload(t, got.Payload, "literal", "imageDigest")
+	assertPayload(t, got.Payload, "check", `event.payload.imageDigest != nil`)
+	if got.Payload["triggerPayload"] == nil {
+		t.Errorf("miss signal must carry the triggering event payload")
+	}
+}
+
+// When every precondition holds, the run proceeds to steps (no miss signal,
+// status not skipped-by-precondition).
+func TestExecutor_PreconditionHolds_Proceeds(t *testing.T) {
+	bus := events.NewBus()
+	defer bus.Close()
+
+	var missEmitted bool
+	var mu sync.Mutex
+	unsub := bus.Subscribe(events.TopicPreconditionMissed, func(ev events.Event) {
+		mu.Lock()
+		missEmitted = true
+		mu.Unlock()
+	})
+	defer unsub()
+
+	exec := newTestExecutor(t, bus)
+	automation := &Automation{
+		Name: "deployStaging",
+		Preconditions: []*Precondition{
+			{ID: "digestPinned", Check: `event.payload.imageDigest != nil`},
+		},
+		Steps: []*Step{}, // no steps -> clean completion when preconditions hold
+	}
+	ev := events.NewEvent("graph.node.updated.v1:cluster:deployment", events.KindNodeUpdated,
+		map[string]any{"imageDigest": "sha256:abc"})
+
+	result, err := exec.ExecuteWithEvent(context.Background(), automation, "test", &ev)
+	if err != nil {
+		t.Fatalf("ExecuteWithEvent: %v", err)
+	}
+	if result.Status == "skipped" && contains(result.Error, "precondition") {
+		t.Fatalf("run was aborted by a precondition that should have held: %s", result.Error)
+	}
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if missEmitted {
+		t.Fatalf("a miss signal was emitted even though the precondition held")
+	}
+}
+
+func assertPayload(t *testing.T, payload map[string]any, key, want string) {
+	t.Helper()
+	got, _ := payload[key].(string)
+	if got != want {
+		t.Errorf("miss payload[%q] = %q, want %q", key, got, want)
+	}
+}
 
 func contains(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)

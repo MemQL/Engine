@@ -12,7 +12,10 @@ package automations
 // memql#3036's loader test was written to avoid.
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"maps"
 	"strings"
 	"testing"
@@ -272,6 +275,53 @@ func TestBindEventArgs_NonSecretFieldStillReportsItsValue(t *testing.T) {
 	}
 	if strings.Contains(abe.Reason, redactedArgValue) {
 		t.Errorf("a non-secret field was redacted; reason = %q", abe.Reason)
+	}
+}
+
+// TestRefuseFireForArgs_WarnLogCarriesRedactedReason closes the loop on the
+// place that actually matters: refuseFireForArgs writes the reason into a
+// STRUCTURED LOG. Asserts against the serialized JSON record, not the error
+// value, because the log line is what ships to an aggregator.
+func TestRefuseFireForArgs_WarnLogCarriesRedactedReason(t *testing.T) {
+	auto := loadSecretAutomation(t)
+
+	event := graphNodeCreatedEvent(map[string]any{
+		"apiKey": "tok_a",
+		"token":  secretArgValue,
+		"label":  "alpha",
+	})
+	_, _, err := bindEventArgs(auto, event)
+	if err == nil {
+		t.Fatal("expected a contract violation")
+	}
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	refuseFireForArgs(logger, auto.Name, event.Topic, err)
+
+	line := buf.String()
+	if strings.Contains(line, secretArgValue) {
+		t.Fatalf("LEAK: the secret value was written to the WARN log:\n%s", line)
+	}
+
+	var record map[string]any
+	if jsonErr := json.Unmarshal(buf.Bytes(), &record); jsonErr != nil {
+		t.Fatalf("log line is not JSON (%v):\n%s", jsonErr, line)
+	}
+	reason, _ := record["reason"].(string)
+	if !strings.Contains(reason, redactedArgValue) {
+		t.Errorf("WARN reason = %q, want it to carry %s", reason, redactedArgValue)
+	}
+	// The rest of the record still has to name what failed, or the redaction
+	// has traded a leak for an unactionable log line.
+	if record["field"] != "token" {
+		t.Errorf("WARN field = %v, want \"token\"", record["field"])
+	}
+	if record["automation"] != "rotateCredential" {
+		t.Errorf("WARN automation = %v, want \"rotateCredential\"", record["automation"])
+	}
+	if got, _ := record["topic"].(string); !strings.Contains(got, secretConceptId) {
+		t.Errorf("WARN topic = %v, want it to name the concept", record["topic"])
 	}
 }
 

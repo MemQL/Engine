@@ -3,13 +3,18 @@ package groups
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"testing"
 
+	"github.com/MemQL/Engine/component/automations"
+	"github.com/MemQL/Engine/component/automations/steps"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/memql"
+	memqldsl "github.com/MemQL/Engine/dsl"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
@@ -45,4 +50,69 @@ func connectionLocalEngine(t *testing.T, purpose string) (*memql.MemQLEngine, *b
 	eng.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	require.NoError(t, eng.Init(memorynodes.DefaultRegistry()))
 	return eng, db
+}
+
+// Run the authored boot seed and the real ownership completion in an empty
+// connection-local graph. No installation account or principal is modified.
+func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
+	t.Setenv("MEMQL_DOMAIN", "memql.localhost")
+	ctx := context.Background()
+	eng, db := connectionLocalEngine(t, "self account seed")
+	reg := steps.NewRegistry()
+	eng.SetLogicRunner(automations.NewLogicRunner(eng, reg, eng.Logger))
+	loaded, err := automations.NewLoader(automations.LoaderOptions{Logger: eng.Logger}).LoadFromTree(memqldsl.Tree())
+	require.NoError(t, err)
+	var seed *automations.Automation
+	for _, a := range loaded {
+		if a.Name == "seedSelfAccount" {
+			seed = a
+		}
+	}
+	require.NotNil(t, seed)
+	bus := events.NewBus()
+	t.Cleanup(bus.Close)
+	executor := automations.NewExecutor(automations.ExecutorOptions{Logger: eng.Logger, Engine: eng, EventBus: bus, StepRegistry: reg})
+	event := &events.Event{Topic: "system.startup", Payload: map[string]any{"domain": "memql.localhost", "node": map[string]any{"type": "bff"}}}
+	run, err := executor.ExecuteWithEvent(ctx, seed, "system.startup", event)
+	require.NoError(t, err)
+	require.Equal(t, "completed", run.Status)
+	readSelf := func() map[string]any {
+		t.Helper()
+		var row memorynodes.MemoryNode
+		require.NoError(t, db.NewSelect().Model(&row).Where("concept = ?", "v1:accounts:account").Where("id = ?", "v1:accounts:account:self").OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx))
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(row.Payload, &payload))
+		return payload
+	}
+	initial := readSelf()
+	require.Empty(t, initial["ownerUserId"])
+	require.Equal(t, "unverified", initial["domainStatus"])
+	for _, key := range []string{"domain", "memqlDomain", "domainVerifiedAt", "memqlReservedAt", "configuredAt"} {
+		require.Empty(t, initial[key], key)
+	}
+	internal := SystemActorContext(ctx)
+	_, err = eng.Execute(internal, `insert("v1:identity:user", id="seed-claim-owner", payload={"displayName":"Claim owner", "primaryEmail":"seed-owner@example.test", "role":"owner", "active":true})`)
+	require.NoError(t, err)
+	integration := New(setupDBEngine{eng}, nil)
+	require.NoError(t, integration.ConfigureSelfAccount(internal, "Claimed company", "seed-claim-owner"))
+	claimed := readSelf()
+	require.Equal(t, "Claimed company", claimed["name"])
+	require.Equal(t, "seed-claim-owner", memql.BareShortId(asString(claimed["ownerUserId"])))
+	require.NotEmpty(t, claimed["configuredAt"])
+	members, err := integration.store.MembersOfGroup(internal, AccountGroupID("self"))
+	require.NoError(t, err)
+	require.Len(t, members, 1)
+	require.Equal(t, "seed-claim-owner", members[0].UserID)
+	require.Equal(t, StatusActive, members[0].Status)
+	// Another boot cannot restore the placeholder or replace the person.
+	run, err = executor.ExecuteWithEvent(ctx, seed, "system.startup", event)
+	require.NoError(t, err)
+	require.Equal(t, "completed", run.Status)
+	require.Equal(t, claimed, readSelf())
+	_, err = eng.Execute(internal, `insert("v1:identity:user", id="seed-other-owner", payload={"displayName":"Other owner", "primaryEmail":"seed-other@example.test", "role":"owner", "active":true})`)
+	require.ErrorContains(t, err, "account_single_owner")
+	_, err = eng.Execute(internal, `insert("v1:identity:user", id="seed-other-owner", payload={"displayName":"Other person", "primaryEmail":"seed-other@example.test", "role":"viewer", "active":true})`)
+	require.NoError(t, err)
+	require.ErrorContains(t, integration.ConfigureSelfAccount(internal, "Forbidden", "seed-other-owner"), "verified claim owner")
+	require.Equal(t, claimed, readSelf())
 }

@@ -25,9 +25,11 @@ package automations
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/memql"
 )
 
@@ -246,4 +248,39 @@ func statementValue(step *Step, result *StepResult) any {
 		return viewRows(result.Result)
 	}
 	return viewRows(result.Result)
+}
+
+// runStatementAutomation runs an automation compiled from a statement body:
+// its list through runSequence, then the run's close -- the dedup
+// registration and the completed event -- plus the value a `return` ended it
+// with, on the execution.
+func (e *Executor) runStatementAutomation(ctx context.Context, automation *Automation, exec *AutomationExecution, triggeringEvent *events.Event, stepCtx *StepContext) (*AutomationExecution, error) {
+	stepCtx.Evaluator.enterStatements()
+	run := &sequenceRun{
+		stepCtx: stepCtx,
+		top:     true,
+	}
+	out, err := e.runSequence(ctx, automation.Steps, run)
+	if err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			exec.Cancel()
+			return exec, err
+		}
+		exec.Fail(err)
+		e.handleAutomationError(ctx, automation, exec, triggeringEvent, err)
+		return exec, err
+	}
+
+	exec.Returned, exec.Output = out.Returned, out.Value
+	exec.Complete()
+	if e.chainTrackingEnabled && e.dedup != nil {
+		e.dedup.register(automation.Name, exec.InitialChainHead, exec.ID)
+	}
+	e.publishEvent(ctx, events.TopicAutomationCompleted, events.KindAutomationCompleted, map[string]any{
+		"automationName": automation.Name,
+		"executionId":    exec.ID,
+		"duration":       exec.Duration.Milliseconds(),
+		"stepCount":      len(exec.Steps),
+	})
+	return exec, nil
 }

@@ -30,9 +30,11 @@ require (
 	github.com/MemQL/Engine/component/auth v0.0.0
 	github.com/MemQL/Engine/component/automations v0.0.0
 	github.com/MemQL/Engine/component/database v0.0.0
+	github.com/MemQL/Engine/component/events v0.0.0
 	github.com/MemQL/Engine/component/language v0.0.0
 	github.com/MemQL/Engine/component/memql v0.0.0
 	github.com/MemQL/Engine/core v0.0.0
+	github.com/MemQL/Engine/dsl v0.0.0
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
 	github.com/uptrace/bun/dialect/pgdialect v1.3.0
@@ -43,7 +45,6 @@ require (
 	github.com/MemQL/Engine/component/bus v0.0.0 // indirect
 	github.com/MemQL/Engine/component/bus/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/config v0.0.0 // indirect
-	github.com/MemQL/Engine/component/events v0.0.0 // indirect
 	github.com/MemQL/Engine/component/frontdoor v0.0.0 // indirect
 	github.com/MemQL/Engine/component/grpc/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/language/annotations v0.0.0 // indirect
@@ -52,7 +53,6 @@ require (
 	github.com/MemQL/Engine/component/metrics v0.0.0 // indirect
 	github.com/MemQL/Engine/component/provenance v0.0.0 // indirect
 	github.com/MemQL/Engine/component/secret v0.0.0 // indirect
-	github.com/MemQL/Engine/dsl v0.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dgraph-io/ristretto v0.2.0 // indirect

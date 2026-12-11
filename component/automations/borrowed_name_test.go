@@ -16,11 +16,15 @@ package automations
 //   - the node still starts: the other copy is left out, not a load refusal.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/memql"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
@@ -66,8 +70,81 @@ func mountBorrowedDomain(t *testing.T, automationName string) {
 	}
 }
 
+// actorProbe records the principal each step ran as.
+type actorProbe struct {
+	mu     sync.Mutex
+	actors []*auth.AccessContext
+}
+
+func (p *actorProbe) Execute(ctx context.Context, step *Step, _ *StepContext) (*StepResult, error) {
+	ac, _ := auth.AccessFromContext(ctx)
+	p.mu.Lock()
+	p.actors = append(p.actors, ac)
+	p.mu.Unlock()
+	now := time.Now()
+	return &StepResult{StepId: step.ID, Status: "completed", Result: map[string]any{}, StartedAt: now, CompletedAt: now}, nil
+}
+
+// runAs runs a and answers the principal its one step ran as.
+func runAs(t *testing.T, a *Automation) *auth.AccessContext {
+	t.Helper()
+	probe := &actorProbe{}
+	e := NewExecutor(ExecutorOptions{StepRegistry: probe})
+	defer e.Close()
+	if _, err := e.Execute(context.Background(), a, "manual"); err != nil {
+		t.Fatalf("run %s (%s): %v", a.Name, a.Origin, err)
+	}
+	if len(probe.actors) != 1 || probe.actors[0] == nil {
+		t.Fatalf("run %s (%s): recorded %v, want one step's principal", a.Name, a.Origin, probe.actors)
+	}
+	return probe.actors[0]
+}
+
 func isEngineCopy(a *Automation) bool {
 	return strings.HasPrefix(a.Origin, "unified:identity/")
+}
+
+// An automation that is not the engine's runs as the ordinary system actor,
+// whatever name it carries: for every name on the list, the principal it runs
+// as is `system:automation:<name>` with the reader role, never the
+// maintenance principal.
+func TestAnAutomationThatIsNotTheEnginesRunsAsTheOrdinaryActor(t *testing.T) {
+	for _, name := range auth.MaintenanceAutomationNames() {
+		a, err := NewLoader(LoaderOptions{}).CompileSource(
+			"@template\nautomation "+name+" {\n  run := logic probeLogic()\n}\n", borrowedDomain+"/automations.memql")
+		if err != nil {
+			t.Fatalf("compile %s: %v", name, err)
+		}
+		ac := runAs(t, a)
+		if ac.IsClusterOwner() || strings.HasPrefix(ac.UserId, "system:maintenance:") {
+			t.Errorf("%s from %s ran as %q with role %q, a cluster owner: the maintenance principal is the engine's own automation's, never a name's",
+				name, a.Origin, ac.UserId, ac.Role)
+			continue
+		}
+		if ac.UserId != "system:automation:"+name || ac.Role != auth.RoleReader {
+			t.Errorf("%s from %s ran as %q with role %q, want the ordinary system actor", name, a.Origin, ac.UserId, ac.Role)
+		}
+	}
+}
+
+// A runtime domain's automation with a name of its own still loads: the rule is
+// about the engine's names, not about runtime domains.
+func TestARuntimeDomainsOwnAutomationStillLoads(t *testing.T) {
+	const own = "zzBorrowedNameControlSweep"
+	mountBorrowedDomain(t, own)
+	loaded, err := NewLoader(LoaderOptions{}).LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	for _, a := range loaded {
+		if a != nil && a.Name == own {
+			if ac := runAs(t, a); ac.UserId != "system:automation:"+own || ac.IsClusterOwner() {
+				t.Errorf("%s ran as %q (cluster owner %v), want the ordinary system actor", own, ac.UserId, ac.IsClusterOwner())
+			}
+			return
+		}
+	}
+	t.Fatalf("%s did not load from the runtime domain", own)
 }
 
 // Whichever was read first, the engine's automation keeps its name, and the

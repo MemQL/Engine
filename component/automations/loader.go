@@ -190,6 +190,11 @@ func (l *Loader) compileMemQLFrom(authored, source, path string) (*Automation, e
 	if err := prepareExpressions(&automation, l.registry); err != nil {
 		return nil, err
 	}
+	// @loop and @mode (epic memql#5380), judged against the trigger filter
+	// prepareExpressions just parsed (loop_prepare.go).
+	if err := prepareLoopAndMode(&automation); err != nil {
+		return nil, err
+	}
 
 	// The trigger filter's and the preconditions' names: the body's were
 	// compiler.CheckBody's (args_resolution.go). Every automation compiled
@@ -669,6 +674,10 @@ func (l *Loader) parseJSON(data []byte, path string) (*Automation, error) {
 
 	// The same one-time parse compileMemQL runs (memql#5367).
 	if err := prepareExpressions(&automation, l.registry); err != nil {
+		return nil, err
+	}
+
+	if err := prepareLoopAndMode(&automation); err != nil {
 		return nil, err
 	}
 

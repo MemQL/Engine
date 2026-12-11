@@ -68,6 +68,18 @@ type Evaluator struct {
 	names *nameFrame
 }
 
+// SetCanonicalIdResolver wires the engine's id-canonicalization helper
+// into the run. Required for canonicalId() to work inside automation step
+// expressions; without it, callers fall back to the raw value (which means
+// automation-derived ids may diverge from mutation-derived ids when callers
+// pass bare slugs).
+func (e *Evaluator) SetCanonicalIdResolver(r CanonicalIdResolver) {
+	if e == nil {
+		return
+	}
+	e.canonicalIdResolver = r
+}
+
 // CanonicalIdResolver returns the wired resolver (may be nil).
 func (e *Evaluator) CanonicalIdResolver() CanonicalIdResolver {
 	if e == nil {
@@ -110,6 +122,30 @@ func (e *Evaluator) Clone() *Evaluator {
 		clone.custom[k] = v
 	}
 	return clone
+}
+
+// SetVariableResolver sets the resolver behind var("NAME").
+func (e *Evaluator) SetVariableResolver(resolver VariableResolver) {
+	e.variableResolver = resolver
+}
+
+// SetSystemVariableResolver sets the resolver behind systemVar("NAME")
+// (v1:platform:globalVariable).
+func (e *Evaluator) SetSystemVariableResolver(resolver VariableResolver) {
+	e.systemVariableResolver = resolver
+}
+
+// SetSecretResolver sets the resolver behind secret("NAME")
+// (v1:platform:partitionSecret with fallback to v1:platform:globalSecret).
+// Returns decrypted plaintext.
+func (e *Evaluator) SetSecretResolver(resolver VariableResolver) {
+	e.secretResolver = resolver
+}
+
+// SetSystemSecretResolver sets the resolver behind systemSecret("NAME")
+// (v1:platform:globalSecret). Returns decrypted plaintext.
+func (e *Evaluator) SetSystemSecretResolver(resolver VariableResolver) {
+	e.systemSecretResolver = resolver
 }
 
 // SetLogger sets the logger for warning messages.

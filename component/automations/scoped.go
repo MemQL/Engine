@@ -40,6 +40,7 @@ func ExecuteInScope(ctx context.Context, a *Automation, args map[string]any, opt
 	execution := NewExecution(a.Name, "workflow-scope")
 	if missed, isMiss := EvaluatePreconditions(a.Preconditions, evaluator); isMiss {
 		err := fmt.Errorf("workflow %s precondition %q missed", a.Name, missed.ID)
+		execution.PreconditionMissed = true
 		execution.Fail(err)
 		return execution, err
 	}

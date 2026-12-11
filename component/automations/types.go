@@ -181,6 +181,14 @@ type ModeConfig struct {
 	Max  int    `json:"max,omitempty"`
 }
 
+// The four modes.
+const (
+	ModeSingle   = "single"
+	ModeQueued   = "queued"
+	ModeRestart  = "restart"
+	ModeParallel = "parallel"
+)
+
 // ArgsSchema is an automation's declared input contract -- the `args { }`
 // block lowered by the compiler (event-payload-binding ADR Decision 1). It
 // mirrors the field grammar logic/query already use.
@@ -562,6 +570,20 @@ type AutomationExecution struct {
 	// Automation.Trusted for why that direction is deliberate.
 	SourceTrusted bool `json:"-"`
 
+	// CallerSuppliedPayload records that this run's TRIGGER PAYLOAD came from a
+	// caller, independently of where the automation's body came from.
+	//
+	// Kept as its own field rather than re-derived from
+	// (automation.Trusted && !SourceTrusted) because a derived value silently
+	// becomes wrong the moment either input is reconstructed differently --
+	// which is exactly how memql#2888's first fix was bypassable.
+	CallerSuppliedPayload bool `json:"-"`
+
+	// Actor is who this run acted as, recorded by the executor where it
+	// installs the run's actor. The zero value means no actor was installed:
+	// the run was refused or skipped before it started.
+	Actor RunActor `json:"-"`
+
 	// ID is a unique identifier for this execution.
 	ID string `json:"id"`
 
@@ -583,6 +605,23 @@ type AutomationExecution struct {
 	// Error contains the automation-level error if any.
 	Error string `json:"error,omitempty"`
 
+	// PreconditionMissed records that a first-class precondition did not hold
+	// on this machine, which emitPreconditionMiss already published as an
+	// event. It is carried on the execution as well so a caller reads a
+	// VALUE: re-deriving "was this a precondition miss" from the error text
+	// would be a parser of our own output.
+	PreconditionMissed bool `json:"-"`
+
+	// ErrorValue is the same failure as a VALUE. It is `json:"-"` and never
+	// serialized: an error value that survived a round trip through JSON
+	// would be a different error wearing the same words.
+	//
+	// It exists because a decision about a failed run can need the error's
+	// TYPE rather than its text -- a loop refusal is a *LoopRefusal -- and
+	// reading that back out of the message would be a parser of our own
+	// output.
+	ErrorValue error `json:"-"`
+
 	// StartedAt is when the execution began.
 	StartedAt time.Time `json:"startedAt"`
 
@@ -593,7 +632,40 @@ type AutomationExecution struct {
 	Duration time.Duration `json:"duration"`
 
 	// TriggeredBy indicates what started this execution.
+	// "schedule", "manual", "event:{topic}" (TriggeredBySchedule,
+	// TriggeredByEventPrefix)
 	TriggeredBy string `json:"triggeredBy,omitempty"`
+
+	// InitialChainHead captures the starting state (automation + trigger context).
+	InitialChainHead string `json:"initialChainHead,omitempty"`
+}
+
+// The triggeredBy spellings of a cron firing and an event firing, named once
+// so every reader of a run's triggeredBy spells them alike.
+const (
+	// TriggeredBySchedule is a cron firing.
+	TriggeredBySchedule = "schedule"
+	// TriggeredByEventPrefix opens an event firing's triggeredBy,
+	// "event:<topic>".
+	TriggeredByEventPrefix = "event:"
+)
+
+// RunActor says who a run acted as. The executor records it from the context
+// it has just installed the run's actor on (installRunActor), so anything that
+// reports on a run states its actor from the run itself and does not derive it
+// a second time.
+type RunActor struct {
+	// UserId is the acting actor's user id.
+	UserId string
+	// Role is its role.
+	Role string
+	// Inherited is true when the identity came with the context the run was
+	// started under -- a caller's -- and false when the executor gave the
+	// automation its own actor.
+	Inherited bool
+	// MaintenancePrincipal is true when the run held its own automation's
+	// maintenance principal (auth.IsMaintenancePrincipalOf).
+	MaintenancePrincipal bool
 }
 
 // NewExecution creates a new automation execution.
@@ -620,7 +692,15 @@ func (e *AutomationExecution) Fail(err error) {
 	e.Status = "failed"
 	if err != nil {
 		e.Error = err.Error()
+		e.ErrorValue = err
 	}
+	e.CompletedAt = time.Now()
+	e.Duration = e.CompletedAt.Sub(e.StartedAt)
+}
+
+// Cancel marks the execution as cancelled.
+func (e *AutomationExecution) Cancel() {
+	e.Status = "cancelled"
 	e.CompletedAt = time.Now()
 	e.Duration = e.CompletedAt.Sub(e.StartedAt)
 }

@@ -5,7 +5,9 @@ package automations
 // refusal path (trigger + invoke-by-reference).
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -289,6 +291,25 @@ func TestEvaluatorSeesArgs(t *testing.T) {
 }
 
 // --- refusal counter ------------------------------------------------------
+
+func TestFireRefusalCounter(t *testing.T) {
+	c := &fireRefusalCounter{}
+	c.record("x")
+	c.record("x")
+	c.record("y")
+	if c.Count() != 3 {
+		t.Errorf("total = %d, want 3", c.Count())
+	}
+	if c.CountFor("x") != 2 || c.CountFor("y") != 1 || c.CountFor("z") != 0 {
+		t.Errorf("per-name counts wrong: x=%d y=%d z=%d", c.CountFor("x"), c.CountFor("y"), c.CountFor("z"))
+	}
+}
+
+// capturingLogger returns a logger writing to buf so a test can assert the
+// loud Warn fired.
+func capturingLogger(buf *bytes.Buffer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
 
 // #2380: a Go emitter passes typed slices; the array contract must admit
 // []string (a Go caller's typed slice).

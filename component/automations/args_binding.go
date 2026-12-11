@@ -10,8 +10,8 @@ package automations
 //
 //   - a missing @required field, a type mismatch, an @enum violation, a
 //     @maxLength overrun, or a @pattern miss makes the automation REFUSE to
-//     fire -- a Warn log naming automation/topic/field/reason. Never a
-//     silent nil, never a partial run.
+//     fire -- a Warn log naming automation/topic/field/reason plus a skip
+//     counter (refusedFires). Never a silent nil, never a partial run.
 //   - unknown extra payload fields are TOLERATED (tolerant-reader): they are
 //     simply not bound; a Debug note records them.
 //
@@ -33,10 +33,12 @@ package automations
 
 import (
 	"fmt"
+	"log/slog"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -322,3 +324,67 @@ func compilePattern(pattern string) *regexp.Regexp {
 }
 
 var patternCache sync.Map // pattern string -> *regexp.Regexp (nil on compile error)
+
+// fireRefusalCounter counts automations that refused to fire because their
+// event payload violated the declared args contract (ADR Decision 2). It is a
+// process-wide counter today; the load/run report machinery (#2357) will
+// surface it -- per automation via CountFor -- once that lands.
+type fireRefusalCounter struct {
+	total  atomic.Int64
+	mu     sync.Mutex
+	byName map[string]int64
+}
+
+func (c *fireRefusalCounter) record(name string) {
+	c.total.Add(1)
+	c.mu.Lock()
+	if c.byName == nil {
+		c.byName = map[string]int64{}
+	}
+	c.byName[name]++
+	c.mu.Unlock()
+}
+
+// Count returns the total number of fire refusals recorded process-wide.
+func (c *fireRefusalCounter) Count() int64 { return c.total.Load() }
+
+// CountFor returns the number of fire refusals recorded for one automation.
+func (c *fireRefusalCounter) CountFor(name string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.byName[name]
+}
+
+// refusedFires is the shared skip counter for args-contract fire refusals.
+var refusedFires = &fireRefusalCounter{}
+
+// refuseFireForArgs records the skip counter and emits the loud Warn for an
+// automation whose event payload violated its args contract. `topic` names
+// the triggering event (or the invoke-by-reference source) for the operator.
+// The executor (the universal entry gate) calls this, and so must any path
+// that refuses a fire before it, so the refusal reads identically everywhere.
+//
+// The `reason` written to the WARN arrives ALREADY REDACTED (memql#3183):
+// validateAutomationArg substitutes <redacted> when it BUILDS the
+// argBindError, so there is no unredacted form of the string for this function
+// to receive, log, or accidentally reconstruct. That direction is deliberate
+// -- redacting at the log site would leave `err.Error()` leaking to every
+// other consumer of the same error (the executor's run error).
+func refuseFireForArgs(logger *slog.Logger, automation, topic string, err error) {
+	field, reason := "", err.Error()
+	var abe *argBindError
+	if e, ok := err.(*argBindError); ok {
+		abe = e
+		field, reason = abe.Field, abe.Reason
+	}
+	refusedFires.record(automation)
+	if logger != nil {
+		logger.Warn("automation refused to fire: event payload violates its declared args contract (event-payload-binding ADR Decision 2, memql#2363)",
+			"component", ComponentName,
+			"automation", automation,
+			"topic", topic,
+			"field", field,
+			"reason", reason,
+		)
+	}
+}
