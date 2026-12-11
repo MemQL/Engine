@@ -269,7 +269,7 @@ func TestADomainNameMayCarryAColon(t *testing.T) {
 // `_`/`.` name, not a core domain, not a directory holding no .memql file,
 // and not a sub-namespace -- of a parent holding .memql files (agents/roles),
 // of a parent carrying a memql.toml (beta/sub), or of a core domain whose
-// files all sit in sub-namespaces (shopify/generated).
+// files all sit in sub-namespaces (catalog/generated).
 func TestMountableDomainRoot(t *testing.T) {
 	tree := fstest.MapFS{
 		"bundle/orders/concepts.memql":  memqlFile(),
@@ -281,9 +281,9 @@ func TestMountableDomainRoot(t *testing.T) {
 		"agents/roles/civic.memql":      memqlFile(),
 		"beta/memql.toml":               manifestFile("memql = \"1.0\"\nedition = \"2026\"\n"),
 		"beta/sub/concepts.memql":       memqlFile(),
-		"shopify/generated/order.memql": memqlFile(),
+		"catalog/generated/order.memql": memqlFile(),
 	}
-	core := currentCore("library", "shopify")
+	core := currentCore("library", "catalog")
 	for _, tc := range []struct {
 		parent, name string
 		want         bool
@@ -295,7 +295,7 @@ func TestMountableDomainRoot(t *testing.T) {
 		{"bundle", "empty", false},
 		{"agents", "roles", false},
 		{"beta", "sub", false},
-		{"shopify", "generated", false},
+		{"catalog", "generated", false},
 	} {
 		parent, err := fs.Sub(tree, tc.parent)
 		if err != nil {

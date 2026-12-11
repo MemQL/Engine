@@ -89,9 +89,6 @@ func (db *MemoryNodesDatabase) CreateMemoryNode(ctx context.Context, node *Memor
 	return nil
 }
 
-// staged-data: MUST-NOT-GATE -- the staged set lives in the runtime, which this
-// package cannot see. A gate here would be a second source of truth for it; the
-// gate belongs where the runtime wires this store.
 func (db *MemoryNodesDatabase) FindMemoryNodes(ctx context.Context, params QueryParams) ([]MemoryNode, error) {
 	bunDB := db.bun()
 	if bunDB == nil {

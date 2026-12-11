@@ -50,23 +50,23 @@ func TestConceptDataStateDerivesFromTheDeclarations(t *testing.T) {
 		},
 		{
 			name:       "an external origin is a mirror",
-			src:        "@origin(\"shopify\")\nconcept probe" + originProbeBody,
+			src:        "@origin(\"webshop\")\nconcept probe" + originProbeBody,
 			want:       parser.DataStateMirror,
-			wantOrigin: "shopify",
+			wantOrigin: "webshop",
 		},
 		{
 			name:       "memql origin with a mirror target is an origin",
-			src:        "@origin(\"memql\")\n@mirroredTo(\"shopify\")\nconcept probe" + originProbeBody,
+			src:        "@origin(\"memql\")\n@mirroredTo(\"webshop\")\nconcept probe" + originProbeBody,
 			want:       parser.DataStateOrigin,
 			wantOrigin: parser.OriginMemQL,
-			wantMirror: []string{"shopify"},
+			wantMirror: []string{"webshop"},
 		},
 		{
 			name:       "mirrored outward without an explicit origin is an origin too",
-			src:        "@mirroredTo(\"shopify\", \"quickBooks\")\nconcept probe" + originProbeBody,
+			src:        "@mirroredTo(\"webshop\", \"generalLedger\")\nconcept probe" + originProbeBody,
 			want:       parser.DataStateOrigin,
 			wantOrigin: parser.OriginMemQL,
-			wantMirror: []string{"shopify", "quickBooks"},
+			wantMirror: []string{"webshop", "generalLedger"},
 		},
 	}
 	for _, tc := range cases {
@@ -106,23 +106,23 @@ func TestConceptOriginDeclarationsAreRefusedWhenRepeatedOrIncoherent(t *testing.
 	}{
 		{
 			name: "two origins",
-			src:  "@origin(\"shopify\")\n@origin(\"quickBooks\")\nconcept probe" + originProbeBody,
+			src:  "@origin(\"webshop\")\n@origin(\"generalLedger\")\nconcept probe" + originProbeBody,
 			// Refused by the annotation registry's repeat rule (memql#5359).
 			want: "@origin is written more than once on a concept",
 		},
 		{
 			name: "two mirroredTo annotations",
-			src:  "@mirroredTo(\"shopify\")\n@mirroredTo(\"quickBooks\")\nconcept probe" + originProbeBody,
+			src:  "@mirroredTo(\"webshop\")\n@mirroredTo(\"generalLedger\")\nconcept probe" + originProbeBody,
 			want: "@mirroredTo is written more than once on a concept",
 		},
 		{
 			name: "mirroredTo on a mirror",
-			src:  "@origin(\"shopify\")\n@mirroredTo(\"quickBooks\")\nconcept probe" + originProbeBody,
+			src:  "@origin(\"webshop\")\n@mirroredTo(\"generalLedger\")\nconcept probe" + originProbeBody,
 			want: "MIRROR",
 		},
 		{
 			name: "malformed connector name",
-			src:  "@origin(\"Shopify\")\nconcept probe" + originProbeBody,
+			src:  "@origin(\"Webshop\")\nconcept probe" + originProbeBody,
 			want: "lowerCamelCase",
 		},
 	}
@@ -143,12 +143,12 @@ func TestConceptOriginDeclarationsAreRefusedWhenRepeatedOrIncoherent(t *testing.
 // origin and every target, and never "memql".
 func TestDeclaredConnectorsNamesEveryConnectorTheConceptDependsOn(t *testing.T) {
 	c, err := buildConceptFromSource(t,
-		"@mirroredTo(\"shopify\", \"quickBooks\")\nconcept probe"+originProbeBody)
+		"@mirroredTo(\"webshop\", \"generalLedger\")\nconcept probe"+originProbeBody)
 	if err != nil {
 		t.Fatalf("BuildConceptFromDecl: %v", err)
 	}
 	got := c.DeclaredConnectors()
-	want := []string{"quickBooks", "shopify"}
+	want := []string{"generalLedger", "webshop"}
 	if len(got) != len(want) {
 		t.Fatalf("DeclaredConnectors() = %v, want %v", got, want)
 	}

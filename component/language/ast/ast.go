@@ -1548,15 +1548,15 @@ type ActionCallArg struct {
 // 5 / memql#2325, epic #2322):
 //
 //	@sideEffect("write")
-//	@description("Create a git tag + GitHub release for a version.")
-//	capability integration.github.tagRelease {
+//	@description("Create a git tag + release for a version.")
+//	capability integration.repo.tagRelease {
 //	  args { repo string @required; tag string @required }
 //	}
 //
 // A capability is declared like a typed, side-effect-classified builtin
 // with NO body -- it is SURFACE-BACKED: the implementation is supplied
 // by the runtime surface (fs / shell / http / integration / utcp), not
-// the DSL. Its Name is namespaced/dotted (`integration.github.tagRelease`,
+// the DSL. Its Name is namespaced/dotted (`integration.repo.tagRelease`,
 // `fs.readFile`, `shell.script`, `http.get`, `utcp.<tool>`).
 //
 // The `@sideEffect("read"|"write"|"exec")` annotation -- the UNSPOOFABLE
@@ -1577,7 +1577,7 @@ type CapabilityDecl struct {
 	// immediately above this declaration (memql#2633, capture-only;
 	// description sourcing flips in #2634).
 	DocComment string
-	Name       string       // dotted/namespaced capability verb (e.g. "integration.github.tagRelease")
+	Name       string       // dotted/namespaced capability verb (e.g. "integration.repo.tagRelease")
 	Attributes []*Attribute // capability-level annotations (@sideEffect, @description, @enabled/@disabled)
 	Args       *ArgsSchema  // input schema from the `args { ... }` block; nil when omitted
 	Path       string       // source path, for errors/diagnostics

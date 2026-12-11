@@ -59,8 +59,7 @@ import (
 //
 // A name is something any author chooses, and the tree the engine loads holds
 // more than the engine's own domains: every runtime domain mounted at
-// MEMQL_DSL_PATH, which is where each staged package arrives. So the list is
-// never consulted with a name alone. It is
+// MEMQL_DSL_PATH. So the list is never consulted with a name alone. It is
 // asked with the automation's ORIGIN as the loader recorded it (AutomationOrigin,
 // from the layer of the tree that served the file -- dsl.SourceOf), and only
 // the engine's own tree answers. An automation of any other origin that carries
@@ -117,8 +116,8 @@ type AutomationOrigin uint8
 
 const (
 	// AutomationOriginOther: anything that is not the engine's own tree -- a
-	// runtime domain (a staged package), an authored or a caller-supplied
-	// automation, or an origin nobody recorded.
+	// runtime domain, an authored or a caller-supplied automation, or an
+	// origin nobody recorded.
 	AutomationOriginOther AutomationOrigin = iota
 	// AutomationOriginEngine: the engine's own compiled-in dsl/ tree, or the
 	// engine's own Go acting as one of that tree's automations.

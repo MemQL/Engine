@@ -22,11 +22,10 @@ package parser
 // grammar, and new Go that composes a call should call this rather than add a
 // tenth private copy. The copies that predate it (component/proving,
 // component/server/{fileversion,uploadsession}, integrations/release,
-// integrations/shopify, component/memql, component/workjournal,
-// component/safety/approval) already render the named form correctly and are
-// left alone deliberately: their error and sorting contracts differ, and
-// rewriting eight correct renderers is a change with risk and no defect
-// behind it.
+// component/memql, component/workjournal, component/safety/approval) already
+// render the named form correctly and are left alone deliberately: their error
+// and sorting contracts differ, and rewriting those correct renderers is a
+// change with risk and no defect behind it.
 //
 // WHAT THIS DOES NOT DO. It renders SYNTAX. It does not know whether `fn`
 // exists, whether the argument names are declared, or whether the values fit

@@ -198,10 +198,9 @@ type (
 		// THE WRITE PATH READS THESE. A concept whose DataState is
 		// mirror is read-only by construction: component/memql's
 		// mirror write guard refuses every write to it that does not
-		// come from the connector Origin names -- mutation, handler,
-		// raw insert and staged write alike. So nil-vs-set
-		// here is a different set of ACCEPTED WRITES, not carried
-		// metadata.
+		// come from the connector Origin names -- mutation, handler and
+		// raw insert alike. So nil-vs-set here is a different set of
+		// ACCEPTED WRITES, not carried metadata.
 		Origin     string   `json:"origin,omitempty"`
 		MirroredTo []string `json:"mirroredTo,omitempty"`
 

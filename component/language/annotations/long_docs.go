@@ -24,9 +24,7 @@ package annotations
 // unified_kinds_loader.go (seed), unified_spec_loader.go and
 // spec_converter.go (spec, trait) and actions/loader.go (action);
 // capabilities in capability_loader.go and
-// actions/catalog.go; the underscore rule in core/dslfs/walker.go; the
-// authored lifecycle in authoring_session.go, authoring_staged.go,
-// authoring_promote_durable.go and authoring_sandbox.go.
+// actions/catalog.go; the underscore rule in core/dslfs/walker.go.
 const docDisabled = "Takes the construct out of service without deleting it. Every construct is enabled by default and `@enabled` " +
 	"is an accepted no-op, so `@disabled` is the only off switch. A disabled construct stays in the tree, is still maintained, " +
 	"and must stay valid, because re-enabling it is only removing the annotation. What it does depends on the construct:\n" +

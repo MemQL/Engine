@@ -33,8 +33,8 @@ func TestParseBelongsToAcceptsEachSpelling(t *testing.T) {
 	}{
 		{`@belongsTo(account)`, BelongsToDecl{Scope: BelongsToAccount}},
 		{`@belongsTo(account, via="goalId")`, BelongsToDecl{Scope: BelongsToAccount, Via: "goalId"}},
-		{`@belongsTo(account, via="storeId", parent="v1:shopify:store")`,
-			BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:shopify:store"}},
+		{`@belongsTo(account, via="storeId", parent="v1:retail:store")`,
+			BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:retail:store"}},
 		{`@belongsTo(account, shared)`, BelongsToDecl{Scope: BelongsToAccount, Shared: true}},
 		{`@belongsTo(account, stated)`, BelongsToDecl{Scope: BelongsToAccount, Stated: true}},
 		{`@belongsTo(account, shared, stated)`, BelongsToDecl{Scope: BelongsToAccount, Shared: true, Stated: true}},
@@ -42,8 +42,8 @@ func TestParseBelongsToAcceptsEachSpelling(t *testing.T) {
 		// Keys are a set: the order an author writes them in changes nothing.
 		{`@belongsTo(shared, account)`, BelongsToDecl{Scope: BelongsToAccount, Shared: true}},
 		{`@belongsTo(stated, shared, account)`, BelongsToDecl{Scope: BelongsToAccount, Shared: true, Stated: true}},
-		{`@belongsTo(parent="v1:shopify:store", via="storeId", account)`,
-			BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:shopify:store"}},
+		{`@belongsTo(parent="v1:retail:store", via="storeId", account)`,
+			BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:retail:store"}},
 		// A value is trimmed, so a padded field name is the field.
 		{`@belongsTo(account, via=" goalId ")`, BelongsToDecl{Scope: BelongsToAccount, Via: "goalId"}},
 		// `stays` sits beside account in any of its forms.
@@ -92,7 +92,7 @@ func TestParseBelongsToRefusesWhatMeansNothing(t *testing.T) {
 		{"parent with no via", `@belongsTo(account, parent="v1:x:y")`, CodeBelongsToConflict, "has no `via`"},
 		{"shared beside via", `@belongsTo(account, shared, via="goalId")`, CodeBelongsToConflict, "`shared` is declared on the parent concept only"},
 		{"stated beside via", `@belongsTo(account, stated, via="goalId")`, CodeBelongsToConflict, "`stated` leaves the account to the concept's own writers"},
-		{"stated beside via and parent", `@belongsTo(account, stated, via="storeId", parent="v1:shopify:store")`, CodeBelongsToConflict, "`stated` leaves the account to the concept's own writers"},
+		{"stated beside via and parent", `@belongsTo(account, stated, via="storeId", parent="v1:retail:store")`, CodeBelongsToConflict, "`stated` leaves the account to the concept's own writers"},
 		{"an empty via", `@belongsTo(account, via="")`, CodeBelongsToViaUnknown, "names no field"},
 		{"a blank via", `@belongsTo(account, via="  ")`, CodeBelongsToViaUnknown, "names no field"},
 		{"an empty parent", `@belongsTo(account, via="storeId", parent="")`, CodeBelongsToParentUnknown, "names no concept"},
@@ -184,15 +184,15 @@ func TestBelongsToFormatParseRoundTrip(t *testing.T) {
 		{BelongsToDecl{Scope: BelongsToAccount, Stated: true}, `@belongsTo(account, stated)`},
 		{BelongsToDecl{Scope: BelongsToAccount, Shared: true, Stated: true}, `@belongsTo(account, shared, stated)`},
 		{BelongsToDecl{Scope: BelongsToAccount, Via: "goalId"}, `@belongsTo(account, via="goalId")`},
-		{BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:shopify:store"},
-			`@belongsTo(account, via="storeId", parent="v1:shopify:store")`},
+		{BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:retail:store"},
+			`@belongsTo(account, via="storeId", parent="v1:retail:store")`},
 		{BelongsToDecl{Scope: BelongsToAccount, Stays: BelongsToStaysSignin}, `@belongsTo(account, stays="signin")`},
 		{BelongsToDecl{Scope: BelongsToAccount, Via: "siteId", Stays: BelongsToStaysTransit},
 			`@belongsTo(account, via="siteId", stays="transit")`},
 		{BelongsToDecl{Scope: BelongsToAccount, Shared: true, Stated: true, Stays: BelongsToStaysMachine},
 			`@belongsTo(account, shared, stated, stays="machine")`},
-		{BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:shopify:store", Stays: BelongsToStaysTransit},
-			`@belongsTo(account, via="storeId", parent="v1:shopify:store", stays="transit")`},
+		{BelongsToDecl{Scope: BelongsToAccount, Via: "storeId", Parent: "v1:retail:store", Stays: BelongsToStaysTransit},
+			`@belongsTo(account, via="storeId", parent="v1:retail:store", stays="transit")`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.want, func(t *testing.T) {

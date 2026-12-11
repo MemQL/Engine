@@ -12,9 +12,9 @@ import (
 // three states, and the three states are the whole vocabulary --
 // there is deliberately no fourth.
 //
-//	@origin("shopify")            concept product { ... }            // mirror
+//	@origin("webshop")            concept product { ... }            // mirror
 //	@origin("memql")
-//	@mirroredTo("shopify")        concept creditLimit { ... }        // origin
+//	@mirroredTo("generalLedger")  concept creditLimit { ... }        // origin
 //	                              concept plan { ... }               // native
 //
 // The sentence the docs carry: MemQL is the origin of what it owns, a
@@ -23,8 +23,9 @@ import (
 // THIS FILE IS THE DECLARATION SURFACE, AND WHAT IT PRODUCES IS
 // ENFORCED. component/memql/mirror_write_guard.go refuses every write to
 // a mirror concept that does not come from the connector its origin
-// names -- users, raw inserts and staged writes alike -- and component/memql/rowauthz_connector.go admits a connector
-// actor to exactly the concepts that name it. So a mis-parse here is an
+// names -- users and raw inserts alike -- and
+// component/memql/rowauthz_connector.go admits a connector actor to
+// exactly the concepts that name it. So a mis-parse here is an
 // authorization outcome, not a lost annotation, which is the same
 // property rowauthz_binding.go carries and the reason both live beside
 // the parser rather than inside a consumer.
@@ -165,7 +166,7 @@ func ParseOrigin(attr *Attribute) (string, error) {
 	if len(attr.Args) > 0 {
 		return "", fmt.Errorf(
 			"@%s takes a single quoted name, not keyword arguments -- write @%s(%q) or @%s(%q)",
-			OriginAnnotation, OriginAnnotation, OriginMemQL, OriginAnnotation, "shopify")
+			OriginAnnotation, OriginAnnotation, OriginMemQL, OriginAnnotation, "webshop")
 	}
 	name, ok := attr.Value.(string)
 	if !ok {
@@ -178,7 +179,7 @@ func ParseOrigin(attr *Attribute) (string, error) {
 				OriginAnnotation, OriginAnnotation, OriginMemQL, MirroredToAnnotation)
 		}
 		return "", fmt.Errorf("@%s requires a quoted connector name -- write @%s(%q)",
-			OriginAnnotation, OriginAnnotation, "shopify")
+			OriginAnnotation, OriginAnnotation, "webshop")
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -207,7 +208,7 @@ func ParseMirroredTo(attr *Attribute) ([]string, error) {
 	if len(attr.Args) > 0 {
 		return nil, fmt.Errorf(
 			"@%s takes quoted connector names, not keyword arguments -- write @%s(%q)",
-			MirroredToAnnotation, MirroredToAnnotation, "shopify")
+			MirroredToAnnotation, MirroredToAnnotation, "webshop")
 	}
 
 	var names []string
@@ -218,7 +219,7 @@ func ParseMirroredTo(attr *Attribute) ([]string, error) {
 		names = append(names, v...)
 	default:
 		return nil, fmt.Errorf("@%s requires at least one quoted connector name -- write @%s(%q)",
-			MirroredToAnnotation, MirroredToAnnotation, "shopify")
+			MirroredToAnnotation, MirroredToAnnotation, "webshop")
 	}
 
 	seen := make(map[string]struct{}, len(names))
@@ -261,7 +262,7 @@ func ParseMirroredTo(attr *Attribute) ([]string, error) {
 func connectorNameFormHint(name string) string {
 	return fmt.Sprintf(
 		"a connector name is a lowerCamelCase identifier (letters and digits, starting lowercase), e.g. %q or %q -- %q is not",
-		"shopify", "quickBooks", name)
+		"webshop", "generalLedger", name)
 }
 
 // ValidateOriginDecl checks the half of a declaration that needs BOTH

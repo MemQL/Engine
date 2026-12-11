@@ -250,9 +250,9 @@ func AssembleConceptIdFromDeclInDir(decl *ConceptDecl, dir, pinned string) (stri
 		// The pin used to be consulted only to VALIDATE an explicit
 		// @namespace, and the absent case fell straight to `dir`. That was
 		// sound while the annotation existed, and became the whole
-		// mechanism when memql#5375 retired it: dsl/shopify/generated/ is a
-		// NESTED directory, so `dir` is "shopify/generated" -- which is not
-		// a legal namespace at all -- and dsl/deployment/ pins "cluster", so
+		// mechanism once the annotation was retired: dsl/catalog/generated/
+		// is a NESTED directory, so `dir` is "catalog/generated" -- which is
+		// not a legal namespace at all -- and dsl/deployment/ pins "cluster", so
 		// falling to `dir` would have moved every id it declares from
 		// v1:cluster:* to v1:deployment:*.
 		//

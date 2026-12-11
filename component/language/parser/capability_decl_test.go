@@ -11,8 +11,8 @@ import (
 // args block with the same field grammar as action/builtin.
 func TestParseCapabilityDecl_GoldenPath(t *testing.T) {
 	source := `@sideEffect("write")
-@description("Create a git tag + GitHub release for a version.")
-capability integration.github.tagRelease {
+@description("Create a git tag + release for a version.")
+capability integration.repo.tagRelease {
   args {
     repo string @required
     tag  string @required
@@ -22,8 +22,8 @@ capability integration.github.tagRelease {
 	if err != nil {
 		t.Fatalf("ParseCapabilityDecl: %v", err)
 	}
-	if decl.Name != "integration.github.tagRelease" {
-		t.Errorf("Name = %q, want integration.github.tagRelease", decl.Name)
+	if decl.Name != "integration.repo.tagRelease" {
+		t.Errorf("Name = %q, want integration.repo.tagRelease", decl.Name)
 	}
 	// @sideEffect + @description land on the capability-level attributes.
 	gotSideEffect, gotDescription := "", ""
@@ -80,7 +80,7 @@ capability shell.script { }`)
 // never procedural.
 func TestParseCapabilityDecl_RejectsBodyBlock(t *testing.T) {
 	_, err := ParseCapabilityDecl(`@sideEffect("write")
-capability integration.github.tagRelease {
+capability integration.repo.tagRelease {
   body {
     return 1
   }

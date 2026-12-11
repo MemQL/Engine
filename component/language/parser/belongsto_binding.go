@@ -5,7 +5,7 @@ package parser
 //
 //	@belongsTo(account)                    its rows belong to an account
 //	@belongsTo(account, via="goalId")      ... the account of the row `goalId` names
-//	@belongsTo(account, via="storeId", parent="v1:shopify:store")
+//	@belongsTo(account, via="storeId", parent="v1:retail:store")
 //	                                       ... the same, where the field carries no
 //	                                       @relationship to say which concept it names
 //	@belongsTo(account, shared)            ... and a row with no account is provided

@@ -1978,8 +1978,8 @@ func lowerActionCallArgs(args map[string]any) []*ActionCallArg {
 // (construct-invocation ADR Decision 4, Story 5 / memql#2325):
 //
 //	@sideEffect("write")
-//	@description("Create a git tag + GitHub release for a version.")
-//	capability integration.github.tagRelease {
+//	@description("Create a git tag + release for a version.")
+//	capability integration.repo.tagRelease {
 //	  args { repo string @required; tag string @required }
 //	}
 //
@@ -2006,7 +2006,7 @@ func (p *Parser) parseCapabilityDecl(attrs []*Attribute) (*CapabilityDecl, error
 	name := p.current.Literal
 	if !strings.Contains(name, ".") {
 		return nil, newParseErrorf(&p.current,
-			"capability name %q must be namespaced/dotted (fs.* / shell.* / http.* / integration.* / utcp.*), e.g. `integration.github.tagRelease`", name)
+			"capability name %q must be namespaced/dotted (fs.* / shell.* / http.* / integration.* / utcp.*), e.g. `integration.repo.tagRelease`", name)
 	}
 	decl := &CapabilityDecl{Name: name, Attributes: attrs}
 	p.advance()

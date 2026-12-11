@@ -13,7 +13,7 @@ func TestBusPersistentSubscriptionSurvivesClientChurn(t *testing.T) {
 	var deliveries atomic.Int32
 	stop := bus.Subscribe("graph.node.created.v1:platform:inboundRequest", func(Event) {
 		deliveries.Add(1)
-	}, WithSubscriberName("automation:triggerPipelinesOnGitHubDelivery"))
+	}, WithSubscriberName("automation:triggerOnWebhookDelivery"))
 	defer stop()
 
 	// Cross the former three-character ID's entire 26*10*26 namespace twice.

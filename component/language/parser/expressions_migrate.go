@@ -76,8 +76,8 @@ type PredicateInfo struct {
 
 // xmWrapWidth is the width, measured from the `filter` keyword, past which a
 // rewritten filter clause is broken at its top-level connectives. The lambda
-// header and `row.` prefixes lengthen every clause; without a break the
-// 65-query Shopify family alone would carry 150-column lines.
+// header and `row.` prefixes lengthen every clause; without a break one
+// 65-query family alone would carry 150-column lines.
 const xmWrapWidth = 110
 
 var (
@@ -1513,7 +1513,7 @@ func (c xmConverter) stringValue(s string) (ast.ExpressionNode, error) {
 	// a comparison's left side and the filter compiler binds a string value as
 	// a literal. So `status == active` and `id == v1:crm:lead` are string
 	// comparisons today and are written as the strings they are. Where the
-	// author evidently meant a second field (`overage > reportedToStripe`),
+	// author evidently meant a second field (`overage > reportedToLedger`),
 	// the quotes make that long-standing mismatch visible instead of
 	// silently changing what the clause does.
 	return &ast.LiteralExpr{Value: s}, nil

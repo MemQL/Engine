@@ -559,11 +559,11 @@ func BindingGroups(ctx context.Context, src GrantSource, subject Subject) []stri
 // role the subject carries, or by the role the person's row stores when the
 // subject is a stand-in. And one request resolves one person under two roles:
 // the durable authoring writes put a writer the server built for the caller
-// over the caller's own session (component/memql, authoring_staged.go and its
-// like). Keyed without them, whichever was asked first answered for both, so a
-// client's deny on its group could bar the cluster owner for the rest of that
-// request, or miss the writer it binds (Review R3, the grant memo lead
-// deferred from Task B13; TestTheGrantMemoKeepsTheRoleAndTheStandInApart).
+// over the caller's own session. Keyed without them, whichever was asked first
+// answered for both, so a client's deny on its group could bar the cluster
+// owner for the rest of that request, or miss the writer it binds (Review R3,
+// the grant memo lead deferred from Task B13;
+// TestTheGrantMemoKeepsTheRoleAndTheStandInApart).
 type grantMemo struct {
 	mu      sync.Mutex
 	entries map[string]*grantMemoEntry

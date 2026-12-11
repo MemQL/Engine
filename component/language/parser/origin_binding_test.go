@@ -24,9 +24,9 @@ func TestParseOriginAcceptsAConnectorNameAndTheMemQLDefault(t *testing.T) {
 		line string
 		want string
 	}{
-		{`@origin("shopify")`, "shopify"},
+		{`@origin("webshop")`, "webshop"},
 		{`@origin("memql")`, OriginMemQL},
-		{`@origin("quickBooks")`, "quickBooks"},
+		{`@origin("generalLedger")`, "generalLedger"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.line, func(t *testing.T) {
@@ -48,10 +48,10 @@ func TestParseOriginRefusesMalformedDeclarations(t *testing.T) {
 		want string
 	}{
 		{"empty name", `@origin("")`, "is empty"},
-		{"two origins", `@origin("shopify", "quickBooks")`, "exactly one name"},
-		{"keyword args", `@origin(name="shopify")`, "not keyword arguments"},
-		{"upper camel", `@origin("Shopify")`, "lowerCamelCase"},
-		{"snake case", `@origin("quick_books")`, "lowerCamelCase"},
+		{"two origins", `@origin("webshop", "generalLedger")`, "exactly one name"},
+		{"keyword args", `@origin(name="webshop")`, "not keyword arguments"},
+		{"upper camel", `@origin("Webshop")`, "lowerCamelCase"},
+		{"snake case", `@origin("general_ledger")`, "lowerCamelCase"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,8 +71,8 @@ func TestParseMirroredToAcceptsOneOrManyTargets(t *testing.T) {
 		line string
 		want []string
 	}{
-		{`@mirroredTo("shopify")`, []string{"shopify"}},
-		{`@mirroredTo("shopify", "quickBooks")`, []string{"shopify", "quickBooks"}},
+		{`@mirroredTo("webshop")`, []string{"webshop"}},
+		{`@mirroredTo("webshop", "generalLedger")`, []string{"webshop", "generalLedger"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.line, func(t *testing.T) {
@@ -101,9 +101,9 @@ func TestParseMirroredToRefusesMalformedDeclarations(t *testing.T) {
 	}{
 		{"empty name", `@mirroredTo("")`, "is empty"},
 		{"memql as a target", `@mirroredTo("memql")`, "not a mirror target"},
-		{"repeated target", `@mirroredTo("shopify", "shopify")`, "twice"},
-		{"keyword args", `@mirroredTo(target="shopify")`, "not keyword arguments"},
-		{"malformed name", `@mirroredTo("Shopify")`, "lowerCamelCase"},
+		{"repeated target", `@mirroredTo("webshop", "webshop")`, "twice"},
+		{"keyword args", `@mirroredTo(target="webshop")`, "not keyword arguments"},
+		{"malformed name", `@mirroredTo("Webshop")`, "lowerCamelCase"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,9 +128,9 @@ func TestDataStateDerivesFromTheTwoDeclarations(t *testing.T) {
 	}{
 		{"no declaration at all", OriginDecl{}, DataStateNative},
 		{"explicit memql, no targets", OriginDecl{Origin: OriginMemQL}, DataStateNative},
-		{"external origin", OriginDecl{Origin: "shopify"}, DataStateMirror},
-		{"memql with one target", OriginDecl{Origin: OriginMemQL, MirroredTo: []string{"shopify"}}, DataStateOrigin},
-		{"absent origin with a target", OriginDecl{MirroredTo: []string{"shopify"}}, DataStateOrigin},
+		{"external origin", OriginDecl{Origin: "webshop"}, DataStateMirror},
+		{"memql with one target", OriginDecl{Origin: OriginMemQL, MirroredTo: []string{"webshop"}}, DataStateOrigin},
+		{"absent origin with a target", OriginDecl{MirroredTo: []string{"webshop"}}, DataStateOrigin},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -144,19 +144,19 @@ func TestDataStateDerivesFromTheTwoDeclarations(t *testing.T) {
 // A mirror may not also be mirrored onward from here: re-mirroring is
 // the origin's job (D2/D3).
 func TestMirroredToOnAnExternalOriginIsRefused(t *testing.T) {
-	err := ValidateOriginDecl(OriginDecl{Origin: "shopify", MirroredTo: []string{"quickBooks"}})
+	err := ValidateOriginDecl(OriginDecl{Origin: "webshop", MirroredTo: []string{"generalLedger"}})
 	if err == nil {
 		t.Fatal("ValidateOriginDecl admitted @mirroredTo on a mirror concept -- a mirror that also publishes is a second origin wearing the first one's badge")
 	}
-	for _, want := range []string{"MIRROR", "shopify", "@mirroredTo"} {
+	for _, want := range []string{"MIRROR", "webshop", "@mirroredTo"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("refusal %q does not mention %q -- the message has to name the way out", err, want)
 		}
 	}
-	if err := ValidateOriginDecl(OriginDecl{Origin: OriginMemQL, MirroredTo: []string{"shopify"}}); err != nil {
+	if err := ValidateOriginDecl(OriginDecl{Origin: OriginMemQL, MirroredTo: []string{"webshop"}}); err != nil {
 		t.Errorf("ValidateOriginDecl refused a legitimate origin declaration: %v", err)
 	}
-	if err := ValidateOriginDecl(OriginDecl{Origin: "shopify"}); err != nil {
+	if err := ValidateOriginDecl(OriginDecl{Origin: "webshop"}); err != nil {
 		t.Errorf("ValidateOriginDecl refused a plain mirror: %v", err)
 	}
 }
@@ -172,8 +172,8 @@ func TestConnectorsNamesEveryDeclaredConnectorAndNeverMemQL(t *testing.T) {
 	}{
 		{"native", OriginDecl{}, nil},
 		{"explicit memql origin", OriginDecl{Origin: OriginMemQL}, nil},
-		{"mirror", OriginDecl{Origin: "shopify"}, []string{"shopify"}},
-		{"origin with two targets", OriginDecl{Origin: OriginMemQL, MirroredTo: []string{"shopify", "quickBooks"}}, []string{"quickBooks", "shopify"}},
+		{"mirror", OriginDecl{Origin: "webshop"}, []string{"webshop"}},
+		{"origin with two targets", OriginDecl{Origin: OriginMemQL, MirroredTo: []string{"webshop", "generalLedger"}}, []string{"generalLedger", "webshop"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,9 +193,9 @@ func TestConnectorsNamesEveryDeclaredConnectorAndNeverMemQL(t *testing.T) {
 // Anything the renderers emit must read back to the same declaration.
 func TestOriginDeclarationsRoundTripThroughTheRenderers(t *testing.T) {
 	cases := []OriginDecl{
-		{Origin: "shopify"},
-		{Origin: OriginMemQL, MirroredTo: []string{"shopify"}},
-		{Origin: OriginMemQL, MirroredTo: []string{"shopify", "quickBooks"}},
+		{Origin: "webshop"},
+		{Origin: OriginMemQL, MirroredTo: []string{"webshop"}},
+		{Origin: OriginMemQL, MirroredTo: []string{"webshop", "generalLedger"}},
 	}
 	for _, decl := range cases {
 		t.Run(string(decl.State())+"/"+decl.Origin, func(t *testing.T) {

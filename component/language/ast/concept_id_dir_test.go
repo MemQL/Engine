@@ -23,9 +23,9 @@ func TestAssembleConceptIdFromDeclInDir(t *testing.T) {
 		}
 	})
 	// THE PIN IS THE DERIVATION, not a cross-check. @namespace used to WIN
-	// over the directory and the pin only validated it; epic memql#5375
-	// retired the annotation, so the pin is the only expression of a
-	// divergence left -- and it has to be APPLIED, or dsl/shopify/generated
+	// over the directory and the pin only validated it; the annotation is
+	// retired, so the pin is the only expression of a divergence left --
+	// and it has to be APPLIED, or a domain like dsl/catalog/generated
 	// (nested, so its directory is not a legal namespace at all) and
 	// dsl/deployment (pinned to "cluster") both lose their ids.
 	t.Run("pin-is-the-namespace", func(t *testing.T) {

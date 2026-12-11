@@ -159,7 +159,7 @@ var xmtClauses = []struct{ name, in, want string }{
 			"               && (args.door == nil || row.door == args.door)\n" +
 			"               && (args.rule == nil || row.rule == args.rule)\n" +
 			"               && (args.outcome == nil || row.outcome == args.outcome)"},
-	{"the Shopify family, wrapped past 110 columns",
+	{"the store-scoped queries, wrapped past 110 columns",
 		`  filter    storeId==args.storeId && isNotDeleted && actor.isClusterOwner==true && when(args.since) { updatedAt>=args.since }`,
 		"  filter    row => row.storeId == args.storeId\n" +
 			"                && isNotDeleted(row)\n" +

@@ -324,7 +324,7 @@ var placementTable = concat(
 
 	// ---- Action / Capability --------------------------------------------
 	lifecycle(Action, "Tag a release in the repository."),
-	lifecycle(Capability, "Create a git tag and a GitHub release for a version."),
+	lifecycle(Capability, "Create a git tag and a release for a version."),
 	[]Placement{
 		{Receiver: Capability, Name: "sideEffect", Forms: FormString, Example: `@sideEffect("write")`},
 	},
@@ -363,7 +363,7 @@ var placementTable = concat(
 		{Receiver: Concept, Name: "composable", Forms: FormFlag | FormKeywords, Keys: composableKeys, Example: `@composable(as="ticket", fields="title,status", list="openTickets")`},
 		{Receiver: Concept, Name: "description", Forms: FormString, Example: `@description("A support ticket raised by a customer.")`},
 		{Receiver: Concept, Name: "displayCard", Forms: FormKeywords, Keys: displayCardKeys, Example: `@displayCard(primary="title", secondary="status")`},
-		{Receiver: Concept, Name: "mirroredTo", Forms: FormString | FormStrings, Example: `@mirroredTo("shopify")`},
+		{Receiver: Concept, Name: "mirroredTo", Forms: FormString | FormStrings, Example: `@mirroredTo("generalLedger")`},
 		{Receiver: Concept, Name: "origin", Forms: FormString, Example: `@origin("memql")`},
 		{Receiver: Concept, Name: "retention", Forms: FormKeywords, Keys: retentionKeys, Example: `@retention(ttl="30d", keepLatest=true, archive="required")`, Doc: docRetention},
 		{Receiver: Concept, Name: "rowAuthz", Forms: FormKeywords, Keys: rowAuthzKeys, Example: `@rowAuthz(owner="ownerUserId", clusterOwner)`},
@@ -494,8 +494,8 @@ var Docs = map[string]string{
 	"serverWritten": "Requires internal call origin for every write to this concept, including raw inserts and updates through named mutations. Does not grant read access or bypass row authorization. Use for service-authored evidence and configuration whose public capability validates a request before writing.",
 	// Data origins (epic memql#4378). Two declarations, three derived
 	// states, no fourth.
-	"origin":     "Declares WHERE CHANGES TO THIS CONCEPT ARE MADE -- the system that owns the data. @origin(\"memql\") (the default when the annotation is absent) means MemQL originates it; @origin(\"<connector>\") names an external system, which makes the concept a MIRROR. A mirror is READ-ONLY BY CONSTRUCTION: component/memql refuses every write to it -- mutation, tool handler, raw insert or staged write -- that does not come from the connector the origin names, so what the badge says is what a reader may assume. The name must be a registered connector or the engine REFUSES BOOT naming the concept: a mirror nobody fills is a lie. Pairs with @mirroredTo to derive dataState (mirror | origin | native), which the registry, both SDKs and client data-origin displays read. See docs/public/concepts/data-origins.md.",
-	"mirroredTo": "Declares WHO ELSE HOLDS A COPY of this MemQL-origin concept: @mirroredTo(\"shopify\"), or several names in one annotation. Every write to the concept appends one v1:platform:outboxEntry per target, in the write's own transaction, which a per-connector drain worker delivers with an idempotency key, backoff, dead-lettering and audit. Only valid on a MemQL-origin concept -- @mirroredTo beside an external @origin is REFUSED at load, because re-mirroring somebody else's data onward is the origin's job and a mirror that also publishes is a second origin wearing the first one's badge. Each named connector must be registered or the engine refuses boot: a mirror target nobody drains is a silent drop. See docs/public/concepts/data-origins.md.",
+	"origin":     "Declares WHERE CHANGES TO THIS CONCEPT ARE MADE -- the system that owns the data. @origin(\"memql\") (the default when the annotation is absent) means MemQL originates it; @origin(\"<connector>\") names an external system, which makes the concept a MIRROR. A mirror is READ-ONLY BY CONSTRUCTION: component/memql refuses every write to it -- mutation, tool handler or raw insert -- that does not come from the connector the origin names, so what the badge says is what a reader may assume. The name must be a registered connector or the engine REFUSES BOOT naming the concept: a mirror nobody fills is a lie. Pairs with @mirroredTo to derive dataState (mirror | origin | native), which the registry, both SDKs and client data-origin displays read. See docs/public/concepts/data-origins.md.",
+	"mirroredTo": "Declares WHO ELSE HOLDS A COPY of this MemQL-origin concept: @mirroredTo(\"generalLedger\"), or several names in one annotation. Every write to the concept appends one v1:platform:outboxEntry per target, in the write's own transaction, which a per-connector drain worker delivers with an idempotency key, backoff, dead-lettering and audit. Only valid on a MemQL-origin concept -- @mirroredTo beside an external @origin is REFUSED at load, because re-mirroring somebody else's data onward is the origin's job and a mirror that also publishes is a second origin wearing the first one's badge. Each named connector must be registered or the engine refuses boot: a mirror target nobody drains is a silent drop. See docs/public/concepts/data-origins.md.",
 	// Fields.
 	"required":   "The field is required: a concept write without it fails the schema, and a caller must pass an args or builtin field that carries it. The `!` sigil after the type is the same thing.",
 	"enum":       "The closed set of string values the field accepts: @enum(\"a\", \"b\"). The `enum(\"a\", \"b\")` type is the same constraint in one statement.",

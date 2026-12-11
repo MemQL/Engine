@@ -78,12 +78,12 @@ func TestStartsWith_StringLiteral(t *testing.T) {
 }
 
 func TestStartsWith_ListLiteral(t *testing.T) {
-	got := parseFilterExpr(t, `codeReference startsWith ["integration.email.", "integration.shopify."]`)
+	got := parseFilterExpr(t, `codeReference startsWith ["integration.email.", "integration.webshop."]`)
 	cmp, ok := got.(*ComparisonExpr)
 	if !ok || cmp.Operator != OpStartsWith {
 		t.Fatalf("expected an OpStartsWith comparison, got %#v", got)
 	}
-	want := []any{"integration.email.", "integration.shopify."}
+	want := []any{"integration.email.", "integration.webshop."}
 	if !reflect.DeepEqual(cmp.Value, want) {
 		t.Fatalf("list value = %#v, want %#v", cmp.Value, want)
 	}

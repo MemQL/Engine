@@ -10,7 +10,7 @@ import (
 // rebuilding it on the receiving node yields the same identity the sending node saw.
 func TestForwardedClaimsRoundtrip(t *testing.T) {
 	original := UserIdentity{
-		Subject:     "auth0|abc123",
+		Subject:     "idp|abc123",
 		Email:       "alice@example.com",
 		PhoneNumber: "+15551234567",
 		Role:        "admin",
@@ -19,8 +19,8 @@ func TestForwardedClaimsRoundtrip(t *testing.T) {
 	}
 
 	claims := ForwardedClaimsFromIdentity(original)
-	if got := claims["sub"]; got != "auth0|abc123" {
-		t.Errorf("sub claim: want %q, got %q", "auth0|abc123", got)
+	if got := claims["sub"]; got != "idp|abc123" {
+		t.Errorf("sub claim: want %q, got %q", "idp|abc123", got)
 	}
 	if got := claims["email"]; got != "alice@example.com" {
 		t.Errorf("email claim: want %q, got %q", "alice@example.com", got)
@@ -31,8 +31,8 @@ func TestForwardedClaimsRoundtrip(t *testing.T) {
 	if tok == nil {
 		t.Fatal("TokenInfoFromContext returned nil after ContextWithForwardedClaims")
 	}
-	if tok.Subject != "auth0|abc123" {
-		t.Errorf("rebuilt subject: want %q, got %q", "auth0|abc123", tok.Subject)
+	if tok.Subject != "idp|abc123" {
+		t.Errorf("rebuilt subject: want %q, got %q", "idp|abc123", tok.Subject)
 	}
 
 	got, err := UserIdentityFromContext(ctx)
