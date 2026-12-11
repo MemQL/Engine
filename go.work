@@ -28,6 +28,7 @@ use (
 	./component/metrics
 	./component/provenance
 	./component/secret
+	./component/server
 	./core
 	./dsl
 )

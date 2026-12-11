@@ -1,0 +1,210 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+type (
+	StrictServerInterface interface {
+		GetHealthz(ctx context.Context, request GetHealthzRequestObject) (GetHealthzResponseObject, error)
+	}
+
+	StrictHandlerFunc    func(ctx context.Context, w http.ResponseWriter, r *http.Request, request interface{}) (interface{}, error)
+	StrictMiddlewareFunc func(StrictHandlerFunc, string) StrictHandlerFunc
+	MiddlewareFunc       func(http.Handler) http.Handler
+
+	ServeMux interface {
+		http.Handler
+		HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+	}
+
+	ServerInterface = *strictHandler
+)
+
+type strictHandler struct {
+	server               StrictServerInterface
+	middlewares          []StrictMiddlewareFunc
+	requestErrorHandler  func(http.ResponseWriter, *http.Request, error)
+	responseErrorHandler func(http.ResponseWriter, *http.Request, error)
+}
+
+type StrictHTTPServerOptions struct {
+	RequestErrorHandlerFunc  func(http.ResponseWriter, *http.Request, error)
+	ResponseErrorHandlerFunc func(http.ResponseWriter, *http.Request, error)
+}
+
+type StdHTTPServerOptions struct {
+	BaseURL          string
+	BaseRouter       ServeMux
+	Middlewares      []MiddlewareFunc
+	ErrorHandlerFunc func(http.ResponseWriter, *http.Request, error)
+}
+
+type (
+	GetHealthzRequestObject  struct{}
+	GetHealthzResponseObject interface {
+		VisitGetHealthzResponse(http.ResponseWriter) error
+	}
+	GetHealthz200JSONResponse struct {
+		Status string `json:"status"`
+		NodeId string `json:"nodeId,omitempty"`
+		// Version is the release this binary was cut from (buildinfo.Version):
+		// what verify-rollout compares from outside, through the front door, to
+		// say a deployment is the release it claims (epic memql#5480). Public
+		// like the rest of this body; the repository and its tags are public.
+		Version string `json:"version,omitempty"`
+		// Commit is the short revision it was built from, "" when unknown.
+		Commit string `json:"commit,omitempty"`
+		// ActiveStreams: open MemqlService.Stream sessions on this pod.
+		// Always serialized (including 0) so the blue/green cutover (#616)
+		// can poll it to know when an OLD-color pod has drained.
+		ActiveStreams int64                    `json:"activeStreams"`
+		NodeType      string                   `json:"nodeType,omitempty"`
+		Flavor        string                   `json:"flavor,omitempty"`
+		GRPCAddress   string                   `json:"grpcAddress,omitempty"`
+		Dependencies  []dependencyHealthStatus `json:"dependencies"`
+	}
+	GetHealthz503JSONResponse struct {
+		Status string `json:"status"`
+		NodeId string `json:"nodeId,omitempty"`
+		// Version and Commit: see GetHealthz200JSONResponse. A draining or
+		// degraded node still says which release it runs; a rollout is judged
+		// while nodes come and go.
+		Version string `json:"version,omitempty"`
+		Commit  string `json:"commit,omitempty"`
+		// ActiveStreams: see GetHealthz200JSONResponse. A draining OLD-color
+		// pod reports 503 here while activeStreams winds down toward 0 (#616).
+		ActiveStreams int64                    `json:"activeStreams"`
+		NodeType      string                   `json:"nodeType,omitempty"`
+		Flavor        string                   `json:"flavor,omitempty"`
+		GRPCAddress   string                   `json:"grpcAddress,omitempty"`
+		Dependencies  []dependencyHealthStatus `json:"dependencies"`
+	}
+)
+
+func (resp GetHealthz200JSONResponse) VisitGetHealthzResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	return json.NewEncoder(w).Encode(resp)
+}
+
+func (resp GetHealthz503JSONResponse) VisitGetHealthzResponse(w http.ResponseWriter) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	return json.NewEncoder(w).Encode(resp)
+}
+
+func NewStrictHandler(si StrictServerInterface, middlewares []StrictMiddlewareFunc) ServerInterface {
+	return NewStrictHandlerWithOptions(si, middlewares, StrictHTTPServerOptions{})
+}
+
+func NewStrictHandlerWithOptions(si StrictServerInterface, middlewares []StrictMiddlewareFunc, opts StrictHTTPServerOptions) ServerInterface {
+	handler := &strictHandler{
+		server:               si,
+		middlewares:          append([]StrictMiddlewareFunc(nil), middlewares...),
+		requestErrorHandler:  defaultStrictRequestErrorHandler,
+		responseErrorHandler: defaultStrictResponseErrorHandler,
+	}
+	if opts.RequestErrorHandlerFunc != nil {
+		handler.requestErrorHandler = opts.RequestErrorHandlerFunc
+	}
+	if opts.ResponseErrorHandlerFunc != nil {
+		handler.responseErrorHandler = opts.ResponseErrorHandlerFunc
+	}
+	return handler
+}
+
+func HandlerWithOptions(handler ServerInterface, options StdHTTPServerOptions) http.Handler {
+	if handler == nil || handler.server == nil {
+		return http.NewServeMux()
+	}
+
+	baseRouter := options.BaseRouter
+	if baseRouter == nil {
+		baseRouter = http.NewServeMux()
+	}
+
+	basePath := strings.TrimSuffix(strings.TrimSpace(options.BaseURL), "/")
+
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/healthz"), handler.getHealthz())
+	// /readyz asserts critical schema presence (#657); plain handler, outside
+	// the OpenAPI strict surface, public + unauthenticated (see PublicPaths).
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/readyz"), ReadyzHandler())
+	// /livez is a pure process-liveness probe (#1117): 200 while the process
+	// can serve HTTP, independent of dependency health AND draining, so a
+	// transient mesh/dep blip never liveness-kills an otherwise-alive pod.
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/livez"), LivezHandler())
+
+	var final http.Handler = baseRouter
+	for i := len(options.Middlewares) - 1; i >= 0; i-- {
+		if mw := options.Middlewares[i]; mw != nil {
+			final = mw(final)
+		}
+	}
+	return final
+}
+
+func (h *strictHandler) applyMiddlewares(final StrictHandlerFunc, operationId string) StrictHandlerFunc {
+	wrapped := final
+	for i := len(h.middlewares) - 1; i >= 0; i-- {
+		wrapped = h.middlewares[i](wrapped, operationId)
+	}
+	return wrapped
+}
+
+func (h *strictHandler) getHealthz() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, r, http.MethodGet)
+			return
+		}
+		handler := h.applyMiddlewares(func(ctx context.Context, _ http.ResponseWriter, _ *http.Request, _ interface{}) (interface{}, error) {
+			return h.server.GetHealthz(ctx, GetHealthzRequestObject{})
+		}, "GetHealthz")
+		resp, err := handler(r.Context(), w, r, GetHealthzRequestObject{})
+		h.writeResponse(w, r, resp, err, func(w http.ResponseWriter, resp interface{}) error {
+			return resp.(GetHealthzResponseObject).VisitGetHealthzResponse(w)
+		})
+	}
+}
+
+func (h *strictHandler) writeResponse(w http.ResponseWriter, r *http.Request, resp interface{}, err error, visit func(http.ResponseWriter, interface{}) error) {
+	if err != nil {
+		h.responseErrorHandler(w, r, err)
+		return
+	}
+	if resp == nil {
+		return
+	}
+	if err := visit(w, resp); err != nil {
+		h.responseErrorHandler(w, r, err)
+	}
+}
+
+func registerRoute(m ServeMux, method, path string, handler http.HandlerFunc) {
+	if path == "" {
+		path = "/"
+	}
+	m.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method {
+			methodNotAllowed(w, r, method)
+			return
+		}
+		handler(w, r)
+	})
+}
+
+func joinPath(base, suffix string) string {
+	if base == "" || base == "/" {
+		return suffix
+	}
+	return strings.TrimRight(base, "/") + suffix
+}
+
+func methodNotAllowed(w http.ResponseWriter, _ *http.Request, allowed string) {
+	w.Header().Set("Allow", allowed)
+	http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+}
