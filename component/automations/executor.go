@@ -478,7 +478,7 @@ func (e *Executor) executeWithEvent(ctx context.Context, automation *Automation,
 	// Chain tracking initialization (when enabled)
 	if e.chainTrackingEnabled {
 		// Build event data for fingerprinting
-		eventData := chainEventData(triggeringEvent, cause.CorrelationId)
+		eventData := chainEventData(triggeringEvent, automation, cause)
 
 		// Compute initial chain head
 		exec.InitialChainHead = ComputeInitialChainHead(

@@ -3,10 +3,11 @@ package automations
 import (
 	"context"
 	"fmt"
-	"github.com/MemQL/Engine/component/events"
-	"github.com/MemQL/Engine/component/metrics"
 	"testing"
 	"time"
+
+	"github.com/MemQL/Engine/component/events"
+	"github.com/MemQL/Engine/component/metrics"
 )
 
 func TestRowBudgetLimitsAndPrunes(t *testing.T) {
@@ -145,5 +146,90 @@ func TestRowBudgetExecutorCountsEveryRefusal(t *testing.T) {
 		if err != nil || run.Status != "completed" {
 			t.Fatalf("non graph row: %+v %v", run, err)
 		}
+	}
+}
+
+func TestChainedEventUsesCompiledReads(t *testing.T) {
+	a, err := NewLoader(LoaderOptions{}).CompileSource(`@trigger(event="node.updated", concept="v1:t:thing")
+automation projectStatus {
+  args {
+    status string
+  }
+  value := args.status ?? ""
+}`, "test:projectStatus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := NewExecutor(ExecutorOptions{StepRegistry: &causeProbeRegistry{}, ChainTrackingEnabled: true, DedupEnabled: true})
+	defer e.Close()
+	fire := func(status, noise, chain string) string {
+		t.Helper()
+		ev := events.NewEvent(a.Trigger.Event, events.KindNodeUpdated, map[string]any{"nodeId": "one", "status": status, "noise": noise})
+		if chain != "" {
+			ev = ev.WithCause(events.Cause{CorrelationId: chain, Depth: 1})
+		}
+		run, err := e.ExecuteWithEvent(context.Background(), a, ev.Topic, &ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Status
+	}
+	for _, c := range []struct{ status, noise, chain, want string }{
+		{"open", "one", "chain", "completed"},
+		{"open", "two", "chain", "skipped"},
+		{"closed", "two", "chain", "completed"},
+		{"open", "two", "other-chain", "completed"},
+		{"open", "three", "", "completed"},
+		{"open", "four", "", "completed"},
+	} {
+		if got := fire(c.status, c.noise, c.chain); got != c.want {
+			t.Fatalf("status=%q, noise=%q, chain=%q: got %q, want %q", c.status, c.noise, c.chain, got, c.want)
+		}
+	}
+}
+
+func TestReadsProjectionIsConservative(t *testing.T) {
+	source := registrySource{reg: Registry{"write": {ConstructKind: ConstructMutation}, "read": {ConstructKind: ConstructQuery}}}
+	a := &Automation{Name: "projection", Trigger: &TriggerConfig{Filter: "row => row.status != \"done\""}, Steps: []*Step{{ID: "write", Type: StepTypeFunction, Function: &FunctionStepConfig{Name: "write", Kind: "mutation", Args: map[string]any{"x": map[string]any{"$expr": "event.payload.value"}}}}}}
+	if err := PrepareExpressions(a); err != nil {
+		t.Fatal(err)
+	}
+	fields := computeReads(a, source)
+	if fmt.Sprint(fields) != "[id nodeId status value]" {
+		t.Fatal(fields)
+	}
+	a.Steps[0].Function.Name = "read"
+	if computeReads(a, source) != nil {
+		t.Fatal("storage query narrowed")
+	}
+}
+
+func TestReadsRejectAmbientExpressions(t *testing.T) {
+	source := registrySource{reg: Registry{}}
+	for _, expr := range []string{`now`, `config`, `partition`, `var("x")`, `systemVar("x")`, `secret("x")`, `systemSecret("x")`} {
+		t.Run(expr, func(t *testing.T) {
+			a := &Automation{Name: "ambient", Steps: []*Step{{ID: "value", Type: StepTypeExpression, Expression: expr}}}
+			if err := PrepareExpressions(a); err != nil {
+				t.Fatal(err)
+			}
+			if got := computeReads(a, source); got != nil {
+				t.Fatalf("ambient %s narrowed to %v", expr, got)
+			}
+		})
+	}
+}
+
+func TestRawTopicUsesReadProjectionButRetainsImpureClock(t *testing.T) {
+	a := &Automation{Name: "raw", Reads: []string{"status"}}
+	ev := events.NewEvent("raw.topic", events.KindUnspecified, map[string]any{"status": "open", "noise": 1, "createdAt": "first"})
+	first := chainEventData(&ev, a, events.Cause{CorrelationId: "chain", Depth: 2})
+	ev.Payload["noise"] = 2
+	second := chainEventData(&ev, a, events.Cause{CorrelationId: "chain", Depth: 2})
+	if ComputeInitialChainHead(a.Name, "event", first, "") != ComputeInitialChainHead(a.Name, "event", second, "") {
+		t.Fatal("raw payload ignored its read projection")
+	}
+	a.Reads = nil
+	if got := chainEventData(&ev, a, events.Cause{CorrelationId: "chain", Depth: 2})["payload"].(map[string]any)["createdAt"]; got != "first" {
+		t.Fatalf("raw createdAt was stripped: %v", got)
 	}
 }

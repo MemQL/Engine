@@ -6,24 +6,30 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/ast"
 	"github.com/MemQL/Engine/component/language/compiler"
 	"github.com/MemQL/Engine/component/language/dslclause"
 	languageParser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // Loader loads automation definitions from the unified DSL tree.
 type Loader struct {
-	logger   *slog.Logger
-	registry memoryNodes.Registry
+	logger      *slog.Logger
+	registry    memoryNodes.Registry
+	functions   *memql.FunctionRegistry
+	loopLogOnce sync.Once
 }
 
 // LoaderOptions configures the automation loader.
 type LoaderOptions struct {
 	Logger   *slog.Logger
 	Registry memoryNodes.Registry
+	// Functions supplies the constructs used to resolve writes in the loop check.
+	Functions *memql.FunctionRegistry
 }
 
 // NewLoader creates a new automation loader using embedded files.
@@ -36,8 +42,9 @@ func NewLoader(opts LoaderOptions) *Loader {
 	}
 
 	return &Loader{
-		logger:   logger,
-		registry: opts.Registry,
+		logger:    logger,
+		registry:  opts.Registry,
+		functions: opts.Functions,
 	}
 }
 
@@ -106,6 +113,10 @@ func (l *Loader) compileMemQL(source, path string) (*Automation, error) {
 // slice of a file placed on its line there: a parse error or a refusal is
 // reported where authored has it (memql#5364).
 func (l *Loader) compileMemQLFrom(authored, source, path string) (*Automation, error) {
+	return l.compileMemQLIn(l.freshFunctionSource, authored, source, path)
+}
+
+func (l *Loader) compileMemQLIn(sources functionSourceOf, authored, source, path string) (*Automation, error) {
 	// An unknown / dead / retired annotation on an automation (#2712) is
 	// refused by the parser below, against the annotation registry, when
 	// parseResolveCompile parses the source (memql#5359) -- the same gate
@@ -195,6 +206,7 @@ func (l *Loader) compileMemQLFrom(authored, source, path string) (*Automation, e
 	if err := prepareLoopAndMode(&automation); err != nil {
 		return nil, err
 	}
+	automation.Reads = computeReads(&automation, sources())
 
 	// The trigger filter's and the preconditions' names: the body's were
 	// compiler.CheckBody's (args_resolution.go). Every automation compiled
@@ -680,6 +692,7 @@ func (l *Loader) parseJSON(data []byte, path string) (*Automation, error) {
 	if err := prepareLoopAndMode(&automation); err != nil {
 		return nil, err
 	}
+	automation.Reads = computeReads(&automation, l.freshFunctionSource())
 
 	// Validate trigger for potential misconfigurations
 	l.validateTrigger(&automation)

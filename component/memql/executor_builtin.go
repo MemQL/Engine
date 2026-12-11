@@ -61,6 +61,9 @@ func (e *MemQLEngine) initBuiltinExecutorHandlers() error {
 		BuiltinExecutorLanguageStatus: func(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 			return e.evaluateLanguageStatusExpression(ctx)
 		},
+		BuiltinExecutorAutomationGraph: func(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+			return e.evaluateAutomationGraphExpression(ctx)
+		},
 	}
 
 	if e.functions != nil {

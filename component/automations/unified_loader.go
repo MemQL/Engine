@@ -149,6 +149,7 @@ func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProble
 	// baseloader.ReadAll does for every other construct kind.
 	lines, _ := memql.ResolveLanguageLines(tree)
 
+	sources := l.passFunctionSource()
 	err := fs.WalkDir(tree, ".", func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -251,7 +252,7 @@ func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProble
 		}
 		for _, slice := range slices {
 			origin := "unified:" + path + ":" + slice.Name
-			automation, compileErr := l.compileUnifiedSlice(authoredFile, slice, origin)
+			automation, compileErr := l.compileUnifiedSliceIn(sources, authoredFile, slice, origin)
 			if compileErr != nil {
 				// EVERY compile error is a hard problem -- there is no
 				// deliberate skip left to carve out. The old code exempted
@@ -346,6 +347,13 @@ func (l *Loader) loadFromTree(tree fs.FS) ([]*Automation, []automationLoadProble
 		}
 	}
 
+	if l.functions != nil {
+		g, loopProblems := l.checkLoopsWith(out, sources())
+		l.logLoopCheck(g, loopProblems)
+		problems = append(problems, loopProblems...)
+	} else {
+		l.logLoopCheck(nil, nil)
+	}
 	return out, problems, nil
 }
 
@@ -636,7 +644,11 @@ func findMatchingBrace(source string, openIdx int) int {
 // compileUnifiedSlice compiles one automation slice, reporting positions
 // against the file it was cut from.
 func (l *Loader) compileUnifiedSlice(authoredFile string, slice automationSlice, origin string) (*Automation, error) {
-	return l.compileMemQLFrom(authoredAutomationText(authoredFile, slice), slice.Source, origin)
+	return l.compileUnifiedSliceIn(l.freshFunctionSource, authoredFile, slice, origin)
+}
+
+func (l *Loader) compileUnifiedSliceIn(sources functionSourceOf, authoredFile string, slice automationSlice, origin string) (*Automation, error) {
+	return l.compileMemQLIn(sources, authoredAutomationText(authoredFile, slice), slice.Source, origin)
 }
 
 // authoredAutomationText is a slice placed on its line of the file

@@ -25,6 +25,8 @@ import (
 
 // MemQLEngine is the default implementation of the MemQLEngine interface.
 type MemQLEngine struct {
+	automationGraphSource AutomationGraphSource
+
 	// liveDoors and boundSessions are account switching's two per-node memos
 	// (front_door_account.go, session_account_binding.go). Zero values work.
 	liveDoors     liveDoorSet

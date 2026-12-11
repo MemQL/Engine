@@ -142,6 +142,7 @@ func (p *exprPreparer) triggerFilter(t *TriggerConfig) error {
 		return err
 	}
 	t.FilterLambda = lam
+	t.readsRowCreatedAt = filterReadsRowCreatedAt(lam)
 	return nil
 }
 

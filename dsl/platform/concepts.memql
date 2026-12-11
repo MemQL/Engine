@@ -171,3 +171,24 @@ concept dataOrigin {
   connectors  []string  @description("Every connector name this concept depends on -- its external origin plus every mirror target, sorted. Never contains \"memql\": MemQL is not a connector. This is the set the engine resolves at boot, and an unresolvable name refuses it.")
 }
 
+/// The answering scheduler's static graph, with one virtual row per registered automation.
+@belongsTo(cluster)
+concept automationNode {
+  name            string!    @description("The automation name, also used as the row id.")
+  stratum         int!       @description("Layer in the graph. Members of a cycle share a stratum.")
+  trigger         string     @description("Subscription topic for a triggered automation.")
+  triggerKind     string     @description("Event kind recovered from a graph trigger.")
+  triggerConcept  string     @description("Concept recovered from a graph trigger.")
+  schedule        string     @description("Cron schedule, when declared.")
+  template        bool       @description("True for a template automation.")
+  triggerFilter   string     @description("Source of the trigger filter used to decide edges.")
+  writes          []string   @description("Concepts written directly, through logic or through called automations.")
+  publishes       []string   @description("Topics the automation publishes.")
+  opaque          []string   @description("Calls whose effects the static graph cannot resolve.")
+  loop            object     @description("Maximum depth and stop condition declared by @loop.")
+  mode            object     @description("Concurrency mode and optional maximum declared by @mode.")
+  edgesOut        []object   @description("Target automations, the call paths that reach them and why each edge is present.")
+  cycle           object     @description("Cycle members, path and the loop declarations that permit it.")
+  problem         string     @description("The load diagnostic for an uncovered cycle.")
+  origin          string     @description("The source file where the automation was declared.")
+}

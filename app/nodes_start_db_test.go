@@ -219,6 +219,19 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.Equal(t, "owner@example.test", rows[0]["primaryEmail"])
 	require.Equal(t, "owner", rows[0]["role"])
 
+	// The public graph describes the automation the API node ran on startup.
+	graph, err := queries.AutomationGraph(ctx, client.AutomationGraphArgs{})
+	require.NoError(t, err)
+	var registered []map[string]any
+	for _, row := range graph.Rows() {
+		if row["name"] == "registerNode" {
+			registered = append(registered, row)
+		}
+	}
+	require.Len(t, registered, 1, "the scheduler reports its startup automation once")
+	require.Equal(t, "system.startup", registered[0]["trigger"])
+	require.ElementsMatch(t, []string{"v1:cluster:node", "v1:cluster:spawnEvent"}, registered[0]["writes"])
+
 	// 6. THE ORGANIZATION'S GROUP, which the groups plug-in the sign-in node
 	// registered at start named during the claim, read on the API node.
 	result, err = queries.GroupsForAccount(ctx, client.GroupsForAccountArgs{AccountId: "self"})

@@ -32,6 +32,7 @@ type Scheduler struct {
 
 	mu          sync.RWMutex
 	automations map[string]*Automation
+	graphRows   func() ([]map[string]any, error)
 	entryIds    map[string]cron.EntryID
 	eventUnsubs []func() // Event subscription cleanup functions
 	running     bool
@@ -176,6 +177,7 @@ func (s *Scheduler) Start(ctx context.Context) {
 	s.cancel = cancel
 	s.done = make(chan struct{})
 	s.running = true
+	s.graphRows = nil
 	s.mu.Unlock()
 
 	// readyCh is deliberately NOT closed here (#2648). It used to be, which
@@ -402,6 +404,7 @@ func (s *Scheduler) run(ctx context.Context) {
 
 	// Start the cron scheduler
 	s.cron.Start()
+	s.setGraphAutomations(automations)
 
 	s.logInfo("scheduler started", "automationCount", len(automations), "scheduledCount", scheduled, "eventTriggeredCount", eventTriggered)
 

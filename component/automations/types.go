@@ -140,6 +140,10 @@ type Automation struct {
 	// unbounded -- the behaviour before the annotation existed.
 	Mode *ModeConfig `json:"mode,omitempty"`
 
+	// Reads holds the event fields used to deduplicate a causal chain. A nil
+	// projection retains the full payload when the inputs cannot be proven.
+	Reads []string `json:"-"`
+
 	// Origin tracks where this automation was loaded from (file path).
 	Origin string `json:"-"`
 
@@ -162,7 +166,8 @@ type TriggerConfig struct {
 
 	// FilterLambda is Filter parsed once (PrepareExpressions): the
 	// `row => <condition>` lambda whose parameter binds the triggering row.
-	FilterLambda *ast.LambdaExpr `json:"-"`
+	FilterLambda      *ast.LambdaExpr `json:"-"`
+	readsRowCreatedAt bool
 }
 
 // LoopConfig is @loop(maxDepth=N, until=row => P). The automation closes a deliberate cycle, stops when P

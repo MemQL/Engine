@@ -65,8 +65,9 @@ func (a *App) engineAndBus() {
 	a.engine.SetEventBus(a.eventBus)
 
 	a.automationLoader = automations.NewLoader(automations.LoaderOptions{
-		Logger:   a.Logger,
-		Registry: a.registry,
+		Logger:    a.Logger,
+		Registry:  a.registry,
+		Functions: a.engine.Functions(),
 	})
 
 	// Strict automation boot (memql#2830). The scheduler loads automations
@@ -122,6 +123,7 @@ func (a *App) engineAndBus() {
 		a.fatal("failed to create automation scheduler", "error", err, "component", automations.ComponentName)
 	}
 	a.automationScheduler.SetWiring(a.busWiring)
+	a.engine.SetAutomationGraphSource(a.automationScheduler)
 
 	// The multi-step logic dispatcher, over the same step registry the
 	// automation runtime uses.

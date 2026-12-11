@@ -196,3 +196,10 @@ builtin dataOrigins { }
 @requiresCapability("read", "app:settings/language")
 builtin languageStatus { }
 
+/// The static loop graph over the automations this node registered. Each v1:platform:automationNode
+/// describes an automation's trigger, filter, writes, outgoing edges, stratum
+/// and any cycle it belongs to.
+@sdk
+@executor("automationGraph")
+@requiresCapability("read", "app:cluster/automations")
+builtin automationGraph { }

@@ -297,6 +297,21 @@ func AccountlessPlaceBuild(args AccountlessPlaceArgs) string {
 	return b.String()
 }
 
+// AutomationGraph -- The static loop graph over the automations this node registered. Each v1:platform:automationNode describes an automation's trigger, filter, writes, outgoing edges, stratum and any cycle it belongs to.
+type AutomationGraphArgs struct {
+}
+
+// AutomationGraph calls the engine builtin automationGraph.
+func (qc *QueryClient) AutomationGraph(ctx context.Context, args AutomationGraphArgs) (*Result, error) {
+	call := AutomationGraphBuild(args)
+	return qc.executeNamed(ctx, "automationGraph", call)
+}
+
+func AutomationGraphBuild(args AutomationGraphArgs) string {
+	_ = args
+	return "builtin automationGraph()"
+}
+
 // ConceptRowsSearch -- Ten recent readable rows matching public declared text fields. The rows keep their raw node structure; secret fields are never searched.
 type ConceptRowsSearchArgs struct {
 	ConceptId string

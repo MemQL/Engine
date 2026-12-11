@@ -425,6 +425,8 @@ const (
 	// capability the builtin declares is its whole gate. See
 	// executor_language_status.go.
 	BuiltinExecutorLanguageStatus = "languageStatus"
+
+	BuiltinExecutorAutomationGraph = "automationGraph"
 )
 
 // FilterNode aliases ComparisonExpression.

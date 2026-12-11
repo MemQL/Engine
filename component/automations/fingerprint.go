@@ -1,7 +1,9 @@
 package automations
 
 import (
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/core/id"
@@ -46,14 +48,21 @@ func eventFingerprintData(triggeringEvent *events.Event) map[string]any {
 	}
 }
 
-// chainEventData removes only the graph version clock.
-func chainEventData(ev *events.Event, correlation string) map[string]any {
+// chainEventData removes only the graph version clock and keeps the proven read projection.
+func chainEventData(ev *events.Event, a *Automation, run events.Cause) map[string]any {
 	data := eventFingerprintData(ev)
 	if data == nil {
 		return nil
 	}
 	payload := ev.Payload
-	if strings.HasPrefix(ev.Topic, "graph.node.") {
+	if a.Reads != nil {
+		payload = map[string]any{}
+		for _, key := range a.Reads {
+			if value, ok := ev.Payload[key]; ok {
+				payload[key] = value
+			}
+		}
+	} else if strings.HasPrefix(ev.Topic, "graph.node.") {
 		payload = map[string]any{}
 		for key, value := range ev.Payload {
 			if key != "createdAt" {
@@ -62,7 +71,20 @@ func chainEventData(ev *events.Event, correlation string) map[string]any {
 		}
 	}
 	data["payload"] = payload
-	data["correlation"] = correlation
+	if a.Reads == nil || slices.Contains(a.Reads, "createdBy") {
+		if creator := TriggerRow(ev).CreatedBy; creator != "" {
+			// Keep the authoritative row creator distinct from authored payload fields.
+			data["rowCreatedBy"] = creator
+		}
+	}
+	// Only a descendant whose filter observes the row time may distinguish
+	// the event timestamp TriggerRow uses when a graph version time is absent.
+	if run.Depth > 1 && a.Trigger != nil && a.Trigger.readsRowCreatedAt {
+		if at := TriggerRow(ev).CreatedAt; !at.IsZero() {
+			data["rowCreatedAt"] = at.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	data["correlation"] = run.CorrelationId
 	return data
 }
 
@@ -81,6 +103,12 @@ func ComputeInitialChainHead(automationName, triggeredBy string, triggeringEvent
 	if triggeringEvent != nil {
 		if correlation, ok := triggeringEvent["correlation"]; ok {
 			fp["correlation"] = correlation
+		}
+		if at, ok := triggeringEvent["rowCreatedAt"]; ok {
+			fp["rowCreatedAt"] = at
+		}
+		if creator, ok := triggeringEvent["rowCreatedBy"]; ok {
+			fp["rowCreatedBy"] = creator
 		}
 		if topic, ok := triggeringEvent["topic"]; ok {
 			fp["eventTopic"] = topic

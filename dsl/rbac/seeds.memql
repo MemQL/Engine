@@ -329,3 +329,10 @@ seed capability cap-owner-read-app-settings-language { roleSlug: "owner"  verb: 
 seed capability cap-developer-read-app-settings-language { roleSlug: "developer"  verb: "read"  resourceType: "app:settings/language"  predefined: true }
 @description("admin: call languageStatus.")
 seed capability cap-admin-read-app-settings-language { roleSlug: "admin"  verb: "read"  resourceType: "app:settings/language"  predefined: true }
+
+@description("owner: call automationGraph.")
+seed capability cap-owner-read-app-cluster-automations { roleSlug: "owner"  verb: "read"  resourceType: "app:cluster/automations"  predefined: true }
+@description("developer: call automationGraph.")
+seed capability cap-developer-read-app-cluster-automations { roleSlug: "developer"  verb: "read"  resourceType: "app:cluster/automations"  predefined: true }
+@description("admin: call automationGraph.")
+seed capability cap-admin-read-app-cluster-automations { roleSlug: "admin"  verb: "read"  resourceType: "app:cluster/automations"  predefined: true }
