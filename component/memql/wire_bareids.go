@@ -40,17 +40,33 @@ import (
 // to a client that is contracted to never see one.
 var wireCanonicalIdPattern = regexp.MustCompile(`^v[0-9]+:[a-z0-9/]+:[a-zA-Z0-9_]+:.+`)
 
+// WireCanonicalIdPattern returns the compiled pattern the egress
+// bare-ifier uses to recognise an id-position value. The wire contract
+// scanner reuses this so the producer and the checker cannot drift: the
+// scanner rejects exactly the strings this bare-ifier would have stripped.
+func WireCanonicalIdPattern() *regexp.Regexp { return wireCanonicalIdPattern }
+
 // wireConceptCarrierKeys names payload/event keys whose string value is a
 // concept TYPE, an event topic, a node-type discriminator, or a JSON
 // schema document -- NOT a node id -- and must survive egress verbatim.
 // (In practice these values are also not id-SHAPED, but skipping the key
-// makes the intent explicit.)
+// makes the intent explicit and lets the scanner share the same list.)
 var wireConceptCarrierKeys = map[string]struct{}{
 	"concept":   {},
 	"topic":     {},
 	"eventKind": {},
 	"type":      {},
 	"schema":    {},
+}
+
+// WireConceptCarrierKeys returns a copy of the concept-carrier key
+// allowlist so the wire contract scanner can exempt the same set.
+func WireConceptCarrierKeys() map[string]struct{} {
+	out := make(map[string]struct{}, len(wireConceptCarrierKeys))
+	for k := range wireConceptCarrierKeys {
+		out[k] = struct{}{}
+	}
+	return out
 }
 
 // BareShortId strips the `{concept}:` prefix from a canonical node id and

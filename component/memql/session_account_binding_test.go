@@ -1,10 +1,12 @@
 package memql
 
-// The per-node memo of account switching's binding
-// (session_account_binding.go), on a clock that is the test's.
+// The per-node memos of account switching's binding: front_door_account.go and
+// session_account_binding.go, on a clock that is the test's. The door tests
+// read through a stand-in so the read count is the test's too.
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +25,72 @@ func (c *bindingClock) advance(d time.Duration) {
 	c.mu.Lock()
 	c.t = c.t.Add(d)
 	c.mu.Unlock()
+}
+
+func newDoorEngine(read func(context.Context) (map[string]string, error)) (*MemQLEngine, *bindingClock) {
+	clock := &bindingClock{t: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	e := &MemQLEngine{}
+	e.liveDoors.read = read
+	e.liveDoors.now = clock.now
+	return e, clock
+}
+
+// A door is looked up in a set read at most once a minute, whoever asks and
+// however often: a header a stranger chooses must not cost a read.
+func TestALiveDoorIsReadAtMostOnceAMinute(t *testing.T) {
+	reads := 0
+	e, clock := newDoorEngine(func(context.Context) (map[string]string, error) {
+		reads++
+		return map[string]string{"memql.acme.test": "acme"}, nil
+	})
+	ctx := context.Background()
+	for i := 0; i < 20; i++ {
+		require.True(t, e.LiveDoorAccount(ctx, "acme"))
+		require.False(t, e.LiveDoorAccount(ctx, "nobody"))
+	}
+	require.Equal(t, 1, reads)
+	require.True(t, e.LiveDoorAccount(ctx, "v1:accounts:account:acme"), "the canonical spelling is the same account")
+	require.False(t, e.LiveDoorAccount(ctx, ""), "an empty account is never a door")
+	require.Equal(t, "acme", e.DoorAccountForHost(ctx, "app.memql.acme.test"))
+	require.Equal(t, "acme", e.DoorAccountForHost(ctx, "API.MEMQL.ACME.TEST:443"))
+	require.Empty(t, e.DoorAccountForHost(ctx, "id.memql.acme.test"))
+	require.Empty(t, e.DoorAccountForHost(ctx, "example.com"))
+	require.Equal(t, 1, reads)
+
+	clock.advance(59 * time.Second)
+	require.True(t, e.LiveDoorAccount(ctx, "acme"))
+	require.Equal(t, 1, reads)
+	clock.advance(2 * time.Second)
+	require.True(t, e.LiveDoorAccount(ctx, "acme"))
+	require.Equal(t, 2, reads)
+}
+
+// A refresh that fails keeps the last good set and does not extend its life:
+// the next caller tries again.
+func TestAFailedDoorRefreshKeepsTheLastSet(t *testing.T) {
+	reads, fail := 0, false
+	e, clock := newDoorEngine(func(context.Context) (map[string]string, error) {
+		reads++
+		if fail {
+			return nil, errors.New("database unreachable")
+		}
+		return map[string]string{"memql.acme.test": "acme"}, nil
+	})
+	ctx := context.Background()
+	require.True(t, e.LiveDoorAccount(ctx, "acme"))
+
+	clock.advance(2 * time.Minute)
+	fail = true
+	require.True(t, e.LiveDoorAccount(ctx, "acme"), "the last good set still answers")
+	require.Equal(t, 2, reads)
+	require.True(t, e.LiveDoorAccount(ctx, "acme"))
+	require.Equal(t, 3, reads, "a failure did not extend the set's lifetime, so the next caller reads again")
+
+	fail = false
+	require.True(t, e.LiveDoorAccount(ctx, "acme"))
+	require.Equal(t, 4, reads)
+	require.True(t, e.LiveDoorAccount(ctx, "acme"))
+	require.Equal(t, 4, reads, "a good read is believed for a minute again")
 }
 
 // The memo does not grow without limit.

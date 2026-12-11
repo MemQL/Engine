@@ -17,6 +17,7 @@ require (
 	github.com/MemQL/Engine/component/auth v0.0.0 // indirect
 	github.com/MemQL/Engine/component/bus/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/config v0.0.0 // indirect
+	github.com/MemQL/Engine/component/frontdoor v0.0.0 // indirect
 	github.com/MemQL/Engine/component/grpc/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/language v0.0.0 // indirect
 	github.com/MemQL/Engine/component/language/annotations v0.0.0 // indirect
@@ -52,7 +53,11 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
+	google.golang.org/grpc v1.85.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	mellium.im/sasl v0.3.2 // indirect
 )

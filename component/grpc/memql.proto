@@ -7,6 +7,68 @@ option go_package = "github.com/MemQL/Engine/component/grpc/gen;memqlv1";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
+service MemqlService {
+  // Single multiplexed bidirectional streaming RPC for all MemQL operations.
+  rpc Stream(stream MemqlClientMessage) returns (stream MemqlServerMessage);
+}
+
+// MemqlClientMessage is the envelope of everything a client sends on the
+// stream. message_id names the envelope; correlate_to names the envelope it
+// answers, when it answers one.
+message MemqlClientMessage {
+  string message_id = 1;
+  string correlate_to = 2;
+  map<string, string> metadata = 3;
+  // Caller-stamped provenance for cross-node propagation. When set,
+  // the receiver re-hydrates ctx so any rows the request writes are
+  // attributed to the originator, not the receiver's default. When
+  // unset the engine's auto-stamping path applies (Mutation /
+  // Direct defaults).
+  Provenance provenance = 100;
+
+  oneof payload {
+    ClientHello client_hello = 10;
+    ExecuteQueryMsg execute_query = 11;
+    CancelRequestMsg cancel_request = 12;
+    SubscribeMsg subscribe = 13;
+    UnsubscribeMsg unsubscribe = 14;
+    AckMsg ack = 15;
+    // RotateAuth -- swap the bearer token on a live stream without
+    // tearing it down. Long-lived stream clients (the cockpit most
+    // notably) call this from their background token-refresh path, so
+    // admin-side revocation and access changes reach an in-flight
+    // session in seconds rather than at the end of the stream. The
+    // server re-verifies the presented token, reloads the caller's
+    // access, and swaps the session's identity and access atomically.
+    RotateAuthMsg rotate_auth = 71;
+  }
+}
+
+// MemqlServerMessage is the envelope of everything the server sends on the
+// stream.
+message MemqlServerMessage {
+  string message_id = 1;
+  string correlate_to = 2;
+  map<string, string> metadata = 3;
+
+  oneof payload {
+    ServerHello server_hello = 10;
+    QueryResultChunk query_result = 11;
+    QueryErrorMsg query_error = 12;
+    EventNotification event = 20;
+    HeartbeatMsg heartbeat = 40;
+    // RotateAuth reply (see RotateAuthMsg). `ok=true` means the new
+    // bearer was accepted; subsequent envelopes on this stream are
+    // checked against the rotated identity. `ok=false` carries an
+    // RFC-6749-shaped error / error_description ("invalid_token",
+    // "verifier_unconfigured", "access_load_failed") so the client
+    // can decide whether to retry or fall back to a fresh dial.
+    // The stream remains open in either case -- a rejected rotation
+    // does NOT tear down the existing session.
+    RotateAuthResult rotate_auth_result = 111;
+  }
+}
+
 // Provenance is the engine-stamped origin metadata stored as an intrinsic on
 // every MemoryNodes row. Carried on the envelope so cross-node forwarders can
 // propagate the caller's originating attribution across hops -- otherwise a
@@ -101,4 +163,233 @@ enum EventKind {
   EVENT_KIND_AUTOMATION_STEP_STARTED = 703;
   EVENT_KIND_AUTOMATION_STEP_COMPLETED = 704;
   EVENT_KIND_AUTOMATION_STEP_FAILED = 705;
+}
+
+message ClientHello {
+  string client_id = 1;
+  string sdk_name = 2;
+  string sdk_version = 3;
+}
+
+message ServerHello {
+  string node_id = 1;
+  // The WIRE PROTOCOL version -- the literal "v1". It is not the engine's
+  // release, which is why engine_version below is a separate field: a client
+  // that reads `version` is reading "which protocol do you speak".
+  string version = 2;
+  // The release this engine binary was cut from -- e.g. "v0.18.1". A build
+  // not cut from a release states `dev+<12 hex>`, or the bare "dev" when it
+  // does not know its own revision; both are unparseable as a release, so a
+  // comparing client lands on "cannot compare". Stamped at link time
+  // (core/buildinfo).
+  string engine_version = 3;
+  // The git revision this engine binary was built from, abbreviated to 12 hex
+  // characters, with a "-dirty" suffix when the tree it was built from had
+  // uncommitted changes. Empty when it cannot be established, which clients
+  // must render as unknown rather than pass on.
+  //
+  // It sits beside engine_version rather than inside it because a release's
+  // version is compared, sorted and matched against an image tag. And a
+  // release build is where the revision is needed most: an instance can
+  // legitimately run binaries one release behind its manifests.
+  string engine_commit = 4;
+  // The next three name the MemQL LANGUAGE this node speaks, as distinct from
+  // the build above it, so an editor can compare the grammar it was built
+  // with against the cluster's at connect. An empty value means "cannot
+  // compare", never a match.
+  //
+  // The edition this node speaks: the coarse label a tree declares as
+  // `edition = "2026"` (component/language/parser.Edition). Editions are
+  // years, so two of them order as numbers.
+  string edition = 5;
+  // The fine label inside the edition (component/language/parser.
+  // GrammarVersion), `<year>.<month>-<slug>-<8 hex>`. It is a LABEL, not a
+  // number: two grammar versions compare equal or different, never older or
+  // newer. Inside one edition the order comes from editor_release below.
+  string grammar_version = 6;
+  // The first release of the editor extension that carries grammar_version
+  // (component/language/parser.EditorRelease), e.g. "0.4.0". An older editor
+  // has never heard of the grammar, and this is the release it is told to
+  // install. It orders two grammars inside one edition, compared with the
+  // extension's own version as semver.
+  string editor_release = 7;
+}
+
+message HeartbeatMsg {
+  google.protobuf.Timestamp ts = 1;
+}
+
+message AckMsg {
+  string acked_message_id = 1;
+}
+
+message ExecuteQueryMsg {
+  string request_id = 1;
+  string query = 2;
+  google.protobuf.Struct variables = 3;
+  // Client-provided ID for optimistic update reconciliation.
+  // Echoed back in ResultMeta.client_id along with the server-generated ID.
+  string client_id = 4;
+  // Opaque keyset continuation cursor. When set, the engine continues the
+  // query from the encoded position via a SQL keyset predicate instead of an
+  // offset scan. Obtained from a prior response's ResultMeta.cursor; opaque
+  // to clients and bound to the query's sort ordering (a mismatch is
+  // rejected). Empty for a first page or offset/unpaginated queries.
+  string cursor = 5;
+}
+
+message CancelRequestMsg {
+  string request_id = 1;
+}
+
+message QueryResultChunk {
+  string request_id = 1;
+  Result result = 2;
+  bool done = 3;
+}
+
+message QueryErrorMsg {
+  string request_id = 1;
+  QueryError error = 2;
+}
+
+message SubscribeMsg {
+  string subscription_id = 1;
+  SubscriptionKind kind = 2;
+  // filter is the free-text bus pattern of the NON-graph subscription kinds,
+  // which subscribe by a namespace-prefixed glob and have no concept
+  // dimension. It is REJECTED for SUBSCRIPTION_KIND_GRAPH_EVENTS: graph
+  // subscriptions are structured (concept + actions) and the SERVER composes
+  // the bus topic, so the topic grammar never appears on the client wire.
+  string filter = 3;
+  // Graph subscribers may set config.idOnly=true to receive identity/version
+  // notifications and reread through their authorized query. Row admission
+  // still applies, and the notification carries payload_omitted=true.
+  google.protobuf.Struct config = 4;
+  // Structured graph subscription (kind == SUBSCRIPTION_KIND_GRAPH_EVENTS).
+  // The server composes the bus topic(s) from these fields, so a client
+  // never writes a `graph.node.<action>.<concept>` topic string.
+  //
+  // concept is a canonical concept TYPE id (e.g. "v1:accounts:account"),
+  // never a node id. Empty concept = all concepts. Must contain no `.` /
+  // whitespace / wildcard characters (those would corrupt the composed
+  // topic).
+  string concept = 5;
+  // actions is the set of CDC verbs to receive. Empty = all actions.
+  // GRAPH_NODE_ACTION_UNSPECIFIED is not permitted inside a populated
+  // list (use an empty list for "all").
+  repeated GraphNodeAction actions = 6;
+}
+
+message UnsubscribeMsg {
+  string subscription_id = 1;
+}
+
+message EventNotification {
+  string subscription_id = 1;
+  EventKind kind = 2;
+  google.protobuf.Timestamp ts = 3;
+  google.protobuf.Struct payload = 4;
+  // payload_omitted marks an ID-ONLY notification: the row's concept
+  // declares the `granted` row-authz tier, whose predicate is a
+  // relationship spec that cannot be decided against a single row in
+  // isolation. The engine sends {concept, id, action, createdAt} and
+  // nothing else; the client must re-read the row through the authorized
+  // read path, which performs the join, and drop the event when that read
+  // refuses.
+  //
+  // A row too large to broadcast arrives the same way, whatever its tier:
+  // the node that heard it holds only a thinned copy, and the read answers
+  // the row whole.
+  bool payload_omitted = 5;
+  // seq numbers EVERY EventNotification the server writes on THIS stream,
+  // monotonically, starting at 1. It is per-stream rather than
+  // per-subscription on purpose: the stream has exactly one writer, so a
+  // single counter assigned there is monotonic in wire order. A client keeps
+  // the last seq it saw; a delivery whose seq is not last + 1 means one or
+  // more notifications for this stream never arrived.
+  //
+  // RECONNECT STARTS A NEW SEQ SPACE. A client MUST treat stream
+  // establishment as an implicit gap and re-seed rather than comparing
+  // across streams.
+  uint64 seq = 6;
+  // gap_before is true when one or more deliveries for this stream were
+  // DROPPED between the previously delivered notification and this one. The
+  // per-stream event channel is bounded, and the bus forwarder drops on full
+  // rather than blocking the publisher: a slow consumer must not stall the
+  // engine's write path.
+  //
+  // The response to a gap is RE-SEED: re-run the read that seeded the
+  // collection and fold subsequent events onto the fresh answer. That is the
+  // whole catch-up mechanism, deliberately. There is no `since` field on
+  // SubscribeMsg and no durable replay: a best-effort buffer that usually
+  // replays would teach clients to skip the re-seed path, the only correct
+  // answer when the buffer misses.
+  bool gap_before = 7;
+}
+
+message Result {
+  GraphBundle bundle = 1;
+  repeated google.protobuf.Value data = 2;
+  ResultMeta meta = 3;
+}
+
+// ResultMeta contains pagination and performance metadata for query results.
+message ResultMeta {
+  // Total count of matching records (when known/cheap to compute).
+  // Omitted when count is unknown or expensive to compute.
+  optional int64 count = 1;
+  // Whether there are more results beyond the current page.
+  bool has_more = 2;
+  // Cursor for fetching the next page of results.
+  // Empty if no more results or cursor-based pagination not used.
+  string cursor = 3;
+  // Query execution time in milliseconds.
+  int64 took_ms = 4;
+  // Client-provided ID echoed back (for optimistic update reconciliation).
+  string client_id = 5;
+  // Server-generated ID (for optimistic update reconciliation).
+  string server_id = 6;
+  // Data version/generation (useful for optimistic concurrency).
+  int64 version = 7;
+}
+
+message QueryError {
+  string code = 1;
+  string message = 2;
+  map<string, string> metadata = 3;
+}
+
+// RotateAuthMsg presents a freshly-minted access token on an already-open
+// stream. The server re-verifies it with the node's JWT verifier and, on
+// success, swaps the stream session's identity and access atomically. Used by
+// long-lived stream clients (the cockpit) to keep the in-flight bearer
+// aligned with their background refresh-token rotation, so admin-side
+// revocation lands on the live session in seconds instead of waiting for the
+// next stream drop. The refresh token itself stays client-side; this message
+// only carries the new access token.
+message RotateAuthMsg {
+  string access_token = 1;
+}
+
+// RotateAuthResult is the per-request reply for a RotateAuthMsg.
+//   - ok=true:  identity and access have been swapped on this stream;
+//               every subsequent envelope is checked against the new
+//               identity.
+//   - ok=false: the new token was rejected (see error / error_description).
+//               The existing identity remains in effect; the stream is
+//               NOT torn down so the client has time to fall back to
+//               a fresh login on its own schedule.
+//
+// error values mirror RFC-6749 where applicable:
+//   - "invalid_token"           token did not validate (expired, wrong
+//                               aud/iss, missing kid, signature mismatch)
+//   - "verifier_unconfigured"   the node was started without a verifier;
+//                               rotation cannot be honored here
+//   - "access_load_failed"      verification passed but reloading the
+//                               caller's access errored; identity unchanged
+message RotateAuthResult {
+  bool ok = 1;
+  string error = 2;
+  string error_description = 3;
 }

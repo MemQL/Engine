@@ -18,6 +18,7 @@ use (
 	./component/database
 	./component/events
 	./component/frontdoor
+	./component/grpc
 	./component/grpc/gen
 	./component/identity
 	./component/language
@@ -25,6 +26,7 @@ use (
 	./component/language/ast
 	./component/language/dslclause
 	./component/memql
+	./component/metadata
 	./component/metrics
 	./component/provenance
 	./component/secret

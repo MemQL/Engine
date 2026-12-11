@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # proto-gen.sh -- regenerate (or drift-check) the Go bindings of the proto
-# sources in PROTO_TARGETS, with a pinned protoc, a pinned protoc-gen-go and a
-# pinned Go toolchain for the plugin, so every machine produces the same bytes.
+# sources in PROTO_TARGETS, with a pinned protoc, pinned protoc-gen-go and
+# protoc-gen-go-grpc plugins and a pinned Go toolchain for the plugins, so every
+# machine produces the same bytes.
 #
 #   scripts/proto-gen.sh                      # regenerate in place
 #   scripts/proto-gen.sh --check              # fail on drift, leave the tree as found
@@ -17,15 +18,18 @@
 set -euo pipefail
 
 readonly PROTOC_GEN_GO_VERSION="v1.36.11"
+readonly PROTOC_GEN_GO_GRPC_VERSION="v1.6.2"
 # The Go toolchain protoc-gen-go is COMPILED with, not the one this repository
 # builds with. Bumping it changes every generated file once, in one commit.
 readonly PROTOC_PLUGIN_GOTOOLCHAIN="go1.26.1"
 readonly PROTOC_VERSION="33.4"
 
-# "<dir>|<space-separated .proto files>"; each writes into <dir>/gen.
+# "<dir>|<grpc:yes|no>|<space-separated .proto files>"; each writes into
+# <dir>/gen. grpc=no for protos with no service: protoc-gen-go-grpc would still
+# emit a file for them.
 readonly PROTO_TARGETS=(
-	"component/grpc|memql.proto"
-	"component/bus|bus.proto"
+	"component/grpc|yes|memql.proto"
+	"component/bus|no|bus.proto"
 )
 # Hunks whose only changed lines match this are ignored (the protoc stamp).
 readonly STAMP_IGNORE='^//[[:space:]].*protoc'
@@ -137,33 +141,46 @@ install_plugin() {
 	exit 1
 }
 
-# ensure_tools provisions the pinned protoc and the pinned plugin, cached under
-# bin/tools/ in a directory named after the pins, then prepends both to PATH.
+# ensure_tools provisions the pinned protoc and the pinned plugins, cached under
+# bin/tools/ in directories named after the pins, then prepends them to PATH.
 ensure_tools() {
 	local protoc_bin
 	protoc_bin="$(resolve_protoc)"
 	export PATH="$(dirname "${protoc_bin}"):$PATH"
 	local bin
-	bin="$(repo_root)/bin/tools/protoc-gen-go-${PROTOC_GEN_GO_VERSION}-${PROTOC_PLUGIN_GOTOOLCHAIN}"
-	if [[ ! -x "${bin}/protoc-gen-go" ]]; then
+	bin="$(repo_root)/bin/tools/protoc-plugins-${PROTOC_GEN_GO_VERSION}-${PROTOC_GEN_GO_GRPC_VERSION}-${PROTOC_PLUGIN_GOTOOLCHAIN}"
+	# Both binaries are checked: an install interrupted between the two would
+	# otherwise leave a half-populated directory that later runs treat as warm.
+	if [[ ! -x "${bin}/protoc-gen-go" || ! -x "${bin}/protoc-gen-go-grpc" ]]; then
 		mkdir -p "$bin"
-		echo "  installing protoc-gen-go@${PROTOC_GEN_GO_VERSION} with ${PROTOC_PLUGIN_GOTOOLCHAIN}..."
+		echo "  installing protoc-gen-go@${PROTOC_GEN_GO_VERSION} + protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION} with ${PROTOC_PLUGIN_GOTOOLCHAIN}..."
 		install_plugin "$bin" "google.golang.org/protobuf/cmd/protoc-gen-go@${PROTOC_GEN_GO_VERSION}"
+		install_plugin "$bin" "google.golang.org/grpc/cmd/protoc-gen-go-grpc@${PROTOC_GEN_GO_GRPC_VERSION}"
 	fi
 	export PATH="$bin:$PATH"
 }
 
-# regenerate runs protoc over every selected target, in place.
+# regenerate runs protoc over every selected target, in place. Targets flagged
+# grpc=no get --go_out only.
 regenerate() {
-	local target dir files
+	local target dir grpc files grpc_args
 	for target in "${SELECTED_TARGETS[@]}"; do
 		dir="${target%%|*}"
+		grpc="${target#*|}"
+		grpc="${grpc%%|*}"
 		files="${target##*|}"
+		grpc_args=()
+		if [[ "$grpc" == "yes" ]]; then
+			grpc_args=(--go-grpc_out=gen --go-grpc_opt=paths=source_relative)
+		fi
 		echo "  regenerating ${dir} (${files})..."
 		mkdir -p "${dir}/gen"
+		# "${grpc_args[@]+...}" guards the empty-array expansion under set -u on
+		# bash 3.2 (macOS), where a bare "${grpc_args[@]}" aborts as unbound.
 		# shellcheck disable=SC2086 -- word-splitting the file list is intended.
 		(cd "$dir" && protoc --proto_path=. \
 			--go_out=gen --go_opt=paths=source_relative \
+			${grpc_args[@]+"${grpc_args[@]}"} \
 			$files)
 	done
 }

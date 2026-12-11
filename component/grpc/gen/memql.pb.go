@@ -237,6 +237,395 @@ func (EventKind) EnumDescriptor() ([]byte, []int) {
 	return file_memql_proto_rawDescGZIP(), []int{2}
 }
 
+// MemqlClientMessage is the envelope of everything a client sends on the
+// stream. message_id names the envelope; correlate_to names the envelope it
+// answers, when it answers one.
+type MemqlClientMessage struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	MessageId   string                 `protobuf:"bytes,1,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	CorrelateTo string                 `protobuf:"bytes,2,opt,name=correlate_to,json=correlateTo,proto3" json:"correlate_to,omitempty"`
+	Metadata    map[string]string      `protobuf:"bytes,3,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Caller-stamped provenance for cross-node propagation. When set,
+	// the receiver re-hydrates ctx so any rows the request writes are
+	// attributed to the originator, not the receiver's default. When
+	// unset the engine's auto-stamping path applies (Mutation /
+	// Direct defaults).
+	Provenance *Provenance `protobuf:"bytes,100,opt,name=provenance,proto3" json:"provenance,omitempty"`
+	// Types that are valid to be assigned to Payload:
+	//
+	//	*MemqlClientMessage_ClientHello
+	//	*MemqlClientMessage_ExecuteQuery
+	//	*MemqlClientMessage_CancelRequest
+	//	*MemqlClientMessage_Subscribe
+	//	*MemqlClientMessage_Unsubscribe
+	//	*MemqlClientMessage_Ack
+	//	*MemqlClientMessage_RotateAuth
+	Payload       isMemqlClientMessage_Payload `protobuf_oneof:"payload"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MemqlClientMessage) Reset() {
+	*x = MemqlClientMessage{}
+	mi := &file_memql_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MemqlClientMessage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MemqlClientMessage) ProtoMessage() {}
+
+func (x *MemqlClientMessage) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MemqlClientMessage.ProtoReflect.Descriptor instead.
+func (*MemqlClientMessage) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *MemqlClientMessage) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *MemqlClientMessage) GetCorrelateTo() string {
+	if x != nil {
+		return x.CorrelateTo
+	}
+	return ""
+}
+
+func (x *MemqlClientMessage) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetProvenance() *Provenance {
+	if x != nil {
+		return x.Provenance
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetPayload() isMemqlClientMessage_Payload {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetClientHello() *ClientHello {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_ClientHello); ok {
+			return x.ClientHello
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetExecuteQuery() *ExecuteQueryMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_ExecuteQuery); ok {
+			return x.ExecuteQuery
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetCancelRequest() *CancelRequestMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_CancelRequest); ok {
+			return x.CancelRequest
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetSubscribe() *SubscribeMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_Subscribe); ok {
+			return x.Subscribe
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetUnsubscribe() *UnsubscribeMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_Unsubscribe); ok {
+			return x.Unsubscribe
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetAck() *AckMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_Ack); ok {
+			return x.Ack
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetRotateAuth() *RotateAuthMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_RotateAuth); ok {
+			return x.RotateAuth
+		}
+	}
+	return nil
+}
+
+type isMemqlClientMessage_Payload interface {
+	isMemqlClientMessage_Payload()
+}
+
+type MemqlClientMessage_ClientHello struct {
+	ClientHello *ClientHello `protobuf:"bytes,10,opt,name=client_hello,json=clientHello,proto3,oneof"`
+}
+
+type MemqlClientMessage_ExecuteQuery struct {
+	ExecuteQuery *ExecuteQueryMsg `protobuf:"bytes,11,opt,name=execute_query,json=executeQuery,proto3,oneof"`
+}
+
+type MemqlClientMessage_CancelRequest struct {
+	CancelRequest *CancelRequestMsg `protobuf:"bytes,12,opt,name=cancel_request,json=cancelRequest,proto3,oneof"`
+}
+
+type MemqlClientMessage_Subscribe struct {
+	Subscribe *SubscribeMsg `protobuf:"bytes,13,opt,name=subscribe,proto3,oneof"`
+}
+
+type MemqlClientMessage_Unsubscribe struct {
+	Unsubscribe *UnsubscribeMsg `protobuf:"bytes,14,opt,name=unsubscribe,proto3,oneof"`
+}
+
+type MemqlClientMessage_Ack struct {
+	Ack *AckMsg `protobuf:"bytes,15,opt,name=ack,proto3,oneof"`
+}
+
+type MemqlClientMessage_RotateAuth struct {
+	// RotateAuth -- swap the bearer token on a live stream without
+	// tearing it down. Long-lived stream clients (the cockpit most
+	// notably) call this from their background token-refresh path, so
+	// admin-side revocation and access changes reach an in-flight
+	// session in seconds rather than at the end of the stream. The
+	// server re-verifies the presented token, reloads the caller's
+	// access, and swaps the session's identity and access atomically.
+	RotateAuth *RotateAuthMsg `protobuf:"bytes,71,opt,name=rotate_auth,json=rotateAuth,proto3,oneof"`
+}
+
+func (*MemqlClientMessage_ClientHello) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_ExecuteQuery) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_CancelRequest) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_Subscribe) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_Unsubscribe) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_Ack) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_RotateAuth) isMemqlClientMessage_Payload() {}
+
+// MemqlServerMessage is the envelope of everything the server sends on the
+// stream.
+type MemqlServerMessage struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	MessageId   string                 `protobuf:"bytes,1,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	CorrelateTo string                 `protobuf:"bytes,2,opt,name=correlate_to,json=correlateTo,proto3" json:"correlate_to,omitempty"`
+	Metadata    map[string]string      `protobuf:"bytes,3,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// Types that are valid to be assigned to Payload:
+	//
+	//	*MemqlServerMessage_ServerHello
+	//	*MemqlServerMessage_QueryResult
+	//	*MemqlServerMessage_QueryError
+	//	*MemqlServerMessage_Event
+	//	*MemqlServerMessage_Heartbeat
+	//	*MemqlServerMessage_RotateAuthResult
+	Payload       isMemqlServerMessage_Payload `protobuf_oneof:"payload"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MemqlServerMessage) Reset() {
+	*x = MemqlServerMessage{}
+	mi := &file_memql_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MemqlServerMessage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MemqlServerMessage) ProtoMessage() {}
+
+func (x *MemqlServerMessage) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MemqlServerMessage.ProtoReflect.Descriptor instead.
+func (*MemqlServerMessage) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *MemqlServerMessage) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *MemqlServerMessage) GetCorrelateTo() string {
+	if x != nil {
+		return x.CorrelateTo
+	}
+	return ""
+}
+
+func (x *MemqlServerMessage) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetPayload() isMemqlServerMessage_Payload {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetServerHello() *ServerHello {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_ServerHello); ok {
+			return x.ServerHello
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetQueryResult() *QueryResultChunk {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_QueryResult); ok {
+			return x.QueryResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetQueryError() *QueryErrorMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_QueryError); ok {
+			return x.QueryError
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetEvent() *EventNotification {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_Event); ok {
+			return x.Event
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetHeartbeat() *HeartbeatMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_Heartbeat); ok {
+			return x.Heartbeat
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetRotateAuthResult() *RotateAuthResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_RotateAuthResult); ok {
+			return x.RotateAuthResult
+		}
+	}
+	return nil
+}
+
+type isMemqlServerMessage_Payload interface {
+	isMemqlServerMessage_Payload()
+}
+
+type MemqlServerMessage_ServerHello struct {
+	ServerHello *ServerHello `protobuf:"bytes,10,opt,name=server_hello,json=serverHello,proto3,oneof"`
+}
+
+type MemqlServerMessage_QueryResult struct {
+	QueryResult *QueryResultChunk `protobuf:"bytes,11,opt,name=query_result,json=queryResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_QueryError struct {
+	QueryError *QueryErrorMsg `protobuf:"bytes,12,opt,name=query_error,json=queryError,proto3,oneof"`
+}
+
+type MemqlServerMessage_Event struct {
+	Event *EventNotification `protobuf:"bytes,20,opt,name=event,proto3,oneof"`
+}
+
+type MemqlServerMessage_Heartbeat struct {
+	Heartbeat *HeartbeatMsg `protobuf:"bytes,40,opt,name=heartbeat,proto3,oneof"`
+}
+
+type MemqlServerMessage_RotateAuthResult struct {
+	// RotateAuth reply (see RotateAuthMsg). `ok=true` means the new
+	// bearer was accepted; subsequent envelopes on this stream are
+	// checked against the rotated identity. `ok=false` carries an
+	// RFC-6749-shaped error / error_description ("invalid_token",
+	// "verifier_unconfigured", "access_load_failed") so the client
+	// can decide whether to retry or fall back to a fresh dial.
+	// The stream remains open in either case -- a rejected rotation
+	// does NOT tear down the existing session.
+	RotateAuthResult *RotateAuthResult `protobuf:"bytes,111,opt,name=rotate_auth_result,json=rotateAuthResult,proto3,oneof"`
+}
+
+func (*MemqlServerMessage_ServerHello) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_QueryResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_QueryError) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_Event) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_Heartbeat) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_RotateAuthResult) isMemqlServerMessage_Payload() {}
+
 // Provenance is the engine-stamped origin metadata stored as an intrinsic on
 // every MemoryNodes row. Carried on the envelope so cross-node forwarders can
 // propagate the caller's originating attribution across hops -- otherwise a
@@ -259,7 +648,7 @@ type Provenance struct {
 
 func (x *Provenance) Reset() {
 	*x = Provenance{}
-	mi := &file_memql_proto_msgTypes[0]
+	mi := &file_memql_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -271,7 +660,7 @@ func (x *Provenance) String() string {
 func (*Provenance) ProtoMessage() {}
 
 func (x *Provenance) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[0]
+	mi := &file_memql_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -284,7 +673,7 @@ func (x *Provenance) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Provenance.ProtoReflect.Descriptor instead.
 func (*Provenance) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{0}
+	return file_memql_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *Provenance) GetKind() string {
@@ -326,7 +715,7 @@ type GraphBundle struct {
 
 func (x *GraphBundle) Reset() {
 	*x = GraphBundle{}
-	mi := &file_memql_proto_msgTypes[1]
+	mi := &file_memql_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -338,7 +727,7 @@ func (x *GraphBundle) String() string {
 func (*GraphBundle) ProtoMessage() {}
 
 func (x *GraphBundle) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[1]
+	mi := &file_memql_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -351,7 +740,7 @@ func (x *GraphBundle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GraphBundle.ProtoReflect.Descriptor instead.
 func (*GraphBundle) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{1}
+	return file_memql_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *GraphBundle) GetNodes() []*MemoryNode {
@@ -395,7 +784,7 @@ type MemoryNode struct {
 
 func (x *MemoryNode) Reset() {
 	*x = MemoryNode{}
-	mi := &file_memql_proto_msgTypes[2]
+	mi := &file_memql_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -407,7 +796,7 @@ func (x *MemoryNode) String() string {
 func (*MemoryNode) ProtoMessage() {}
 
 func (x *MemoryNode) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[2]
+	mi := &file_memql_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -420,7 +809,7 @@ func (x *MemoryNode) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryNode.ProtoReflect.Descriptor instead.
 func (*MemoryNode) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{2}
+	return file_memql_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *MemoryNode) GetId() string {
@@ -502,7 +891,7 @@ type GraphEdge struct {
 
 func (x *GraphEdge) Reset() {
 	*x = GraphEdge{}
-	mi := &file_memql_proto_msgTypes[3]
+	mi := &file_memql_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -514,7 +903,7 @@ func (x *GraphEdge) String() string {
 func (*GraphEdge) ProtoMessage() {}
 
 func (x *GraphEdge) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[3]
+	mi := &file_memql_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -527,7 +916,7 @@ func (x *GraphEdge) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GraphEdge.ProtoReflect.Descriptor instead.
 func (*GraphEdge) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{3}
+	return file_memql_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GraphEdge) GetType() string {
@@ -565,11 +954,1184 @@ func (x *GraphEdge) GetAs() string {
 	return ""
 }
 
+type ClientHello struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ClientId      string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	SdkName       string                 `protobuf:"bytes,2,opt,name=sdk_name,json=sdkName,proto3" json:"sdk_name,omitempty"`
+	SdkVersion    string                 `protobuf:"bytes,3,opt,name=sdk_version,json=sdkVersion,proto3" json:"sdk_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClientHello) Reset() {
+	*x = ClientHello{}
+	mi := &file_memql_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClientHello) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClientHello) ProtoMessage() {}
+
+func (x *ClientHello) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClientHello.ProtoReflect.Descriptor instead.
+func (*ClientHello) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *ClientHello) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *ClientHello) GetSdkName() string {
+	if x != nil {
+		return x.SdkName
+	}
+	return ""
+}
+
+func (x *ClientHello) GetSdkVersion() string {
+	if x != nil {
+		return x.SdkVersion
+	}
+	return ""
+}
+
+type ServerHello struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	NodeId string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	// The WIRE PROTOCOL version -- the literal "v1". It is not the engine's
+	// release, which is why engine_version below is a separate field: a client
+	// that reads `version` is reading "which protocol do you speak".
+	Version string `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	// The release this engine binary was cut from -- e.g. "v0.18.1". A build
+	// not cut from a release states `dev+<12 hex>`, or the bare "dev" when it
+	// does not know its own revision; both are unparseable as a release, so a
+	// comparing client lands on "cannot compare". Stamped at link time
+	// (core/buildinfo).
+	EngineVersion string `protobuf:"bytes,3,opt,name=engine_version,json=engineVersion,proto3" json:"engine_version,omitempty"`
+	// The git revision this engine binary was built from, abbreviated to 12 hex
+	// characters, with a "-dirty" suffix when the tree it was built from had
+	// uncommitted changes. Empty when it cannot be established, which clients
+	// must render as unknown rather than pass on.
+	//
+	// It sits beside engine_version rather than inside it because a release's
+	// version is compared, sorted and matched against an image tag. And a
+	// release build is where the revision is needed most: an instance can
+	// legitimately run binaries one release behind its manifests.
+	EngineCommit string `protobuf:"bytes,4,opt,name=engine_commit,json=engineCommit,proto3" json:"engine_commit,omitempty"`
+	// The next three name the MemQL LANGUAGE this node speaks, as distinct from
+	// the build above it, so an editor can compare the grammar it was built
+	// with against the cluster's at connect. An empty value means "cannot
+	// compare", never a match.
+	//
+	// The edition this node speaks: the coarse label a tree declares as
+	// `edition = "2026"` (component/language/parser.Edition). Editions are
+	// years, so two of them order as numbers.
+	Edition string `protobuf:"bytes,5,opt,name=edition,proto3" json:"edition,omitempty"`
+	// The fine label inside the edition (component/language/parser.
+	// GrammarVersion), `<year>.<month>-<slug>-<8 hex>`. It is a LABEL, not a
+	// number: two grammar versions compare equal or different, never older or
+	// newer. Inside one edition the order comes from editor_release below.
+	GrammarVersion string `protobuf:"bytes,6,opt,name=grammar_version,json=grammarVersion,proto3" json:"grammar_version,omitempty"`
+	// The first release of the editor extension that carries grammar_version
+	// (component/language/parser.EditorRelease), e.g. "0.4.0". An older editor
+	// has never heard of the grammar, and this is the release it is told to
+	// install. It orders two grammars inside one edition, compared with the
+	// extension's own version as semver.
+	EditorRelease string `protobuf:"bytes,7,opt,name=editor_release,json=editorRelease,proto3" json:"editor_release,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerHello) Reset() {
+	*x = ServerHello{}
+	mi := &file_memql_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerHello) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerHello) ProtoMessage() {}
+
+func (x *ServerHello) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerHello.ProtoReflect.Descriptor instead.
+func (*ServerHello) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ServerHello) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *ServerHello) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *ServerHello) GetEngineVersion() string {
+	if x != nil {
+		return x.EngineVersion
+	}
+	return ""
+}
+
+func (x *ServerHello) GetEngineCommit() string {
+	if x != nil {
+		return x.EngineCommit
+	}
+	return ""
+}
+
+func (x *ServerHello) GetEdition() string {
+	if x != nil {
+		return x.Edition
+	}
+	return ""
+}
+
+func (x *ServerHello) GetGrammarVersion() string {
+	if x != nil {
+		return x.GrammarVersion
+	}
+	return ""
+}
+
+func (x *ServerHello) GetEditorRelease() string {
+	if x != nil {
+		return x.EditorRelease
+	}
+	return ""
+}
+
+type HeartbeatMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ts            *timestamppb.Timestamp `protobuf:"bytes,1,opt,name=ts,proto3" json:"ts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HeartbeatMsg) Reset() {
+	*x = HeartbeatMsg{}
+	mi := &file_memql_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HeartbeatMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HeartbeatMsg) ProtoMessage() {}
+
+func (x *HeartbeatMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HeartbeatMsg.ProtoReflect.Descriptor instead.
+func (*HeartbeatMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *HeartbeatMsg) GetTs() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Ts
+	}
+	return nil
+}
+
+type AckMsg struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	AckedMessageId string                 `protobuf:"bytes,1,opt,name=acked_message_id,json=ackedMessageId,proto3" json:"acked_message_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AckMsg) Reset() {
+	*x = AckMsg{}
+	mi := &file_memql_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AckMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AckMsg) ProtoMessage() {}
+
+func (x *AckMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AckMsg.ProtoReflect.Descriptor instead.
+func (*AckMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *AckMsg) GetAckedMessageId() string {
+	if x != nil {
+		return x.AckedMessageId
+	}
+	return ""
+}
+
+type ExecuteQueryMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Query     string                 `protobuf:"bytes,2,opt,name=query,proto3" json:"query,omitempty"`
+	Variables *structpb.Struct       `protobuf:"bytes,3,opt,name=variables,proto3" json:"variables,omitempty"`
+	// Client-provided ID for optimistic update reconciliation.
+	// Echoed back in ResultMeta.client_id along with the server-generated ID.
+	ClientId string `protobuf:"bytes,4,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	// Opaque keyset continuation cursor. When set, the engine continues the
+	// query from the encoded position via a SQL keyset predicate instead of an
+	// offset scan. Obtained from a prior response's ResultMeta.cursor; opaque
+	// to clients and bound to the query's sort ordering (a mismatch is
+	// rejected). Empty for a first page or offset/unpaginated queries.
+	Cursor        string `protobuf:"bytes,5,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExecuteQueryMsg) Reset() {
+	*x = ExecuteQueryMsg{}
+	mi := &file_memql_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecuteQueryMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecuteQueryMsg) ProtoMessage() {}
+
+func (x *ExecuteQueryMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecuteQueryMsg.ProtoReflect.Descriptor instead.
+func (*ExecuteQueryMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ExecuteQueryMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ExecuteQueryMsg) GetQuery() string {
+	if x != nil {
+		return x.Query
+	}
+	return ""
+}
+
+func (x *ExecuteQueryMsg) GetVariables() *structpb.Struct {
+	if x != nil {
+		return x.Variables
+	}
+	return nil
+}
+
+func (x *ExecuteQueryMsg) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *ExecuteQueryMsg) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+type CancelRequestMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelRequestMsg) Reset() {
+	*x = CancelRequestMsg{}
+	mi := &file_memql_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelRequestMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelRequestMsg) ProtoMessage() {}
+
+func (x *CancelRequestMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelRequestMsg.ProtoReflect.Descriptor instead.
+func (*CancelRequestMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *CancelRequestMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type QueryResultChunk struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Result        *Result                `protobuf:"bytes,2,opt,name=result,proto3" json:"result,omitempty"`
+	Done          bool                   `protobuf:"varint,3,opt,name=done,proto3" json:"done,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryResultChunk) Reset() {
+	*x = QueryResultChunk{}
+	mi := &file_memql_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryResultChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryResultChunk) ProtoMessage() {}
+
+func (x *QueryResultChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryResultChunk.ProtoReflect.Descriptor instead.
+func (*QueryResultChunk) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *QueryResultChunk) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *QueryResultChunk) GetResult() *Result {
+	if x != nil {
+		return x.Result
+	}
+	return nil
+}
+
+func (x *QueryResultChunk) GetDone() bool {
+	if x != nil {
+		return x.Done
+	}
+	return false
+}
+
+type QueryErrorMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Error         *QueryError            `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryErrorMsg) Reset() {
+	*x = QueryErrorMsg{}
+	mi := &file_memql_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryErrorMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryErrorMsg) ProtoMessage() {}
+
+func (x *QueryErrorMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryErrorMsg.ProtoReflect.Descriptor instead.
+func (*QueryErrorMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *QueryErrorMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *QueryErrorMsg) GetError() *QueryError {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+type SubscribeMsg struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SubscriptionId string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	Kind           SubscriptionKind       `protobuf:"varint,2,opt,name=kind,proto3,enum=memql.v1.SubscriptionKind" json:"kind,omitempty"`
+	// filter is the free-text bus pattern of the NON-graph subscription kinds,
+	// which subscribe by a namespace-prefixed glob and have no concept
+	// dimension. It is REJECTED for SUBSCRIPTION_KIND_GRAPH_EVENTS: graph
+	// subscriptions are structured (concept + actions) and the SERVER composes
+	// the bus topic, so the topic grammar never appears on the client wire.
+	Filter string `protobuf:"bytes,3,opt,name=filter,proto3" json:"filter,omitempty"`
+	// Graph subscribers may set config.idOnly=true to receive identity/version
+	// notifications and reread through their authorized query. Row admission
+	// still applies, and the notification carries payload_omitted=true.
+	Config *structpb.Struct `protobuf:"bytes,4,opt,name=config,proto3" json:"config,omitempty"`
+	// Structured graph subscription (kind == SUBSCRIPTION_KIND_GRAPH_EVENTS).
+	// The server composes the bus topic(s) from these fields, so a client
+	// never writes a `graph.node.<action>.<concept>` topic string.
+	//
+	// concept is a canonical concept TYPE id (e.g. "v1:accounts:account"),
+	// never a node id. Empty concept = all concepts. Must contain no `.` /
+	// whitespace / wildcard characters (those would corrupt the composed
+	// topic).
+	Concept string `protobuf:"bytes,5,opt,name=concept,proto3" json:"concept,omitempty"`
+	// actions is the set of CDC verbs to receive. Empty = all actions.
+	// GRAPH_NODE_ACTION_UNSPECIFIED is not permitted inside a populated
+	// list (use an empty list for "all").
+	Actions       []GraphNodeAction `protobuf:"varint,6,rep,packed,name=actions,proto3,enum=memql.v1.GraphNodeAction" json:"actions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubscribeMsg) Reset() {
+	*x = SubscribeMsg{}
+	mi := &file_memql_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscribeMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscribeMsg) ProtoMessage() {}
+
+func (x *SubscribeMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscribeMsg.ProtoReflect.Descriptor instead.
+func (*SubscribeMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *SubscribeMsg) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
+func (x *SubscribeMsg) GetKind() SubscriptionKind {
+	if x != nil {
+		return x.Kind
+	}
+	return SubscriptionKind_SUBSCRIPTION_KIND_UNSPECIFIED
+}
+
+func (x *SubscribeMsg) GetFilter() string {
+	if x != nil {
+		return x.Filter
+	}
+	return ""
+}
+
+func (x *SubscribeMsg) GetConfig() *structpb.Struct {
+	if x != nil {
+		return x.Config
+	}
+	return nil
+}
+
+func (x *SubscribeMsg) GetConcept() string {
+	if x != nil {
+		return x.Concept
+	}
+	return ""
+}
+
+func (x *SubscribeMsg) GetActions() []GraphNodeAction {
+	if x != nil {
+		return x.Actions
+	}
+	return nil
+}
+
+type UnsubscribeMsg struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SubscriptionId string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *UnsubscribeMsg) Reset() {
+	*x = UnsubscribeMsg{}
+	mi := &file_memql_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UnsubscribeMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UnsubscribeMsg) ProtoMessage() {}
+
+func (x *UnsubscribeMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UnsubscribeMsg.ProtoReflect.Descriptor instead.
+func (*UnsubscribeMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *UnsubscribeMsg) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
+type EventNotification struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SubscriptionId string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	Kind           EventKind              `protobuf:"varint,2,opt,name=kind,proto3,enum=memql.v1.EventKind" json:"kind,omitempty"`
+	Ts             *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=ts,proto3" json:"ts,omitempty"`
+	Payload        *structpb.Struct       `protobuf:"bytes,4,opt,name=payload,proto3" json:"payload,omitempty"`
+	// payload_omitted marks an ID-ONLY notification: the row's concept
+	// declares the `granted` row-authz tier, whose predicate is a
+	// relationship spec that cannot be decided against a single row in
+	// isolation. The engine sends {concept, id, action, createdAt} and
+	// nothing else; the client must re-read the row through the authorized
+	// read path, which performs the join, and drop the event when that read
+	// refuses.
+	//
+	// A row too large to broadcast arrives the same way, whatever its tier:
+	// the node that heard it holds only a thinned copy, and the read answers
+	// the row whole.
+	PayloadOmitted bool `protobuf:"varint,5,opt,name=payload_omitted,json=payloadOmitted,proto3" json:"payload_omitted,omitempty"`
+	// seq numbers EVERY EventNotification the server writes on THIS stream,
+	// monotonically, starting at 1. It is per-stream rather than
+	// per-subscription on purpose: the stream has exactly one writer, so a
+	// single counter assigned there is monotonic in wire order. A client keeps
+	// the last seq it saw; a delivery whose seq is not last + 1 means one or
+	// more notifications for this stream never arrived.
+	//
+	// RECONNECT STARTS A NEW SEQ SPACE. A client MUST treat stream
+	// establishment as an implicit gap and re-seed rather than comparing
+	// across streams.
+	Seq uint64 `protobuf:"varint,6,opt,name=seq,proto3" json:"seq,omitempty"`
+	// gap_before is true when one or more deliveries for this stream were
+	// DROPPED between the previously delivered notification and this one. The
+	// per-stream event channel is bounded, and the bus forwarder drops on full
+	// rather than blocking the publisher: a slow consumer must not stall the
+	// engine's write path.
+	//
+	// The response to a gap is RE-SEED: re-run the read that seeded the
+	// collection and fold subsequent events onto the fresh answer. That is the
+	// whole catch-up mechanism, deliberately. There is no `since` field on
+	// SubscribeMsg and no durable replay: a best-effort buffer that usually
+	// replays would teach clients to skip the re-seed path, the only correct
+	// answer when the buffer misses.
+	GapBefore     bool `protobuf:"varint,7,opt,name=gap_before,json=gapBefore,proto3" json:"gap_before,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventNotification) Reset() {
+	*x = EventNotification{}
+	mi := &file_memql_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventNotification) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventNotification) ProtoMessage() {}
+
+func (x *EventNotification) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventNotification.ProtoReflect.Descriptor instead.
+func (*EventNotification) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *EventNotification) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
+func (x *EventNotification) GetKind() EventKind {
+	if x != nil {
+		return x.Kind
+	}
+	return EventKind_EVENT_KIND_UNSPECIFIED
+}
+
+func (x *EventNotification) GetTs() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Ts
+	}
+	return nil
+}
+
+func (x *EventNotification) GetPayload() *structpb.Struct {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *EventNotification) GetPayloadOmitted() bool {
+	if x != nil {
+		return x.PayloadOmitted
+	}
+	return false
+}
+
+func (x *EventNotification) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *EventNotification) GetGapBefore() bool {
+	if x != nil {
+		return x.GapBefore
+	}
+	return false
+}
+
+type Result struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Bundle        *GraphBundle           `protobuf:"bytes,1,opt,name=bundle,proto3" json:"bundle,omitempty"`
+	Data          []*structpb.Value      `protobuf:"bytes,2,rep,name=data,proto3" json:"data,omitempty"`
+	Meta          *ResultMeta            `protobuf:"bytes,3,opt,name=meta,proto3" json:"meta,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Result) Reset() {
+	*x = Result{}
+	mi := &file_memql_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Result) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Result) ProtoMessage() {}
+
+func (x *Result) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Result.ProtoReflect.Descriptor instead.
+func (*Result) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *Result) GetBundle() *GraphBundle {
+	if x != nil {
+		return x.Bundle
+	}
+	return nil
+}
+
+func (x *Result) GetData() []*structpb.Value {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *Result) GetMeta() *ResultMeta {
+	if x != nil {
+		return x.Meta
+	}
+	return nil
+}
+
+// ResultMeta contains pagination and performance metadata for query results.
+type ResultMeta struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Total count of matching records (when known/cheap to compute).
+	// Omitted when count is unknown or expensive to compute.
+	Count *int64 `protobuf:"varint,1,opt,name=count,proto3,oneof" json:"count,omitempty"`
+	// Whether there are more results beyond the current page.
+	HasMore bool `protobuf:"varint,2,opt,name=has_more,json=hasMore,proto3" json:"has_more,omitempty"`
+	// Cursor for fetching the next page of results.
+	// Empty if no more results or cursor-based pagination not used.
+	Cursor string `protobuf:"bytes,3,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	// Query execution time in milliseconds.
+	TookMs int64 `protobuf:"varint,4,opt,name=took_ms,json=tookMs,proto3" json:"took_ms,omitempty"`
+	// Client-provided ID echoed back (for optimistic update reconciliation).
+	ClientId string `protobuf:"bytes,5,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	// Server-generated ID (for optimistic update reconciliation).
+	ServerId string `protobuf:"bytes,6,opt,name=server_id,json=serverId,proto3" json:"server_id,omitempty"`
+	// Data version/generation (useful for optimistic concurrency).
+	Version       int64 `protobuf:"varint,7,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResultMeta) Reset() {
+	*x = ResultMeta{}
+	mi := &file_memql_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResultMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResultMeta) ProtoMessage() {}
+
+func (x *ResultMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResultMeta.ProtoReflect.Descriptor instead.
+func (*ResultMeta) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *ResultMeta) GetCount() int64 {
+	if x != nil && x.Count != nil {
+		return *x.Count
+	}
+	return 0
+}
+
+func (x *ResultMeta) GetHasMore() bool {
+	if x != nil {
+		return x.HasMore
+	}
+	return false
+}
+
+func (x *ResultMeta) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
+func (x *ResultMeta) GetTookMs() int64 {
+	if x != nil {
+		return x.TookMs
+	}
+	return 0
+}
+
+func (x *ResultMeta) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *ResultMeta) GetServerId() string {
+	if x != nil {
+		return x.ServerId
+	}
+	return ""
+}
+
+func (x *ResultMeta) GetVersion() int64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+type QueryError struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          string                 `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
+	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	Metadata      map[string]string      `protobuf:"bytes,3,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryError) Reset() {
+	*x = QueryError{}
+	mi := &file_memql_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryError) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryError) ProtoMessage() {}
+
+func (x *QueryError) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryError.ProtoReflect.Descriptor instead.
+func (*QueryError) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *QueryError) GetCode() string {
+	if x != nil {
+		return x.Code
+	}
+	return ""
+}
+
+func (x *QueryError) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *QueryError) GetMetadata() map[string]string {
+	if x != nil {
+		return x.Metadata
+	}
+	return nil
+}
+
+// RotateAuthMsg presents a freshly-minted access token on an already-open
+// stream. The server re-verifies it with the node's JWT verifier and, on
+// success, swaps the stream session's identity and access atomically. Used by
+// long-lived stream clients (the cockpit) to keep the in-flight bearer
+// aligned with their background refresh-token rotation, so admin-side
+// revocation lands on the live session in seconds instead of waiting for the
+// next stream drop. The refresh token itself stays client-side; this message
+// only carries the new access token.
+type RotateAuthMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AccessToken   string                 `protobuf:"bytes,1,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RotateAuthMsg) Reset() {
+	*x = RotateAuthMsg{}
+	mi := &file_memql_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RotateAuthMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RotateAuthMsg) ProtoMessage() {}
+
+func (x *RotateAuthMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RotateAuthMsg.ProtoReflect.Descriptor instead.
+func (*RotateAuthMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *RotateAuthMsg) GetAccessToken() string {
+	if x != nil {
+		return x.AccessToken
+	}
+	return ""
+}
+
+// RotateAuthResult is the per-request reply for a RotateAuthMsg.
+//   - ok=true:  identity and access have been swapped on this stream;
+//     every subsequent envelope is checked against the new
+//     identity.
+//   - ok=false: the new token was rejected (see error / error_description).
+//     The existing identity remains in effect; the stream is
+//     NOT torn down so the client has time to fall back to
+//     a fresh login on its own schedule.
+//
+// error values mirror RFC-6749 where applicable:
+//   - "invalid_token"           token did not validate (expired, wrong
+//     aud/iss, missing kid, signature mismatch)
+//   - "verifier_unconfigured"   the node was started without a verifier;
+//     rotation cannot be honored here
+//   - "access_load_failed"      verification passed but reloading the
+//     caller's access errored; identity unchanged
+type RotateAuthResult struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Ok               bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
+	Error            string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	ErrorDescription string                 `protobuf:"bytes,3,opt,name=error_description,json=errorDescription,proto3" json:"error_description,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RotateAuthResult) Reset() {
+	*x = RotateAuthResult{}
+	mi := &file_memql_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RotateAuthResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RotateAuthResult) ProtoMessage() {}
+
+func (x *RotateAuthResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RotateAuthResult.ProtoReflect.Descriptor instead.
+func (*RotateAuthResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *RotateAuthResult) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *RotateAuthResult) GetError() string {
+	if x != nil {
+		return x.Error
+	}
+	return ""
+}
+
+func (x *RotateAuthResult) GetErrorDescription() string {
+	if x != nil {
+		return x.ErrorDescription
+	}
+	return ""
+}
+
 var File_memql_proto protoreflect.FileDescriptor
 
 const file_memql_proto_rawDesc = "" +
 	"\n" +
-	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"`\n" +
+	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb7\x05\n" +
+	"\x12MemqlClientMessage\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
+	"\fcorrelate_to\x18\x02 \x01(\tR\vcorrelateTo\x12F\n" +
+	"\bmetadata\x18\x03 \x03(\v2*.memql.v1.MemqlClientMessage.MetadataEntryR\bmetadata\x124\n" +
+	"\n" +
+	"provenance\x18d \x01(\v2\x14.memql.v1.ProvenanceR\n" +
+	"provenance\x12:\n" +
+	"\fclient_hello\x18\n" +
+	" \x01(\v2\x15.memql.v1.ClientHelloH\x00R\vclientHello\x12@\n" +
+	"\rexecute_query\x18\v \x01(\v2\x19.memql.v1.ExecuteQueryMsgH\x00R\fexecuteQuery\x12C\n" +
+	"\x0ecancel_request\x18\f \x01(\v2\x1a.memql.v1.CancelRequestMsgH\x00R\rcancelRequest\x126\n" +
+	"\tsubscribe\x18\r \x01(\v2\x16.memql.v1.SubscribeMsgH\x00R\tsubscribe\x12<\n" +
+	"\vunsubscribe\x18\x0e \x01(\v2\x18.memql.v1.UnsubscribeMsgH\x00R\vunsubscribe\x12$\n" +
+	"\x03ack\x18\x0f \x01(\v2\x10.memql.v1.AckMsgH\x00R\x03ack\x12:\n" +
+	"\vrotate_auth\x18G \x01(\v2\x17.memql.v1.RotateAuthMsgH\x00R\n" +
+	"rotateAuth\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
+	"\apayload\"\xd8\x04\n" +
+	"\x12MemqlServerMessage\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
+	"\fcorrelate_to\x18\x02 \x01(\tR\vcorrelateTo\x12F\n" +
+	"\bmetadata\x18\x03 \x03(\v2*.memql.v1.MemqlServerMessage.MetadataEntryR\bmetadata\x12:\n" +
+	"\fserver_hello\x18\n" +
+	" \x01(\v2\x15.memql.v1.ServerHelloH\x00R\vserverHello\x12?\n" +
+	"\fquery_result\x18\v \x01(\v2\x1a.memql.v1.QueryResultChunkH\x00R\vqueryResult\x12:\n" +
+	"\vquery_error\x18\f \x01(\v2\x17.memql.v1.QueryErrorMsgH\x00R\n" +
+	"queryError\x123\n" +
+	"\x05event\x18\x14 \x01(\v2\x1b.memql.v1.EventNotificationH\x00R\x05event\x126\n" +
+	"\theartbeat\x18( \x01(\v2\x16.memql.v1.HeartbeatMsgH\x00R\theartbeat\x12J\n" +
+	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
+	"\apayload\"`\n" +
 	"\n" +
 	"Provenance\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
@@ -601,7 +2163,89 @@ const file_memql_proto_rawDesc = "" +
 	"\afrom_id\x18\x02 \x01(\tR\x06fromId\x12\x13\n" +
 	"\x05to_id\x18\x03 \x01(\tR\x04toId\x12\x14\n" +
 	"\x05depth\x18\x04 \x01(\x05R\x05depth\x12\x0e\n" +
-	"\x02as\x18\x05 \x01(\tR\x02as*\xaa\x02\n" +
+	"\x02as\x18\x05 \x01(\tR\x02as\"f\n" +
+	"\vClientHello\x12\x1b\n" +
+	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12\x19\n" +
+	"\bsdk_name\x18\x02 \x01(\tR\asdkName\x12\x1f\n" +
+	"\vsdk_version\x18\x03 \x01(\tR\n" +
+	"sdkVersion\"\xf6\x01\n" +
+	"\vServerHello\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12%\n" +
+	"\x0eengine_version\x18\x03 \x01(\tR\rengineVersion\x12#\n" +
+	"\rengine_commit\x18\x04 \x01(\tR\fengineCommit\x12\x18\n" +
+	"\aedition\x18\x05 \x01(\tR\aedition\x12'\n" +
+	"\x0fgrammar_version\x18\x06 \x01(\tR\x0egrammarVersion\x12%\n" +
+	"\x0eeditor_release\x18\a \x01(\tR\reditorRelease\":\n" +
+	"\fHeartbeatMsg\x12*\n" +
+	"\x02ts\x18\x01 \x01(\v2\x1a.google.protobuf.TimestampR\x02ts\"2\n" +
+	"\x06AckMsg\x12(\n" +
+	"\x10acked_message_id\x18\x01 \x01(\tR\x0eackedMessageId\"\xb2\x01\n" +
+	"\x0fExecuteQueryMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x14\n" +
+	"\x05query\x18\x02 \x01(\tR\x05query\x125\n" +
+	"\tvariables\x18\x03 \x01(\v2\x17.google.protobuf.StructR\tvariables\x12\x1b\n" +
+	"\tclient_id\x18\x04 \x01(\tR\bclientId\x12\x16\n" +
+	"\x06cursor\x18\x05 \x01(\tR\x06cursor\"1\n" +
+	"\x10CancelRequestMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"o\n" +
+	"\x10QueryResultChunk\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12(\n" +
+	"\x06result\x18\x02 \x01(\v2\x10.memql.v1.ResultR\x06result\x12\x12\n" +
+	"\x04done\x18\x03 \x01(\bR\x04done\"Z\n" +
+	"\rQueryErrorMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12*\n" +
+	"\x05error\x18\x02 \x01(\v2\x14.memql.v1.QueryErrorR\x05error\"\xff\x01\n" +
+	"\fSubscribeMsg\x12'\n" +
+	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12.\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x1a.memql.v1.SubscriptionKindR\x04kind\x12\x16\n" +
+	"\x06filter\x18\x03 \x01(\tR\x06filter\x12/\n" +
+	"\x06config\x18\x04 \x01(\v2\x17.google.protobuf.StructR\x06config\x12\x18\n" +
+	"\aconcept\x18\x05 \x01(\tR\aconcept\x123\n" +
+	"\aactions\x18\x06 \x03(\x0e2\x19.memql.v1.GraphNodeActionR\aactions\"9\n" +
+	"\x0eUnsubscribeMsg\x12'\n" +
+	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\"\x9e\x02\n" +
+	"\x11EventNotification\x12'\n" +
+	"\x0fsubscription_id\x18\x01 \x01(\tR\x0esubscriptionId\x12'\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x13.memql.v1.EventKindR\x04kind\x12*\n" +
+	"\x02ts\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x02ts\x121\n" +
+	"\apayload\x18\x04 \x01(\v2\x17.google.protobuf.StructR\apayload\x12'\n" +
+	"\x0fpayload_omitted\x18\x05 \x01(\bR\x0epayloadOmitted\x12\x10\n" +
+	"\x03seq\x18\x06 \x01(\x04R\x03seq\x12\x1d\n" +
+	"\n" +
+	"gap_before\x18\a \x01(\bR\tgapBefore\"\x8d\x01\n" +
+	"\x06Result\x12-\n" +
+	"\x06bundle\x18\x01 \x01(\v2\x15.memql.v1.GraphBundleR\x06bundle\x12*\n" +
+	"\x04data\x18\x02 \x03(\v2\x16.google.protobuf.ValueR\x04data\x12(\n" +
+	"\x04meta\x18\x03 \x01(\v2\x14.memql.v1.ResultMetaR\x04meta\"\xd1\x01\n" +
+	"\n" +
+	"ResultMeta\x12\x19\n" +
+	"\x05count\x18\x01 \x01(\x03H\x00R\x05count\x88\x01\x01\x12\x19\n" +
+	"\bhas_more\x18\x02 \x01(\bR\ahasMore\x12\x16\n" +
+	"\x06cursor\x18\x03 \x01(\tR\x06cursor\x12\x17\n" +
+	"\atook_ms\x18\x04 \x01(\x03R\x06tookMs\x12\x1b\n" +
+	"\tclient_id\x18\x05 \x01(\tR\bclientId\x12\x1b\n" +
+	"\tserver_id\x18\x06 \x01(\tR\bserverId\x12\x18\n" +
+	"\aversion\x18\a \x01(\x03R\aversionB\b\n" +
+	"\x06_count\"\xb7\x01\n" +
+	"\n" +
+	"QueryError\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\tR\x04code\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12>\n" +
+	"\bmetadata\x18\x03 \x03(\v2\".memql.v1.QueryError.MetadataEntryR\bmetadata\x1a;\n" +
+	"\rMetadataEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"2\n" +
+	"\rRotateAuthMsg\x12!\n" +
+	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\"e\n" +
+	"\x10RotateAuthResult\x12\x0e\n" +
+	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\x12+\n" +
+	"\x11error_description\x18\x03 \x01(\tR\x10errorDescription*\xaa\x02\n" +
 	"\x10SubscriptionKind\x12!\n" +
 	"\x1dSUBSCRIPTION_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSUBSCRIPTION_KIND_TELEMETRY\x10d\x12\x1e\n" +
@@ -632,7 +2276,9 @@ const file_memql_proto_rawDesc = "" +
 	"\x1cEVENT_KIND_AUTOMATION_FAILED\x10\xbe\x05\x12'\n" +
 	"\"EVENT_KIND_AUTOMATION_STEP_STARTED\x10\xbf\x05\x12)\n" +
 	"$EVENT_KIND_AUTOMATION_STEP_COMPLETED\x10\xc0\x05\x12&\n" +
-	"!EVENT_KIND_AUTOMATION_STEP_FAILED\x10\xc1\x05B4Z2github.com/MemQL/Engine/component/grpc/gen;memqlv1b\x06proto3"
+	"!EVENT_KIND_AUTOMATION_STEP_FAILED\x10\xc1\x052X\n" +
+	"\fMemqlService\x12H\n" +
+	"\x06Stream\x12\x1c.memql.v1.MemqlClientMessage\x1a\x1c.memql.v1.MemqlServerMessage(\x010\x01B4Z2github.com/MemQL/Engine/component/grpc/gen;memqlv1b\x06proto3"
 
 var (
 	file_memql_proto_rawDescOnce sync.Once
@@ -647,31 +2293,85 @@ func file_memql_proto_rawDescGZIP() []byte {
 }
 
 var file_memql_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_memql_proto_goTypes = []any{
 	(SubscriptionKind)(0),         // 0: memql.v1.SubscriptionKind
 	(GraphNodeAction)(0),          // 1: memql.v1.GraphNodeAction
 	(EventKind)(0),                // 2: memql.v1.EventKind
-	(*Provenance)(nil),            // 3: memql.v1.Provenance
-	(*GraphBundle)(nil),           // 4: memql.v1.GraphBundle
-	(*MemoryNode)(nil),            // 5: memql.v1.MemoryNode
-	(*GraphEdge)(nil),             // 6: memql.v1.GraphEdge
-	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 8: google.protobuf.Struct
+	(*MemqlClientMessage)(nil),    // 3: memql.v1.MemqlClientMessage
+	(*MemqlServerMessage)(nil),    // 4: memql.v1.MemqlServerMessage
+	(*Provenance)(nil),            // 5: memql.v1.Provenance
+	(*GraphBundle)(nil),           // 6: memql.v1.GraphBundle
+	(*MemoryNode)(nil),            // 7: memql.v1.MemoryNode
+	(*GraphEdge)(nil),             // 8: memql.v1.GraphEdge
+	(*ClientHello)(nil),           // 9: memql.v1.ClientHello
+	(*ServerHello)(nil),           // 10: memql.v1.ServerHello
+	(*HeartbeatMsg)(nil),          // 11: memql.v1.HeartbeatMsg
+	(*AckMsg)(nil),                // 12: memql.v1.AckMsg
+	(*ExecuteQueryMsg)(nil),       // 13: memql.v1.ExecuteQueryMsg
+	(*CancelRequestMsg)(nil),      // 14: memql.v1.CancelRequestMsg
+	(*QueryResultChunk)(nil),      // 15: memql.v1.QueryResultChunk
+	(*QueryErrorMsg)(nil),         // 16: memql.v1.QueryErrorMsg
+	(*SubscribeMsg)(nil),          // 17: memql.v1.SubscribeMsg
+	(*UnsubscribeMsg)(nil),        // 18: memql.v1.UnsubscribeMsg
+	(*EventNotification)(nil),     // 19: memql.v1.EventNotification
+	(*Result)(nil),                // 20: memql.v1.Result
+	(*ResultMeta)(nil),            // 21: memql.v1.ResultMeta
+	(*QueryError)(nil),            // 22: memql.v1.QueryError
+	(*RotateAuthMsg)(nil),         // 23: memql.v1.RotateAuthMsg
+	(*RotateAuthResult)(nil),      // 24: memql.v1.RotateAuthResult
+	nil,                           // 25: memql.v1.MemqlClientMessage.MetadataEntry
+	nil,                           // 26: memql.v1.MemqlServerMessage.MetadataEntry
+	nil,                           // 27: memql.v1.QueryError.MetadataEntry
+	(*timestamppb.Timestamp)(nil), // 28: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),       // 29: google.protobuf.Struct
+	(*structpb.Value)(nil),        // 30: google.protobuf.Value
 }
 var file_memql_proto_depIdxs = []int32{
-	5, // 0: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
-	6, // 1: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
-	7, // 2: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
-	8, // 3: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
-	8, // 4: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
-	8, // 5: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
-	3, // 6: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	25, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
+	5,  // 1: memql.v1.MemqlClientMessage.provenance:type_name -> memql.v1.Provenance
+	9,  // 2: memql.v1.MemqlClientMessage.client_hello:type_name -> memql.v1.ClientHello
+	13, // 3: memql.v1.MemqlClientMessage.execute_query:type_name -> memql.v1.ExecuteQueryMsg
+	14, // 4: memql.v1.MemqlClientMessage.cancel_request:type_name -> memql.v1.CancelRequestMsg
+	17, // 5: memql.v1.MemqlClientMessage.subscribe:type_name -> memql.v1.SubscribeMsg
+	18, // 6: memql.v1.MemqlClientMessage.unsubscribe:type_name -> memql.v1.UnsubscribeMsg
+	12, // 7: memql.v1.MemqlClientMessage.ack:type_name -> memql.v1.AckMsg
+	23, // 8: memql.v1.MemqlClientMessage.rotate_auth:type_name -> memql.v1.RotateAuthMsg
+	26, // 9: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
+	10, // 10: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
+	15, // 11: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
+	16, // 12: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
+	19, // 13: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
+	11, // 14: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
+	24, // 15: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
+	7,  // 16: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
+	8,  // 17: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
+	28, // 18: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
+	29, // 19: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
+	29, // 20: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
+	29, // 21: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
+	5,  // 22: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
+	28, // 23: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
+	29, // 24: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
+	20, // 25: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
+	22, // 26: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
+	0,  // 27: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
+	29, // 28: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
+	1,  // 29: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
+	2,  // 30: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
+	28, // 31: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
+	29, // 32: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
+	6,  // 33: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
+	30, // 34: memql.v1.Result.data:type_name -> google.protobuf.Value
+	21, // 35: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
+	27, // 36: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
+	3,  // 37: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
+	4,  // 38: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
+	38, // [38:39] is the sub-list for method output_type
+	37, // [37:38] is the sub-list for method input_type
+	37, // [37:37] is the sub-list for extension type_name
+	37, // [37:37] is the sub-list for extension extendee
+	0,  // [0:37] is the sub-list for field type_name
 }
 
 func init() { file_memql_proto_init() }
@@ -679,15 +2379,33 @@ func file_memql_proto_init() {
 	if File_memql_proto != nil {
 		return
 	}
+	file_memql_proto_msgTypes[0].OneofWrappers = []any{
+		(*MemqlClientMessage_ClientHello)(nil),
+		(*MemqlClientMessage_ExecuteQuery)(nil),
+		(*MemqlClientMessage_CancelRequest)(nil),
+		(*MemqlClientMessage_Subscribe)(nil),
+		(*MemqlClientMessage_Unsubscribe)(nil),
+		(*MemqlClientMessage_Ack)(nil),
+		(*MemqlClientMessage_RotateAuth)(nil),
+	}
+	file_memql_proto_msgTypes[1].OneofWrappers = []any{
+		(*MemqlServerMessage_ServerHello)(nil),
+		(*MemqlServerMessage_QueryResult)(nil),
+		(*MemqlServerMessage_QueryError)(nil),
+		(*MemqlServerMessage_Event)(nil),
+		(*MemqlServerMessage_Heartbeat)(nil),
+		(*MemqlServerMessage_RotateAuthResult)(nil),
+	}
+	file_memql_proto_msgTypes[18].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memql_proto_rawDesc), len(file_memql_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   4,
+			NumMessages:   25,
 			NumExtensions: 0,
-			NumServices:   0,
+			NumServices:   1,
 		},
 		GoTypes:           file_memql_proto_goTypes,
 		DependencyIndexes: file_memql_proto_depIdxs,

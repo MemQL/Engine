@@ -25,6 +25,9 @@ import (
 
 // MemQLEngine is the default implementation of the MemQLEngine interface.
 type MemQLEngine struct {
+	// liveDoors and boundSessions are account switching's two per-node memos
+	// (front_door_account.go, session_account_binding.go). Zero values work.
+	liveDoors     liveDoorSet
 	boundSessions boundSessionCache
 	// accountRecordExecutor is a test seam for activity/audit write failures.
 	// Nil in production: recordSwitch and recordRefusedSwitch call Execute.

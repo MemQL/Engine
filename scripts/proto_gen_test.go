@@ -123,9 +123,9 @@ func TestProtoGen_PluginToolchainIsPinned(t *testing.T) {
 	// The cached plugin directory is keyed on the pins, so bumping one lands in
 	// a new directory rather than silently reusing binaries built under the old
 	// value.
-	if !strings.Contains(src, `protoc-gen-go-${PROTOC_GEN_GO_VERSION}-${PROTOC_PLUGIN_GOTOOLCHAIN}`) {
+	if !strings.Contains(src, `protoc-plugins-${PROTOC_GEN_GO_VERSION}-${PROTOC_GEN_GO_GRPC_VERSION}-${PROTOC_PLUGIN_GOTOOLCHAIN}`) {
 		t.Error("the cached plugin directory must be keyed on PROTOC_PLUGIN_GOTOOLCHAIN as " +
-			"well as the plugin version, or a bump silently reuses the binaries built under " +
-			"the previous pin")
+			"well as the two plugin versions, or a bump silently reuses the binaries " +
+			"built under the previous pin")
 	}
 }
