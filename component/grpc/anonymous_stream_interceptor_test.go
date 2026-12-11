@@ -36,10 +36,11 @@ func TestAnonymousPayloadAllowlist(t *testing.T) {
 
 	// Everything a stranger must not reach: on this stream, the identity
 	// family -- swapping in a credential, signing sessions out, reading the
-	// caller's own access -- and the concept registry.
+	// caller's own access -- node maintenance, and the concept registry.
 	for _, p := range []any{
 		&memqlv1.MemqlClientMessage_RotateAuth{},
 		&memqlv1.MemqlClientMessage_RevokeAllSessions{},
+		&memqlv1.MemqlClientMessage_NodeMaintenance{},
 		&memqlv1.MemqlClientMessage_ConceptsList{},
 		&memqlv1.MemqlClientMessage_MyAccess{},
 	} {

@@ -255,6 +255,45 @@ func TestExecuteQueryGate_HasExactlyOneCallSite(t *testing.T) {
 	}
 }
 
+// TestNodeBootstrapIsNotOnTheGatedPath is the other half of that proof:
+// component/node -- the package holding the engine call in bootstrap.go's
+// discoverParentAddress, which DiscoverPeerAddress hands the
+// *memql.MemQLEngine directly -- does not import the handler package the gate
+// lives in, so the gate is structurally unreachable from node bootstrap.
+// Nothing is bypassed because nothing arrives.
+func TestNodeBootstrapIsNotOnTheGatedPath(t *testing.T) {
+	root := repoRootForGateTest(t)
+
+	bootstrap := filepath.Join(root, "component", "node", "bootstrap.go")
+	body, err := os.ReadFile(bootstrap)
+	if err != nil {
+		t.Fatalf("read %s: %v", bootstrap, err)
+	}
+	if !strings.Contains(string(body), "engine.Execute(ctx, parentTopologyQuery)") {
+		t.Fatal("component/node/bootstrap.go no longer reads the topology through the engine it is handed; " +
+			"re-verify that node bootstrap is still off the handler path")
+	}
+
+	entries, err := os.ReadDir(filepath.Join(root, "component", "node"))
+	if err != nil {
+		t.Fatalf("read component/node: %v", err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		path := filepath.Join(root, "component", "node", e.Name())
+		src, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatalf("read %s: %v", path, readErr)
+		}
+		if strings.Contains(string(src), `"github.com/MemQL/Engine/component/grpc"`) {
+			t.Fatalf("%s imports component/grpc; node bootstrap is no longer "+
+				"structurally off the gated handler path", e.Name())
+		}
+	}
+}
+
 // repoRootForGateTest ascends to the REPOSITORY root.
 //
 // It looks for go.work, not go.mod. The tree is many modules (memql#3228)

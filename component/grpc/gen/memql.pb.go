@@ -267,6 +267,7 @@ type MemqlClientMessage struct {
 	//	*MemqlClientMessage_RevokeSession
 	//	*MemqlClientMessage_SetSignInPolicy
 	//	*MemqlClientMessage_RotateAuth
+	//	*MemqlClientMessage_NodeMaintenance
 	//	*MemqlClientMessage_DslSpec
 	//	*MemqlClientMessage_CreateBadge
 	//	*MemqlClientMessage_RevokeBadge
@@ -469,6 +470,15 @@ func (x *MemqlClientMessage) GetRotateAuth() *RotateAuthMsg {
 	return nil
 }
 
+func (x *MemqlClientMessage) GetNodeMaintenance() *NodeMaintenanceMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_NodeMaintenance); ok {
+			return x.NodeMaintenance
+		}
+	}
+	return nil
+}
+
 func (x *MemqlClientMessage) GetDslSpec() *DslSpecMsg {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlClientMessage_DslSpec); ok {
@@ -607,6 +617,18 @@ type MemqlClientMessage_RotateAuth struct {
 	RotateAuth *RotateAuthMsg `protobuf:"bytes,71,opt,name=rotate_auth,json=rotateAuth,proto3,oneof"`
 }
 
+type MemqlClientMessage_NodeMaintenance struct {
+	// NodeMaintenance -- on-demand operator maintenance. An owner/admin
+	// operator sends this to a node to put it into maintenance/Draining on
+	// demand, running the same graceful-drain sequence a SIGTERM runs --
+	// Draining advertised in gossip and readiness 503, in-flight work
+	// drained within the grace period, then Stopped and the Stop sweep. A
+	// caller below owner/admin is refused. The drain targets the node that
+	// receives the message (operators address a specific node directly),
+	// which is how a rollout drains one replica at a time.
+	NodeMaintenance *NodeMaintenanceMsg `protobuf:"bytes,73,opt,name=node_maintenance,json=nodeMaintenance,proto3,oneof"`
+}
+
 type MemqlClientMessage_DslSpec struct {
 	// DSL spec export -- the portable, versioned JSON form of the DSL
 	// (component/language/dslspec), so a client's language intelligence is
@@ -678,6 +700,8 @@ func (*MemqlClientMessage_SetSignInPolicy) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_RotateAuth) isMemqlClientMessage_Payload() {}
 
+func (*MemqlClientMessage_NodeMaintenance) isMemqlClientMessage_Payload() {}
+
 func (*MemqlClientMessage_DslSpec) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_CreateBadge) isMemqlClientMessage_Payload() {}
@@ -713,6 +737,7 @@ type MemqlServerMessage struct {
 	//	*MemqlServerMessage_RevokeSessionResult
 	//	*MemqlServerMessage_SetSignInPolicyResult
 	//	*MemqlServerMessage_RotateAuthResult
+	//	*MemqlServerMessage_NodeMaintenanceResult
 	//	*MemqlServerMessage_DslSpecResult
 	//	*MemqlServerMessage_CreateBadgeResult
 	//	*MemqlServerMessage_RevokeBadgeResult
@@ -908,6 +933,15 @@ func (x *MemqlServerMessage) GetRotateAuthResult() *RotateAuthResult {
 	return nil
 }
 
+func (x *MemqlServerMessage) GetNodeMaintenanceResult() *NodeMaintenanceResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_NodeMaintenanceResult); ok {
+			return x.NodeMaintenanceResult
+		}
+	}
+	return nil
+}
+
 func (x *MemqlServerMessage) GetDslSpecResult() *DslSpecResult {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlServerMessage_DslSpecResult); ok {
@@ -1039,6 +1073,18 @@ type MemqlServerMessage_RotateAuthResult struct {
 	RotateAuthResult *RotateAuthResult `protobuf:"bytes,111,opt,name=rotate_auth_result,json=rotateAuthResult,proto3,oneof"`
 }
 
+type MemqlServerMessage_NodeMaintenanceResult struct {
+	// NodeMaintenance reply (see NodeMaintenanceMsg). `ok=true` means the
+	// request was accepted: either THIS call put the node into Draining, or
+	// it was already draining (already_draining=true). `ok=false` carries
+	// error_code / error_message ("permission_denied" for a caller below
+	// owner/admin, "unavailable" on a node with no maintenance entrypoint --
+	// e.g. a non-mesh binary). node_id and state echo the node's id and its
+	// lifecycle state AFTER the trigger, so the caller can confirm which
+	// node it drained.
+	NodeMaintenanceResult *NodeMaintenanceResult `protobuf:"bytes,102,opt,name=node_maintenance_result,json=nodeMaintenanceResult,proto3,oneof"`
+}
+
 type MemqlServerMessage_DslSpecResult struct {
 	// DSL spec export reply (see DslSpecMsg).
 	DslSpecResult *DslSpecResult `protobuf:"bytes,117,opt,name=dsl_spec_result,json=dslSpecResult,proto3,oneof"`
@@ -1095,6 +1141,8 @@ func (*MemqlServerMessage_RevokeSessionResult) isMemqlServerMessage_Payload() {}
 func (*MemqlServerMessage_SetSignInPolicyResult) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_RotateAuthResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_NodeMaintenanceResult) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_DslSpecResult) isMemqlServerMessage_Payload() {}
 
@@ -3815,6 +3863,193 @@ func (x *RevokeBadgeResult) GetErrorMessage() string {
 	return ""
 }
 
+// NodeMaintenanceMsg is the on-demand operator maintenance trigger. An
+// owner/admin operator sends it to a node to put that node into
+// maintenance/Draining on command, running the same graceful-drain sequence
+// a SIGTERM runs -- one drain mechanism, a second trigger. The node it lands
+// on is the node that drains: operators address a specific node directly
+// (its gRPC address, a kubectl port-forward, or the per-replica service),
+// which is how a rollout drains one replica at a time and waits for a
+// healthy replacement before the next.
+//
+// Owner/admin-gated: the handler resolves the caller's AccessContext and
+// refuses anyone who is not a cluster owner or admin. There is no open
+// maintenance endpoint.
+type NodeMaintenanceMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// action is "drain" -- put the node into Draining now. The only action
+	// for v1: Draining is a forward-only lifecycle edge (a node never
+	// un-drains; it is replaced by a fresh Ready node), so there is no
+	// "undrain". Reserved as a field so a future restore action -- if the
+	// lifecycle ever grows one -- is additive.
+	Action string `protobuf:"bytes,2,opt,name=action,proto3" json:"action,omitempty"`
+	// reason is a free-form operator note recorded in logs / audit (e.g.
+	// "debugging bff-2", "manual roll 0.9.40"). Optional.
+	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeMaintenanceMsg) Reset() {
+	*x = NodeMaintenanceMsg{}
+	mi := &file_memql_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeMaintenanceMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeMaintenanceMsg) ProtoMessage() {}
+
+func (x *NodeMaintenanceMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeMaintenanceMsg.ProtoReflect.Descriptor instead.
+func (*NodeMaintenanceMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *NodeMaintenanceMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceMsg) GetAction() string {
+	if x != nil {
+		return x.Action
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceMsg) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// NodeMaintenanceResult is the reply to NodeMaintenanceMsg.
+type NodeMaintenanceResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// ok is true when the request was accepted (the node is now draining, or
+	// was already draining). False on a rejected / unavailable request.
+	Ok bool `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	// already_draining is true when the node was already in Draining/Stopped
+	// before this request (a no-op success -- e.g. a SIGTERM raced the
+	// operator, or a second operator call). Lets a rollout treat "already
+	// draining" as success rather than re-issuing.
+	AlreadyDraining bool `protobuf:"varint,3,opt,name=already_draining,json=alreadyDraining,proto3" json:"already_draining,omitempty"`
+	// node_id echoes the target node's id so the operator confirms which
+	// node drained.
+	NodeId string `protobuf:"bytes,4,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	// state is the node's lifecycle state after the trigger (lowercase:
+	// starting/ready/draining/stopped/unknown).
+	State string `protobuf:"bytes,5,opt,name=state,proto3" json:"state,omitempty"`
+	// error_code is a machine-readable failure code on !ok:
+	// "permission_denied" (caller not owner/admin), "unavailable" (node has
+	// no maintenance entrypoint, e.g. a non-mesh binary), "bad_request"
+	// (unknown action).
+	ErrorCode string `protobuf:"bytes,6,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// error_message is a human-readable failure detail on !ok.
+	ErrorMessage  string `protobuf:"bytes,7,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeMaintenanceResult) Reset() {
+	*x = NodeMaintenanceResult{}
+	mi := &file_memql_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeMaintenanceResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeMaintenanceResult) ProtoMessage() {}
+
+func (x *NodeMaintenanceResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeMaintenanceResult.ProtoReflect.Descriptor instead.
+func (*NodeMaintenanceResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *NodeMaintenanceResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceResult) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *NodeMaintenanceResult) GetAlreadyDraining() bool {
+	if x != nil {
+		return x.AlreadyDraining
+	}
+	return false
+}
+
+func (x *NodeMaintenanceResult) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceResult) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
 // -----------------------------------------------------------------------------
 // Account credentials
 // -----------------------------------------------------------------------------
@@ -3845,7 +4080,7 @@ type CreateAccountTokenMsg struct {
 
 func (x *CreateAccountTokenMsg) Reset() {
 	*x = CreateAccountTokenMsg{}
-	mi := &file_memql_proto_msgTypes[37]
+	mi := &file_memql_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3857,7 +4092,7 @@ func (x *CreateAccountTokenMsg) String() string {
 func (*CreateAccountTokenMsg) ProtoMessage() {}
 
 func (x *CreateAccountTokenMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[37]
+	mi := &file_memql_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3870,7 +4105,7 @@ func (x *CreateAccountTokenMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAccountTokenMsg.ProtoReflect.Descriptor instead.
 func (*CreateAccountTokenMsg) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{37}
+	return file_memql_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CreateAccountTokenMsg) GetRequestId() string {
@@ -3929,7 +4164,7 @@ type CreateAccountTokenResult struct {
 
 func (x *CreateAccountTokenResult) Reset() {
 	*x = CreateAccountTokenResult{}
-	mi := &file_memql_proto_msgTypes[38]
+	mi := &file_memql_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3941,7 +4176,7 @@ func (x *CreateAccountTokenResult) String() string {
 func (*CreateAccountTokenResult) ProtoMessage() {}
 
 func (x *CreateAccountTokenResult) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[38]
+	mi := &file_memql_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3954,7 +4189,7 @@ func (x *CreateAccountTokenResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAccountTokenResult.ProtoReflect.Descriptor instead.
 func (*CreateAccountTokenResult) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{38}
+	return file_memql_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *CreateAccountTokenResult) GetRequestId() string {
@@ -4030,7 +4265,7 @@ type RevokeAccountTokenMsg struct {
 
 func (x *RevokeAccountTokenMsg) Reset() {
 	*x = RevokeAccountTokenMsg{}
-	mi := &file_memql_proto_msgTypes[39]
+	mi := &file_memql_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4042,7 +4277,7 @@ func (x *RevokeAccountTokenMsg) String() string {
 func (*RevokeAccountTokenMsg) ProtoMessage() {}
 
 func (x *RevokeAccountTokenMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[39]
+	mi := &file_memql_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4055,7 +4290,7 @@ func (x *RevokeAccountTokenMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeAccountTokenMsg.ProtoReflect.Descriptor instead.
 func (*RevokeAccountTokenMsg) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{39}
+	return file_memql_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *RevokeAccountTokenMsg) GetRequestId() string {
@@ -4085,7 +4320,7 @@ type RevokeAccountTokenResult struct {
 
 func (x *RevokeAccountTokenResult) Reset() {
 	*x = RevokeAccountTokenResult{}
-	mi := &file_memql_proto_msgTypes[40]
+	mi := &file_memql_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4097,7 +4332,7 @@ func (x *RevokeAccountTokenResult) String() string {
 func (*RevokeAccountTokenResult) ProtoMessage() {}
 
 func (x *RevokeAccountTokenResult) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[40]
+	mi := &file_memql_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4110,7 +4345,7 @@ func (x *RevokeAccountTokenResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeAccountTokenResult.ProtoReflect.Descriptor instead.
 func (*RevokeAccountTokenResult) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{40}
+	return file_memql_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *RevokeAccountTokenResult) GetRequestId() string {
@@ -4205,7 +4440,7 @@ type IdentityAdminMsg struct {
 
 func (x *IdentityAdminMsg) Reset() {
 	*x = IdentityAdminMsg{}
-	mi := &file_memql_proto_msgTypes[41]
+	mi := &file_memql_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4217,7 +4452,7 @@ func (x *IdentityAdminMsg) String() string {
 func (*IdentityAdminMsg) ProtoMessage() {}
 
 func (x *IdentityAdminMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[41]
+	mi := &file_memql_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4230,7 +4465,7 @@ func (x *IdentityAdminMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IdentityAdminMsg.ProtoReflect.Descriptor instead.
 func (*IdentityAdminMsg) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{41}
+	return file_memql_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *IdentityAdminMsg) GetRequestId() string {
@@ -4490,7 +4725,7 @@ type ReviewAccessRequestRequest struct {
 
 func (x *ReviewAccessRequestRequest) Reset() {
 	*x = ReviewAccessRequestRequest{}
-	mi := &file_memql_proto_msgTypes[42]
+	mi := &file_memql_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4502,7 +4737,7 @@ func (x *ReviewAccessRequestRequest) String() string {
 func (*ReviewAccessRequestRequest) ProtoMessage() {}
 
 func (x *ReviewAccessRequestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[42]
+	mi := &file_memql_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4515,7 +4750,7 @@ func (x *ReviewAccessRequestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReviewAccessRequestRequest.ProtoReflect.Descriptor instead.
 func (*ReviewAccessRequestRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{42}
+	return file_memql_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *ReviewAccessRequestRequest) GetRequestId() string {
@@ -4658,7 +4893,7 @@ type IdentityAdminResult struct {
 
 func (x *IdentityAdminResult) Reset() {
 	*x = IdentityAdminResult{}
-	mi := &file_memql_proto_msgTypes[43]
+	mi := &file_memql_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4670,7 +4905,7 @@ func (x *IdentityAdminResult) String() string {
 func (*IdentityAdminResult) ProtoMessage() {}
 
 func (x *IdentityAdminResult) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[43]
+	mi := &file_memql_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4683,7 +4918,7 @@ func (x *IdentityAdminResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IdentityAdminResult.ProtoReflect.Descriptor instead.
 func (*IdentityAdminResult) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{43}
+	return file_memql_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *IdentityAdminResult) GetRequestId() string {
@@ -4838,7 +5073,7 @@ type IssueUserInvitationRequest struct {
 
 func (x *IssueUserInvitationRequest) Reset() {
 	*x = IssueUserInvitationRequest{}
-	mi := &file_memql_proto_msgTypes[44]
+	mi := &file_memql_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4850,7 +5085,7 @@ func (x *IssueUserInvitationRequest) String() string {
 func (*IssueUserInvitationRequest) ProtoMessage() {}
 
 func (x *IssueUserInvitationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[44]
+	mi := &file_memql_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4863,7 +5098,7 @@ func (x *IssueUserInvitationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueUserInvitationRequest.ProtoReflect.Descriptor instead.
 func (*IssueUserInvitationRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{44}
+	return file_memql_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *IssueUserInvitationRequest) GetEmail() string {
@@ -4925,7 +5160,7 @@ type RevokeUserInvitationRequest struct {
 
 func (x *RevokeUserInvitationRequest) Reset() {
 	*x = RevokeUserInvitationRequest{}
-	mi := &file_memql_proto_msgTypes[45]
+	mi := &file_memql_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4937,7 +5172,7 @@ func (x *RevokeUserInvitationRequest) String() string {
 func (*RevokeUserInvitationRequest) ProtoMessage() {}
 
 func (x *RevokeUserInvitationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[45]
+	mi := &file_memql_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4950,7 +5185,7 @@ func (x *RevokeUserInvitationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeUserInvitationRequest.ProtoReflect.Descriptor instead.
 func (*RevokeUserInvitationRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{45}
+	return file_memql_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *RevokeUserInvitationRequest) GetInvitationId() string {
@@ -4983,7 +5218,7 @@ type UpdateUserProfileRequest struct {
 
 func (x *UpdateUserProfileRequest) Reset() {
 	*x = UpdateUserProfileRequest{}
-	mi := &file_memql_proto_msgTypes[46]
+	mi := &file_memql_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4995,7 +5230,7 @@ func (x *UpdateUserProfileRequest) String() string {
 func (*UpdateUserProfileRequest) ProtoMessage() {}
 
 func (x *UpdateUserProfileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[46]
+	mi := &file_memql_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5008,7 +5243,7 @@ func (x *UpdateUserProfileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateUserProfileRequest.ProtoReflect.Descriptor instead.
 func (*UpdateUserProfileRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{46}
+	return file_memql_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *UpdateUserProfileRequest) GetUserId() string {
@@ -5079,7 +5314,7 @@ type SetUserRoleRequest struct {
 
 func (x *SetUserRoleRequest) Reset() {
 	*x = SetUserRoleRequest{}
-	mi := &file_memql_proto_msgTypes[47]
+	mi := &file_memql_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5091,7 +5326,7 @@ func (x *SetUserRoleRequest) String() string {
 func (*SetUserRoleRequest) ProtoMessage() {}
 
 func (x *SetUserRoleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[47]
+	mi := &file_memql_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5104,7 +5339,7 @@ func (x *SetUserRoleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetUserRoleRequest.ProtoReflect.Descriptor instead.
 func (*SetUserRoleRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{47}
+	return file_memql_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *SetUserRoleRequest) GetUserId() string {
@@ -5135,7 +5370,7 @@ type SetUserSuspendedRequest struct {
 
 func (x *SetUserSuspendedRequest) Reset() {
 	*x = SetUserSuspendedRequest{}
-	mi := &file_memql_proto_msgTypes[48]
+	mi := &file_memql_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5147,7 +5382,7 @@ func (x *SetUserSuspendedRequest) String() string {
 func (*SetUserSuspendedRequest) ProtoMessage() {}
 
 func (x *SetUserSuspendedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[48]
+	mi := &file_memql_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5160,7 +5395,7 @@ func (x *SetUserSuspendedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetUserSuspendedRequest.ProtoReflect.Descriptor instead.
 func (*SetUserSuspendedRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{48}
+	return file_memql_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *SetUserSuspendedRequest) GetUserId() string {
@@ -5210,7 +5445,7 @@ type ResetSignInPolicyRequest struct {
 
 func (x *ResetSignInPolicyRequest) Reset() {
 	*x = ResetSignInPolicyRequest{}
-	mi := &file_memql_proto_msgTypes[49]
+	mi := &file_memql_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5222,7 +5457,7 @@ func (x *ResetSignInPolicyRequest) String() string {
 func (*ResetSignInPolicyRequest) ProtoMessage() {}
 
 func (x *ResetSignInPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[49]
+	mi := &file_memql_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5235,7 +5470,7 @@ func (x *ResetSignInPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetSignInPolicyRequest.ProtoReflect.Descriptor instead.
 func (*ResetSignInPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{49}
+	return file_memql_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ResetSignInPolicyRequest) GetUserId() string {
@@ -5262,7 +5497,7 @@ type SetUserSharedMailboxRequest struct {
 
 func (x *SetUserSharedMailboxRequest) Reset() {
 	*x = SetUserSharedMailboxRequest{}
-	mi := &file_memql_proto_msgTypes[50]
+	mi := &file_memql_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5274,7 +5509,7 @@ func (x *SetUserSharedMailboxRequest) String() string {
 func (*SetUserSharedMailboxRequest) ProtoMessage() {}
 
 func (x *SetUserSharedMailboxRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[50]
+	mi := &file_memql_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5287,7 +5522,7 @@ func (x *SetUserSharedMailboxRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetUserSharedMailboxRequest.ProtoReflect.Descriptor instead.
 func (*SetUserSharedMailboxRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{50}
+	return file_memql_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SetUserSharedMailboxRequest) GetUserId() string {
@@ -5315,7 +5550,7 @@ type RevokeUserTokenRequest struct {
 
 func (x *RevokeUserTokenRequest) Reset() {
 	*x = RevokeUserTokenRequest{}
-	mi := &file_memql_proto_msgTypes[51]
+	mi := &file_memql_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5327,7 +5562,7 @@ func (x *RevokeUserTokenRequest) String() string {
 func (*RevokeUserTokenRequest) ProtoMessage() {}
 
 func (x *RevokeUserTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[51]
+	mi := &file_memql_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5340,7 +5575,7 @@ func (x *RevokeUserTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeUserTokenRequest.ProtoReflect.Descriptor instead.
 func (*RevokeUserTokenRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{51}
+	return file_memql_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *RevokeUserTokenRequest) GetIdentityId() string {
@@ -5366,7 +5601,7 @@ type RevokeNodeTokenRequest struct {
 
 func (x *RevokeNodeTokenRequest) Reset() {
 	*x = RevokeNodeTokenRequest{}
-	mi := &file_memql_proto_msgTypes[52]
+	mi := &file_memql_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5378,7 +5613,7 @@ func (x *RevokeNodeTokenRequest) String() string {
 func (*RevokeNodeTokenRequest) ProtoMessage() {}
 
 func (x *RevokeNodeTokenRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[52]
+	mi := &file_memql_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5391,7 +5626,7 @@ func (x *RevokeNodeTokenRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeNodeTokenRequest.ProtoReflect.Descriptor instead.
 func (*RevokeNodeTokenRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{52}
+	return file_memql_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *RevokeNodeTokenRequest) GetIdentityId() string {
@@ -5433,7 +5668,7 @@ type UpdateClusterSettingsRequest struct {
 
 func (x *UpdateClusterSettingsRequest) Reset() {
 	*x = UpdateClusterSettingsRequest{}
-	mi := &file_memql_proto_msgTypes[53]
+	mi := &file_memql_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5445,7 +5680,7 @@ func (x *UpdateClusterSettingsRequest) String() string {
 func (*UpdateClusterSettingsRequest) ProtoMessage() {}
 
 func (x *UpdateClusterSettingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[53]
+	mi := &file_memql_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5458,7 +5693,7 @@ func (x *UpdateClusterSettingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateClusterSettingsRequest.ProtoReflect.Descriptor instead.
 func (*UpdateClusterSettingsRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{53}
+	return file_memql_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *UpdateClusterSettingsRequest) GetBrandName() string {
@@ -5590,7 +5825,7 @@ type IssueEnrolmentLinkRequest struct {
 
 func (x *IssueEnrolmentLinkRequest) Reset() {
 	*x = IssueEnrolmentLinkRequest{}
-	mi := &file_memql_proto_msgTypes[54]
+	mi := &file_memql_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5602,7 +5837,7 @@ func (x *IssueEnrolmentLinkRequest) String() string {
 func (*IssueEnrolmentLinkRequest) ProtoMessage() {}
 
 func (x *IssueEnrolmentLinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[54]
+	mi := &file_memql_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5615,7 +5850,7 @@ func (x *IssueEnrolmentLinkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueEnrolmentLinkRequest.ProtoReflect.Descriptor instead.
 func (*IssueEnrolmentLinkRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{54}
+	return file_memql_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *IssueEnrolmentLinkRequest) GetUserId() string {
@@ -5648,7 +5883,7 @@ type RevokeEnrolmentLinkRequest struct {
 
 func (x *RevokeEnrolmentLinkRequest) Reset() {
 	*x = RevokeEnrolmentLinkRequest{}
-	mi := &file_memql_proto_msgTypes[55]
+	mi := &file_memql_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5660,7 +5895,7 @@ func (x *RevokeEnrolmentLinkRequest) String() string {
 func (*RevokeEnrolmentLinkRequest) ProtoMessage() {}
 
 func (x *RevokeEnrolmentLinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[55]
+	mi := &file_memql_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5673,7 +5908,7 @@ func (x *RevokeEnrolmentLinkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeEnrolmentLinkRequest.ProtoReflect.Descriptor instead.
 func (*RevokeEnrolmentLinkRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{55}
+	return file_memql_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *RevokeEnrolmentLinkRequest) GetEnrolmentTokenId() string {
@@ -5711,7 +5946,7 @@ type RotateRecoveryKeyRequest struct {
 
 func (x *RotateRecoveryKeyRequest) Reset() {
 	*x = RotateRecoveryKeyRequest{}
-	mi := &file_memql_proto_msgTypes[56]
+	mi := &file_memql_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5723,7 +5958,7 @@ func (x *RotateRecoveryKeyRequest) String() string {
 func (*RotateRecoveryKeyRequest) ProtoMessage() {}
 
 func (x *RotateRecoveryKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[56]
+	mi := &file_memql_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5736,7 +5971,7 @@ func (x *RotateRecoveryKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateRecoveryKeyRequest.ProtoReflect.Descriptor instead.
 func (*RotateRecoveryKeyRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{56}
+	return file_memql_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *RotateRecoveryKeyRequest) GetUserId() string {
@@ -5783,7 +6018,7 @@ type SetOAuthClientCorsOriginsRequest struct {
 
 func (x *SetOAuthClientCorsOriginsRequest) Reset() {
 	*x = SetOAuthClientCorsOriginsRequest{}
-	mi := &file_memql_proto_msgTypes[57]
+	mi := &file_memql_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5795,7 +6030,7 @@ func (x *SetOAuthClientCorsOriginsRequest) String() string {
 func (*SetOAuthClientCorsOriginsRequest) ProtoMessage() {}
 
 func (x *SetOAuthClientCorsOriginsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[57]
+	mi := &file_memql_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5808,7 +6043,7 @@ func (x *SetOAuthClientCorsOriginsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetOAuthClientCorsOriginsRequest.ProtoReflect.Descriptor instead.
 func (*SetOAuthClientCorsOriginsRequest) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{57}
+	return file_memql_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *SetOAuthClientCorsOriginsRequest) GetClientId() string {
@@ -5837,7 +6072,7 @@ type DslSpecMsg struct {
 
 func (x *DslSpecMsg) Reset() {
 	*x = DslSpecMsg{}
-	mi := &file_memql_proto_msgTypes[58]
+	mi := &file_memql_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5849,7 +6084,7 @@ func (x *DslSpecMsg) String() string {
 func (*DslSpecMsg) ProtoMessage() {}
 
 func (x *DslSpecMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[58]
+	mi := &file_memql_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5862,7 +6097,7 @@ func (x *DslSpecMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DslSpecMsg.ProtoReflect.Descriptor instead.
 func (*DslSpecMsg) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{58}
+	return file_memql_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *DslSpecMsg) GetRequestId() string {
@@ -5896,7 +6131,7 @@ type DslSpecResult struct {
 
 func (x *DslSpecResult) Reset() {
 	*x = DslSpecResult{}
-	mi := &file_memql_proto_msgTypes[59]
+	mi := &file_memql_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5908,7 +6143,7 @@ func (x *DslSpecResult) String() string {
 func (*DslSpecResult) ProtoMessage() {}
 
 func (x *DslSpecResult) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[59]
+	mi := &file_memql_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5921,7 +6156,7 @@ func (x *DslSpecResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DslSpecResult.ProtoReflect.Descriptor instead.
 func (*DslSpecResult) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{59}
+	return file_memql_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *DslSpecResult) GetRequestId() string {
@@ -5955,7 +6190,7 @@ type ConceptsListMsg struct {
 
 func (x *ConceptsListMsg) Reset() {
 	*x = ConceptsListMsg{}
-	mi := &file_memql_proto_msgTypes[60]
+	mi := &file_memql_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5967,7 +6202,7 @@ func (x *ConceptsListMsg) String() string {
 func (*ConceptsListMsg) ProtoMessage() {}
 
 func (x *ConceptsListMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[60]
+	mi := &file_memql_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5980,7 +6215,7 @@ func (x *ConceptsListMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptsListMsg.ProtoReflect.Descriptor instead.
 func (*ConceptsListMsg) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{60}
+	return file_memql_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *ConceptsListMsg) GetRequestId() string {
@@ -6002,7 +6237,7 @@ type ConceptsListResult struct {
 
 func (x *ConceptsListResult) Reset() {
 	*x = ConceptsListResult{}
-	mi := &file_memql_proto_msgTypes[61]
+	mi := &file_memql_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6014,7 +6249,7 @@ func (x *ConceptsListResult) String() string {
 func (*ConceptsListResult) ProtoMessage() {}
 
 func (x *ConceptsListResult) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[61]
+	mi := &file_memql_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6027,7 +6262,7 @@ func (x *ConceptsListResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptsListResult.ProtoReflect.Descriptor instead.
 func (*ConceptsListResult) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{61}
+	return file_memql_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ConceptsListResult) GetRequestId() string {
@@ -6141,7 +6376,7 @@ type ConceptInfo struct {
 
 func (x *ConceptInfo) Reset() {
 	*x = ConceptInfo{}
-	mi := &file_memql_proto_msgTypes[62]
+	mi := &file_memql_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6153,7 +6388,7 @@ func (x *ConceptInfo) String() string {
 func (*ConceptInfo) ProtoMessage() {}
 
 func (x *ConceptInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[62]
+	mi := &file_memql_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6166,7 +6401,7 @@ func (x *ConceptInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptInfo.ProtoReflect.Descriptor instead.
 func (*ConceptInfo) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{62}
+	return file_memql_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *ConceptInfo) GetId() string {
@@ -6297,7 +6532,7 @@ type Composable struct {
 
 func (x *Composable) Reset() {
 	*x = Composable{}
-	mi := &file_memql_proto_msgTypes[63]
+	mi := &file_memql_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6309,7 +6544,7 @@ func (x *Composable) String() string {
 func (*Composable) ProtoMessage() {}
 
 func (x *Composable) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[63]
+	mi := &file_memql_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6322,7 +6557,7 @@ func (x *Composable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Composable.ProtoReflect.Descriptor instead.
 func (*Composable) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{63}
+	return file_memql_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *Composable) GetAs() string {
@@ -6368,7 +6603,7 @@ type ConceptField struct {
 
 func (x *ConceptField) Reset() {
 	*x = ConceptField{}
-	mi := &file_memql_proto_msgTypes[64]
+	mi := &file_memql_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6380,7 +6615,7 @@ func (x *ConceptField) String() string {
 func (*ConceptField) ProtoMessage() {}
 
 func (x *ConceptField) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[64]
+	mi := &file_memql_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6393,7 +6628,7 @@ func (x *ConceptField) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptField.ProtoReflect.Descriptor instead.
 func (*ConceptField) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{64}
+	return file_memql_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ConceptField) GetName() string {
@@ -6453,7 +6688,7 @@ type ConceptRelationship struct {
 
 func (x *ConceptRelationship) Reset() {
 	*x = ConceptRelationship{}
-	mi := &file_memql_proto_msgTypes[65]
+	mi := &file_memql_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6465,7 +6700,7 @@ func (x *ConceptRelationship) String() string {
 func (*ConceptRelationship) ProtoMessage() {}
 
 func (x *ConceptRelationship) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[65]
+	mi := &file_memql_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6478,7 +6713,7 @@ func (x *ConceptRelationship) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptRelationship.ProtoReflect.Descriptor instead.
 func (*ConceptRelationship) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{65}
+	return file_memql_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ConceptRelationship) GetType() string {
@@ -6528,7 +6763,7 @@ type DisplayCard struct {
 
 func (x *DisplayCard) Reset() {
 	*x = DisplayCard{}
-	mi := &file_memql_proto_msgTypes[66]
+	mi := &file_memql_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6540,7 +6775,7 @@ func (x *DisplayCard) String() string {
 func (*DisplayCard) ProtoMessage() {}
 
 func (x *DisplayCard) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[66]
+	mi := &file_memql_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6553,7 +6788,7 @@ func (x *DisplayCard) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisplayCard.ProtoReflect.Descriptor instead.
 func (*DisplayCard) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{66}
+	return file_memql_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *DisplayCard) GetPrimary() string {
@@ -6605,7 +6840,7 @@ type ConceptsSubscribeMsg struct {
 
 func (x *ConceptsSubscribeMsg) Reset() {
 	*x = ConceptsSubscribeMsg{}
-	mi := &file_memql_proto_msgTypes[67]
+	mi := &file_memql_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6617,7 +6852,7 @@ func (x *ConceptsSubscribeMsg) String() string {
 func (*ConceptsSubscribeMsg) ProtoMessage() {}
 
 func (x *ConceptsSubscribeMsg) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[67]
+	mi := &file_memql_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6630,7 +6865,7 @@ func (x *ConceptsSubscribeMsg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptsSubscribeMsg.ProtoReflect.Descriptor instead.
 func (*ConceptsSubscribeMsg) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{67}
+	return file_memql_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ConceptsSubscribeMsg) GetRequestId() string {
@@ -6664,7 +6899,7 @@ type ConceptsSubscribeResult struct {
 
 func (x *ConceptsSubscribeResult) Reset() {
 	*x = ConceptsSubscribeResult{}
-	mi := &file_memql_proto_msgTypes[68]
+	mi := &file_memql_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6676,7 +6911,7 @@ func (x *ConceptsSubscribeResult) String() string {
 func (*ConceptsSubscribeResult) ProtoMessage() {}
 
 func (x *ConceptsSubscribeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[68]
+	mi := &file_memql_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6689,7 +6924,7 @@ func (x *ConceptsSubscribeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptsSubscribeResult.ProtoReflect.Descriptor instead.
 func (*ConceptsSubscribeResult) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{68}
+	return file_memql_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ConceptsSubscribeResult) GetRequestId() string {
@@ -6716,7 +6951,7 @@ type DomainSubscription struct {
 
 func (x *DomainSubscription) Reset() {
 	*x = DomainSubscription{}
-	mi := &file_memql_proto_msgTypes[69]
+	mi := &file_memql_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6728,7 +6963,7 @@ func (x *DomainSubscription) String() string {
 func (*DomainSubscription) ProtoMessage() {}
 
 func (x *DomainSubscription) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[69]
+	mi := &file_memql_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6741,7 +6976,7 @@ func (x *DomainSubscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DomainSubscription.ProtoReflect.Descriptor instead.
 func (*DomainSubscription) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{69}
+	return file_memql_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DomainSubscription) GetDomain() string {
@@ -6787,7 +7022,7 @@ type ConceptsRegistryDelta struct {
 
 func (x *ConceptsRegistryDelta) Reset() {
 	*x = ConceptsRegistryDelta{}
-	mi := &file_memql_proto_msgTypes[70]
+	mi := &file_memql_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6799,7 +7034,7 @@ func (x *ConceptsRegistryDelta) String() string {
 func (*ConceptsRegistryDelta) ProtoMessage() {}
 
 func (x *ConceptsRegistryDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_memql_proto_msgTypes[70]
+	mi := &file_memql_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6812,7 +7047,7 @@ func (x *ConceptsRegistryDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConceptsRegistryDelta.ProtoReflect.Descriptor instead.
 func (*ConceptsRegistryDelta) Descriptor() ([]byte, []int) {
-	return file_memql_proto_rawDescGZIP(), []int{70}
+	return file_memql_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ConceptsRegistryDelta) GetRequestId() string {
@@ -6861,7 +7096,7 @@ var File_memql_proto protoreflect.FileDescriptor
 
 const file_memql_proto_rawDesc = "" +
 	"\n" +
-	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xdf\f\n" +
+	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xaa\r\n" +
 	"\x12MemqlClientMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
@@ -6885,7 +7120,8 @@ const file_memql_proto_rawDesc = "" +
 	"\x0erevoke_session\x18p \x01(\v2\x1a.memql.v1.RevokeSessionMsgH\x00R\rrevokeSession\x12K\n" +
 	"\x12set_sign_in_policy\x18q \x01(\v2\x1c.memql.v1.SetSignInPolicyMsgH\x00R\x0fsetSignInPolicy\x12:\n" +
 	"\vrotate_auth\x18G \x01(\v2\x17.memql.v1.RotateAuthMsgH\x00R\n" +
-	"rotateAuth\x121\n" +
+	"rotateAuth\x12I\n" +
+	"\x10node_maintenance\x18I \x01(\v2\x1c.memql.v1.NodeMaintenanceMsgH\x00R\x0fnodeMaintenance\x121\n" +
 	"\bdsl_spec\x18P \x01(\v2\x14.memql.v1.DslSpecMsgH\x00R\adslSpec\x12=\n" +
 	"\fcreate_badge\x18S \x01(\v2\x18.memql.v1.CreateBadgeMsgH\x00R\vcreateBadge\x12=\n" +
 	"\frevoke_badge\x18T \x01(\v2\x18.memql.v1.RevokeBadgeMsgH\x00R\vrevokeBadge\x12S\n" +
@@ -6895,7 +7131,7 @@ const file_memql_proto_rawDesc = "" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
-	"\apayload\"\xae\x0e\n" +
+	"\apayload\"\x89\x0f\n" +
 	"\x12MemqlServerMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
@@ -6916,7 +7152,8 @@ const file_memql_proto_rawDesc = "" +
 	"\x1arevoke_all_sessions_result\x18\\ \x01(\v2!.memql.v1.RevokeAllSessionsResultH\x00R\x17revokeAllSessionsResult\x12T\n" +
 	"\x15revoke_session_result\x18\x87\x01 \x01(\v2\x1d.memql.v1.RevokeSessionResultH\x00R\x13revokeSessionResult\x12\\\n" +
 	"\x19set_sign_in_policy_result\x18\x88\x01 \x01(\v2\x1f.memql.v1.SetSignInPolicyResultH\x00R\x15setSignInPolicyResult\x12J\n" +
-	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x12A\n" +
+	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x12Y\n" +
+	"\x17node_maintenance_result\x18f \x01(\v2\x1f.memql.v1.NodeMaintenanceResultH\x00R\x15nodeMaintenanceResult\x12A\n" +
 	"\x0fdsl_spec_result\x18u \x01(\v2\x17.memql.v1.DslSpecResultH\x00R\rdslSpecResult\x12M\n" +
 	"\x13create_badge_result\x18x \x01(\v2\x1b.memql.v1.CreateBadgeResultH\x00R\x11createBadgeResult\x12M\n" +
 	"\x13revoke_badge_result\x18y \x01(\v2\x1b.memql.v1.RevokeBadgeResultH\x00R\x11revokeBadgeResult\x12c\n" +
@@ -7149,7 +7386,22 @@ const file_memql_proto_rawDesc = "" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x03 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\"\x8a\x01\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\"c\n" +
+	"\x12NodeMaintenanceMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
+	"\x06action\x18\x02 \x01(\tR\x06action\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xe4\x01\n" +
+	"\x15NodeMaintenanceResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
+	"\x02ok\x18\x02 \x01(\bR\x02ok\x12)\n" +
+	"\x10already_draining\x18\x03 \x01(\bR\x0falreadyDraining\x12\x17\n" +
+	"\anode_id\x18\x04 \x01(\tR\x06nodeId\x12\x14\n" +
+	"\x05state\x18\x05 \x01(\tR\x05state\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x06 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\a \x01(\tR\ferrorMessage\"\x8a\x01\n" +
 	"\x15CreateAccountTokenMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
@@ -7430,7 +7682,7 @@ func file_memql_proto_rawDescGZIP() []byte {
 }
 
 var file_memql_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
+var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 76)
 var file_memql_proto_goTypes = []any{
 	(SubscriptionKind)(0),                    // 0: memql.v1.SubscriptionKind
 	(GraphNodeAction)(0),                     // 1: memql.v1.GraphNodeAction
@@ -7472,49 +7724,51 @@ var file_memql_proto_goTypes = []any{
 	(*CreateBadgeResult)(nil),                // 37: memql.v1.CreateBadgeResult
 	(*RevokeBadgeMsg)(nil),                   // 38: memql.v1.RevokeBadgeMsg
 	(*RevokeBadgeResult)(nil),                // 39: memql.v1.RevokeBadgeResult
-	(*CreateAccountTokenMsg)(nil),            // 40: memql.v1.CreateAccountTokenMsg
-	(*CreateAccountTokenResult)(nil),         // 41: memql.v1.CreateAccountTokenResult
-	(*RevokeAccountTokenMsg)(nil),            // 42: memql.v1.RevokeAccountTokenMsg
-	(*RevokeAccountTokenResult)(nil),         // 43: memql.v1.RevokeAccountTokenResult
-	(*IdentityAdminMsg)(nil),                 // 44: memql.v1.IdentityAdminMsg
-	(*ReviewAccessRequestRequest)(nil),       // 45: memql.v1.ReviewAccessRequestRequest
-	(*IdentityAdminResult)(nil),              // 46: memql.v1.IdentityAdminResult
-	(*IssueUserInvitationRequest)(nil),       // 47: memql.v1.IssueUserInvitationRequest
-	(*RevokeUserInvitationRequest)(nil),      // 48: memql.v1.RevokeUserInvitationRequest
-	(*UpdateUserProfileRequest)(nil),         // 49: memql.v1.UpdateUserProfileRequest
-	(*SetUserRoleRequest)(nil),               // 50: memql.v1.SetUserRoleRequest
-	(*SetUserSuspendedRequest)(nil),          // 51: memql.v1.SetUserSuspendedRequest
-	(*ResetSignInPolicyRequest)(nil),         // 52: memql.v1.ResetSignInPolicyRequest
-	(*SetUserSharedMailboxRequest)(nil),      // 53: memql.v1.SetUserSharedMailboxRequest
-	(*RevokeUserTokenRequest)(nil),           // 54: memql.v1.RevokeUserTokenRequest
-	(*RevokeNodeTokenRequest)(nil),           // 55: memql.v1.RevokeNodeTokenRequest
-	(*UpdateClusterSettingsRequest)(nil),     // 56: memql.v1.UpdateClusterSettingsRequest
-	(*IssueEnrolmentLinkRequest)(nil),        // 57: memql.v1.IssueEnrolmentLinkRequest
-	(*RevokeEnrolmentLinkRequest)(nil),       // 58: memql.v1.RevokeEnrolmentLinkRequest
-	(*RotateRecoveryKeyRequest)(nil),         // 59: memql.v1.RotateRecoveryKeyRequest
-	(*SetOAuthClientCorsOriginsRequest)(nil), // 60: memql.v1.SetOAuthClientCorsOriginsRequest
-	(*DslSpecMsg)(nil),                       // 61: memql.v1.DslSpecMsg
-	(*DslSpecResult)(nil),                    // 62: memql.v1.DslSpecResult
-	(*ConceptsListMsg)(nil),                  // 63: memql.v1.ConceptsListMsg
-	(*ConceptsListResult)(nil),               // 64: memql.v1.ConceptsListResult
-	(*ConceptInfo)(nil),                      // 65: memql.v1.ConceptInfo
-	(*Composable)(nil),                       // 66: memql.v1.Composable
-	(*ConceptField)(nil),                     // 67: memql.v1.ConceptField
-	(*ConceptRelationship)(nil),              // 68: memql.v1.ConceptRelationship
-	(*DisplayCard)(nil),                      // 69: memql.v1.DisplayCard
-	(*ConceptsSubscribeMsg)(nil),             // 70: memql.v1.ConceptsSubscribeMsg
-	(*ConceptsSubscribeResult)(nil),          // 71: memql.v1.ConceptsSubscribeResult
-	(*DomainSubscription)(nil),               // 72: memql.v1.DomainSubscription
-	(*ConceptsRegistryDelta)(nil),            // 73: memql.v1.ConceptsRegistryDelta
-	nil,                                      // 74: memql.v1.MemqlClientMessage.MetadataEntry
-	nil,                                      // 75: memql.v1.MemqlServerMessage.MetadataEntry
-	nil,                                      // 76: memql.v1.QueryError.MetadataEntry
-	(*timestamppb.Timestamp)(nil),            // 77: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),                  // 78: google.protobuf.Struct
-	(*structpb.Value)(nil),                   // 79: google.protobuf.Value
+	(*NodeMaintenanceMsg)(nil),               // 40: memql.v1.NodeMaintenanceMsg
+	(*NodeMaintenanceResult)(nil),            // 41: memql.v1.NodeMaintenanceResult
+	(*CreateAccountTokenMsg)(nil),            // 42: memql.v1.CreateAccountTokenMsg
+	(*CreateAccountTokenResult)(nil),         // 43: memql.v1.CreateAccountTokenResult
+	(*RevokeAccountTokenMsg)(nil),            // 44: memql.v1.RevokeAccountTokenMsg
+	(*RevokeAccountTokenResult)(nil),         // 45: memql.v1.RevokeAccountTokenResult
+	(*IdentityAdminMsg)(nil),                 // 46: memql.v1.IdentityAdminMsg
+	(*ReviewAccessRequestRequest)(nil),       // 47: memql.v1.ReviewAccessRequestRequest
+	(*IdentityAdminResult)(nil),              // 48: memql.v1.IdentityAdminResult
+	(*IssueUserInvitationRequest)(nil),       // 49: memql.v1.IssueUserInvitationRequest
+	(*RevokeUserInvitationRequest)(nil),      // 50: memql.v1.RevokeUserInvitationRequest
+	(*UpdateUserProfileRequest)(nil),         // 51: memql.v1.UpdateUserProfileRequest
+	(*SetUserRoleRequest)(nil),               // 52: memql.v1.SetUserRoleRequest
+	(*SetUserSuspendedRequest)(nil),          // 53: memql.v1.SetUserSuspendedRequest
+	(*ResetSignInPolicyRequest)(nil),         // 54: memql.v1.ResetSignInPolicyRequest
+	(*SetUserSharedMailboxRequest)(nil),      // 55: memql.v1.SetUserSharedMailboxRequest
+	(*RevokeUserTokenRequest)(nil),           // 56: memql.v1.RevokeUserTokenRequest
+	(*RevokeNodeTokenRequest)(nil),           // 57: memql.v1.RevokeNodeTokenRequest
+	(*UpdateClusterSettingsRequest)(nil),     // 58: memql.v1.UpdateClusterSettingsRequest
+	(*IssueEnrolmentLinkRequest)(nil),        // 59: memql.v1.IssueEnrolmentLinkRequest
+	(*RevokeEnrolmentLinkRequest)(nil),       // 60: memql.v1.RevokeEnrolmentLinkRequest
+	(*RotateRecoveryKeyRequest)(nil),         // 61: memql.v1.RotateRecoveryKeyRequest
+	(*SetOAuthClientCorsOriginsRequest)(nil), // 62: memql.v1.SetOAuthClientCorsOriginsRequest
+	(*DslSpecMsg)(nil),                       // 63: memql.v1.DslSpecMsg
+	(*DslSpecResult)(nil),                    // 64: memql.v1.DslSpecResult
+	(*ConceptsListMsg)(nil),                  // 65: memql.v1.ConceptsListMsg
+	(*ConceptsListResult)(nil),               // 66: memql.v1.ConceptsListResult
+	(*ConceptInfo)(nil),                      // 67: memql.v1.ConceptInfo
+	(*Composable)(nil),                       // 68: memql.v1.Composable
+	(*ConceptField)(nil),                     // 69: memql.v1.ConceptField
+	(*ConceptRelationship)(nil),              // 70: memql.v1.ConceptRelationship
+	(*DisplayCard)(nil),                      // 71: memql.v1.DisplayCard
+	(*ConceptsSubscribeMsg)(nil),             // 72: memql.v1.ConceptsSubscribeMsg
+	(*ConceptsSubscribeResult)(nil),          // 73: memql.v1.ConceptsSubscribeResult
+	(*DomainSubscription)(nil),               // 74: memql.v1.DomainSubscription
+	(*ConceptsRegistryDelta)(nil),            // 75: memql.v1.ConceptsRegistryDelta
+	nil,                                      // 76: memql.v1.MemqlClientMessage.MetadataEntry
+	nil,                                      // 77: memql.v1.MemqlServerMessage.MetadataEntry
+	nil,                                      // 78: memql.v1.QueryError.MetadataEntry
+	(*timestamppb.Timestamp)(nil),            // 79: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),                  // 80: google.protobuf.Struct
+	(*structpb.Value)(nil),                   // 81: google.protobuf.Value
 }
 var file_memql_proto_depIdxs = []int32{
-	74, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
+	76, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
 	5,  // 1: memql.v1.MemqlClientMessage.provenance:type_name -> memql.v1.Provenance
 	9,  // 2: memql.v1.MemqlClientMessage.client_hello:type_name -> memql.v1.ClientHello
 	13, // 3: memql.v1.MemqlClientMessage.execute_query:type_name -> memql.v1.ExecuteQueryMsg
@@ -7522,92 +7776,94 @@ var file_memql_proto_depIdxs = []int32{
 	17, // 5: memql.v1.MemqlClientMessage.subscribe:type_name -> memql.v1.SubscribeMsg
 	18, // 6: memql.v1.MemqlClientMessage.unsubscribe:type_name -> memql.v1.UnsubscribeMsg
 	12, // 7: memql.v1.MemqlClientMessage.ack:type_name -> memql.v1.AckMsg
-	63, // 8: memql.v1.MemqlClientMessage.concepts_list:type_name -> memql.v1.ConceptsListMsg
-	70, // 9: memql.v1.MemqlClientMessage.concepts_subscribe:type_name -> memql.v1.ConceptsSubscribeMsg
+	65, // 8: memql.v1.MemqlClientMessage.concepts_list:type_name -> memql.v1.ConceptsListMsg
+	72, // 9: memql.v1.MemqlClientMessage.concepts_subscribe:type_name -> memql.v1.ConceptsSubscribeMsg
 	25, // 10: memql.v1.MemqlClientMessage.my_access:type_name -> memql.v1.MyAccessMsg
 	28, // 11: memql.v1.MemqlClientMessage.revoke_current_session:type_name -> memql.v1.RevokeCurrentSessionMsg
 	30, // 12: memql.v1.MemqlClientMessage.revoke_all_sessions:type_name -> memql.v1.RevokeAllSessionsMsg
 	32, // 13: memql.v1.MemqlClientMessage.revoke_session:type_name -> memql.v1.RevokeSessionMsg
 	34, // 14: memql.v1.MemqlClientMessage.set_sign_in_policy:type_name -> memql.v1.SetSignInPolicyMsg
 	23, // 15: memql.v1.MemqlClientMessage.rotate_auth:type_name -> memql.v1.RotateAuthMsg
-	61, // 16: memql.v1.MemqlClientMessage.dsl_spec:type_name -> memql.v1.DslSpecMsg
-	36, // 17: memql.v1.MemqlClientMessage.create_badge:type_name -> memql.v1.CreateBadgeMsg
-	38, // 18: memql.v1.MemqlClientMessage.revoke_badge:type_name -> memql.v1.RevokeBadgeMsg
-	40, // 19: memql.v1.MemqlClientMessage.create_account_token:type_name -> memql.v1.CreateAccountTokenMsg
-	42, // 20: memql.v1.MemqlClientMessage.revoke_account_token:type_name -> memql.v1.RevokeAccountTokenMsg
-	44, // 21: memql.v1.MemqlClientMessage.identity_admin:type_name -> memql.v1.IdentityAdminMsg
-	75, // 22: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
-	10, // 23: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
-	15, // 24: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
-	16, // 25: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
-	19, // 26: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
-	11, // 27: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
-	64, // 28: memql.v1.MemqlServerMessage.concepts_list_result:type_name -> memql.v1.ConceptsListResult
-	71, // 29: memql.v1.MemqlServerMessage.concepts_subscribe_result:type_name -> memql.v1.ConceptsSubscribeResult
-	73, // 30: memql.v1.MemqlServerMessage.concepts_registry_delta:type_name -> memql.v1.ConceptsRegistryDelta
-	26, // 31: memql.v1.MemqlServerMessage.my_access_result:type_name -> memql.v1.MyAccessResult
-	29, // 32: memql.v1.MemqlServerMessage.revoke_current_session_result:type_name -> memql.v1.RevokeCurrentSessionResult
-	31, // 33: memql.v1.MemqlServerMessage.revoke_all_sessions_result:type_name -> memql.v1.RevokeAllSessionsResult
-	33, // 34: memql.v1.MemqlServerMessage.revoke_session_result:type_name -> memql.v1.RevokeSessionResult
-	35, // 35: memql.v1.MemqlServerMessage.set_sign_in_policy_result:type_name -> memql.v1.SetSignInPolicyResult
-	24, // 36: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
-	62, // 37: memql.v1.MemqlServerMessage.dsl_spec_result:type_name -> memql.v1.DslSpecResult
-	37, // 38: memql.v1.MemqlServerMessage.create_badge_result:type_name -> memql.v1.CreateBadgeResult
-	39, // 39: memql.v1.MemqlServerMessage.revoke_badge_result:type_name -> memql.v1.RevokeBadgeResult
-	41, // 40: memql.v1.MemqlServerMessage.create_account_token_result:type_name -> memql.v1.CreateAccountTokenResult
-	43, // 41: memql.v1.MemqlServerMessage.revoke_account_token_result:type_name -> memql.v1.RevokeAccountTokenResult
-	46, // 42: memql.v1.MemqlServerMessage.identity_admin_result:type_name -> memql.v1.IdentityAdminResult
-	7,  // 43: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
-	8,  // 44: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
-	77, // 45: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
-	78, // 46: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
-	78, // 47: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
-	78, // 48: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
-	5,  // 49: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
-	77, // 50: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
-	78, // 51: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
-	20, // 52: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
-	22, // 53: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
-	0,  // 54: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
-	78, // 55: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
-	1,  // 56: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
-	2,  // 57: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
-	77, // 58: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
-	78, // 59: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
-	6,  // 60: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
-	79, // 61: memql.v1.Result.data:type_name -> google.protobuf.Value
-	21, // 62: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
-	76, // 63: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
-	27, // 64: memql.v1.MyAccessResult.groups:type_name -> memql.v1.MyAccessGroup
-	49, // 65: memql.v1.IdentityAdminMsg.update_user_profile:type_name -> memql.v1.UpdateUserProfileRequest
-	50, // 66: memql.v1.IdentityAdminMsg.set_user_role:type_name -> memql.v1.SetUserRoleRequest
-	51, // 67: memql.v1.IdentityAdminMsg.set_user_suspended:type_name -> memql.v1.SetUserSuspendedRequest
-	54, // 68: memql.v1.IdentityAdminMsg.revoke_user_token:type_name -> memql.v1.RevokeUserTokenRequest
-	55, // 69: memql.v1.IdentityAdminMsg.revoke_node_token:type_name -> memql.v1.RevokeNodeTokenRequest
-	56, // 70: memql.v1.IdentityAdminMsg.update_cluster_settings:type_name -> memql.v1.UpdateClusterSettingsRequest
-	57, // 71: memql.v1.IdentityAdminMsg.issue_enrolment_link:type_name -> memql.v1.IssueEnrolmentLinkRequest
-	58, // 72: memql.v1.IdentityAdminMsg.revoke_enrolment_link:type_name -> memql.v1.RevokeEnrolmentLinkRequest
-	60, // 73: memql.v1.IdentityAdminMsg.set_oauth_client_cors_origins:type_name -> memql.v1.SetOAuthClientCorsOriginsRequest
-	59, // 74: memql.v1.IdentityAdminMsg.rotate_recovery_key:type_name -> memql.v1.RotateRecoveryKeyRequest
-	47, // 75: memql.v1.IdentityAdminMsg.issue_user_invitation:type_name -> memql.v1.IssueUserInvitationRequest
-	48, // 76: memql.v1.IdentityAdminMsg.revoke_user_invitation:type_name -> memql.v1.RevokeUserInvitationRequest
-	52, // 77: memql.v1.IdentityAdminMsg.reset_sign_in_policy:type_name -> memql.v1.ResetSignInPolicyRequest
-	53, // 78: memql.v1.IdentityAdminMsg.set_user_shared_mailbox:type_name -> memql.v1.SetUserSharedMailboxRequest
-	45, // 79: memql.v1.IdentityAdminMsg.review_access_request:type_name -> memql.v1.ReviewAccessRequestRequest
-	65, // 80: memql.v1.ConceptsListResult.concepts:type_name -> memql.v1.ConceptInfo
-	69, // 81: memql.v1.ConceptInfo.display_card:type_name -> memql.v1.DisplayCard
-	67, // 82: memql.v1.ConceptInfo.fields:type_name -> memql.v1.ConceptField
-	68, // 83: memql.v1.ConceptInfo.relationships:type_name -> memql.v1.ConceptRelationship
-	66, // 84: memql.v1.ConceptInfo.composable:type_name -> memql.v1.Composable
-	72, // 85: memql.v1.ConceptsSubscribeResult.domains:type_name -> memql.v1.DomainSubscription
-	65, // 86: memql.v1.ConceptsRegistryDelta.added:type_name -> memql.v1.ConceptInfo
-	3,  // 87: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
-	4,  // 88: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
-	88, // [88:89] is the sub-list for method output_type
-	87, // [87:88] is the sub-list for method input_type
-	87, // [87:87] is the sub-list for extension type_name
-	87, // [87:87] is the sub-list for extension extendee
-	0,  // [0:87] is the sub-list for field type_name
+	40, // 16: memql.v1.MemqlClientMessage.node_maintenance:type_name -> memql.v1.NodeMaintenanceMsg
+	63, // 17: memql.v1.MemqlClientMessage.dsl_spec:type_name -> memql.v1.DslSpecMsg
+	36, // 18: memql.v1.MemqlClientMessage.create_badge:type_name -> memql.v1.CreateBadgeMsg
+	38, // 19: memql.v1.MemqlClientMessage.revoke_badge:type_name -> memql.v1.RevokeBadgeMsg
+	42, // 20: memql.v1.MemqlClientMessage.create_account_token:type_name -> memql.v1.CreateAccountTokenMsg
+	44, // 21: memql.v1.MemqlClientMessage.revoke_account_token:type_name -> memql.v1.RevokeAccountTokenMsg
+	46, // 22: memql.v1.MemqlClientMessage.identity_admin:type_name -> memql.v1.IdentityAdminMsg
+	77, // 23: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
+	10, // 24: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
+	15, // 25: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
+	16, // 26: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
+	19, // 27: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
+	11, // 28: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
+	66, // 29: memql.v1.MemqlServerMessage.concepts_list_result:type_name -> memql.v1.ConceptsListResult
+	73, // 30: memql.v1.MemqlServerMessage.concepts_subscribe_result:type_name -> memql.v1.ConceptsSubscribeResult
+	75, // 31: memql.v1.MemqlServerMessage.concepts_registry_delta:type_name -> memql.v1.ConceptsRegistryDelta
+	26, // 32: memql.v1.MemqlServerMessage.my_access_result:type_name -> memql.v1.MyAccessResult
+	29, // 33: memql.v1.MemqlServerMessage.revoke_current_session_result:type_name -> memql.v1.RevokeCurrentSessionResult
+	31, // 34: memql.v1.MemqlServerMessage.revoke_all_sessions_result:type_name -> memql.v1.RevokeAllSessionsResult
+	33, // 35: memql.v1.MemqlServerMessage.revoke_session_result:type_name -> memql.v1.RevokeSessionResult
+	35, // 36: memql.v1.MemqlServerMessage.set_sign_in_policy_result:type_name -> memql.v1.SetSignInPolicyResult
+	24, // 37: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
+	41, // 38: memql.v1.MemqlServerMessage.node_maintenance_result:type_name -> memql.v1.NodeMaintenanceResult
+	64, // 39: memql.v1.MemqlServerMessage.dsl_spec_result:type_name -> memql.v1.DslSpecResult
+	37, // 40: memql.v1.MemqlServerMessage.create_badge_result:type_name -> memql.v1.CreateBadgeResult
+	39, // 41: memql.v1.MemqlServerMessage.revoke_badge_result:type_name -> memql.v1.RevokeBadgeResult
+	43, // 42: memql.v1.MemqlServerMessage.create_account_token_result:type_name -> memql.v1.CreateAccountTokenResult
+	45, // 43: memql.v1.MemqlServerMessage.revoke_account_token_result:type_name -> memql.v1.RevokeAccountTokenResult
+	48, // 44: memql.v1.MemqlServerMessage.identity_admin_result:type_name -> memql.v1.IdentityAdminResult
+	7,  // 45: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
+	8,  // 46: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
+	79, // 47: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
+	80, // 48: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
+	80, // 49: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
+	80, // 50: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
+	5,  // 51: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
+	79, // 52: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
+	80, // 53: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
+	20, // 54: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
+	22, // 55: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
+	0,  // 56: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
+	80, // 57: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
+	1,  // 58: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
+	2,  // 59: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
+	79, // 60: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
+	80, // 61: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
+	6,  // 62: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
+	81, // 63: memql.v1.Result.data:type_name -> google.protobuf.Value
+	21, // 64: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
+	78, // 65: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
+	27, // 66: memql.v1.MyAccessResult.groups:type_name -> memql.v1.MyAccessGroup
+	51, // 67: memql.v1.IdentityAdminMsg.update_user_profile:type_name -> memql.v1.UpdateUserProfileRequest
+	52, // 68: memql.v1.IdentityAdminMsg.set_user_role:type_name -> memql.v1.SetUserRoleRequest
+	53, // 69: memql.v1.IdentityAdminMsg.set_user_suspended:type_name -> memql.v1.SetUserSuspendedRequest
+	56, // 70: memql.v1.IdentityAdminMsg.revoke_user_token:type_name -> memql.v1.RevokeUserTokenRequest
+	57, // 71: memql.v1.IdentityAdminMsg.revoke_node_token:type_name -> memql.v1.RevokeNodeTokenRequest
+	58, // 72: memql.v1.IdentityAdminMsg.update_cluster_settings:type_name -> memql.v1.UpdateClusterSettingsRequest
+	59, // 73: memql.v1.IdentityAdminMsg.issue_enrolment_link:type_name -> memql.v1.IssueEnrolmentLinkRequest
+	60, // 74: memql.v1.IdentityAdminMsg.revoke_enrolment_link:type_name -> memql.v1.RevokeEnrolmentLinkRequest
+	62, // 75: memql.v1.IdentityAdminMsg.set_oauth_client_cors_origins:type_name -> memql.v1.SetOAuthClientCorsOriginsRequest
+	61, // 76: memql.v1.IdentityAdminMsg.rotate_recovery_key:type_name -> memql.v1.RotateRecoveryKeyRequest
+	49, // 77: memql.v1.IdentityAdminMsg.issue_user_invitation:type_name -> memql.v1.IssueUserInvitationRequest
+	50, // 78: memql.v1.IdentityAdminMsg.revoke_user_invitation:type_name -> memql.v1.RevokeUserInvitationRequest
+	54, // 79: memql.v1.IdentityAdminMsg.reset_sign_in_policy:type_name -> memql.v1.ResetSignInPolicyRequest
+	55, // 80: memql.v1.IdentityAdminMsg.set_user_shared_mailbox:type_name -> memql.v1.SetUserSharedMailboxRequest
+	47, // 81: memql.v1.IdentityAdminMsg.review_access_request:type_name -> memql.v1.ReviewAccessRequestRequest
+	67, // 82: memql.v1.ConceptsListResult.concepts:type_name -> memql.v1.ConceptInfo
+	71, // 83: memql.v1.ConceptInfo.display_card:type_name -> memql.v1.DisplayCard
+	69, // 84: memql.v1.ConceptInfo.fields:type_name -> memql.v1.ConceptField
+	70, // 85: memql.v1.ConceptInfo.relationships:type_name -> memql.v1.ConceptRelationship
+	68, // 86: memql.v1.ConceptInfo.composable:type_name -> memql.v1.Composable
+	74, // 87: memql.v1.ConceptsSubscribeResult.domains:type_name -> memql.v1.DomainSubscription
+	67, // 88: memql.v1.ConceptsRegistryDelta.added:type_name -> memql.v1.ConceptInfo
+	3,  // 89: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
+	4,  // 90: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
+	90, // [90:91] is the sub-list for method output_type
+	89, // [89:90] is the sub-list for method input_type
+	89, // [89:89] is the sub-list for extension type_name
+	89, // [89:89] is the sub-list for extension extendee
+	0,  // [0:89] is the sub-list for field type_name
 }
 
 func init() { file_memql_proto_init() }
@@ -7630,6 +7886,7 @@ func file_memql_proto_init() {
 		(*MemqlClientMessage_RevokeSession)(nil),
 		(*MemqlClientMessage_SetSignInPolicy)(nil),
 		(*MemqlClientMessage_RotateAuth)(nil),
+		(*MemqlClientMessage_NodeMaintenance)(nil),
 		(*MemqlClientMessage_DslSpec)(nil),
 		(*MemqlClientMessage_CreateBadge)(nil),
 		(*MemqlClientMessage_RevokeBadge)(nil),
@@ -7652,6 +7909,7 @@ func file_memql_proto_init() {
 		(*MemqlServerMessage_RevokeSessionResult)(nil),
 		(*MemqlServerMessage_SetSignInPolicyResult)(nil),
 		(*MemqlServerMessage_RotateAuthResult)(nil),
+		(*MemqlServerMessage_NodeMaintenanceResult)(nil),
 		(*MemqlServerMessage_DslSpecResult)(nil),
 		(*MemqlServerMessage_CreateBadgeResult)(nil),
 		(*MemqlServerMessage_RevokeBadgeResult)(nil),
@@ -7660,7 +7918,7 @@ func file_memql_proto_init() {
 		(*MemqlServerMessage_IdentityAdminResult)(nil),
 	}
 	file_memql_proto_msgTypes[18].OneofWrappers = []any{}
-	file_memql_proto_msgTypes[41].OneofWrappers = []any{
+	file_memql_proto_msgTypes[43].OneofWrappers = []any{
 		(*IdentityAdminMsg_UpdateUserProfile)(nil),
 		(*IdentityAdminMsg_SetUserRole)(nil),
 		(*IdentityAdminMsg_SetUserSuspended)(nil),
@@ -7683,7 +7941,7 @@ func file_memql_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memql_proto_rawDesc), len(file_memql_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   74,
+			NumMessages:   76,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

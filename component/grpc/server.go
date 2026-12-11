@@ -126,6 +126,12 @@ type Server struct {
 	// ConceptsSubscribeMsg). Set by SetConceptRegistry; nil answers
 	// Unavailable.
 	conceptRegistry memoryNodes.Registry
+	// nodeMaintenanceHandler drives THIS node's lifecycle for the operator
+	// maintenance trigger (memql#1270). The node's wiring sets it on mesh
+	// binaries through a narrow port, as component/grpc can't import the
+	// node's lifecycle. Nil on non-mesh binaries; the NodeMaintenance
+	// handler answers "unavailable".
+	nodeMaintenanceHandler NodeMaintenanceHandler
 }
 
 // serviceRef holds the service instance constructed during Run() so
@@ -269,14 +275,15 @@ func (s *Server) prepareForRun(ctx context.Context) (context.Context, context.Ca
 	s.shutdownMu.Unlock()
 	identityResolver := auth.NewIdentityResolver(&engineQueryRunner{engine: s.engine}, s.logger)
 	svc := &service{
-		logger:               s.logger,
-		engine:               s.engine,
-		eventBus:             s.eventBus,
-		identityResolver:     identityResolver,
-		verifier:             s.tokenVerifier,
-		standingInterval:     s.standingInterval,
-		identityAdminHandler: s.identityAdminHandler,
-		conceptRegistry:      s.conceptRegistry,
+		logger:                 s.logger,
+		engine:                 s.engine,
+		eventBus:               s.eventBus,
+		identityResolver:       identityResolver,
+		verifier:               s.tokenVerifier,
+		standingInterval:       s.standingInterval,
+		identityAdminHandler:   s.identityAdminHandler,
+		conceptRegistry:        s.conceptRegistry,
+		nodeMaintenanceHandler: s.nodeMaintenanceHandler,
 	}
 	memqlv1.RegisterMemqlServiceServer(s.grpcServer, svc)
 	// A switch announced anywhere closes the session's streams held here.
@@ -540,6 +547,12 @@ type service struct {
 
 	// conceptRegistry: see the Server field of the same name.
 	conceptRegistry memoryNodes.Registry
+
+	// nodeMaintenanceHandler drives THIS node's lifecycle for the operator
+	// maintenance trigger (memql#1270). Non-nil on mesh binaries, where the
+	// node's wiring sets it; nil elsewhere, where the NodeMaintenance handler
+	// answers "unavailable".
+	nodeMaintenanceHandler NodeMaintenanceHandler
 }
 
 // engineQueryRunner adapts *memqlengine.MemQLEngine to
@@ -1378,6 +1391,11 @@ func (s *streamSession) badgeGate(envelope *memqlv1.MemqlClientMessage) badgeGat
 		// cannot quietly dismantle the operator's issued set either.
 		*memqlv1.MemqlClientMessage_CreateAccountToken,
 		*memqlv1.MemqlClientMessage_RevokeAccountToken,
+		// Node maintenance (memql#1270) drains this node: cluster-state
+		// management whose effect outlives the grant's TTL containment. A
+		// walked-away terminal must not be able to take a node out of
+		// service.
+		*memqlv1.MemqlClientMessage_NodeMaintenance,
 		// Identity administration (memql#3324). Changing a person's role,
 		// suspending them, or revoking a credential outlives the grant's TTL
 		// containment entirely -- a walked-away terminal must not be able to
@@ -1389,15 +1407,16 @@ func (s *streamSession) badgeGate(envelope *memqlv1.MemqlClientMessage) badgeGat
 }
 
 // roleTestPayloadGate is the badge gate's answer for a live role-test
-// session: it may not mint a credential or change how an account is entered,
-// and of the identity-admin writes it may not send those that issue a
-// credential or change cluster settings. An access request review is refused
-// unless it is a rejection, because an approval issues an invitation.
+// session: it may not mint a credential, change how an account is entered or
+// drain a node, and of the identity-admin writes it may not send those that
+// issue a credential or change cluster settings. An access request review is
+// refused unless it is a rejection, because an approval issues an invitation.
 func roleTestPayloadGate(envelope *memqlv1.MemqlClientMessage) badgeGateVerdict {
 	switch p := envelope.GetPayload().(type) {
 	case *memqlv1.MemqlClientMessage_CreateBadge,
 		*memqlv1.MemqlClientMessage_CreateAccountToken,
-		*memqlv1.MemqlClientMessage_SetSignInPolicy:
+		*memqlv1.MemqlClientMessage_SetSignInPolicy,
+		*memqlv1.MemqlClientMessage_NodeMaintenance:
 		return badgeGateRestricted
 	case *memqlv1.MemqlClientMessage_IdentityAdmin:
 		switch r := p.IdentityAdmin.GetRequest().(type) {
@@ -1449,6 +1468,8 @@ func badgePayloadRequestId(envelope *memqlv1.MemqlClientMessage) string {
 		return p.RevokeSession.GetRequestId()
 	case *memqlv1.MemqlClientMessage_SetSignInPolicy:
 		return p.SetSignInPolicy.GetRequestId()
+	case *memqlv1.MemqlClientMessage_NodeMaintenance:
+		return p.NodeMaintenance.GetRequestId()
 	case *memqlv1.MemqlClientMessage_CreateBadge:
 		return p.CreateBadge.GetRequestId()
 	case *memqlv1.MemqlClientMessage_RevokeBadge:
@@ -1806,6 +1827,10 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 	// refresh-token rotation. See handleRotateAuth.
 	case *memqlv1.MemqlClientMessage_RotateAuth:
 		return s.handleRotateAuth(envelope, payload.RotateAuth)
+	// Operator maintenance trigger (memql#1270): owner/admin-gated; puts
+	// THIS node into Draining on demand through the drain a SIGTERM runs.
+	case *memqlv1.MemqlClientMessage_NodeMaintenance:
+		return s.handleNodeMaintenance(envelope, payload.NodeMaintenance)
 	// Account-token mint / revoke (memql#3322). A credential issued to the
 	// calling USER on behalf of one of their accounts; the account is a
 	// binding, never a subject. See account_token_handlers.go.
