@@ -100,7 +100,7 @@ func (a *App) cluster() {
 		EventBus: a.eventBus,
 		Engine:   a.engine,
 		Version:  a.Version,
-		Wiring:   a.wiring,
+		Wiring:   a.busWiring,
 	}
 	// Only mesh node types participate in the peer mesh. The sign-in node has
 	// no node token, so it must NOT discover and dial a parent: the

@@ -1,9 +1,15 @@
 package node
 
+import (
+	"fmt"
+	"strings"
+)
+
 // roles.go -- the node roles as data (memql#5727).
 //
 // A node role is one engine binary. This table is the one Go reading of the
-// role set: ValidNodeTypes is derived from it.
+// role set: ValidNodeTypes is derived from it. The engine's own roles are
+// below; a MemQL app adds the role of its own node program with RegisterRole.
 //
 // MESH is the one fact that is not a name. A mesh role joins the peer mesh:
 // it discovers and dials a parent, relays broadcast events, and is what the
@@ -23,7 +29,8 @@ type NodeRole struct {
 	Mesh bool
 }
 
-// nodeRoles is the closed role set.
+// nodeRoles is the role set: the engine's own roles, then the ones apps
+// registered.
 var nodeRoles = []NodeRole{
 	{
 		Type:        NodeTypeIdentity,
@@ -37,8 +44,37 @@ var nodeRoles = []NodeRole{
 	},
 }
 
-// Roles returns the closed role set. The slice is a copy; callers may reorder
-// it.
+// RegisterRole adds the role of an app's own node program. It joins the mesh,
+// so the changes the app's concepts forward reach it. Call it from the app
+// package's init(), before any node starts; it panics on a programming
+// error: an empty or malformed type, or one already registered.
+func RegisterRole(nodeType NodeType, description string) {
+	t := NodeType(strings.TrimSpace(string(nodeType)))
+	if !validRoleName(string(t)) {
+		panic(fmt.Sprintf("node.RegisterRole: %q is not a node type: use lower-case letters, digits and hyphens", nodeType))
+	}
+	if _, taken := RoleFor(t); taken {
+		panic(fmt.Sprintf("node.RegisterRole: the node type %q is already registered", t))
+	}
+	nodeRoles = append(nodeRoles, NodeRole{Type: t, Description: strings.TrimSpace(description), Mesh: true})
+	ValidNodeTypes[t] = true
+}
+
+// validRoleName is a node type's spelling: a DNS label, because it names
+// the program's image and its peers' addresses.
+func validRoleName(name string) bool {
+	if name == "" || len(name) > 63 || name[0] == '-' || name[len(name)-1] == '-' {
+		return false
+	}
+	for _, r := range name {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// Roles returns the role set. The slice is a copy; callers may reorder it.
 func Roles() []NodeRole {
 	return append([]NodeRole(nil), nodeRoles...)
 }

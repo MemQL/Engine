@@ -183,6 +183,19 @@ func resolveNodeType(compiled NodeType, tagged bool, envType NodeType) (NodeType
 	return NodeTypeBFF, false
 }
 
+// ConfiguredNodeType is the node type this process runs as: its build tag's
+// type for a tagged build, else MEMQL_NODE_TYPE, else bff. NewIdentity
+// resolves the same, and reports a tag the environment disagrees with.
+func ConfiguredNodeType() NodeType {
+	nodeType, _ := resolveNodeType(CompiledNodeType(), CompiledNodeTypeIsTagged(), envNodeType())
+	return nodeType
+}
+
+// envNodeType is MEMQL_NODE_TYPE, as the node type it names.
+func envNodeType() NodeType {
+	return NodeType(strings.ToLower(strings.TrimSpace(os.Getenv("MEMQL_NODE_TYPE"))))
+}
+
 // NewIdentity creates a node Identity from environment variables.
 //
 // For tagged binaries (built with -tags bff or -tags identity) the
@@ -200,7 +213,7 @@ func resolveNodeType(compiled NodeType, tagged bool, envType NodeType) (NodeType
 //   - MEMQL_NODE_LABELS: comma-separated key=value pairs
 func NewIdentity(version string) *Identity {
 	compiled := CompiledNodeType()
-	envType := NodeType(strings.ToLower(strings.TrimSpace(os.Getenv("MEMQL_NODE_TYPE"))))
+	envType := envNodeType()
 
 	nodeType, envOverridden := resolveNodeType(compiled, CompiledNodeTypeIsTagged(), envType)
 	if envOverridden {

@@ -51,17 +51,17 @@ func (a *App) engineAndBus() {
 
 	// The channel-based component bus.
 	channelCfg := bus.DefaultChannelConfig()
-	a.wiring = bus.NewWiring(channelCfg)
+	a.busWiring = bus.NewWiring(channelCfg)
 
 	// Bridge channel-based EventPublish messages into the event bus.
-	go a.eventBus.RunWithChannel(context.Background(), a.wiring.EventPublishCh)
+	go a.eventBus.RunWithChannel(context.Background(), a.busWiring.EventPublishCh)
 
 	a.Logger.Info("channel-based component bus initialized",
 		"default_buffer", channelCfg.Default,
-		"channels", len(a.wiring.Channels()),
+		"channels", len(a.busWiring.Channels()),
 	)
 
-	a.engine.SetWiring(a.wiring)
+	a.engine.SetWiring(a.busWiring)
 	a.engine.SetEventBus(a.eventBus)
 
 	a.automationLoader = automations.NewLoader(automations.LoaderOptions{

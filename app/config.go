@@ -181,12 +181,39 @@ func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (
 // No UnauthorizedHandler: the default answers a refused session with the
 // refusal's own sentence ("session revoked"), which a custom handler would
 // replace with a bare "Unauthorized".
+//
+// An app's routes (Wiring.Handle) are told apart by the route the request
+// matches, not by its path: a route an app declared public skips the check,
+// and one it declared signed-in is checked even under a path the engine
+// leaves public.
 func (a *App) identityHTTPMiddleware() server.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
-		return verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{
+		engineRoutes := verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{
 			Logger:                 a.Logger,
 			PublicPaths:            server.PublicPaths(),
 			SelfAuthenticatedPaths: server.SelfAuthenticatedPaths(),
 		})(next)
+		signedIn := verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{Logger: a.Logger})(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch a.appRouteSurface(r) {
+			case Public:
+				next.ServeHTTP(w, r)
+			case SignedIn:
+				signedIn.ServeHTTP(w, r)
+			default:
+				engineRoutes.ServeHTTP(w, r)
+			}
+		})
 	}
+}
+
+// appRouteSurface is the surface of the app route the request matches, or 0
+// for a request no app route serves. The routes are fixed before the node
+// serves (createHTTPServer seals them), so reading them needs no lock.
+func (a *App) appRouteSurface(r *http.Request) Surface {
+	if len(a.appRoutes) == 0 || a.mux == nil {
+		return 0
+	}
+	_, pattern := a.mux.Handler(r)
+	return a.appRoutes[pattern]
 }

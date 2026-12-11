@@ -248,7 +248,7 @@ func (a *App) createHTTPServer() {
 
 	if httpServer != nil {
 		httpServer.SetMemoryEngine(a.engine)
-		httpServer.SetWiring(a.wiring)
+		httpServer.SetWiring(a.busWiring)
 	}
 
 	a.httpServer = httpServer

@@ -188,6 +188,45 @@ func dropDatabase(server, name string) error {
 	return err
 }
 
+// EmptyDatabase creates a database for one test alone on the server
+// MEMQL_DATABASE_DSN names, and returns its DSN. It holds no tables: the nodes
+// the test starts build them, as on a new instance. It is dropped when the
+// test ends. A test of a node's start-up needs one, because the process's own
+// database holds what other tests wrote. purpose names the test in a skip or
+// a failure, as Unreachable's does.
+func EmptyDatabase(t testing.TB, purpose string) string {
+	t.Helper()
+	server := DSN()
+	if server == "" {
+		Unreachable(t, purpose, server, fmt.Errorf("%s is unset", dsnEnv))
+		return ""
+	}
+	probe := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(server)))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := probe.PingContext(ctx)
+	cancel()
+	_ = probe.Close()
+	if err != nil {
+		Unreachable(t, purpose, server, err)
+		return ""
+	}
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatalf("%s: name the database: %v", purpose, err)
+	}
+	name := "fresh_" + hex.EncodeToString(suffix)
+	dsn, err := database.CreateInstanceDatabase(context.Background(), server, name)
+	if err != nil {
+		t.Fatalf("%s: create the database: %v", purpose, err)
+	}
+	t.Cleanup(func() {
+		if err := dropDatabase(server, name); err != nil {
+			t.Logf("could not drop the test database %s (drop it by hand): %v", name, err)
+		}
+	})
+	return dsn
+}
+
 // DSN returns what MEMQL_DATABASE_DSN names: the server before EnsureSchema,
 // the process's own database after it, and "" when it is unset.
 func DSN() string {

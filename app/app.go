@@ -7,7 +7,10 @@
 //
 //	go build -tags identity .  -> the sign-in node
 //	go build -tags bff .       -> the API node
-//	go build .                 -> the API node (the untagged default)
+//	go build .                 -> the node MEMQL_NODE_TYPE names: identity
+//	                              for the sign-in node, an app's node type
+//	                              (RegisterNodeType) for that app's node, and
+//	                              the API node otherwise
 //
 // Build is defined in the build_*.go files, one per tag.
 package app
@@ -76,6 +79,15 @@ type App struct {
 
 	// Phase 1: config
 	mux *http.ServeMux
+	// appRoutes are the routes apps' wirings serve, by pattern, with the
+	// surface each declared (wiring.go). Kept apart from registeredRoutes:
+	// the sign-in check reads them for each request (identityHTTPMiddleware).
+	appRoutes map[string]Surface
+	// nodeType is the type this node is built as; appNode is true for an
+	// app's own node program, the only node that serves an app's public
+	// routes.
+	nodeType node.NodeType
+	appNode  bool
 	// registeredRoutes records every route the start-up mounts on mux, so the
 	// sign-in node can assert its unauthenticated surface is declared.
 	registeredRoutes []string
@@ -99,7 +111,7 @@ type App struct {
 	// Phase 3: engine
 	engine           *memql.MemQLEngine
 	eventBus         *events.Bus
-	wiring           *bus.Wiring
+	busWiring        *bus.Wiring
 	automationLoader *automations.Loader
 	stepRegistry     *automationSteps.Registry
 

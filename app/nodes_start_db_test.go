@@ -10,9 +10,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,10 +24,8 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
-	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
@@ -69,7 +65,7 @@ const nodesRedirectURI = "http://127.0.0.1:7421/callback"
 // organization as absent and answers "Setup could not finish", for a retry.
 func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.T) {
 	keepProcessState(t)
-	dsn := brandNewDatabaseDSN(t)
+	dsn := dbtest.EmptyDatabase(t, "two nodes on a brand-new database")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
@@ -372,43 +368,6 @@ func sendToNode(t *testing.T, req *http.Request) (int, []byte) {
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, body
-}
-
-// brandNewDatabaseDSN creates a database for this test alone and returns its
-// DSN. Its tables are built by the nodes' own start-up, as on a new instance.
-// The package's own database will not do: other tests write people into it,
-// and a claim is a claim only on a database that has no owner.
-func brandNewDatabaseDSN(t *testing.T) string {
-	t.Helper()
-	server := dbtest.DSN()
-	if server == "" {
-		dbtest.Unreachable(t, "two nodes on a brand-new database", server, errors.New("no database server is named"))
-		return ""
-	}
-	probe := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(server)))
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := probe.PingContext(ctx)
-	cancel()
-	_ = probe.Close()
-	if err != nil {
-		dbtest.Unreachable(t, "two nodes on a brand-new database", server, err)
-		return ""
-	}
-
-	suffix := make([]byte, 4)
-	_, err = rand.Read(suffix)
-	require.NoError(t, err)
-	name := "fresh_nodes_" + hex.EncodeToString(suffix)
-	dsn, err := database.CreateInstanceDatabase(context.Background(), server, name)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		admin := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(server)))
-		defer admin.Close()
-		if _, err := admin.ExecContext(context.Background(), `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`); err != nil {
-			t.Logf("could not drop the test database %s (drop it by hand): %v", name, err)
-		}
-	})
-	return dsn
 }
 
 // lockedBuffer is a log sink several goroutines write to.

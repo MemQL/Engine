@@ -280,7 +280,18 @@ func sanctionedMuxUse(
 		}
 	}
 
-	// 4. A positional argument to an enumerated hand-off callee. This is the
+	// 4. A route lookup: a direct call of the mux's Handler method, which
+	//    reports the route a request matches (appRouteSurface tells an app's
+	//    routes apart by it). It registers nothing and returns a handler and
+	//    a pattern, never the mux. The method is matched by its exact name:
+	//    Handle, one letter away, registers.
+	if outer, ok := p.(*ast.SelectorExpr); ok && outer.X == ast.Expr(sel) && outer.Sel.Name == "Handler" {
+		if call, ok := parent[outer].(*ast.CallExpr); ok && call.Fun == ast.Expr(outer) {
+			return "route lookup"
+		}
+	}
+
+	// 5. A positional argument to an enumerated hand-off callee. This is the
 	//    one that actually passes the mux out of the package, and it is why
 	//    muxHandoffCallees exists: each entry is a written decision about a
 	//    surface the boot check cannot see.
@@ -325,7 +336,7 @@ func sanctionedMuxUse(
 		}
 	}
 
-	// 5. The field declaration itself (`mux *http.ServeMux`) is a Field, not a
+	// 6. The field declaration itself (`mux *http.ServeMux`) is a Field, not a
 	//    SelectorExpr, so it never reaches this function. Nothing to allow.
 
 	return ""
@@ -455,6 +466,18 @@ func TestMuxGateCatchesTheDocumentedEscapes(t *testing.T) {
 			name: "registered directly, outside the helpers",
 			src:  "func (a *App) f() { a.mux.HandleFunc(\"POST /x\", nil) }",
 		},
+		{
+			// The route lookup is sanctioned by its exact name, so Handle,
+			// one letter from Handler, still registers out of sight.
+			name: "registered with Handle, one letter from the route lookup",
+			src:  "func (a *App) f() { a.mux.Handle(\"POST /x\", nil) }",
+		},
+		{
+			// Only a CALL of the lookup is sanctioned: the method taken as a
+			// value is the aliasing shape, whatever its name.
+			name: "the route lookup taken as a value",
+			src:  "func (a *App) f(r *http.Request) { h := a.mux.Handler; h(r) }",
+		},
 	}
 
 	for _, tc := range bad {
@@ -488,6 +511,11 @@ func TestMuxGateCatchesTheDocumentedEscapes(t *testing.T) {
 			name: "enumerated hand-off, package-qualified callee",
 			file: "database.go",
 			src:  "func (a *App) f() { srv.RegisterConceptsEndpoint(a.mux, nil) }\nvar srv struct{ RegisterConceptsEndpoint func(*http.ServeMux, any) }",
+		},
+		{
+			name: "route lookup",
+			file: "config.go",
+			src:  "func (a *App) f(r *http.Request) string { _, pattern := a.mux.Handler(r); return pattern }",
 		},
 		{
 			name: "the recording helper itself",

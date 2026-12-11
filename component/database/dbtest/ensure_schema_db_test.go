@@ -171,3 +171,33 @@ func TestTheProcessDatabaseNameIsAlwaysAValidName(t *testing.T) {
 		t.Errorf("two processes of one binary got the same name %q", a)
 	}
 }
+
+// TestEmptyDatabaseIsATestsOwnAndGoesWithIt: the database is new, holds no
+// table, and is dropped when the test that asked for it ends.
+func TestEmptyDatabaseIsATestsOwnAndGoesWithIt(t *testing.T) {
+	var name string
+	t.Run("the test", func(t *testing.T) {
+		dsn := EmptyDatabase(t, "an empty database")
+		db := open(t, dsn)
+		if err := db.QueryRowContext(context.Background(), `SELECT current_database()`).Scan(&name); err != nil {
+			t.Fatalf("the new database does not answer: %v", err)
+		}
+		if !regexp.MustCompile(`^fresh_[0-9a-f]{8}$`).MatchString(name) {
+			t.Errorf("the new database is named %q, want fresh_<8 hex>", name)
+		}
+		if tables := publicTables(t, db); len(tables) != 0 {
+			t.Errorf("the new database holds %v, want no table", tables)
+		}
+		if dsn == DSN() {
+			t.Error("EmptyDatabase returned the database every test shares")
+		}
+	})
+	if t.Failed() || name == "" {
+		return
+	}
+	server := open(t, DSN())
+	var left int
+	if err := server.QueryRowContext(context.Background(), `SELECT count(*) FROM pg_database WHERE datname = ?`, name).Scan(&left); err != nil || left != 0 {
+		t.Errorf("the database %s is still there after its test ended (%d, %v)", name, left, err)
+	}
+}

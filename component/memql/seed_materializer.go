@@ -75,13 +75,30 @@ const seedMaterializerActor = "system:seedMaterializer"
 // claims/TokenInfo deliberately keep `"role": "system"` (see above), so
 // isSystemActor's callers still see a system actor.
 func systemActorContext(ctx context.Context) context.Context {
-	claims := map[string]any{"sub": seedMaterializerActor, "role": "system"}
+	return instanceContext(ctx, seedMaterializerActor)
+}
+
+// ContextAsInstance is the context of the instance's own work under a system
+// actor of the caller's naming, such as "system:app:<name>": the context the
+// start-up seeding runs under, owned by no person and holding no rank. A read
+// under it sees every row, so it is for trusted work only, such as an app
+// serving what it has published. An actor outside "system:" is refused.
+func ContextAsInstance(ctx context.Context, actor string) (context.Context, error) {
+	actor = strings.TrimSpace(actor)
+	if !auth.IsSystemActorId(actor) || actor == strings.TrimSpace(seedMaterializerActor) {
+		return nil, fmt.Errorf("%q is not a system actor of its own: name one under system:", actor)
+	}
+	return instanceContext(ctx, actor), nil
+}
+
+func instanceContext(ctx context.Context, actor string) context.Context {
+	claims := map[string]any{"sub": actor, "role": "system"}
 	ctx = auth.ContextWithToken(ctx, &auth.TokenInfo{
-		Subject: seedMaterializerActor,
+		Subject: actor,
 		Claims:  claims,
 	})
 	return auth.ContextWithAccess(ctx, &auth.AccessContext{
-		UserId: seedMaterializerActor,
+		UserId: actor,
 		Role:   auth.RoleOwner,
 		// The seed materializer holds no rung on the role ladder, so the
 		// rank rules skip it. A boot seed refused as a peer-write is a

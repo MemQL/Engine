@@ -125,8 +125,8 @@ func TestEveryNodeTypeBuildRoutesThroughNewApp(t *testing.T) {
 	}
 	// A count assertion, because the loop above passes vacuously if the names
 	// stop matching -- an empty scan reads exactly like a clean one.
-	if len(builders) != 2 {
-		t.Errorf("found %d node builders in build.go, want the sign-in and API builders", len(builders))
+	if len(builders) != 3 {
+		t.Errorf("found %d node builders in build.go, want the sign-in, API and app node builders", len(builders))
 	}
 
 	matches, err := filepath.Glob("build_*.go")

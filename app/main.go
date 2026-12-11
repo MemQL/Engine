@@ -16,7 +16,8 @@ import (
 // so does a program built in another repository: one that blank-imports the
 // packages of its MemQL apps, so their init() registrations run, and then
 // calls Main. The node type comes from the build tag (-tags identity for the
-// sign-in node; -tags bff, or no tag, for the API node).
+// sign-in node; -tags bff for the API node), or, untagged, from
+// MEMQL_NODE_TYPE: identity, an app's node type, or the API node otherwise.
 func Main() {
 	serviceLogger := mustCreateServiceLogger()
 

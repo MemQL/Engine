@@ -13,7 +13,7 @@ servers and its nodes. It knows nothing of any app, client or screen.
 |---|---|
 | `go.work` | The workspace: every module of the repository is listed here. |
 | `go.mod` | The root module, `github.com/MemQL/Engine`. |
-| `main.go`, `app` | The node program and its start-up; the build tag picks the node. |
+| `main.go`, `app` | The node program, its start-up, and the seam a MemQL app joins a node through; the build tag, or `MEMQL_NODE_TYPE` untagged, picks the node. |
 | `internal/testdb` | Tells the test suite whether its database answers. |
 | `scripts/test.sh` | What `make test` runs. |
 | `deploy/db-image` | The database image: PostgreSQL 16, TimescaleDB Community, pgvector. |
