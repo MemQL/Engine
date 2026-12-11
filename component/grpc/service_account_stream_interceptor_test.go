@@ -20,6 +20,7 @@ func TestIsServiceAccountPayload_Allowlist(t *testing.T) {
 		&memqlv1.MemqlClientMessage_CancelRequest{},
 		&memqlv1.MemqlClientMessage_ExecuteQuery{},
 		&memqlv1.MemqlClientMessage_Subscribe{},
+		&memqlv1.MemqlClientMessage_MyAccess{},
 	}
 	for _, p := range allowed {
 		assert.Truef(t, isServiceAccountPayload(p), "%T must be admitted", p)
@@ -27,6 +28,7 @@ func TestIsServiceAccountPayload_Allowlist(t *testing.T) {
 	// Credential changes must be rejected -- this is the whole point.
 	rejected := []any{
 		&memqlv1.MemqlClientMessage_RotateAuth{},
+		&memqlv1.MemqlClientMessage_RevokeAllSessions{},
 	}
 	for _, p := range rejected {
 		assert.Falsef(t, isServiceAccountPayload(p), "%T must be rejected", p)

@@ -33,6 +33,27 @@ message MemqlClientMessage {
     SubscribeMsg subscribe = 13;
     UnsubscribeMsg unsubscribe = 14;
     AckMsg ack = 15;
+    // Access / authorization
+    MyAccessMsg my_access = 40;
+    // Per-device sign-out. Marks the v1:identity:authSession row tied
+    // to the caller's current bearer token as revoked, so the next
+    // request from another tab/device using the same token is rejected
+    // by the auth middleware. Other sessions for the same user are
+    // unaffected. See RevokeAllSessionsMsg for the cross-device variant.
+    RevokeCurrentSessionMsg revoke_current_session = 51;
+    // Cross-device sign-out. Marks every v1:identity:authSession row
+    // owned by the caller as revoked. Use this when the user suspects
+    // a session is compromised.
+    RevokeAllSessionsMsg revoke_all_sessions = 52;
+    // Revoke ONE named session of the caller's own. The id is resolved
+    // against the caller's own session list before anything is written,
+    // so this cannot be aimed at a stranger's row -- see
+    // RevokeSessionMsg.
+    RevokeSessionMsg revoke_session = 112;
+    // Self-service sign-in policy. The caller's OWN account only; the
+    // target is the verified subject, never an argument. See
+    // SetSignInPolicyMsg.
+    SetSignInPolicyMsg set_sign_in_policy = 113;
     // RotateAuth -- swap the bearer token on a live stream without
     // tearing it down. Long-lived stream clients (the cockpit most
     // notably) call this from their background token-refresh path, so
@@ -41,6 +62,30 @@ message MemqlClientMessage {
     // server re-verifies the presented token, reloads the caller's
     // access, and swaps the session's identity and access atomically.
     RotateAuthMsg rotate_auth = 71;
+
+    // Badge registration lifecycle: register / revoke a shared-terminal
+    // operator badge (identityType="badge" on v1:identity:identity). The
+    // GRANT exchange itself lives on the identity HTTP surface (POST
+    // /auth/badge/grant) next to magic-link / OAuth / pairing, because
+    // minting requires the identity node's signing keys.
+    CreateBadgeMsg create_badge = 83;
+    RevokeBadgeMsg revoke_badge = 84;
+
+    // Account credentials. Minting rides a stream message rather than a
+    // mutation for the reason the PAT path already does: the plaintext
+    // exists ONLY in the reply, and a mutation's result is a ROW -- which
+    // is precisely where the one value that must never be persisted would
+    // end up. See CreateAccountTokenMsg.
+    CreateAccountTokenMsg create_account_token = 103;
+    RevokeAccountTokenMsg revoke_account_token = 104;
+
+    // Identity administration. The owner/admin writes -- edit a person's
+    // profile, change their role, suspend them, revoke a token, edit
+    // cluster settings -- carried as ONE envelope with an inner oneof, so
+    // the owner/admin gate and the audit write live in one place
+    // (component/identity/adminops) rather than once per operation. See
+    // IdentityAdminMsg.
+    IdentityAdminMsg identity_admin = 105;
   }
 }
 
@@ -57,6 +102,15 @@ message MemqlServerMessage {
     QueryErrorMsg query_error = 12;
     EventNotification event = 20;
     HeartbeatMsg heartbeat = 40;
+    // Access / authorization
+    MyAccessResult my_access_result = 80;
+    // Session-revocation replies (see RevokeCurrentSessionMsg / RevokeAllSessionsMsg).
+    RevokeCurrentSessionResult revoke_current_session_result = 91;
+    RevokeAllSessionsResult revoke_all_sessions_result = 92;
+    // Single-session revoke reply (see RevokeSessionMsg).
+    RevokeSessionResult revoke_session_result = 135;
+    // Self-service sign-in policy reply (see SetSignInPolicyMsg).
+    SetSignInPolicyResult set_sign_in_policy_result = 136;
     // RotateAuth reply (see RotateAuthMsg). `ok=true` means the new
     // bearer was accepted; subsequent envelopes on this stream are
     // checked against the rotated identity. `ok=false` carries an
@@ -66,6 +120,18 @@ message MemqlServerMessage {
     // The stream remains open in either case -- a rejected rotation
     // does NOT tear down the existing session.
     RotateAuthResult rotate_auth_result = 111;
+
+    // Badge registration lifecycle results.
+    CreateBadgeResult create_badge_result = 120;
+    RevokeBadgeResult revoke_badge_result = 121;
+
+    // Account credential replies. See CreateAccountTokenResult for why
+    // the plaintext travels here and nowhere else.
+    CreateAccountTokenResult create_account_token_result = 125;
+    RevokeAccountTokenResult revoke_account_token_result = 126;
+
+    // Identity-administration reply (see IdentityAdminMsg).
+    IdentityAdminResult identity_admin_result = 127;
   }
 }
 
@@ -392,4 +458,808 @@ message RotateAuthResult {
   bool ok = 1;
   string error = 2;
   string error_description = 3;
+}
+
+// MyAccessMsg requests the caller's own identity record: userId,
+// primary email, cluster-wide role, and the accounts the caller reaches.
+message MyAccessMsg {
+  string request_id = 1;
+}
+
+message MyAccessResult {
+  string request_id = 1;
+  string user_id = 2;
+  string primary_email = 3;
+  reserved 4, 5;
+  reserved "cluster_role", "partitions";
+  // session_id is the v1:identity:authSession row backing THIS connection,
+  // read off the verified claims.
+  //
+  // It exists so a client can mark "this device" in a sessions list without
+  // decoding the JWT. Clients refuse to decode tokens by standing rule -- a
+  // client that parses a bearer starts making decisions from claims the server
+  // never promised it -- so without this field the only way to identify the
+  // current session would be to break that rule or to guess by user agent.
+  // Guessing is worse than it sounds: two tabs of one browser share a user
+  // agent and hold different sessions, so a wrong guess invites somebody to
+  // revoke the session they are sitting in.
+  //
+  // Empty when the caller's credential carries no session (a PAT, an
+  // operator key, a service account), which is not an error -- those are
+  // bearers with no session row to name.
+  string session_id = 6;
+  // display_name is the person's name off their v1:identity:user row,
+  // resolved server-side by the same IdentityResolver read
+  // that already produces primary_email and cluster_role.
+  //
+  // It is here rather than read from the JWT for the reason session_id is:
+  // a client renders the signed-in person on EVERY paint and refuses to
+  // decode its own bearer, so a name that only exists in a claim is a name
+  // the client cannot have. It is also the more honest of the two -- a claim
+  // is what was true when the token was minted, while this is what the row
+  // says now, and a rename that never reaches the rail is a console
+  // disagreeing with the account page next to it.
+  //
+  // Empty when no user row resolved (a first request racing the
+  // registration insert, a PAT with no provisioned user). Not an error: a
+  // client renders the email instead, which it already holds.
+  string display_name = 7;
+
+  // groups, account_ids, every_account and primary_staff are the caller's
+  // GRANT: which client groups they are in, and therefore whose rows they
+  // may reach.
+  //
+  // Built from the SAME resolution the row gate uses, not a second read --
+  // so what a client is told it may see and what a read actually returns
+  // cannot disagree. For a primary_staff caller the list leaves out a group
+  // whose account is not in account_ids: a membership row a client account
+  // never approved reaches none of that account's rows, and a group listed
+  // beside account_ids that do not reach it would name a client the caller
+  // cannot read.
+  repeated MyAccessGroup groups = 8;
+
+  // account_ids is the resolved scope: the accounts whose rows this caller
+  // reaches, as bare ids. For a primary_staff caller it is the primary
+  // account ("self") and the client accounts that admitted them. EMPTY when
+  // every_account is set, and empty is not "no accounts" in that case --
+  // read that flag first.
+  repeated string account_ids = 9;
+
+  // every_account is the cluster acting for itself: the operator credential
+  // and the server's own owner-role actors, which reach every account by
+  // rule, so there is nothing to enumerate and account_ids is deliberately
+  // empty. It is NEVER a person: a person at admin rank and above is
+  // primary_staff, and reaches the accounts in account_ids.
+  //
+  // A client that ignores this flag and reads account_ids alone will show
+  // the cluster as belonging to nothing, which is the opposite of the truth.
+  bool every_account = 10;
+
+  // role is the caller's cluster role, as the SLUG their v1:identity:user row
+  // carries -- a catalog slug or one of its aliases.
+  //
+  // It replaces `cluster_role`, which was the UserRole enum: an enum can only
+  // name the roles this repo shipped, so a custom role reported
+  // USER_ROLE_UNSPECIFIED -- the same value an unauthenticated caller gets.
+  string role = 11;
+
+  // role_name is the role's DISPLAY NAME off the catalog row ("Owner",
+  // "Support Lead"). Empty when the slug resolves to no active rung, which is
+  // the honest answer rather than a fabricated title: a client renders the slug
+  // it already holds instead.
+  //
+  // It is here rather than looked up client-side because the client would then
+  // need the ladder loaded before it could name the signed-in person, and the
+  // shell paints its identity rail before that read lands.
+  string role_name = 12;
+
+  // rank is the role's rung, HIGHER == more privileged. Zero when the slug
+  // resolves to no rung -- and zero is a real answer here rather than
+  // "unknown", because an unrankable role admits nothing, which is exactly what
+  // rank 0 means everywhere else in this model.
+  int32 rank = 13;
+
+  // primary_staff is set when the caller is a person whose role is unscoped
+  // and at admin rank or above: the primary owner, primary developers and
+  // primary admins. Such a person reaches
+  // the primary account and the client accounts in account_ids, and no other
+  // client's rows; every_account stays false for them.
+  //
+  // It is the engine's own answer to who the client boundary judges, so it
+  // says who the person is and not what this session may do: a badge's
+  // ceiling bounds the role above, while this flag follows the person's
+  // stored role. A client reads it, not every_account, to decide whether
+  // somebody is cluster staff (the people directory, access requests), and
+  // reads account_ids for which clients they may choose among.
+  bool primary_staff = 14;
+
+  // session_account_id is the account THIS connection's sign-in session acts
+  // in, bare (account switching). It is the engine's answer
+  // for the session, never something a client composes or infers from the
+  // lists above. Empty when the credential carries no session (a PAT, an
+  // operator key, a service account) or the session acts in no account yet.
+  string session_account_id = 15;
+
+  // session_account_set_by is how that account was set: "default" (the
+  // engine's rules chose it at the session's first request), "chosen" (the
+  // person switched to it), or "door" (the front door the request came
+  // through names it). Empty exactly when no account is bound to the
+  // connection, so a client tells "no session account" from "default".
+  string session_account_set_by = 16;
+}
+
+// MyAccessGroup is one group the caller belongs to, as MyAccessResult
+// reports it.
+//
+// account_name is carried rather than left for the client to look up: a
+// person reads an account's name, not its id, and a list of groups would
+// otherwise need a second round trip per group.
+message MyAccessGroup {
+  string id = 1;
+  string name = 2;
+  // kind is "account" for the group an account gets by default, "custom"
+  // for any other. A client renders them differently: the account group is
+  // the client relationship, a custom group is an arrangement somebody made.
+  string kind = 3;
+  string account_id = 4;
+  string account_name = 5;
+}
+
+// RevokeCurrentSessionMsg revokes the single session tied to the
+// caller's current bearer token. Used by the per-device "Sign out"
+// button. Other sessions for the same user are untouched.
+message RevokeCurrentSessionMsg {
+  string request_id = 1;
+}
+
+// RevokeCurrentSessionResult - error_code values:
+//   ""                  -- success
+//   "no_session"        -- no session row matched the caller's token
+//                          (already revoked, expired, or never issued).
+//                          The frontend still clears local state.
+//   "unauthenticated"   -- no bearer token on the stream metadata
+message RevokeCurrentSessionResult {
+  string request_id = 1;
+  bool success = 2;
+  string session_id = 3;
+  string error_code = 4;
+  string error_message = 5;
+}
+
+// RevokeAllSessionsMsg revokes every session owned by the caller.
+// Used by a "Sign out of all sessions" button.
+message RevokeAllSessionsMsg {
+  string request_id = 1;
+}
+
+// RevokeAllSessionsResult reports how many session rows were stamped
+// revoked. revoked_count counts only rows newly transitioning to
+// revoked -- already-revoked or already-expired rows are skipped.
+message RevokeAllSessionsResult {
+  string request_id = 1;
+  bool success = 2;
+  int32 revoked_count = 3;
+  string error_code = 4;
+  string error_message = 5;
+}
+
+// RevokeSessionMsg revokes ONE named session belonging to the caller.
+// It is what a sessions list needs and the two messages
+// above cannot express: "current" is the row you are sitting in and
+// "all" takes you out with it, so neither can end the session on the
+// laptop you left at the office.
+//
+// THE ID IS CHECKED AGAINST THE CALLER'S OWN SESSIONS, not merely
+// passed to the mutation. revokeAuthSession takes a caller-supplied
+// sessionId and carries no owner predicate of its own -- `filter` is a
+// read construct and a mutation cannot hold one -- so a handler that
+// forwarded the argument would let any authenticated caller revoke any
+// session in the cluster by id. The handler therefore lists the
+// caller's own rows by verified subject first and refuses an id that
+// is not among them, which is the same shape identity's own
+// /me/devices revoke uses.
+message RevokeSessionMsg {
+  string request_id = 1;
+  // The v1:identity:authSession row id, as returned by
+  // authSessionsForSelf. Never another user's -- see above.
+  string session_id = 2;
+}
+
+// RevokeSessionResult - error_code values:
+//   ""                -- success
+//   "not_found"       -- no live session of the caller's has that id
+//                        (already revoked, expired, or never theirs).
+//                        Deliberately the same answer for "not yours"
+//                        as for "does not exist": distinguishing them
+//                        would turn this into an oracle for whether a
+//                        given session id is real.
+//   "invalid"         -- empty session_id
+//   "unauthenticated" -- the caller has no resolved subject
+message RevokeSessionResult {
+  string request_id = 1;
+  bool success = 2;
+  string session_id = 3;
+  // True when the revoked row is the one backing THIS connection, so a
+  // client knows to clear its local credential and land on sign-in
+  // rather than re-reading a list it can no longer read.
+  bool was_current = 4;
+  string error_code = 5;
+  string error_message = 6;
+}
+
+// SetSignInPolicyMsg sets the CALLER'S OWN sign-in policy.
+//
+// There is no user id on this message and that is the authorization.
+// setUserSignInPolicy is @serverOnly precisely because its other caller
+// -- an owner resetting somebody else's account to `any` -- is a
+// legitimate write against a row the actor does not own, which no
+// actor-scoped filter can express. The self-service half gets its
+// scoping from having no target to aim: the row written is the verified
+// subject's.
+//
+// The precondition lives with the write, not with the control.
+// Switching to passkey_only without an enrolled passkey locks a person
+// out of their own account, so the server counts the caller's active
+// passkeys and refuses -- and FAILS CLOSED when the count cannot be
+// read, because a transport blip and "no passkeys" must not produce the
+// same decision when the difference is a lockout. A client may render
+// the switch disabled in that state too; a disabled control is a
+// suggestion and this is not one.
+message SetSignInPolicyMsg {
+  string request_id = 1;
+  // "any" | "passkey_only".
+  string policy = 2;
+}
+
+// SetSignInPolicyResult - error_code values:
+//   ""                  -- success (including a no-op re-set)
+//   "invalid"           -- policy is not one of any|passkey_only
+//   "no_passkey"        -- passkey_only requested with zero active
+//                          passkeys enrolled. error_message is the
+//                          sentence to show the person.
+//   "precondition_unknown" -- the passkey list could not be read, so
+//                          the change was refused rather than made
+//                          blind.
+//   "unauthenticated"   -- the caller has no resolved subject
+//   "unavailable"       -- no engine / gate wired on this node
+message SetSignInPolicyResult {
+  string request_id = 1;
+  bool success = 2;
+  // The policy in force after the call -- what the client should render,
+  // rather than what it optimistically assumed.
+  string policy = 3;
+  string error_code = 4;
+  string error_message = 5;
+}
+
+// CreateBadgeMsg registers a shared-terminal operator badge: it maps a
+// physical badge/device identifier to a
+// v1:identity:user so the identity service's POST /auth/badge/grant
+// exchange can mint short-lived operator grant tokens for it. Only
+// the SHA-256 hash of badge_id is persisted.
+message CreateBadgeMsg {
+  string request_id = 1;
+  // Plaintext badge/device identifier from the registration tap /
+  // scan. Hashed server-side; never persisted or echoed back.
+  string badge_id = 2;
+  // Human label for the badge ("floor badge 3").
+  string label = 3;
+  // Optional owner override. Empty = caller's identity. Admin
+  // surfaces pass an explicit owner_user_id to register badges for
+  // other operators (the common shared-terminal flow).
+  string owner_user_id = 4;
+}
+
+message CreateBadgeResult {
+  string request_id = 1;
+  bool success = 2;
+  // Identity row id (v1:identity:identity).
+  string identity_id = 3;
+  // Resolved owner user id.
+  string owner_user_id = 4;
+  string error_code = 5;
+  string error_message = 6;
+}
+
+// RevokeBadgeMsg soft-revokes a badge identity row (active=false).
+// Future grant exchanges are blocked immediately; outstanding
+// short-TTL grant tokens expire on their own.
+message RevokeBadgeMsg {
+  string request_id = 1;
+  string identity_id = 2;
+}
+
+message RevokeBadgeResult {
+  string request_id = 1;
+  bool success = 2;
+  string error_code = 3;
+  string error_message = 4;
+}
+
+// -----------------------------------------------------------------------------
+// Account credentials
+// -----------------------------------------------------------------------------
+//
+// A credential issued TO THE OPERATOR, ON BEHALF OF an account. The
+// authenticated subject is the operator's user; the account is a binding on
+// it. Nothing authenticates AS an account -- v1:identity:account holds no
+// credential and is never a subject.
+//
+// Only the SHA-256 hash is persisted, exactly as the PAT path does, so the
+// plaintext below is genuinely unrecoverable after the reply.
+message CreateAccountTokenMsg {
+  string request_id = 1;
+  // v1:identity:account.id the credential is issued on behalf of.
+  // Bare or canonical; the handler normalizes.
+  string account_id = 2;
+  // Operator-chosen label ("nightly export"). Required: an
+  // unlabelled credential in a list of credentials cannot be revoked
+  // with any confidence about which one is going.
+  string label = 3;
+  // Optional ISO8601 expiry. Empty = no expiry stamped; revocation is
+  // the operator's control either way.
+  string expires_at = 4;
+}
+
+message CreateAccountTokenResult {
+  string request_id = 1;
+  bool success = 2;
+  // Plain credential -- "mql_acct_<43 base64url>". THE ONLY PLACE THIS
+  // VALUE EVER EXISTS. It is not persisted, not logged, and not
+  // recoverable; a caller that does not capture it here must revoke
+  // and mint again.
+  string plain_token = 3;
+  // Identity row id (v1:identity:identity), canonical form.
+  string identity_id = 4;
+  // Echo of the resolved account binding.
+  string account_id = 5;
+  // The credential's authenticated SUBJECT -- the operator user, never
+  // the account. Echoed so a client cannot render "signed in as" the
+  // account without contradicting a field it was handed.
+  string subject_user_id = 6;
+  // Correlation id of the emitted audit event: the audit row's
+  // correlationId, not its primary key.
+  string audit_event_id = 7;
+  string error_code = 8;
+  string error_message = 9;
+}
+
+message RevokeAccountTokenMsg {
+  string request_id = 1;
+  string identity_id = 2;
+}
+
+message RevokeAccountTokenResult {
+  string request_id = 1;
+  bool success = 2;
+  string audit_event_id = 3;
+  string error_code = 4;
+  string error_message = 5;
+}
+
+// -----------------------------------------------------------------------------
+// Identity administration
+// -----------------------------------------------------------------------------
+//
+// The owner/admin writes about other people's accounts and the cluster's
+// settings, on the stream behind one gate.
+//
+// WHY A GO SEAM AND NOT A DSL MUTATION CALL. Several of these writes exist as
+// mutations -- updateUser, revokePATIdentity, updateClusterSettings -- and a
+// client could call them directly over the ordinary query surface. That would
+// DELETE the gate. A MemQL mutation cannot carry a role predicate (a `filter`
+// is a read construct; there is no mutation-side spec): updateUser is
+// @serverOnly with no client-reachable seam at all, and revokePATIdentity /
+// updateClusterSettings name an arbitrary target and apply no predicate, so a
+// `writer` calling either one over the stream would succeed where admin is
+// required.
+//
+// So the gate stays in Go, in component/identity/adminops -- one
+// implementation, reached by one envelope. It refuses below owner/admin with
+// PERMISSION_DENIED and an `admin_auth_forbidden` audit event, and every
+// successful write emits its own audit action, so the trail an operator greps
+// is one trail.
+//
+// WHY ONE ENVELOPE RATHER THAN A PAIR PER OPERATION. A pair each is two
+// top-level tags per operation and as many chances for a request shape to
+// drift, and a console renders a list of actions rather than unrelated call
+// sites. Another operation lands as one inner field.
+message IdentityAdminMsg {
+  string request_id = 1;
+
+  // Exactly one request must be set. An empty oneof is rejected with
+  // error_code = INVALID_ARGUMENT.
+  oneof request {
+    UpdateUserProfileRequest update_user_profile = 10;
+    SetUserRoleRequest set_user_role = 11;
+    SetUserSuspendedRequest set_user_suspended = 12;
+    RevokeUserTokenRequest revoke_user_token = 13;
+    RevokeNodeTokenRequest revoke_node_token = 14;
+    UpdateClusterSettingsRequest update_cluster_settings = 15;
+    IssueEnrolmentLinkRequest issue_enrolment_link = 16;
+    RevokeEnrolmentLinkRequest revoke_enrolment_link = 17;
+    SetOAuthClientCorsOriginsRequest set_oauth_client_cors_origins = 18;
+    RotateRecoveryKeyRequest rotate_recovery_key = 19;
+    IssueUserInvitationRequest issue_user_invitation = 20;
+    RevokeUserInvitationRequest revoke_user_invitation = 21;
+    ResetSignInPolicyRequest reset_sign_in_policy = 22;
+    SetUserSharedMailboxRequest set_user_shared_mailbox = 23;
+    ReviewAccessRequestRequest review_access_request = 24;
+  }
+}
+
+message ReviewAccessRequestRequest {
+  string request_id = 1;
+  string decision = 2; // approve | reject
+  string role = 3; // the cluster role; empty is viewer on a client account, and the primary account needs one
+  string note = 4; // required when rejecting
+  string account_id = 5; // approve: required, the account the person joins (as an invitation names it)
+  string account_role = 6; // approve: the role it gives them there; empty takes the least the account gives
+}
+
+// IdentityAdminResult is the reply to IdentityAdminMsg.
+//
+// The status rides INSIDE the envelope: a multiplexed stream has no
+// per-message status channel, and
+// returning a Go error from a handler tears the whole stream down and takes
+// every other in-flight request with it. error_code is the canonical gRPC
+// code (7 = PERMISSION_DENIED for a caller below owner/admin), so a bridged
+// caller observes what a unary caller would.
+message IdentityAdminResult {
+  string request_id = 1;
+  // ok is true when the write was permitted AND succeeded.
+  bool ok = 2;
+  // Canonical gRPC code (0 = OK, 3 = INVALID_ARGUMENT, 5 = NOT_FOUND,
+  // 7 = PERMISSION_DENIED, 13 = INTERNAL, 16 = UNAUTHENTICATED).
+  int32 error_code = 3;
+  string error_message = 4;
+  // The v1:identity:auditEvent correlation id this call wrote -- present on
+  // a REFUSAL too, because the refusal is itself an audited event and an
+  // operator arguing about a denial needs its id.
+  string audit_event_id = 5;
+  // Short human-readable summary of what changed, for the console's status
+  // line. Never carries a credential or a payload.
+  string message = 6;
+  // The enrolment link, set by issue_enrolment_link ONLY.
+  //
+  // The one field on this reply that carries a credential, and deliberately
+  // so: the link IS that call's product, the plaintext token exists nowhere
+  // else (only its SHA-256 hash was persisted), and no later request can
+  // fetch it. Empty for every other operation and for every refusal. A
+  // console must show it once and hold it nowhere else.
+  string enrolment_url = 7;
+  // The recovery key, set by rotate_recovery_key ONLY.
+  //
+  // The SECOND field on this reply that carries a credential, and it earns the
+  // exception the same way enrolment_url does: the key IS that call's product,
+  // the plaintext exists nowhere else (only its SHA-256 hash is persisted),
+  // and no later request can fetch it. Empty for every other operation and for
+  // every refusal.
+  //
+  // A SEPARATE FIELD rather than reusing enrolment_url, even though only one
+  // is ever set. They are different credentials with different lifetimes and
+  // different handling, and a console that read one field would have to
+  // remember which request it sent to know what it was holding. The type
+  // system should carry that instead.
+  string recovery_key = 8;
+  // The invitation link, set by issue_user_invitation ONLY.
+  //
+  // The THIRD credential-bearing field, and it earns the exception exactly as
+  // the two above do: the link IS that call's product, only its SHA-256 hash
+  // is persisted, and no later request can fetch it. Empty for every other
+  // operation and for every refusal.
+  //
+  // Its own field for the reason recovery_key states: a console holding "the
+  // string from the last admin call" would have to remember which call it
+  // made to know what it is holding, and these three have different
+  // lifetimes, different audiences and different handling.
+  string invitation_url = 9;
+  // What the cluster's registration policy MEANT for this call, set by
+  // issue_user_invitation. One of "open", "domain_restricted",
+  // "invite_only", "waitlist".
+  //
+  // Present so a console can say something true about what the link is FOR
+  // without re-reading cluster settings and racing them. Under `open` an
+  // invitation is a courtesy -- the recipient could have registered anyway --
+  // and telling an operator that is the difference between a link they
+  // understand and one they think is a gate.
+  string registration_mode = 10;
+  // Whether the invitation email actually left the process, set by
+  // issue_user_invitation ONLY.
+  //
+  // NOT redundant with `ok`. `ok` says the invitation was ISSUED -- the row
+  // exists and invitation_url admits somebody. This says whether the recipient
+  // was TOLD. The two are deliberately separable: a delivery fault does not
+  // fail the issue, because the link is what actually admits and discarding a
+  // minted credential over a transient mail outage would be the worse loss.
+  //
+  // False with an empty invitation_email_error means no send was attempted
+  // (the node has no mail wired). False WITH an error means one was tried and
+  // failed. A console must be able to tell those apart -- the first is a
+  // configuration statement, the second is an incident.
+  bool invitation_email_sent = 11;
+  // Why invitation delivery failed; empty when it did not fail.
+  //
+  // Present so the failure is retrievable by the caller rather than buried in
+  // a log line on a node nobody is tailing. The defect this closes was an
+  // invitation that looked sent and never was; one that looks sent, fails, and
+  // says so only to slog is the same defect wearing a different hat.
+  //
+  // Never carries the link. It is the sender's own error text, which names
+  // transport and configuration faults only.
+  string invitation_email_error = 12;
+}
+
+// IssueUserInvitationRequest mints a user-targeted invitation.
+//
+// It is how an owner lets somebody into a cluster in invite_only mode, and it
+// mints the invitationId approveAccessRequest requires. The identity login
+// page redeems it: stage `needs_invite` posts form=invite and binds the token
+// into the magic-link flow.
+//
+// # What the registration mode does to this call
+//
+// The mode is policy, and the gate applies it rather than the console:
+//
+//	invite_only        the normal path. The link is the only way in.
+//	waitlist           this verb is what mints the invitationId that
+//	                   approveAccessRequest needs to approve a request.
+//	domain_restricted  REFUSED unless the address matches the allowlist. A
+//	                   link the recipient cannot redeem is worse than a
+//	                   refusal, because they only find out after clicking.
+//	open               permitted, and the reply says the mode so a console can
+//	                   tell the operator this is a courtesy rather than a gate
+//	                   -- the recipient could have registered unaided.
+message IssueUserInvitationRequest {
+  // The address the invitation is for. Checked against the registration
+  // allowlist under domain_restricted.
+  string email = 1;
+  // The cluster role the recipient lands with on redemption. Empty is viewer
+  // on a client account; an invitation into the primary account names one,
+  // since its role there is what this one means. An inviter cannot grant a
+  // role above their own.
+  string role = 2;
+  // Lifetime override in seconds. 0 uses the server default. Clamped down to
+  // the ceiling rather than refused, for the reason IssueEnrolmentLinkRequest
+  // states: a caller asking for too much still wants a link.
+  int32 ttl_seconds = 3;
+
+  // group_ids are the groups this person JOINS when they accept.
+  //
+  // Validated at ISSUE rather than at acceptance -- each must name an active
+  // group, and the invitee's role must sit strictly below the inviter's, the
+  // same rank rule groupMemberAdd applies. An invitation cannot place
+  // somebody where the inviter could not have placed them by hand, and
+  // checking that at acceptance would mean telling the invitee about a
+  // refusal that is the inviter's to see.
+  repeated string group_ids = 4;
+
+  // account_id is the v1:accounts:account the recipient joins: `self` for the
+  // primary account, or a client account's id, bare or canonical. EVERY
+  // INVITATION NAMES ITS ACCOUNT: here,
+  // or by carrying the account's own group (`acct-<id>`) in group_ids, from
+  // which it is read; one that does neither is refused (`account_required`).
+  // The account's own group is added to group_ids for a client account, and
+  // every other group must belong to this account or to none.
+  string account_id = 5;
+  // account_role is the role the recipient takes in account_id on acceptance:
+  // owner, developer, admin, member or viewer. Empty takes the least the
+  // account gives: viewer on a client account, and on the primary account the
+  // role `role` means there. Every role but owner must rank
+  // strictly below the inviter's own role in that account, so only its Owner
+  // invites a Developer. "owner" invites a new owner for a CLIENT account,
+  // which only the cluster's primary owner may send, for somebody who is not
+  // a person here yet, at most one pending per account; the change takes
+  // effect when they accept. The inviter's role in the account is the
+  // engine's answer, read as the caller, never this request's.
+  string account_role = 6;
+}
+
+// RevokeUserInvitationRequest kills an unaccepted invitation before its TTL
+// expires -- the issuer's undo for a link sent to the wrong address.
+//
+// Distinct from acceptance all the way down, for the reason
+// RevokeEnrolmentLinkRequest gives: "you already used this" and "somebody
+// cancelled this" call for different next steps, so the redeeming page tells
+// them apart.
+message RevokeUserInvitationRequest {
+  // The v1:identity:invitation row id.
+  string invitation_id = 1;
+}
+
+// UpdateUserProfileRequest sets a person's directory fields.
+//
+// Every field is sent every time: the underlying updateUser mutation is a
+// shallow merge, so an omitted field would inherit rather than clear, and a
+// console that cannot clear a phone number could not correct one.
+// display_name may be empty, in which case the handler derives it from
+// first_name + last_name.
+message UpdateUserProfileRequest {
+  string user_id = 1;
+  string display_name = 2;
+  string first_name = 3;
+  string last_name = 4;
+  string phone = 5;
+  string primary_role = 6;
+  string gender = 7;
+  string birthdate = 8;
+}
+
+// SetUserRoleRequest changes a person's cluster-wide role.
+message SetUserRoleRequest {
+  string user_id = 1;
+  // owner | admin | developer | writer | reader. Validated server-side.
+  string role = 2;
+}
+
+// SetUserSuspendedRequest suspends or reinstates a person -- one message,
+// because they are one decision with two values.
+message SetUserSuspendedRequest {
+  string user_id = 1;
+  bool suspended = 2;
+  // Recorded on the row and in the audit detail. Ignored when reinstating.
+  string reason = 3;
+}
+
+// ResetSignInPolicyRequest puts a user's sign-in policy back to "any".
+//
+// RESET ONLY, in one direction. An owner or admin can turn sign-in links back
+// ON for somebody who turned them off and then lost their passkey; they
+// cannot turn them off for somebody else. Enabling passkey_only on another
+// person's account would let an admin lock a colleague out of their own
+// account with one call, and there is no operational need for it -- the
+// control belongs to the person whose passkey it is.
+//
+// The one-directional shape is why this is not a "set policy" message: a
+// message with a policy field would need a rule about which values an admin
+// may send, and a rule is a thing that can be got wrong. A message with no
+// field cannot express the wrong thing.
+//
+// It is the same trust level as issuing an enrolment token for the user,
+// which admins can already do, and it is audited as
+// sign_in_policy_reset_by_admin.
+message ResetSignInPolicyRequest {
+  string user_id = 1;
+}
+
+// SetUserSharedMailboxRequest sets or clears the shared-mailbox hint on a
+// user.
+//
+// BOTH DIRECTIONS, unlike the policy above, because the flag gates nothing.
+// It drives what a client says: a warning to the account holder, and a
+// signal in a list of people. The heuristic that seeds it is a guess, so an
+// admin has to be able to correct it either way.
+message SetUserSharedMailboxRequest {
+  string user_id = 1;
+  bool shared = 2;
+}
+
+// RevokeUserTokenRequest deactivates a personal access token.
+message RevokeUserTokenRequest {
+  // v1:identity:identity row id of the api_key credential.
+  string identity_id = 1;
+}
+
+// RevokeNodeTokenRequest deactivates a node_token credential.
+//
+// Separate from RevokeUserTokenRequest despite the identical shape, because
+// the two writes are not the same write: a node_token row is a MACHINE
+// credential and its update runs under the system credential actor,
+// which the handler stamps. Collapsing them into one message
+// with a `kind` field would put that decision in the caller's hands.
+message RevokeNodeTokenRequest {
+  string identity_id = 1;
+}
+
+// UpdateClusterSettingsRequest edits the singleton runtime settings row.
+//
+// TTLs are SECONDS on the wire (days for the invitation one), matching the
+// concept's own fields. Showing them in minutes or days is presentation and
+// belongs in the console, not in a protocol. 0 means "fall back to the
+// boot-time default" -- it is the concept's own sentinel, not a missing value.
+message UpdateClusterSettingsRequest {
+  string brand_name = 1;
+  string brand_primary_color = 2;
+  string brand_logo_data_uri = 3;
+  string brand_icon_data_uri = 4;
+  // open | domain_restricted | invite_only | waitlist. Validated server-side.
+  string registration_mode = 5;
+  string registration_domains = 6;
+  string internal_domains = 7;
+  // owner | admin | developer | writer | reader. Validated server-side.
+  string internal_default_role = 8;
+  string registered_clients_json = 9;
+  string access_request_notify_emails = 10;
+  int32 access_token_ttl_seconds = 11;
+  int32 refresh_token_ttl_seconds = 12;
+  int32 magic_link_ttl_seconds = 13;
+  int32 invitation_ttl_days = 14;
+  // lax | none | "" (use the boot default).
+  string refresh_cookie_same_site = 15;
+}
+
+// IssueEnrolmentLinkRequest mints a single-use enrolment link for another
+// person -- the credential that lets them register their FIRST
+// passkey with no mailbox in the loop.
+//
+// It is on THIS envelope, and not on a new HTTP endpoint, because it is an
+// owner/admin decision about somebody else's account: the same gate, the same
+// audit trail and the same refusal shape as the operations above. The
+// minted link comes back on IdentityAdminResult.enrolment_url and is shown
+// once.
+message IssueEnrolmentLinkRequest {
+  // The account the link enrols a passkey into.
+  string user_id = 1;
+  // Lifetime override in seconds. 0 uses the 15-minute default; anything
+  // above the server's ceiling is CLAMPED down to it rather than refused --
+  // a caller asking for too much still wants a link, and the only wrong
+  // outcome would be silently issuing one that outlives the ceiling.
+  int32 ttl_seconds = 2;
+}
+
+// RevokeEnrolmentLinkRequest kills an unused enrolment link before its TTL
+// expires -- the issuer's undo for a link sent to the wrong address.
+//
+// Separate from consumption all the way down: a revoked link and a spent one
+// are told apart on the /enroll page, because "you already used this" and
+// "somebody cancelled this" call for different next steps.
+message RevokeEnrolmentLinkRequest {
+  // The v1:identity:enrolmentToken row id.
+  string enrolment_token_id = 1;
+}
+
+// RotateRecoveryKeyRequest mints a replacement owner recovery key and retires
+// the current one.
+//
+// WHY AN OWNER NEEDS THIS AT ALL. The recovery key is minted automatically and
+// its plaintext is never logged, so an operator who lost the value they were
+// shown -- or who never claimed it -- has a live break-glass credential nobody
+// holds. That is not a lockout, but it is a credential doing no work. Rotating
+// mints one they can actually store.
+//
+// It is also the response to a suspected leak, which is why the operation is
+// available to a signed-in owner rather than only inside the pod: the person
+// who needs it most urgently is the one who can still sign in.
+//
+// The predecessor is DEACTIVATED, not deleted, and rotated_from on the new row
+// records the lineage -- so an operator can follow the chain of custody
+// without reconstructing it from timestamps.
+message RotateRecoveryKeyRequest {
+  // The owner whose key to rotate. Empty means the cluster's owner when there
+  // is exactly one; with several owners it is required, because picking one
+  // would hand the caller a credential for an account they did not name.
+  string user_id = 1;
+}
+
+// SetOAuthClientCorsOriginsRequest grants or revokes CREDENTIALED cross-origin
+// access for one registered OAuth client -- what makes a
+// customer's own website able to call this cluster without an env change and an
+// identity restart.
+//
+// It is on THIS envelope for the reason IssueEnrolmentLinkRequest is: it is a
+// trust decision about somebody else, behind the same owner/admin gate, the same
+// audit trail and the same refusal shape as the operations above. And it has to
+// be an explicit operation rather than a derivation, because the row it writes
+// is created at POST /register -- RFC 7591 dynamic client registration, which is
+// deliberately UNAUTHENTICATED and enabled by default. An allowlist derived from
+// that row's redirect_uris would let one anonymous POST buy cookie-bearing read
+// access to the auth endpoints.
+message SetOAuthClientCorsOriginsRequest {
+  // The v1:identity:oauthClient row id -- the public client_id issued at
+  // registration. A statically configured client (MEMQL_IDENTITY_REGISTERED_CLIENTS)
+  // has no row, and its origins belong in MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS.
+  string client_id = 1;
+
+  // The COMPLETE allowance, sent in full every time -- not an addition to what
+  // is already there, so an EMPTY list is how a grant is revoked and there is no
+  // second verb to fall out of step with this one.
+  //
+  // Each entry is a scheme, a host and an optional port, and nothing else: a
+  // path, query, fragment, trailing slash, userinfo or wildcard is refused with
+  // the offending entry named. Explicit origins rather than a "cors_allowed"
+  // boolean deriving them from redirect_uris, because RFC 8252 loopback
+  // redirects are NORMAL on this concept -- deriving would silently admit
+  // http://127.0.0.1 and hand every local process on somebody's machine
+  // cookie-bearing read access to identity.
+  repeated string origins = 2;
 }

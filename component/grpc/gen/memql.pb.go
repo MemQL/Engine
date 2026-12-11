@@ -259,7 +259,17 @@ type MemqlClientMessage struct {
 	//	*MemqlClientMessage_Subscribe
 	//	*MemqlClientMessage_Unsubscribe
 	//	*MemqlClientMessage_Ack
+	//	*MemqlClientMessage_MyAccess
+	//	*MemqlClientMessage_RevokeCurrentSession
+	//	*MemqlClientMessage_RevokeAllSessions
+	//	*MemqlClientMessage_RevokeSession
+	//	*MemqlClientMessage_SetSignInPolicy
 	//	*MemqlClientMessage_RotateAuth
+	//	*MemqlClientMessage_CreateBadge
+	//	*MemqlClientMessage_RevokeBadge
+	//	*MemqlClientMessage_CreateAccountToken
+	//	*MemqlClientMessage_RevokeAccountToken
+	//	*MemqlClientMessage_IdentityAdmin
 	Payload       isMemqlClientMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -384,10 +394,100 @@ func (x *MemqlClientMessage) GetAck() *AckMsg {
 	return nil
 }
 
+func (x *MemqlClientMessage) GetMyAccess() *MyAccessMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_MyAccess); ok {
+			return x.MyAccess
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetRevokeCurrentSession() *RevokeCurrentSessionMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_RevokeCurrentSession); ok {
+			return x.RevokeCurrentSession
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetRevokeAllSessions() *RevokeAllSessionsMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_RevokeAllSessions); ok {
+			return x.RevokeAllSessions
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetRevokeSession() *RevokeSessionMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_RevokeSession); ok {
+			return x.RevokeSession
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetSetSignInPolicy() *SetSignInPolicyMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_SetSignInPolicy); ok {
+			return x.SetSignInPolicy
+		}
+	}
+	return nil
+}
+
 func (x *MemqlClientMessage) GetRotateAuth() *RotateAuthMsg {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlClientMessage_RotateAuth); ok {
 			return x.RotateAuth
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetCreateBadge() *CreateBadgeMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_CreateBadge); ok {
+			return x.CreateBadge
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetRevokeBadge() *RevokeBadgeMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_RevokeBadge); ok {
+			return x.RevokeBadge
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetCreateAccountToken() *CreateAccountTokenMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_CreateAccountToken); ok {
+			return x.CreateAccountToken
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetRevokeAccountToken() *RevokeAccountTokenMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_RevokeAccountToken); ok {
+			return x.RevokeAccountToken
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetIdentityAdmin() *IdentityAdminMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_IdentityAdmin); ok {
+			return x.IdentityAdmin
 		}
 	}
 	return nil
@@ -421,6 +521,42 @@ type MemqlClientMessage_Ack struct {
 	Ack *AckMsg `protobuf:"bytes,15,opt,name=ack,proto3,oneof"`
 }
 
+type MemqlClientMessage_MyAccess struct {
+	// Access / authorization
+	MyAccess *MyAccessMsg `protobuf:"bytes,40,opt,name=my_access,json=myAccess,proto3,oneof"`
+}
+
+type MemqlClientMessage_RevokeCurrentSession struct {
+	// Per-device sign-out. Marks the v1:identity:authSession row tied
+	// to the caller's current bearer token as revoked, so the next
+	// request from another tab/device using the same token is rejected
+	// by the auth middleware. Other sessions for the same user are
+	// unaffected. See RevokeAllSessionsMsg for the cross-device variant.
+	RevokeCurrentSession *RevokeCurrentSessionMsg `protobuf:"bytes,51,opt,name=revoke_current_session,json=revokeCurrentSession,proto3,oneof"`
+}
+
+type MemqlClientMessage_RevokeAllSessions struct {
+	// Cross-device sign-out. Marks every v1:identity:authSession row
+	// owned by the caller as revoked. Use this when the user suspects
+	// a session is compromised.
+	RevokeAllSessions *RevokeAllSessionsMsg `protobuf:"bytes,52,opt,name=revoke_all_sessions,json=revokeAllSessions,proto3,oneof"`
+}
+
+type MemqlClientMessage_RevokeSession struct {
+	// Revoke ONE named session of the caller's own. The id is resolved
+	// against the caller's own session list before anything is written,
+	// so this cannot be aimed at a stranger's row -- see
+	// RevokeSessionMsg.
+	RevokeSession *RevokeSessionMsg `protobuf:"bytes,112,opt,name=revoke_session,json=revokeSession,proto3,oneof"`
+}
+
+type MemqlClientMessage_SetSignInPolicy struct {
+	// Self-service sign-in policy. The caller's OWN account only; the
+	// target is the verified subject, never an argument. See
+	// SetSignInPolicyMsg.
+	SetSignInPolicy *SetSignInPolicyMsg `protobuf:"bytes,113,opt,name=set_sign_in_policy,json=setSignInPolicy,proto3,oneof"`
+}
+
 type MemqlClientMessage_RotateAuth struct {
 	// RotateAuth -- swap the bearer token on a live stream without
 	// tearing it down. Long-lived stream clients (the cockpit most
@@ -430,6 +566,42 @@ type MemqlClientMessage_RotateAuth struct {
 	// server re-verifies the presented token, reloads the caller's
 	// access, and swaps the session's identity and access atomically.
 	RotateAuth *RotateAuthMsg `protobuf:"bytes,71,opt,name=rotate_auth,json=rotateAuth,proto3,oneof"`
+}
+
+type MemqlClientMessage_CreateBadge struct {
+	// Badge registration lifecycle: register / revoke a shared-terminal
+	// operator badge (identityType="badge" on v1:identity:identity). The
+	// GRANT exchange itself lives on the identity HTTP surface (POST
+	// /auth/badge/grant) next to magic-link / OAuth / pairing, because
+	// minting requires the identity node's signing keys.
+	CreateBadge *CreateBadgeMsg `protobuf:"bytes,83,opt,name=create_badge,json=createBadge,proto3,oneof"`
+}
+
+type MemqlClientMessage_RevokeBadge struct {
+	RevokeBadge *RevokeBadgeMsg `protobuf:"bytes,84,opt,name=revoke_badge,json=revokeBadge,proto3,oneof"`
+}
+
+type MemqlClientMessage_CreateAccountToken struct {
+	// Account credentials. Minting rides a stream message rather than a
+	// mutation for the reason the PAT path already does: the plaintext
+	// exists ONLY in the reply, and a mutation's result is a ROW -- which
+	// is precisely where the one value that must never be persisted would
+	// end up. See CreateAccountTokenMsg.
+	CreateAccountToken *CreateAccountTokenMsg `protobuf:"bytes,103,opt,name=create_account_token,json=createAccountToken,proto3,oneof"`
+}
+
+type MemqlClientMessage_RevokeAccountToken struct {
+	RevokeAccountToken *RevokeAccountTokenMsg `protobuf:"bytes,104,opt,name=revoke_account_token,json=revokeAccountToken,proto3,oneof"`
+}
+
+type MemqlClientMessage_IdentityAdmin struct {
+	// Identity administration. The owner/admin writes -- edit a person's
+	// profile, change their role, suspend them, revoke a token, edit
+	// cluster settings -- carried as ONE envelope with an inner oneof, so
+	// the owner/admin gate and the audit write live in one place
+	// (component/identity/adminops) rather than once per operation. See
+	// IdentityAdminMsg.
+	IdentityAdmin *IdentityAdminMsg `protobuf:"bytes,105,opt,name=identity_admin,json=identityAdmin,proto3,oneof"`
 }
 
 func (*MemqlClientMessage_ClientHello) isMemqlClientMessage_Payload() {}
@@ -444,7 +616,27 @@ func (*MemqlClientMessage_Unsubscribe) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_Ack) isMemqlClientMessage_Payload() {}
 
+func (*MemqlClientMessage_MyAccess) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_RevokeCurrentSession) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_RevokeAllSessions) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_RevokeSession) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_SetSignInPolicy) isMemqlClientMessage_Payload() {}
+
 func (*MemqlClientMessage_RotateAuth) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_CreateBadge) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_RevokeBadge) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_CreateAccountToken) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_RevokeAccountToken) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_IdentityAdmin) isMemqlClientMessage_Payload() {}
 
 // MemqlServerMessage is the envelope of everything the server sends on the
 // stream.
@@ -460,7 +652,17 @@ type MemqlServerMessage struct {
 	//	*MemqlServerMessage_QueryError
 	//	*MemqlServerMessage_Event
 	//	*MemqlServerMessage_Heartbeat
+	//	*MemqlServerMessage_MyAccessResult
+	//	*MemqlServerMessage_RevokeCurrentSessionResult
+	//	*MemqlServerMessage_RevokeAllSessionsResult
+	//	*MemqlServerMessage_RevokeSessionResult
+	//	*MemqlServerMessage_SetSignInPolicyResult
 	//	*MemqlServerMessage_RotateAuthResult
+	//	*MemqlServerMessage_CreateBadgeResult
+	//	*MemqlServerMessage_RevokeBadgeResult
+	//	*MemqlServerMessage_CreateAccountTokenResult
+	//	*MemqlServerMessage_RevokeAccountTokenResult
+	//	*MemqlServerMessage_IdentityAdminResult
 	Payload       isMemqlServerMessage_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -569,10 +771,100 @@ func (x *MemqlServerMessage) GetHeartbeat() *HeartbeatMsg {
 	return nil
 }
 
+func (x *MemqlServerMessage) GetMyAccessResult() *MyAccessResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_MyAccessResult); ok {
+			return x.MyAccessResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetRevokeCurrentSessionResult() *RevokeCurrentSessionResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_RevokeCurrentSessionResult); ok {
+			return x.RevokeCurrentSessionResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetRevokeAllSessionsResult() *RevokeAllSessionsResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_RevokeAllSessionsResult); ok {
+			return x.RevokeAllSessionsResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetRevokeSessionResult() *RevokeSessionResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_RevokeSessionResult); ok {
+			return x.RevokeSessionResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetSetSignInPolicyResult() *SetSignInPolicyResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_SetSignInPolicyResult); ok {
+			return x.SetSignInPolicyResult
+		}
+	}
+	return nil
+}
+
 func (x *MemqlServerMessage) GetRotateAuthResult() *RotateAuthResult {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlServerMessage_RotateAuthResult); ok {
 			return x.RotateAuthResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetCreateBadgeResult() *CreateBadgeResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_CreateBadgeResult); ok {
+			return x.CreateBadgeResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetRevokeBadgeResult() *RevokeBadgeResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_RevokeBadgeResult); ok {
+			return x.RevokeBadgeResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetCreateAccountTokenResult() *CreateAccountTokenResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_CreateAccountTokenResult); ok {
+			return x.CreateAccountTokenResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetRevokeAccountTokenResult() *RevokeAccountTokenResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_RevokeAccountTokenResult); ok {
+			return x.RevokeAccountTokenResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetIdentityAdminResult() *IdentityAdminResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_IdentityAdminResult); ok {
+			return x.IdentityAdminResult
 		}
 	}
 	return nil
@@ -602,6 +894,30 @@ type MemqlServerMessage_Heartbeat struct {
 	Heartbeat *HeartbeatMsg `protobuf:"bytes,40,opt,name=heartbeat,proto3,oneof"`
 }
 
+type MemqlServerMessage_MyAccessResult struct {
+	// Access / authorization
+	MyAccessResult *MyAccessResult `protobuf:"bytes,80,opt,name=my_access_result,json=myAccessResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_RevokeCurrentSessionResult struct {
+	// Session-revocation replies (see RevokeCurrentSessionMsg / RevokeAllSessionsMsg).
+	RevokeCurrentSessionResult *RevokeCurrentSessionResult `protobuf:"bytes,91,opt,name=revoke_current_session_result,json=revokeCurrentSessionResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_RevokeAllSessionsResult struct {
+	RevokeAllSessionsResult *RevokeAllSessionsResult `protobuf:"bytes,92,opt,name=revoke_all_sessions_result,json=revokeAllSessionsResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_RevokeSessionResult struct {
+	// Single-session revoke reply (see RevokeSessionMsg).
+	RevokeSessionResult *RevokeSessionResult `protobuf:"bytes,135,opt,name=revoke_session_result,json=revokeSessionResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_SetSignInPolicyResult struct {
+	// Self-service sign-in policy reply (see SetSignInPolicyMsg).
+	SetSignInPolicyResult *SetSignInPolicyResult `protobuf:"bytes,136,opt,name=set_sign_in_policy_result,json=setSignInPolicyResult,proto3,oneof"`
+}
+
 type MemqlServerMessage_RotateAuthResult struct {
 	// RotateAuth reply (see RotateAuthMsg). `ok=true` means the new
 	// bearer was accepted; subsequent envelopes on this stream are
@@ -614,6 +930,30 @@ type MemqlServerMessage_RotateAuthResult struct {
 	RotateAuthResult *RotateAuthResult `protobuf:"bytes,111,opt,name=rotate_auth_result,json=rotateAuthResult,proto3,oneof"`
 }
 
+type MemqlServerMessage_CreateBadgeResult struct {
+	// Badge registration lifecycle results.
+	CreateBadgeResult *CreateBadgeResult `protobuf:"bytes,120,opt,name=create_badge_result,json=createBadgeResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_RevokeBadgeResult struct {
+	RevokeBadgeResult *RevokeBadgeResult `protobuf:"bytes,121,opt,name=revoke_badge_result,json=revokeBadgeResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_CreateAccountTokenResult struct {
+	// Account credential replies. See CreateAccountTokenResult for why
+	// the plaintext travels here and nowhere else.
+	CreateAccountTokenResult *CreateAccountTokenResult `protobuf:"bytes,125,opt,name=create_account_token_result,json=createAccountTokenResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_RevokeAccountTokenResult struct {
+	RevokeAccountTokenResult *RevokeAccountTokenResult `protobuf:"bytes,126,opt,name=revoke_account_token_result,json=revokeAccountTokenResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_IdentityAdminResult struct {
+	// Identity-administration reply (see IdentityAdminMsg).
+	IdentityAdminResult *IdentityAdminResult `protobuf:"bytes,127,opt,name=identity_admin_result,json=identityAdminResult,proto3,oneof"`
+}
+
 func (*MemqlServerMessage_ServerHello) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_QueryResult) isMemqlServerMessage_Payload() {}
@@ -624,7 +964,27 @@ func (*MemqlServerMessage_Event) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_Heartbeat) isMemqlServerMessage_Payload() {}
 
+func (*MemqlServerMessage_MyAccessResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_RevokeCurrentSessionResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_RevokeAllSessionsResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_RevokeSessionResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_SetSignInPolicyResult) isMemqlServerMessage_Payload() {}
+
 func (*MemqlServerMessage_RotateAuthResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_CreateBadgeResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_RevokeBadgeResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_CreateAccountTokenResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_RevokeAccountTokenResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_IdentityAdminResult) isMemqlServerMessage_Payload() {}
 
 // Provenance is the engine-stamped origin metadata stored as an intrinsic on
 // every MemoryNodes row. Carried on the envelope so cross-node forwarders can
@@ -2089,11 +2449,3265 @@ func (x *RotateAuthResult) GetErrorDescription() string {
 	return ""
 }
 
+// MyAccessMsg requests the caller's own identity record: userId,
+// primary email, cluster-wide role, and the accounts the caller reaches.
+type MyAccessMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MyAccessMsg) Reset() {
+	*x = MyAccessMsg{}
+	mi := &file_memql_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MyAccessMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MyAccessMsg) ProtoMessage() {}
+
+func (x *MyAccessMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MyAccessMsg.ProtoReflect.Descriptor instead.
+func (*MyAccessMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *MyAccessMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type MyAccessResult struct {
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	RequestId    string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	UserId       string                 `protobuf:"bytes,2,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	PrimaryEmail string                 `protobuf:"bytes,3,opt,name=primary_email,json=primaryEmail,proto3" json:"primary_email,omitempty"`
+	// session_id is the v1:identity:authSession row backing THIS connection,
+	// read off the verified claims.
+	//
+	// It exists so a client can mark "this device" in a sessions list without
+	// decoding the JWT. Clients refuse to decode tokens by standing rule -- a
+	// client that parses a bearer starts making decisions from claims the server
+	// never promised it -- so without this field the only way to identify the
+	// current session would be to break that rule or to guess by user agent.
+	// Guessing is worse than it sounds: two tabs of one browser share a user
+	// agent and hold different sessions, so a wrong guess invites somebody to
+	// revoke the session they are sitting in.
+	//
+	// Empty when the caller's credential carries no session (a PAT, an
+	// operator key, a service account), which is not an error -- those are
+	// bearers with no session row to name.
+	SessionId string `protobuf:"bytes,6,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// display_name is the person's name off their v1:identity:user row,
+	// resolved server-side by the same IdentityResolver read
+	// that already produces primary_email and cluster_role.
+	//
+	// It is here rather than read from the JWT for the reason session_id is:
+	// a client renders the signed-in person on EVERY paint and refuses to
+	// decode its own bearer, so a name that only exists in a claim is a name
+	// the client cannot have. It is also the more honest of the two -- a claim
+	// is what was true when the token was minted, while this is what the row
+	// says now, and a rename that never reaches the rail is a console
+	// disagreeing with the account page next to it.
+	//
+	// Empty when no user row resolved (a first request racing the
+	// registration insert, a PAT with no provisioned user). Not an error: a
+	// client renders the email instead, which it already holds.
+	DisplayName string `protobuf:"bytes,7,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	// groups, account_ids, every_account and primary_staff are the caller's
+	// GRANT: which client groups they are in, and therefore whose rows they
+	// may reach.
+	//
+	// Built from the SAME resolution the row gate uses, not a second read --
+	// so what a client is told it may see and what a read actually returns
+	// cannot disagree. For a primary_staff caller the list leaves out a group
+	// whose account is not in account_ids: a membership row a client account
+	// never approved reaches none of that account's rows, and a group listed
+	// beside account_ids that do not reach it would name a client the caller
+	// cannot read.
+	Groups []*MyAccessGroup `protobuf:"bytes,8,rep,name=groups,proto3" json:"groups,omitempty"`
+	// account_ids is the resolved scope: the accounts whose rows this caller
+	// reaches, as bare ids. For a primary_staff caller it is the primary
+	// account ("self") and the client accounts that admitted them. EMPTY when
+	// every_account is set, and empty is not "no accounts" in that case --
+	// read that flag first.
+	AccountIds []string `protobuf:"bytes,9,rep,name=account_ids,json=accountIds,proto3" json:"account_ids,omitempty"`
+	// every_account is the cluster acting for itself: the operator credential
+	// and the server's own owner-role actors, which reach every account by
+	// rule, so there is nothing to enumerate and account_ids is deliberately
+	// empty. It is NEVER a person: a person at admin rank and above is
+	// primary_staff, and reaches the accounts in account_ids.
+	//
+	// A client that ignores this flag and reads account_ids alone will show
+	// the cluster as belonging to nothing, which is the opposite of the truth.
+	EveryAccount bool `protobuf:"varint,10,opt,name=every_account,json=everyAccount,proto3" json:"every_account,omitempty"`
+	// role is the caller's cluster role, as the SLUG their v1:identity:user row
+	// carries -- a catalog slug or one of its aliases.
+	//
+	// It replaces `cluster_role`, which was the UserRole enum: an enum can only
+	// name the roles this repo shipped, so a custom role reported
+	// USER_ROLE_UNSPECIFIED -- the same value an unauthenticated caller gets.
+	Role string `protobuf:"bytes,11,opt,name=role,proto3" json:"role,omitempty"`
+	// role_name is the role's DISPLAY NAME off the catalog row ("Owner",
+	// "Support Lead"). Empty when the slug resolves to no active rung, which is
+	// the honest answer rather than a fabricated title: a client renders the slug
+	// it already holds instead.
+	//
+	// It is here rather than looked up client-side because the client would then
+	// need the ladder loaded before it could name the signed-in person, and the
+	// shell paints its identity rail before that read lands.
+	RoleName string `protobuf:"bytes,12,opt,name=role_name,json=roleName,proto3" json:"role_name,omitempty"`
+	// rank is the role's rung, HIGHER == more privileged. Zero when the slug
+	// resolves to no rung -- and zero is a real answer here rather than
+	// "unknown", because an unrankable role admits nothing, which is exactly what
+	// rank 0 means everywhere else in this model.
+	Rank int32 `protobuf:"varint,13,opt,name=rank,proto3" json:"rank,omitempty"`
+	// primary_staff is set when the caller is a person whose role is unscoped
+	// and at admin rank or above: the primary owner, primary developers and
+	// primary admins. Such a person reaches
+	// the primary account and the client accounts in account_ids, and no other
+	// client's rows; every_account stays false for them.
+	//
+	// It is the engine's own answer to who the client boundary judges, so it
+	// says who the person is and not what this session may do: a badge's
+	// ceiling bounds the role above, while this flag follows the person's
+	// stored role. A client reads it, not every_account, to decide whether
+	// somebody is cluster staff (the people directory, access requests), and
+	// reads account_ids for which clients they may choose among.
+	PrimaryStaff bool `protobuf:"varint,14,opt,name=primary_staff,json=primaryStaff,proto3" json:"primary_staff,omitempty"`
+	// session_account_id is the account THIS connection's sign-in session acts
+	// in, bare (account switching). It is the engine's answer
+	// for the session, never something a client composes or infers from the
+	// lists above. Empty when the credential carries no session (a PAT, an
+	// operator key, a service account) or the session acts in no account yet.
+	SessionAccountId string `protobuf:"bytes,15,opt,name=session_account_id,json=sessionAccountId,proto3" json:"session_account_id,omitempty"`
+	// session_account_set_by is how that account was set: "default" (the
+	// engine's rules chose it at the session's first request), "chosen" (the
+	// person switched to it), or "door" (the front door the request came
+	// through names it). Empty exactly when no account is bound to the
+	// connection, so a client tells "no session account" from "default".
+	SessionAccountSetBy string `protobuf:"bytes,16,opt,name=session_account_set_by,json=sessionAccountSetBy,proto3" json:"session_account_set_by,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *MyAccessResult) Reset() {
+	*x = MyAccessResult{}
+	mi := &file_memql_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MyAccessResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MyAccessResult) ProtoMessage() {}
+
+func (x *MyAccessResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MyAccessResult.ProtoReflect.Descriptor instead.
+func (*MyAccessResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *MyAccessResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetPrimaryEmail() string {
+	if x != nil {
+		return x.PrimaryEmail
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetGroups() []*MyAccessGroup {
+	if x != nil {
+		return x.Groups
+	}
+	return nil
+}
+
+func (x *MyAccessResult) GetAccountIds() []string {
+	if x != nil {
+		return x.AccountIds
+	}
+	return nil
+}
+
+func (x *MyAccessResult) GetEveryAccount() bool {
+	if x != nil {
+		return x.EveryAccount
+	}
+	return false
+}
+
+func (x *MyAccessResult) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetRoleName() string {
+	if x != nil {
+		return x.RoleName
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetRank() int32 {
+	if x != nil {
+		return x.Rank
+	}
+	return 0
+}
+
+func (x *MyAccessResult) GetPrimaryStaff() bool {
+	if x != nil {
+		return x.PrimaryStaff
+	}
+	return false
+}
+
+func (x *MyAccessResult) GetSessionAccountId() string {
+	if x != nil {
+		return x.SessionAccountId
+	}
+	return ""
+}
+
+func (x *MyAccessResult) GetSessionAccountSetBy() string {
+	if x != nil {
+		return x.SessionAccountSetBy
+	}
+	return ""
+}
+
+// MyAccessGroup is one group the caller belongs to, as MyAccessResult
+// reports it.
+//
+// account_name is carried rather than left for the client to look up: a
+// person reads an account's name, not its id, and a list of groups would
+// otherwise need a second round trip per group.
+type MyAccessGroup struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// kind is "account" for the group an account gets by default, "custom"
+	// for any other. A client renders them differently: the account group is
+	// the client relationship, a custom group is an arrangement somebody made.
+	Kind          string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	AccountId     string `protobuf:"bytes,4,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	AccountName   string `protobuf:"bytes,5,opt,name=account_name,json=accountName,proto3" json:"account_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MyAccessGroup) Reset() {
+	*x = MyAccessGroup{}
+	mi := &file_memql_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MyAccessGroup) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MyAccessGroup) ProtoMessage() {}
+
+func (x *MyAccessGroup) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MyAccessGroup.ProtoReflect.Descriptor instead.
+func (*MyAccessGroup) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *MyAccessGroup) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *MyAccessGroup) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *MyAccessGroup) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *MyAccessGroup) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *MyAccessGroup) GetAccountName() string {
+	if x != nil {
+		return x.AccountName
+	}
+	return ""
+}
+
+// RevokeCurrentSessionMsg revokes the single session tied to the
+// caller's current bearer token. Used by the per-device "Sign out"
+// button. Other sessions for the same user are untouched.
+type RevokeCurrentSessionMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeCurrentSessionMsg) Reset() {
+	*x = RevokeCurrentSessionMsg{}
+	mi := &file_memql_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeCurrentSessionMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeCurrentSessionMsg) ProtoMessage() {}
+
+func (x *RevokeCurrentSessionMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeCurrentSessionMsg.ProtoReflect.Descriptor instead.
+func (*RevokeCurrentSessionMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *RevokeCurrentSessionMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// RevokeCurrentSessionResult - error_code values:
+//
+//	""                  -- success
+//	"no_session"        -- no session row matched the caller's token
+//	                       (already revoked, expired, or never issued).
+//	                       The frontend still clears local state.
+//	"unauthenticated"   -- no bearer token on the stream metadata
+type RevokeCurrentSessionResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeCurrentSessionResult) Reset() {
+	*x = RevokeCurrentSessionResult{}
+	mi := &file_memql_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeCurrentSessionResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeCurrentSessionResult) ProtoMessage() {}
+
+func (x *RevokeCurrentSessionResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeCurrentSessionResult.ProtoReflect.Descriptor instead.
+func (*RevokeCurrentSessionResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *RevokeCurrentSessionResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeCurrentSessionResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *RevokeCurrentSessionResult) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RevokeCurrentSessionResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *RevokeCurrentSessionResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// RevokeAllSessionsMsg revokes every session owned by the caller.
+// Used by a "Sign out of all sessions" button.
+type RevokeAllSessionsMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeAllSessionsMsg) Reset() {
+	*x = RevokeAllSessionsMsg{}
+	mi := &file_memql_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAllSessionsMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAllSessionsMsg) ProtoMessage() {}
+
+func (x *RevokeAllSessionsMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAllSessionsMsg.ProtoReflect.Descriptor instead.
+func (*RevokeAllSessionsMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *RevokeAllSessionsMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// RevokeAllSessionsResult reports how many session rows were stamped
+// revoked. revoked_count counts only rows newly transitioning to
+// revoked -- already-revoked or already-expired rows are skipped.
+type RevokeAllSessionsResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	RevokedCount  int32                  `protobuf:"varint,3,opt,name=revoked_count,json=revokedCount,proto3" json:"revoked_count,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeAllSessionsResult) Reset() {
+	*x = RevokeAllSessionsResult{}
+	mi := &file_memql_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAllSessionsResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAllSessionsResult) ProtoMessage() {}
+
+func (x *RevokeAllSessionsResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAllSessionsResult.ProtoReflect.Descriptor instead.
+func (*RevokeAllSessionsResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *RevokeAllSessionsResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeAllSessionsResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *RevokeAllSessionsResult) GetRevokedCount() int32 {
+	if x != nil {
+		return x.RevokedCount
+	}
+	return 0
+}
+
+func (x *RevokeAllSessionsResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *RevokeAllSessionsResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// RevokeSessionMsg revokes ONE named session belonging to the caller.
+// It is what a sessions list needs and the two messages
+// above cannot express: "current" is the row you are sitting in and
+// "all" takes you out with it, so neither can end the session on the
+// laptop you left at the office.
+//
+// THE ID IS CHECKED AGAINST THE CALLER'S OWN SESSIONS, not merely
+// passed to the mutation. revokeAuthSession takes a caller-supplied
+// sessionId and carries no owner predicate of its own -- `filter` is a
+// read construct and a mutation cannot hold one -- so a handler that
+// forwarded the argument would let any authenticated caller revoke any
+// session in the cluster by id. The handler therefore lists the
+// caller's own rows by verified subject first and refuses an id that
+// is not among them, which is the same shape identity's own
+// /me/devices revoke uses.
+type RevokeSessionMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// The v1:identity:authSession row id, as returned by
+	// authSessionsForSelf. Never another user's -- see above.
+	SessionId     string `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeSessionMsg) Reset() {
+	*x = RevokeSessionMsg{}
+	mi := &file_memql_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeSessionMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeSessionMsg) ProtoMessage() {}
+
+func (x *RevokeSessionMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeSessionMsg.ProtoReflect.Descriptor instead.
+func (*RevokeSessionMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *RevokeSessionMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeSessionMsg) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+// RevokeSessionResult - error_code values:
+//
+//	""                -- success
+//	"not_found"       -- no live session of the caller's has that id
+//	                     (already revoked, expired, or never theirs).
+//	                     Deliberately the same answer for "not yours"
+//	                     as for "does not exist": distinguishing them
+//	                     would turn this into an oracle for whether a
+//	                     given session id is real.
+//	"invalid"         -- empty session_id
+//	"unauthenticated" -- the caller has no resolved subject
+type RevokeSessionResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	SessionId string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// True when the revoked row is the one backing THIS connection, so a
+	// client knows to clear its local credential and land on sign-in
+	// rather than re-reading a list it can no longer read.
+	WasCurrent    bool   `protobuf:"varint,4,opt,name=was_current,json=wasCurrent,proto3" json:"was_current,omitempty"`
+	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeSessionResult) Reset() {
+	*x = RevokeSessionResult{}
+	mi := &file_memql_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeSessionResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeSessionResult) ProtoMessage() {}
+
+func (x *RevokeSessionResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeSessionResult.ProtoReflect.Descriptor instead.
+func (*RevokeSessionResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *RevokeSessionResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeSessionResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *RevokeSessionResult) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RevokeSessionResult) GetWasCurrent() bool {
+	if x != nil {
+		return x.WasCurrent
+	}
+	return false
+}
+
+func (x *RevokeSessionResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *RevokeSessionResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// SetSignInPolicyMsg sets the CALLER'S OWN sign-in policy.
+//
+// There is no user id on this message and that is the authorization.
+// setUserSignInPolicy is @serverOnly precisely because its other caller
+// -- an owner resetting somebody else's account to `any` -- is a
+// legitimate write against a row the actor does not own, which no
+// actor-scoped filter can express. The self-service half gets its
+// scoping from having no target to aim: the row written is the verified
+// subject's.
+//
+// The precondition lives with the write, not with the control.
+// Switching to passkey_only without an enrolled passkey locks a person
+// out of their own account, so the server counts the caller's active
+// passkeys and refuses -- and FAILS CLOSED when the count cannot be
+// read, because a transport blip and "no passkeys" must not produce the
+// same decision when the difference is a lockout. A client may render
+// the switch disabled in that state too; a disabled control is a
+// suggestion and this is not one.
+type SetSignInPolicyMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// "any" | "passkey_only".
+	Policy        string `protobuf:"bytes,2,opt,name=policy,proto3" json:"policy,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetSignInPolicyMsg) Reset() {
+	*x = SetSignInPolicyMsg{}
+	mi := &file_memql_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetSignInPolicyMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetSignInPolicyMsg) ProtoMessage() {}
+
+func (x *SetSignInPolicyMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetSignInPolicyMsg.ProtoReflect.Descriptor instead.
+func (*SetSignInPolicyMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *SetSignInPolicyMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *SetSignInPolicyMsg) GetPolicy() string {
+	if x != nil {
+		return x.Policy
+	}
+	return ""
+}
+
+// SetSignInPolicyResult - error_code values:
+//
+//	""                  -- success (including a no-op re-set)
+//	"invalid"           -- policy is not one of any|passkey_only
+//	"no_passkey"        -- passkey_only requested with zero active
+//	                       passkeys enrolled. error_message is the
+//	                       sentence to show the person.
+//	"precondition_unknown" -- the passkey list could not be read, so
+//	                       the change was refused rather than made
+//	                       blind.
+//	"unauthenticated"   -- the caller has no resolved subject
+//	"unavailable"       -- no engine / gate wired on this node
+type SetSignInPolicyResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	// The policy in force after the call -- what the client should render,
+	// rather than what it optimistically assumed.
+	Policy        string `protobuf:"bytes,3,opt,name=policy,proto3" json:"policy,omitempty"`
+	ErrorCode     string `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetSignInPolicyResult) Reset() {
+	*x = SetSignInPolicyResult{}
+	mi := &file_memql_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetSignInPolicyResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetSignInPolicyResult) ProtoMessage() {}
+
+func (x *SetSignInPolicyResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetSignInPolicyResult.ProtoReflect.Descriptor instead.
+func (*SetSignInPolicyResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *SetSignInPolicyResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *SetSignInPolicyResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *SetSignInPolicyResult) GetPolicy() string {
+	if x != nil {
+		return x.Policy
+	}
+	return ""
+}
+
+func (x *SetSignInPolicyResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *SetSignInPolicyResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// CreateBadgeMsg registers a shared-terminal operator badge: it maps a
+// physical badge/device identifier to a
+// v1:identity:user so the identity service's POST /auth/badge/grant
+// exchange can mint short-lived operator grant tokens for it. Only
+// the SHA-256 hash of badge_id is persisted.
+type CreateBadgeMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// Plaintext badge/device identifier from the registration tap /
+	// scan. Hashed server-side; never persisted or echoed back.
+	BadgeId string `protobuf:"bytes,2,opt,name=badge_id,json=badgeId,proto3" json:"badge_id,omitempty"`
+	// Human label for the badge ("floor badge 3").
+	Label string `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	// Optional owner override. Empty = caller's identity. Admin
+	// surfaces pass an explicit owner_user_id to register badges for
+	// other operators (the common shared-terminal flow).
+	OwnerUserId   string `protobuf:"bytes,4,opt,name=owner_user_id,json=ownerUserId,proto3" json:"owner_user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateBadgeMsg) Reset() {
+	*x = CreateBadgeMsg{}
+	mi := &file_memql_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateBadgeMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateBadgeMsg) ProtoMessage() {}
+
+func (x *CreateBadgeMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateBadgeMsg.ProtoReflect.Descriptor instead.
+func (*CreateBadgeMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *CreateBadgeMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *CreateBadgeMsg) GetBadgeId() string {
+	if x != nil {
+		return x.BadgeId
+	}
+	return ""
+}
+
+func (x *CreateBadgeMsg) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *CreateBadgeMsg) GetOwnerUserId() string {
+	if x != nil {
+		return x.OwnerUserId
+	}
+	return ""
+}
+
+type CreateBadgeResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	// Identity row id (v1:identity:identity).
+	IdentityId string `protobuf:"bytes,3,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
+	// Resolved owner user id.
+	OwnerUserId   string `protobuf:"bytes,4,opt,name=owner_user_id,json=ownerUserId,proto3" json:"owner_user_id,omitempty"`
+	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateBadgeResult) Reset() {
+	*x = CreateBadgeResult{}
+	mi := &file_memql_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateBadgeResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateBadgeResult) ProtoMessage() {}
+
+func (x *CreateBadgeResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateBadgeResult.ProtoReflect.Descriptor instead.
+func (*CreateBadgeResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *CreateBadgeResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *CreateBadgeResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *CreateBadgeResult) GetIdentityId() string {
+	if x != nil {
+		return x.IdentityId
+	}
+	return ""
+}
+
+func (x *CreateBadgeResult) GetOwnerUserId() string {
+	if x != nil {
+		return x.OwnerUserId
+	}
+	return ""
+}
+
+func (x *CreateBadgeResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *CreateBadgeResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// RevokeBadgeMsg soft-revokes a badge identity row (active=false).
+// Future grant exchanges are blocked immediately; outstanding
+// short-TTL grant tokens expire on their own.
+type RevokeBadgeMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	IdentityId    string                 `protobuf:"bytes,2,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeBadgeMsg) Reset() {
+	*x = RevokeBadgeMsg{}
+	mi := &file_memql_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeBadgeMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeBadgeMsg) ProtoMessage() {}
+
+func (x *RevokeBadgeMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeBadgeMsg.ProtoReflect.Descriptor instead.
+func (*RevokeBadgeMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *RevokeBadgeMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeBadgeMsg) GetIdentityId() string {
+	if x != nil {
+		return x.IdentityId
+	}
+	return ""
+}
+
+type RevokeBadgeResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeBadgeResult) Reset() {
+	*x = RevokeBadgeResult{}
+	mi := &file_memql_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeBadgeResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeBadgeResult) ProtoMessage() {}
+
+func (x *RevokeBadgeResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeBadgeResult.ProtoReflect.Descriptor instead.
+func (*RevokeBadgeResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *RevokeBadgeResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeBadgeResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *RevokeBadgeResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *RevokeBadgeResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// -----------------------------------------------------------------------------
+// Account credentials
+// -----------------------------------------------------------------------------
+//
+// A credential issued TO THE OPERATOR, ON BEHALF OF an account. The
+// authenticated subject is the operator's user; the account is a binding on
+// it. Nothing authenticates AS an account -- v1:identity:account holds no
+// credential and is never a subject.
+//
+// Only the SHA-256 hash is persisted, exactly as the PAT path does, so the
+// plaintext below is genuinely unrecoverable after the reply.
+type CreateAccountTokenMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// v1:identity:account.id the credential is issued on behalf of.
+	// Bare or canonical; the handler normalizes.
+	AccountId string `protobuf:"bytes,2,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// Operator-chosen label ("nightly export"). Required: an
+	// unlabelled credential in a list of credentials cannot be revoked
+	// with any confidence about which one is going.
+	Label string `protobuf:"bytes,3,opt,name=label,proto3" json:"label,omitempty"`
+	// Optional ISO8601 expiry. Empty = no expiry stamped; revocation is
+	// the operator's control either way.
+	ExpiresAt     string `protobuf:"bytes,4,opt,name=expires_at,json=expiresAt,proto3" json:"expires_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateAccountTokenMsg) Reset() {
+	*x = CreateAccountTokenMsg{}
+	mi := &file_memql_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateAccountTokenMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateAccountTokenMsg) ProtoMessage() {}
+
+func (x *CreateAccountTokenMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateAccountTokenMsg.ProtoReflect.Descriptor instead.
+func (*CreateAccountTokenMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *CreateAccountTokenMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenMsg) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenMsg) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenMsg) GetExpiresAt() string {
+	if x != nil {
+		return x.ExpiresAt
+	}
+	return ""
+}
+
+type CreateAccountTokenResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	// Plain credential -- "mql_acct_<43 base64url>". THE ONLY PLACE THIS
+	// VALUE EVER EXISTS. It is not persisted, not logged, and not
+	// recoverable; a caller that does not capture it here must revoke
+	// and mint again.
+	PlainToken string `protobuf:"bytes,3,opt,name=plain_token,json=plainToken,proto3" json:"plain_token,omitempty"`
+	// Identity row id (v1:identity:identity), canonical form.
+	IdentityId string `protobuf:"bytes,4,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
+	// Echo of the resolved account binding.
+	AccountId string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// The credential's authenticated SUBJECT -- the operator user, never
+	// the account. Echoed so a client cannot render "signed in as" the
+	// account without contradicting a field it was handed.
+	SubjectUserId string `protobuf:"bytes,6,opt,name=subject_user_id,json=subjectUserId,proto3" json:"subject_user_id,omitempty"`
+	// Correlation id of the emitted audit event: the audit row's
+	// correlationId, not its primary key.
+	AuditEventId  string `protobuf:"bytes,7,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
+	ErrorCode     string `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string `protobuf:"bytes,9,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateAccountTokenResult) Reset() {
+	*x = CreateAccountTokenResult{}
+	mi := &file_memql_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateAccountTokenResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateAccountTokenResult) ProtoMessage() {}
+
+func (x *CreateAccountTokenResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateAccountTokenResult.ProtoReflect.Descriptor instead.
+func (*CreateAccountTokenResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *CreateAccountTokenResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *CreateAccountTokenResult) GetPlainToken() string {
+	if x != nil {
+		return x.PlainToken
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetIdentityId() string {
+	if x != nil {
+		return x.IdentityId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetSubjectUserId() string {
+	if x != nil {
+		return x.SubjectUserId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetAuditEventId() string {
+	if x != nil {
+		return x.AuditEventId
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *CreateAccountTokenResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+type RevokeAccountTokenMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	IdentityId    string                 `protobuf:"bytes,2,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeAccountTokenMsg) Reset() {
+	*x = RevokeAccountTokenMsg{}
+	mi := &file_memql_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAccountTokenMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAccountTokenMsg) ProtoMessage() {}
+
+func (x *RevokeAccountTokenMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAccountTokenMsg.ProtoReflect.Descriptor instead.
+func (*RevokeAccountTokenMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *RevokeAccountTokenMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeAccountTokenMsg) GetIdentityId() string {
+	if x != nil {
+		return x.IdentityId
+	}
+	return ""
+}
+
+type RevokeAccountTokenResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	AuditEventId  string                 `protobuf:"bytes,3,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
+	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeAccountTokenResult) Reset() {
+	*x = RevokeAccountTokenResult{}
+	mi := &file_memql_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAccountTokenResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAccountTokenResult) ProtoMessage() {}
+
+func (x *RevokeAccountTokenResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAccountTokenResult.ProtoReflect.Descriptor instead.
+func (*RevokeAccountTokenResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *RevokeAccountTokenResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *RevokeAccountTokenResult) GetSuccess() bool {
+	if x != nil {
+		return x.Success
+	}
+	return false
+}
+
+func (x *RevokeAccountTokenResult) GetAuditEventId() string {
+	if x != nil {
+		return x.AuditEventId
+	}
+	return ""
+}
+
+func (x *RevokeAccountTokenResult) GetErrorCode() string {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return ""
+}
+
+func (x *RevokeAccountTokenResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+// -----------------------------------------------------------------------------
+// Identity administration
+// -----------------------------------------------------------------------------
+//
+// The owner/admin writes about other people's accounts and the cluster's
+// settings, on the stream behind one gate.
+//
+// WHY A GO SEAM AND NOT A DSL MUTATION CALL. Several of these writes exist as
+// mutations -- updateUser, revokePATIdentity, updateClusterSettings -- and a
+// client could call them directly over the ordinary query surface. That would
+// DELETE the gate. A MemQL mutation cannot carry a role predicate (a `filter`
+// is a read construct; there is no mutation-side spec): updateUser is
+// @serverOnly with no client-reachable seam at all, and revokePATIdentity /
+// updateClusterSettings name an arbitrary target and apply no predicate, so a
+// `writer` calling either one over the stream would succeed where admin is
+// required.
+//
+// So the gate stays in Go, in component/identity/adminops -- one
+// implementation, reached by one envelope. It refuses below owner/admin with
+// PERMISSION_DENIED and an `admin_auth_forbidden` audit event, and every
+// successful write emits its own audit action, so the trail an operator greps
+// is one trail.
+//
+// WHY ONE ENVELOPE RATHER THAN A PAIR PER OPERATION. A pair each is two
+// top-level tags per operation and as many chances for a request shape to
+// drift, and a console renders a list of actions rather than unrelated call
+// sites. Another operation lands as one inner field.
+type IdentityAdminMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// Exactly one request must be set. An empty oneof is rejected with
+	// error_code = INVALID_ARGUMENT.
+	//
+	// Types that are valid to be assigned to Request:
+	//
+	//	*IdentityAdminMsg_UpdateUserProfile
+	//	*IdentityAdminMsg_SetUserRole
+	//	*IdentityAdminMsg_SetUserSuspended
+	//	*IdentityAdminMsg_RevokeUserToken
+	//	*IdentityAdminMsg_RevokeNodeToken
+	//	*IdentityAdminMsg_UpdateClusterSettings
+	//	*IdentityAdminMsg_IssueEnrolmentLink
+	//	*IdentityAdminMsg_RevokeEnrolmentLink
+	//	*IdentityAdminMsg_SetOauthClientCorsOrigins
+	//	*IdentityAdminMsg_RotateRecoveryKey
+	//	*IdentityAdminMsg_IssueUserInvitation
+	//	*IdentityAdminMsg_RevokeUserInvitation
+	//	*IdentityAdminMsg_ResetSignInPolicy
+	//	*IdentityAdminMsg_SetUserSharedMailbox
+	//	*IdentityAdminMsg_ReviewAccessRequest
+	Request       isIdentityAdminMsg_Request `protobuf_oneof:"request"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IdentityAdminMsg) Reset() {
+	*x = IdentityAdminMsg{}
+	mi := &file_memql_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IdentityAdminMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IdentityAdminMsg) ProtoMessage() {}
+
+func (x *IdentityAdminMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IdentityAdminMsg.ProtoReflect.Descriptor instead.
+func (*IdentityAdminMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *IdentityAdminMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *IdentityAdminMsg) GetRequest() isIdentityAdminMsg_Request {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetUpdateUserProfile() *UpdateUserProfileRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_UpdateUserProfile); ok {
+			return x.UpdateUserProfile
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetSetUserRole() *SetUserRoleRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_SetUserRole); ok {
+			return x.SetUserRole
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetSetUserSuspended() *SetUserSuspendedRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_SetUserSuspended); ok {
+			return x.SetUserSuspended
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetRevokeUserToken() *RevokeUserTokenRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_RevokeUserToken); ok {
+			return x.RevokeUserToken
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetRevokeNodeToken() *RevokeNodeTokenRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_RevokeNodeToken); ok {
+			return x.RevokeNodeToken
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetUpdateClusterSettings() *UpdateClusterSettingsRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_UpdateClusterSettings); ok {
+			return x.UpdateClusterSettings
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetIssueEnrolmentLink() *IssueEnrolmentLinkRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_IssueEnrolmentLink); ok {
+			return x.IssueEnrolmentLink
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetRevokeEnrolmentLink() *RevokeEnrolmentLinkRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_RevokeEnrolmentLink); ok {
+			return x.RevokeEnrolmentLink
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetSetOauthClientCorsOrigins() *SetOAuthClientCorsOriginsRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_SetOauthClientCorsOrigins); ok {
+			return x.SetOauthClientCorsOrigins
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetRotateRecoveryKey() *RotateRecoveryKeyRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_RotateRecoveryKey); ok {
+			return x.RotateRecoveryKey
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetIssueUserInvitation() *IssueUserInvitationRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_IssueUserInvitation); ok {
+			return x.IssueUserInvitation
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetRevokeUserInvitation() *RevokeUserInvitationRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_RevokeUserInvitation); ok {
+			return x.RevokeUserInvitation
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetResetSignInPolicy() *ResetSignInPolicyRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_ResetSignInPolicy); ok {
+			return x.ResetSignInPolicy
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetSetUserSharedMailbox() *SetUserSharedMailboxRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_SetUserSharedMailbox); ok {
+			return x.SetUserSharedMailbox
+		}
+	}
+	return nil
+}
+
+func (x *IdentityAdminMsg) GetReviewAccessRequest() *ReviewAccessRequestRequest {
+	if x != nil {
+		if x, ok := x.Request.(*IdentityAdminMsg_ReviewAccessRequest); ok {
+			return x.ReviewAccessRequest
+		}
+	}
+	return nil
+}
+
+type isIdentityAdminMsg_Request interface {
+	isIdentityAdminMsg_Request()
+}
+
+type IdentityAdminMsg_UpdateUserProfile struct {
+	UpdateUserProfile *UpdateUserProfileRequest `protobuf:"bytes,10,opt,name=update_user_profile,json=updateUserProfile,proto3,oneof"`
+}
+
+type IdentityAdminMsg_SetUserRole struct {
+	SetUserRole *SetUserRoleRequest `protobuf:"bytes,11,opt,name=set_user_role,json=setUserRole,proto3,oneof"`
+}
+
+type IdentityAdminMsg_SetUserSuspended struct {
+	SetUserSuspended *SetUserSuspendedRequest `protobuf:"bytes,12,opt,name=set_user_suspended,json=setUserSuspended,proto3,oneof"`
+}
+
+type IdentityAdminMsg_RevokeUserToken struct {
+	RevokeUserToken *RevokeUserTokenRequest `protobuf:"bytes,13,opt,name=revoke_user_token,json=revokeUserToken,proto3,oneof"`
+}
+
+type IdentityAdminMsg_RevokeNodeToken struct {
+	RevokeNodeToken *RevokeNodeTokenRequest `protobuf:"bytes,14,opt,name=revoke_node_token,json=revokeNodeToken,proto3,oneof"`
+}
+
+type IdentityAdminMsg_UpdateClusterSettings struct {
+	UpdateClusterSettings *UpdateClusterSettingsRequest `protobuf:"bytes,15,opt,name=update_cluster_settings,json=updateClusterSettings,proto3,oneof"`
+}
+
+type IdentityAdminMsg_IssueEnrolmentLink struct {
+	IssueEnrolmentLink *IssueEnrolmentLinkRequest `protobuf:"bytes,16,opt,name=issue_enrolment_link,json=issueEnrolmentLink,proto3,oneof"`
+}
+
+type IdentityAdminMsg_RevokeEnrolmentLink struct {
+	RevokeEnrolmentLink *RevokeEnrolmentLinkRequest `protobuf:"bytes,17,opt,name=revoke_enrolment_link,json=revokeEnrolmentLink,proto3,oneof"`
+}
+
+type IdentityAdminMsg_SetOauthClientCorsOrigins struct {
+	SetOauthClientCorsOrigins *SetOAuthClientCorsOriginsRequest `protobuf:"bytes,18,opt,name=set_oauth_client_cors_origins,json=setOauthClientCorsOrigins,proto3,oneof"`
+}
+
+type IdentityAdminMsg_RotateRecoveryKey struct {
+	RotateRecoveryKey *RotateRecoveryKeyRequest `protobuf:"bytes,19,opt,name=rotate_recovery_key,json=rotateRecoveryKey,proto3,oneof"`
+}
+
+type IdentityAdminMsg_IssueUserInvitation struct {
+	IssueUserInvitation *IssueUserInvitationRequest `protobuf:"bytes,20,opt,name=issue_user_invitation,json=issueUserInvitation,proto3,oneof"`
+}
+
+type IdentityAdminMsg_RevokeUserInvitation struct {
+	RevokeUserInvitation *RevokeUserInvitationRequest `protobuf:"bytes,21,opt,name=revoke_user_invitation,json=revokeUserInvitation,proto3,oneof"`
+}
+
+type IdentityAdminMsg_ResetSignInPolicy struct {
+	ResetSignInPolicy *ResetSignInPolicyRequest `protobuf:"bytes,22,opt,name=reset_sign_in_policy,json=resetSignInPolicy,proto3,oneof"`
+}
+
+type IdentityAdminMsg_SetUserSharedMailbox struct {
+	SetUserSharedMailbox *SetUserSharedMailboxRequest `protobuf:"bytes,23,opt,name=set_user_shared_mailbox,json=setUserSharedMailbox,proto3,oneof"`
+}
+
+type IdentityAdminMsg_ReviewAccessRequest struct {
+	ReviewAccessRequest *ReviewAccessRequestRequest `protobuf:"bytes,24,opt,name=review_access_request,json=reviewAccessRequest,proto3,oneof"`
+}
+
+func (*IdentityAdminMsg_UpdateUserProfile) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_SetUserRole) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_SetUserSuspended) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_RevokeUserToken) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_RevokeNodeToken) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_UpdateClusterSettings) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_IssueEnrolmentLink) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_RevokeEnrolmentLink) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_SetOauthClientCorsOrigins) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_RotateRecoveryKey) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_IssueUserInvitation) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_RevokeUserInvitation) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_ResetSignInPolicy) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_SetUserSharedMailbox) isIdentityAdminMsg_Request() {}
+
+func (*IdentityAdminMsg_ReviewAccessRequest) isIdentityAdminMsg_Request() {}
+
+type ReviewAccessRequestRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Decision      string                 `protobuf:"bytes,2,opt,name=decision,proto3" json:"decision,omitempty"`                          // approve | reject
+	Role          string                 `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`                                  // the cluster role; empty is viewer on a client account, and the primary account needs one
+	Note          string                 `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`                                  // required when rejecting
+	AccountId     string                 `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`       // approve: required, the account the person joins (as an invitation names it)
+	AccountRole   string                 `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"` // approve: the role it gives them there; empty takes the least the account gives
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReviewAccessRequestRequest) Reset() {
+	*x = ReviewAccessRequestRequest{}
+	mi := &file_memql_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReviewAccessRequestRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReviewAccessRequestRequest) ProtoMessage() {}
+
+func (x *ReviewAccessRequestRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReviewAccessRequestRequest.ProtoReflect.Descriptor instead.
+func (*ReviewAccessRequestRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *ReviewAccessRequestRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetDecision() string {
+	if x != nil {
+		return x.Decision
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetNote() string {
+	if x != nil {
+		return x.Note
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetAccountRole() string {
+	if x != nil {
+		return x.AccountRole
+	}
+	return ""
+}
+
+// IdentityAdminResult is the reply to IdentityAdminMsg.
+//
+// The status rides INSIDE the envelope: a multiplexed stream has no
+// per-message status channel, and
+// returning a Go error from a handler tears the whole stream down and takes
+// every other in-flight request with it. error_code is the canonical gRPC
+// code (7 = PERMISSION_DENIED for a caller below owner/admin), so a bridged
+// caller observes what a unary caller would.
+type IdentityAdminResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// ok is true when the write was permitted AND succeeded.
+	Ok bool `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
+	// Canonical gRPC code (0 = OK, 3 = INVALID_ARGUMENT, 5 = NOT_FOUND,
+	// 7 = PERMISSION_DENIED, 13 = INTERNAL, 16 = UNAUTHENTICATED).
+	ErrorCode    int32  `protobuf:"varint,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorMessage string `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The v1:identity:auditEvent correlation id this call wrote -- present on
+	// a REFUSAL too, because the refusal is itself an audited event and an
+	// operator arguing about a denial needs its id.
+	AuditEventId string `protobuf:"bytes,5,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
+	// Short human-readable summary of what changed, for the console's status
+	// line. Never carries a credential or a payload.
+	Message string `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
+	// The enrolment link, set by issue_enrolment_link ONLY.
+	//
+	// The one field on this reply that carries a credential, and deliberately
+	// so: the link IS that call's product, the plaintext token exists nowhere
+	// else (only its SHA-256 hash was persisted), and no later request can
+	// fetch it. Empty for every other operation and for every refusal. A
+	// console must show it once and hold it nowhere else.
+	EnrolmentUrl string `protobuf:"bytes,7,opt,name=enrolment_url,json=enrolmentUrl,proto3" json:"enrolment_url,omitempty"`
+	// The recovery key, set by rotate_recovery_key ONLY.
+	//
+	// The SECOND field on this reply that carries a credential, and it earns the
+	// exception the same way enrolment_url does: the key IS that call's product,
+	// the plaintext exists nowhere else (only its SHA-256 hash is persisted),
+	// and no later request can fetch it. Empty for every other operation and for
+	// every refusal.
+	//
+	// A SEPARATE FIELD rather than reusing enrolment_url, even though only one
+	// is ever set. They are different credentials with different lifetimes and
+	// different handling, and a console that read one field would have to
+	// remember which request it sent to know what it was holding. The type
+	// system should carry that instead.
+	RecoveryKey string `protobuf:"bytes,8,opt,name=recovery_key,json=recoveryKey,proto3" json:"recovery_key,omitempty"`
+	// The invitation link, set by issue_user_invitation ONLY.
+	//
+	// The THIRD credential-bearing field, and it earns the exception exactly as
+	// the two above do: the link IS that call's product, only its SHA-256 hash
+	// is persisted, and no later request can fetch it. Empty for every other
+	// operation and for every refusal.
+	//
+	// Its own field for the reason recovery_key states: a console holding "the
+	// string from the last admin call" would have to remember which call it
+	// made to know what it is holding, and these three have different
+	// lifetimes, different audiences and different handling.
+	InvitationUrl string `protobuf:"bytes,9,opt,name=invitation_url,json=invitationUrl,proto3" json:"invitation_url,omitempty"`
+	// What the cluster's registration policy MEANT for this call, set by
+	// issue_user_invitation. One of "open", "domain_restricted",
+	// "invite_only", "waitlist".
+	//
+	// Present so a console can say something true about what the link is FOR
+	// without re-reading cluster settings and racing them. Under `open` an
+	// invitation is a courtesy -- the recipient could have registered anyway --
+	// and telling an operator that is the difference between a link they
+	// understand and one they think is a gate.
+	RegistrationMode string `protobuf:"bytes,10,opt,name=registration_mode,json=registrationMode,proto3" json:"registration_mode,omitempty"`
+	// Whether the invitation email actually left the process, set by
+	// issue_user_invitation ONLY.
+	//
+	// NOT redundant with `ok`. `ok` says the invitation was ISSUED -- the row
+	// exists and invitation_url admits somebody. This says whether the recipient
+	// was TOLD. The two are deliberately separable: a delivery fault does not
+	// fail the issue, because the link is what actually admits and discarding a
+	// minted credential over a transient mail outage would be the worse loss.
+	//
+	// False with an empty invitation_email_error means no send was attempted
+	// (the node has no mail wired). False WITH an error means one was tried and
+	// failed. A console must be able to tell those apart -- the first is a
+	// configuration statement, the second is an incident.
+	InvitationEmailSent bool `protobuf:"varint,11,opt,name=invitation_email_sent,json=invitationEmailSent,proto3" json:"invitation_email_sent,omitempty"`
+	// Why invitation delivery failed; empty when it did not fail.
+	//
+	// Present so the failure is retrievable by the caller rather than buried in
+	// a log line on a node nobody is tailing. The defect this closes was an
+	// invitation that looked sent and never was; one that looks sent, fails, and
+	// says so only to slog is the same defect wearing a different hat.
+	//
+	// Never carries the link. It is the sender's own error text, which names
+	// transport and configuration faults only.
+	InvitationEmailError string `protobuf:"bytes,12,opt,name=invitation_email_error,json=invitationEmailError,proto3" json:"invitation_email_error,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *IdentityAdminResult) Reset() {
+	*x = IdentityAdminResult{}
+	mi := &file_memql_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IdentityAdminResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IdentityAdminResult) ProtoMessage() {}
+
+func (x *IdentityAdminResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IdentityAdminResult.ProtoReflect.Descriptor instead.
+func (*IdentityAdminResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *IdentityAdminResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetOk() bool {
+	if x != nil {
+		return x.Ok
+	}
+	return false
+}
+
+func (x *IdentityAdminResult) GetErrorCode() int32 {
+	if x != nil {
+		return x.ErrorCode
+	}
+	return 0
+}
+
+func (x *IdentityAdminResult) GetErrorMessage() string {
+	if x != nil {
+		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetAuditEventId() string {
+	if x != nil {
+		return x.AuditEventId
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetEnrolmentUrl() string {
+	if x != nil {
+		return x.EnrolmentUrl
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetRecoveryKey() string {
+	if x != nil {
+		return x.RecoveryKey
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetInvitationUrl() string {
+	if x != nil {
+		return x.InvitationUrl
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetRegistrationMode() string {
+	if x != nil {
+		return x.RegistrationMode
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetInvitationEmailSent() bool {
+	if x != nil {
+		return x.InvitationEmailSent
+	}
+	return false
+}
+
+func (x *IdentityAdminResult) GetInvitationEmailError() string {
+	if x != nil {
+		return x.InvitationEmailError
+	}
+	return ""
+}
+
+// IssueUserInvitationRequest mints a user-targeted invitation.
+//
+// It is how an owner lets somebody into a cluster in invite_only mode, and it
+// mints the invitationId approveAccessRequest requires. The identity login
+// page redeems it: stage `needs_invite` posts form=invite and binds the token
+// into the magic-link flow.
+//
+// # What the registration mode does to this call
+//
+// The mode is policy, and the gate applies it rather than the console:
+//
+//	invite_only        the normal path. The link is the only way in.
+//	waitlist           this verb is what mints the invitationId that
+//	                   approveAccessRequest needs to approve a request.
+//	domain_restricted  REFUSED unless the address matches the allowlist. A
+//	                   link the recipient cannot redeem is worse than a
+//	                   refusal, because they only find out after clicking.
+//	open               permitted, and the reply says the mode so a console can
+//	                   tell the operator this is a courtesy rather than a gate
+//	                   -- the recipient could have registered unaided.
+type IssueUserInvitationRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The address the invitation is for. Checked against the registration
+	// allowlist under domain_restricted.
+	Email string `protobuf:"bytes,1,opt,name=email,proto3" json:"email,omitempty"`
+	// The cluster role the recipient lands with on redemption. Empty is viewer
+	// on a client account; an invitation into the primary account names one,
+	// since its role there is what this one means. An inviter cannot grant a
+	// role above their own.
+	Role string `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	// Lifetime override in seconds. 0 uses the server default. Clamped down to
+	// the ceiling rather than refused, for the reason IssueEnrolmentLinkRequest
+	// states: a caller asking for too much still wants a link.
+	TtlSeconds int32 `protobuf:"varint,3,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
+	// group_ids are the groups this person JOINS when they accept.
+	//
+	// Validated at ISSUE rather than at acceptance -- each must name an active
+	// group, and the invitee's role must sit strictly below the inviter's, the
+	// same rank rule groupMemberAdd applies. An invitation cannot place
+	// somebody where the inviter could not have placed them by hand, and
+	// checking that at acceptance would mean telling the invitee about a
+	// refusal that is the inviter's to see.
+	GroupIds []string `protobuf:"bytes,4,rep,name=group_ids,json=groupIds,proto3" json:"group_ids,omitempty"`
+	// account_id is the v1:accounts:account the recipient joins: `self` for the
+	// primary account, or a client account's id, bare or canonical. EVERY
+	// INVITATION NAMES ITS ACCOUNT: here,
+	// or by carrying the account's own group (`acct-<id>`) in group_ids, from
+	// which it is read; one that does neither is refused (`account_required`).
+	// The account's own group is added to group_ids for a client account, and
+	// every other group must belong to this account or to none.
+	AccountId string `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`
+	// account_role is the role the recipient takes in account_id on acceptance:
+	// owner, developer, admin, member or viewer. Empty takes the least the
+	// account gives: viewer on a client account, and on the primary account the
+	// role `role` means there. Every role but owner must rank
+	// strictly below the inviter's own role in that account, so only its Owner
+	// invites a Developer. "owner" invites a new owner for a CLIENT account,
+	// which only the cluster's primary owner may send, for somebody who is not
+	// a person here yet, at most one pending per account; the change takes
+	// effect when they accept. The inviter's role in the account is the
+	// engine's answer, read as the caller, never this request's.
+	AccountRole   string `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IssueUserInvitationRequest) Reset() {
+	*x = IssueUserInvitationRequest{}
+	mi := &file_memql_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IssueUserInvitationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IssueUserInvitationRequest) ProtoMessage() {}
+
+func (x *IssueUserInvitationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IssueUserInvitationRequest.ProtoReflect.Descriptor instead.
+func (*IssueUserInvitationRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *IssueUserInvitationRequest) GetEmail() string {
+	if x != nil {
+		return x.Email
+	}
+	return ""
+}
+
+func (x *IssueUserInvitationRequest) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *IssueUserInvitationRequest) GetTtlSeconds() int32 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
+func (x *IssueUserInvitationRequest) GetGroupIds() []string {
+	if x != nil {
+		return x.GroupIds
+	}
+	return nil
+}
+
+func (x *IssueUserInvitationRequest) GetAccountId() string {
+	if x != nil {
+		return x.AccountId
+	}
+	return ""
+}
+
+func (x *IssueUserInvitationRequest) GetAccountRole() string {
+	if x != nil {
+		return x.AccountRole
+	}
+	return ""
+}
+
+// RevokeUserInvitationRequest kills an unaccepted invitation before its TTL
+// expires -- the issuer's undo for a link sent to the wrong address.
+//
+// Distinct from acceptance all the way down, for the reason
+// RevokeEnrolmentLinkRequest gives: "you already used this" and "somebody
+// cancelled this" call for different next steps, so the redeeming page tells
+// them apart.
+type RevokeUserInvitationRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The v1:identity:invitation row id.
+	InvitationId  string `protobuf:"bytes,1,opt,name=invitation_id,json=invitationId,proto3" json:"invitation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeUserInvitationRequest) Reset() {
+	*x = RevokeUserInvitationRequest{}
+	mi := &file_memql_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeUserInvitationRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeUserInvitationRequest) ProtoMessage() {}
+
+func (x *RevokeUserInvitationRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeUserInvitationRequest.ProtoReflect.Descriptor instead.
+func (*RevokeUserInvitationRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *RevokeUserInvitationRequest) GetInvitationId() string {
+	if x != nil {
+		return x.InvitationId
+	}
+	return ""
+}
+
+// UpdateUserProfileRequest sets a person's directory fields.
+//
+// Every field is sent every time: the underlying updateUser mutation is a
+// shallow merge, so an omitted field would inherit rather than clear, and a
+// console that cannot clear a phone number could not correct one.
+// display_name may be empty, in which case the handler derives it from
+// first_name + last_name.
+type UpdateUserProfileRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	DisplayName   string                 `protobuf:"bytes,2,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
+	FirstName     string                 `protobuf:"bytes,3,opt,name=first_name,json=firstName,proto3" json:"first_name,omitempty"`
+	LastName      string                 `protobuf:"bytes,4,opt,name=last_name,json=lastName,proto3" json:"last_name,omitempty"`
+	Phone         string                 `protobuf:"bytes,5,opt,name=phone,proto3" json:"phone,omitempty"`
+	PrimaryRole   string                 `protobuf:"bytes,6,opt,name=primary_role,json=primaryRole,proto3" json:"primary_role,omitempty"`
+	Gender        string                 `protobuf:"bytes,7,opt,name=gender,proto3" json:"gender,omitempty"`
+	Birthdate     string                 `protobuf:"bytes,8,opt,name=birthdate,proto3" json:"birthdate,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *UpdateUserProfileRequest) Reset() {
+	*x = UpdateUserProfileRequest{}
+	mi := &file_memql_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateUserProfileRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateUserProfileRequest) ProtoMessage() {}
+
+func (x *UpdateUserProfileRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateUserProfileRequest.ProtoReflect.Descriptor instead.
+func (*UpdateUserProfileRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *UpdateUserProfileRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetFirstName() string {
+	if x != nil {
+		return x.FirstName
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetLastName() string {
+	if x != nil {
+		return x.LastName
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetPhone() string {
+	if x != nil {
+		return x.Phone
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetPrimaryRole() string {
+	if x != nil {
+		return x.PrimaryRole
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetGender() string {
+	if x != nil {
+		return x.Gender
+	}
+	return ""
+}
+
+func (x *UpdateUserProfileRequest) GetBirthdate() string {
+	if x != nil {
+		return x.Birthdate
+	}
+	return ""
+}
+
+// SetUserRoleRequest changes a person's cluster-wide role.
+type SetUserRoleRequest struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	UserId string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// owner | admin | developer | writer | reader. Validated server-side.
+	Role          string `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetUserRoleRequest) Reset() {
+	*x = SetUserRoleRequest{}
+	mi := &file_memql_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetUserRoleRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetUserRoleRequest) ProtoMessage() {}
+
+func (x *SetUserRoleRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetUserRoleRequest.ProtoReflect.Descriptor instead.
+func (*SetUserRoleRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *SetUserRoleRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *SetUserRoleRequest) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+// SetUserSuspendedRequest suspends or reinstates a person -- one message,
+// because they are one decision with two values.
+type SetUserSuspendedRequest struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	UserId    string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Suspended bool                   `protobuf:"varint,2,opt,name=suspended,proto3" json:"suspended,omitempty"`
+	// Recorded on the row and in the audit detail. Ignored when reinstating.
+	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetUserSuspendedRequest) Reset() {
+	*x = SetUserSuspendedRequest{}
+	mi := &file_memql_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetUserSuspendedRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetUserSuspendedRequest) ProtoMessage() {}
+
+func (x *SetUserSuspendedRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetUserSuspendedRequest.ProtoReflect.Descriptor instead.
+func (*SetUserSuspendedRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *SetUserSuspendedRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *SetUserSuspendedRequest) GetSuspended() bool {
+	if x != nil {
+		return x.Suspended
+	}
+	return false
+}
+
+func (x *SetUserSuspendedRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+// ResetSignInPolicyRequest puts a user's sign-in policy back to "any".
+//
+// RESET ONLY, in one direction. An owner or admin can turn sign-in links back
+// ON for somebody who turned them off and then lost their passkey; they
+// cannot turn them off for somebody else. Enabling passkey_only on another
+// person's account would let an admin lock a colleague out of their own
+// account with one call, and there is no operational need for it -- the
+// control belongs to the person whose passkey it is.
+//
+// The one-directional shape is why this is not a "set policy" message: a
+// message with a policy field would need a rule about which values an admin
+// may send, and a rule is a thing that can be got wrong. A message with no
+// field cannot express the wrong thing.
+//
+// It is the same trust level as issuing an enrolment token for the user,
+// which admins can already do, and it is audited as
+// sign_in_policy_reset_by_admin.
+type ResetSignInPolicyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ResetSignInPolicyRequest) Reset() {
+	*x = ResetSignInPolicyRequest{}
+	mi := &file_memql_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ResetSignInPolicyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ResetSignInPolicyRequest) ProtoMessage() {}
+
+func (x *ResetSignInPolicyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ResetSignInPolicyRequest.ProtoReflect.Descriptor instead.
+func (*ResetSignInPolicyRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *ResetSignInPolicyRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+// SetUserSharedMailboxRequest sets or clears the shared-mailbox hint on a
+// user.
+//
+// BOTH DIRECTIONS, unlike the policy above, because the flag gates nothing.
+// It drives what a client says: a warning to the account holder, and a
+// signal in a list of people. The heuristic that seeds it is a guess, so an
+// admin has to be able to correct it either way.
+type SetUserSharedMailboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Shared        bool                   `protobuf:"varint,2,opt,name=shared,proto3" json:"shared,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetUserSharedMailboxRequest) Reset() {
+	*x = SetUserSharedMailboxRequest{}
+	mi := &file_memql_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetUserSharedMailboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetUserSharedMailboxRequest) ProtoMessage() {}
+
+func (x *SetUserSharedMailboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetUserSharedMailboxRequest.ProtoReflect.Descriptor instead.
+func (*SetUserSharedMailboxRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *SetUserSharedMailboxRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *SetUserSharedMailboxRequest) GetShared() bool {
+	if x != nil {
+		return x.Shared
+	}
+	return false
+}
+
+// RevokeUserTokenRequest deactivates a personal access token.
+type RevokeUserTokenRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// v1:identity:identity row id of the api_key credential.
+	IdentityId    string `protobuf:"bytes,1,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeUserTokenRequest) Reset() {
+	*x = RevokeUserTokenRequest{}
+	mi := &file_memql_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeUserTokenRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeUserTokenRequest) ProtoMessage() {}
+
+func (x *RevokeUserTokenRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeUserTokenRequest.ProtoReflect.Descriptor instead.
+func (*RevokeUserTokenRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *RevokeUserTokenRequest) GetIdentityId() string {
+	if x != nil {
+		return x.IdentityId
+	}
+	return ""
+}
+
+// RevokeNodeTokenRequest deactivates a node_token credential.
+//
+// Separate from RevokeUserTokenRequest despite the identical shape, because
+// the two writes are not the same write: a node_token row is a MACHINE
+// credential and its update runs under the system credential actor,
+// which the handler stamps. Collapsing them into one message
+// with a `kind` field would put that decision in the caller's hands.
+type RevokeNodeTokenRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	IdentityId    string                 `protobuf:"bytes,1,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeNodeTokenRequest) Reset() {
+	*x = RevokeNodeTokenRequest{}
+	mi := &file_memql_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeNodeTokenRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeNodeTokenRequest) ProtoMessage() {}
+
+func (x *RevokeNodeTokenRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeNodeTokenRequest.ProtoReflect.Descriptor instead.
+func (*RevokeNodeTokenRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *RevokeNodeTokenRequest) GetIdentityId() string {
+	if x != nil {
+		return x.IdentityId
+	}
+	return ""
+}
+
+// UpdateClusterSettingsRequest edits the singleton runtime settings row.
+//
+// TTLs are SECONDS on the wire (days for the invitation one), matching the
+// concept's own fields. Showing them in minutes or days is presentation and
+// belongs in the console, not in a protocol. 0 means "fall back to the
+// boot-time default" -- it is the concept's own sentinel, not a missing value.
+type UpdateClusterSettingsRequest struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	BrandName         string                 `protobuf:"bytes,1,opt,name=brand_name,json=brandName,proto3" json:"brand_name,omitempty"`
+	BrandPrimaryColor string                 `protobuf:"bytes,2,opt,name=brand_primary_color,json=brandPrimaryColor,proto3" json:"brand_primary_color,omitempty"`
+	BrandLogoDataUri  string                 `protobuf:"bytes,3,opt,name=brand_logo_data_uri,json=brandLogoDataUri,proto3" json:"brand_logo_data_uri,omitempty"`
+	BrandIconDataUri  string                 `protobuf:"bytes,4,opt,name=brand_icon_data_uri,json=brandIconDataUri,proto3" json:"brand_icon_data_uri,omitempty"`
+	// open | domain_restricted | invite_only | waitlist. Validated server-side.
+	RegistrationMode    string `protobuf:"bytes,5,opt,name=registration_mode,json=registrationMode,proto3" json:"registration_mode,omitempty"`
+	RegistrationDomains string `protobuf:"bytes,6,opt,name=registration_domains,json=registrationDomains,proto3" json:"registration_domains,omitempty"`
+	InternalDomains     string `protobuf:"bytes,7,opt,name=internal_domains,json=internalDomains,proto3" json:"internal_domains,omitempty"`
+	// owner | admin | developer | writer | reader. Validated server-side.
+	InternalDefaultRole       string `protobuf:"bytes,8,opt,name=internal_default_role,json=internalDefaultRole,proto3" json:"internal_default_role,omitempty"`
+	RegisteredClientsJson     string `protobuf:"bytes,9,opt,name=registered_clients_json,json=registeredClientsJson,proto3" json:"registered_clients_json,omitempty"`
+	AccessRequestNotifyEmails string `protobuf:"bytes,10,opt,name=access_request_notify_emails,json=accessRequestNotifyEmails,proto3" json:"access_request_notify_emails,omitempty"`
+	AccessTokenTtlSeconds     int32  `protobuf:"varint,11,opt,name=access_token_ttl_seconds,json=accessTokenTtlSeconds,proto3" json:"access_token_ttl_seconds,omitempty"`
+	RefreshTokenTtlSeconds    int32  `protobuf:"varint,12,opt,name=refresh_token_ttl_seconds,json=refreshTokenTtlSeconds,proto3" json:"refresh_token_ttl_seconds,omitempty"`
+	MagicLinkTtlSeconds       int32  `protobuf:"varint,13,opt,name=magic_link_ttl_seconds,json=magicLinkTtlSeconds,proto3" json:"magic_link_ttl_seconds,omitempty"`
+	InvitationTtlDays         int32  `protobuf:"varint,14,opt,name=invitation_ttl_days,json=invitationTtlDays,proto3" json:"invitation_ttl_days,omitempty"`
+	// lax | none | "" (use the boot default).
+	RefreshCookieSameSite string `protobuf:"bytes,15,opt,name=refresh_cookie_same_site,json=refreshCookieSameSite,proto3" json:"refresh_cookie_same_site,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *UpdateClusterSettingsRequest) Reset() {
+	*x = UpdateClusterSettingsRequest{}
+	mi := &file_memql_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *UpdateClusterSettingsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*UpdateClusterSettingsRequest) ProtoMessage() {}
+
+func (x *UpdateClusterSettingsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use UpdateClusterSettingsRequest.ProtoReflect.Descriptor instead.
+func (*UpdateClusterSettingsRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *UpdateClusterSettingsRequest) GetBrandName() string {
+	if x != nil {
+		return x.BrandName
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetBrandPrimaryColor() string {
+	if x != nil {
+		return x.BrandPrimaryColor
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetBrandLogoDataUri() string {
+	if x != nil {
+		return x.BrandLogoDataUri
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetBrandIconDataUri() string {
+	if x != nil {
+		return x.BrandIconDataUri
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetRegistrationMode() string {
+	if x != nil {
+		return x.RegistrationMode
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetRegistrationDomains() string {
+	if x != nil {
+		return x.RegistrationDomains
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetInternalDomains() string {
+	if x != nil {
+		return x.InternalDomains
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetInternalDefaultRole() string {
+	if x != nil {
+		return x.InternalDefaultRole
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetRegisteredClientsJson() string {
+	if x != nil {
+		return x.RegisteredClientsJson
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetAccessRequestNotifyEmails() string {
+	if x != nil {
+		return x.AccessRequestNotifyEmails
+	}
+	return ""
+}
+
+func (x *UpdateClusterSettingsRequest) GetAccessTokenTtlSeconds() int32 {
+	if x != nil {
+		return x.AccessTokenTtlSeconds
+	}
+	return 0
+}
+
+func (x *UpdateClusterSettingsRequest) GetRefreshTokenTtlSeconds() int32 {
+	if x != nil {
+		return x.RefreshTokenTtlSeconds
+	}
+	return 0
+}
+
+func (x *UpdateClusterSettingsRequest) GetMagicLinkTtlSeconds() int32 {
+	if x != nil {
+		return x.MagicLinkTtlSeconds
+	}
+	return 0
+}
+
+func (x *UpdateClusterSettingsRequest) GetInvitationTtlDays() int32 {
+	if x != nil {
+		return x.InvitationTtlDays
+	}
+	return 0
+}
+
+func (x *UpdateClusterSettingsRequest) GetRefreshCookieSameSite() string {
+	if x != nil {
+		return x.RefreshCookieSameSite
+	}
+	return ""
+}
+
+// IssueEnrolmentLinkRequest mints a single-use enrolment link for another
+// person -- the credential that lets them register their FIRST
+// passkey with no mailbox in the loop.
+//
+// It is on THIS envelope, and not on a new HTTP endpoint, because it is an
+// owner/admin decision about somebody else's account: the same gate, the same
+// audit trail and the same refusal shape as the operations above. The
+// minted link comes back on IdentityAdminResult.enrolment_url and is shown
+// once.
+type IssueEnrolmentLinkRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The account the link enrols a passkey into.
+	UserId string `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	// Lifetime override in seconds. 0 uses the 15-minute default; anything
+	// above the server's ceiling is CLAMPED down to it rather than refused --
+	// a caller asking for too much still wants a link, and the only wrong
+	// outcome would be silently issuing one that outlives the ceiling.
+	TtlSeconds    int32 `protobuf:"varint,2,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IssueEnrolmentLinkRequest) Reset() {
+	*x = IssueEnrolmentLinkRequest{}
+	mi := &file_memql_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IssueEnrolmentLinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IssueEnrolmentLinkRequest) ProtoMessage() {}
+
+func (x *IssueEnrolmentLinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IssueEnrolmentLinkRequest.ProtoReflect.Descriptor instead.
+func (*IssueEnrolmentLinkRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *IssueEnrolmentLinkRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+func (x *IssueEnrolmentLinkRequest) GetTtlSeconds() int32 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
+// RevokeEnrolmentLinkRequest kills an unused enrolment link before its TTL
+// expires -- the issuer's undo for a link sent to the wrong address.
+//
+// Separate from consumption all the way down: a revoked link and a spent one
+// are told apart on the /enroll page, because "you already used this" and
+// "somebody cancelled this" call for different next steps.
+type RevokeEnrolmentLinkRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The v1:identity:enrolmentToken row id.
+	EnrolmentTokenId string `protobuf:"bytes,1,opt,name=enrolment_token_id,json=enrolmentTokenId,proto3" json:"enrolment_token_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RevokeEnrolmentLinkRequest) Reset() {
+	*x = RevokeEnrolmentLinkRequest{}
+	mi := &file_memql_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeEnrolmentLinkRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeEnrolmentLinkRequest) ProtoMessage() {}
+
+func (x *RevokeEnrolmentLinkRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeEnrolmentLinkRequest.ProtoReflect.Descriptor instead.
+func (*RevokeEnrolmentLinkRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *RevokeEnrolmentLinkRequest) GetEnrolmentTokenId() string {
+	if x != nil {
+		return x.EnrolmentTokenId
+	}
+	return ""
+}
+
+// RotateRecoveryKeyRequest mints a replacement owner recovery key and retires
+// the current one.
+//
+// WHY AN OWNER NEEDS THIS AT ALL. The recovery key is minted automatically and
+// its plaintext is never logged, so an operator who lost the value they were
+// shown -- or who never claimed it -- has a live break-glass credential nobody
+// holds. That is not a lockout, but it is a credential doing no work. Rotating
+// mints one they can actually store.
+//
+// It is also the response to a suspected leak, which is why the operation is
+// available to a signed-in owner rather than only inside the pod: the person
+// who needs it most urgently is the one who can still sign in.
+//
+// The predecessor is DEACTIVATED, not deleted, and rotated_from on the new row
+// records the lineage -- so an operator can follow the chain of custody
+// without reconstructing it from timestamps.
+type RotateRecoveryKeyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The owner whose key to rotate. Empty means the cluster's owner when there
+	// is exactly one; with several owners it is required, because picking one
+	// would hand the caller a credential for an account they did not name.
+	UserId        string `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RotateRecoveryKeyRequest) Reset() {
+	*x = RotateRecoveryKeyRequest{}
+	mi := &file_memql_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RotateRecoveryKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RotateRecoveryKeyRequest) ProtoMessage() {}
+
+func (x *RotateRecoveryKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RotateRecoveryKeyRequest.ProtoReflect.Descriptor instead.
+func (*RotateRecoveryKeyRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *RotateRecoveryKeyRequest) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
+// SetOAuthClientCorsOriginsRequest grants or revokes CREDENTIALED cross-origin
+// access for one registered OAuth client -- what makes a
+// customer's own website able to call this cluster without an env change and an
+// identity restart.
+//
+// It is on THIS envelope for the reason IssueEnrolmentLinkRequest is: it is a
+// trust decision about somebody else, behind the same owner/admin gate, the same
+// audit trail and the same refusal shape as the operations above. And it has to
+// be an explicit operation rather than a derivation, because the row it writes
+// is created at POST /register -- RFC 7591 dynamic client registration, which is
+// deliberately UNAUTHENTICATED and enabled by default. An allowlist derived from
+// that row's redirect_uris would let one anonymous POST buy cookie-bearing read
+// access to the auth endpoints.
+type SetOAuthClientCorsOriginsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The v1:identity:oauthClient row id -- the public client_id issued at
+	// registration. A statically configured client (MEMQL_IDENTITY_REGISTERED_CLIENTS)
+	// has no row, and its origins belong in MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS.
+	ClientId string `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	// The COMPLETE allowance, sent in full every time -- not an addition to what
+	// is already there, so an EMPTY list is how a grant is revoked and there is no
+	// second verb to fall out of step with this one.
+	//
+	// Each entry is a scheme, a host and an optional port, and nothing else: a
+	// path, query, fragment, trailing slash, userinfo or wildcard is refused with
+	// the offending entry named. Explicit origins rather than a "cors_allowed"
+	// boolean deriving them from redirect_uris, because RFC 8252 loopback
+	// redirects are NORMAL on this concept -- deriving would silently admit
+	// http://127.0.0.1 and hand every local process on somebody's machine
+	// cookie-bearing read access to identity.
+	Origins       []string `protobuf:"bytes,2,rep,name=origins,proto3" json:"origins,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetOAuthClientCorsOriginsRequest) Reset() {
+	*x = SetOAuthClientCorsOriginsRequest{}
+	mi := &file_memql_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetOAuthClientCorsOriginsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetOAuthClientCorsOriginsRequest) ProtoMessage() {}
+
+func (x *SetOAuthClientCorsOriginsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetOAuthClientCorsOriginsRequest.ProtoReflect.Descriptor instead.
+func (*SetOAuthClientCorsOriginsRequest) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *SetOAuthClientCorsOriginsRequest) GetClientId() string {
+	if x != nil {
+		return x.ClientId
+	}
+	return ""
+}
+
+func (x *SetOAuthClientCorsOriginsRequest) GetOrigins() []string {
+	if x != nil {
+		return x.Origins
+	}
+	return nil
+}
+
 var File_memql_proto protoreflect.FileDescriptor
 
 const file_memql_proto_rawDesc = "" +
 	"\n" +
-	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb7\x05\n" +
+	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x99\v\n" +
 	"\x12MemqlClientMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
@@ -2108,13 +5722,23 @@ const file_memql_proto_rawDesc = "" +
 	"\x0ecancel_request\x18\f \x01(\v2\x1a.memql.v1.CancelRequestMsgH\x00R\rcancelRequest\x126\n" +
 	"\tsubscribe\x18\r \x01(\v2\x16.memql.v1.SubscribeMsgH\x00R\tsubscribe\x12<\n" +
 	"\vunsubscribe\x18\x0e \x01(\v2\x18.memql.v1.UnsubscribeMsgH\x00R\vunsubscribe\x12$\n" +
-	"\x03ack\x18\x0f \x01(\v2\x10.memql.v1.AckMsgH\x00R\x03ack\x12:\n" +
+	"\x03ack\x18\x0f \x01(\v2\x10.memql.v1.AckMsgH\x00R\x03ack\x124\n" +
+	"\tmy_access\x18( \x01(\v2\x15.memql.v1.MyAccessMsgH\x00R\bmyAccess\x12Y\n" +
+	"\x16revoke_current_session\x183 \x01(\v2!.memql.v1.RevokeCurrentSessionMsgH\x00R\x14revokeCurrentSession\x12P\n" +
+	"\x13revoke_all_sessions\x184 \x01(\v2\x1e.memql.v1.RevokeAllSessionsMsgH\x00R\x11revokeAllSessions\x12C\n" +
+	"\x0erevoke_session\x18p \x01(\v2\x1a.memql.v1.RevokeSessionMsgH\x00R\rrevokeSession\x12K\n" +
+	"\x12set_sign_in_policy\x18q \x01(\v2\x1c.memql.v1.SetSignInPolicyMsgH\x00R\x0fsetSignInPolicy\x12:\n" +
 	"\vrotate_auth\x18G \x01(\v2\x17.memql.v1.RotateAuthMsgH\x00R\n" +
-	"rotateAuth\x1a;\n" +
+	"rotateAuth\x12=\n" +
+	"\fcreate_badge\x18S \x01(\v2\x18.memql.v1.CreateBadgeMsgH\x00R\vcreateBadge\x12=\n" +
+	"\frevoke_badge\x18T \x01(\v2\x18.memql.v1.RevokeBadgeMsgH\x00R\vrevokeBadge\x12S\n" +
+	"\x14create_account_token\x18g \x01(\v2\x1f.memql.v1.CreateAccountTokenMsgH\x00R\x12createAccountToken\x12S\n" +
+	"\x14revoke_account_token\x18h \x01(\v2\x1f.memql.v1.RevokeAccountTokenMsgH\x00R\x12revokeAccountToken\x12C\n" +
+	"\x0eidentity_admin\x18i \x01(\v2\x1a.memql.v1.IdentityAdminMsgH\x00R\ridentityAdmin\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
-	"\apayload\"\xd8\x04\n" +
+	"\apayload\"\xdc\v\n" +
 	"\x12MemqlServerMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
@@ -2126,8 +5750,18 @@ const file_memql_proto_rawDesc = "" +
 	"\vquery_error\x18\f \x01(\v2\x17.memql.v1.QueryErrorMsgH\x00R\n" +
 	"queryError\x123\n" +
 	"\x05event\x18\x14 \x01(\v2\x1b.memql.v1.EventNotificationH\x00R\x05event\x126\n" +
-	"\theartbeat\x18( \x01(\v2\x16.memql.v1.HeartbeatMsgH\x00R\theartbeat\x12J\n" +
-	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x1a;\n" +
+	"\theartbeat\x18( \x01(\v2\x16.memql.v1.HeartbeatMsgH\x00R\theartbeat\x12D\n" +
+	"\x10my_access_result\x18P \x01(\v2\x18.memql.v1.MyAccessResultH\x00R\x0emyAccessResult\x12i\n" +
+	"\x1drevoke_current_session_result\x18[ \x01(\v2$.memql.v1.RevokeCurrentSessionResultH\x00R\x1arevokeCurrentSessionResult\x12`\n" +
+	"\x1arevoke_all_sessions_result\x18\\ \x01(\v2!.memql.v1.RevokeAllSessionsResultH\x00R\x17revokeAllSessionsResult\x12T\n" +
+	"\x15revoke_session_result\x18\x87\x01 \x01(\v2\x1d.memql.v1.RevokeSessionResultH\x00R\x13revokeSessionResult\x12\\\n" +
+	"\x19set_sign_in_policy_result\x18\x88\x01 \x01(\v2\x1f.memql.v1.SetSignInPolicyResultH\x00R\x15setSignInPolicyResult\x12J\n" +
+	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x12M\n" +
+	"\x13create_badge_result\x18x \x01(\v2\x1b.memql.v1.CreateBadgeResultH\x00R\x11createBadgeResult\x12M\n" +
+	"\x13revoke_badge_result\x18y \x01(\v2\x1b.memql.v1.RevokeBadgeResultH\x00R\x11revokeBadgeResult\x12c\n" +
+	"\x1bcreate_account_token_result\x18} \x01(\v2\".memql.v1.CreateAccountTokenResultH\x00R\x18createAccountTokenResult\x12c\n" +
+	"\x1brevoke_account_token_result\x18~ \x01(\v2\".memql.v1.RevokeAccountTokenResultH\x00R\x18revokeAccountTokenResult\x12S\n" +
+	"\x15identity_admin_result\x18\x7f \x01(\v2\x1d.memql.v1.IdentityAdminResultH\x00R\x13identityAdminResult\x1a;\n" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
@@ -2245,7 +5879,266 @@ const file_memql_proto_rawDesc = "" +
 	"\x10RotateAuthResult\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12+\n" +
-	"\x11error_description\x18\x03 \x01(\tR\x10errorDescription*\xaa\x02\n" +
+	"\x11error_description\x18\x03 \x01(\tR\x10errorDescription\",\n" +
+	"\vMyAccessMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\x99\x04\n" +
+	"\x0eMyAccessResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x17\n" +
+	"\auser_id\x18\x02 \x01(\tR\x06userId\x12#\n" +
+	"\rprimary_email\x18\x03 \x01(\tR\fprimaryEmail\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x06 \x01(\tR\tsessionId\x12!\n" +
+	"\fdisplay_name\x18\a \x01(\tR\vdisplayName\x12/\n" +
+	"\x06groups\x18\b \x03(\v2\x17.memql.v1.MyAccessGroupR\x06groups\x12\x1f\n" +
+	"\vaccount_ids\x18\t \x03(\tR\n" +
+	"accountIds\x12#\n" +
+	"\revery_account\x18\n" +
+	" \x01(\bR\feveryAccount\x12\x12\n" +
+	"\x04role\x18\v \x01(\tR\x04role\x12\x1b\n" +
+	"\trole_name\x18\f \x01(\tR\broleName\x12\x12\n" +
+	"\x04rank\x18\r \x01(\x05R\x04rank\x12#\n" +
+	"\rprimary_staff\x18\x0e \x01(\bR\fprimaryStaff\x12,\n" +
+	"\x12session_account_id\x18\x0f \x01(\tR\x10sessionAccountId\x123\n" +
+	"\x16session_account_set_by\x18\x10 \x01(\tR\x13sessionAccountSetByJ\x04\b\x04\x10\x05J\x04\b\x05\x10\x06R\fcluster_roleR\n" +
+	"partitions\"\x89\x01\n" +
+	"\rMyAccessGroup\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x04 \x01(\tR\taccountId\x12!\n" +
+	"\faccount_name\x18\x05 \x01(\tR\vaccountName\"8\n" +
+	"\x17RevokeCurrentSessionMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xb8\x01\n" +
+	"\x1aRevokeCurrentSessionResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"5\n" +
+	"\x14RevokeAllSessionsMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xbb\x01\n" +
+	"\x17RevokeAllSessionsResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12#\n" +
+	"\rrevoked_count\x18\x03 \x01(\x05R\frevokedCount\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"P\n" +
+	"\x10RevokeSessionMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\"\xd2\x01\n" +
+	"\x13RevokeSessionResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x1f\n" +
+	"\vwas_current\x18\x04 \x01(\bR\n" +
+	"wasCurrent\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"K\n" +
+	"\x12SetSignInPolicyMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
+	"\x06policy\x18\x02 \x01(\tR\x06policy\"\xac\x01\n" +
+	"\x15SetSignInPolicyResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x16\n" +
+	"\x06policy\x18\x03 \x01(\tR\x06policy\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x84\x01\n" +
+	"\x0eCreateBadgeMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x19\n" +
+	"\bbadge_id\x18\x02 \x01(\tR\abadgeId\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\x12\"\n" +
+	"\rowner_user_id\x18\x04 \x01(\tR\vownerUserId\"\xd5\x01\n" +
+	"\x11CreateBadgeResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1f\n" +
+	"\videntity_id\x18\x03 \x01(\tR\n" +
+	"identityId\x12\"\n" +
+	"\rowner_user_id\x18\x04 \x01(\tR\vownerUserId\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x05 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"P\n" +
+	"\x0eRevokeBadgeMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1f\n" +
+	"\videntity_id\x18\x02 \x01(\tR\n" +
+	"identityId\"\x90\x01\n" +
+	"\x11RevokeBadgeResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x03 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\"\x8a\x01\n" +
+	"\x15CreateAccountTokenMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x02 \x01(\tR\taccountId\x12\x14\n" +
+	"\x05label\x18\x03 \x01(\tR\x05label\x12\x1d\n" +
+	"\n" +
+	"expires_at\x18\x04 \x01(\tR\texpiresAt\"\xc6\x02\n" +
+	"\x18CreateAccountTokenResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1f\n" +
+	"\vplain_token\x18\x03 \x01(\tR\n" +
+	"plainToken\x12\x1f\n" +
+	"\videntity_id\x18\x04 \x01(\tR\n" +
+	"identityId\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x05 \x01(\tR\taccountId\x12&\n" +
+	"\x0fsubject_user_id\x18\x06 \x01(\tR\rsubjectUserId\x12$\n" +
+	"\x0eaudit_event_id\x18\a \x01(\tR\fauditEventId\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\b \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\t \x01(\tR\ferrorMessage\"W\n" +
+	"\x15RevokeAccountTokenMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1f\n" +
+	"\videntity_id\x18\x02 \x01(\tR\n" +
+	"identityId\"\xbd\x01\n" +
+	"\x18RevokeAccountTokenResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\asuccess\x18\x02 \x01(\bR\asuccess\x12$\n" +
+	"\x0eaudit_event_id\x18\x03 \x01(\tR\fauditEventId\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\xf4\n" +
+	"\n" +
+	"\x10IdentityAdminMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12T\n" +
+	"\x13update_user_profile\x18\n" +
+	" \x01(\v2\".memql.v1.UpdateUserProfileRequestH\x00R\x11updateUserProfile\x12B\n" +
+	"\rset_user_role\x18\v \x01(\v2\x1c.memql.v1.SetUserRoleRequestH\x00R\vsetUserRole\x12Q\n" +
+	"\x12set_user_suspended\x18\f \x01(\v2!.memql.v1.SetUserSuspendedRequestH\x00R\x10setUserSuspended\x12N\n" +
+	"\x11revoke_user_token\x18\r \x01(\v2 .memql.v1.RevokeUserTokenRequestH\x00R\x0frevokeUserToken\x12N\n" +
+	"\x11revoke_node_token\x18\x0e \x01(\v2 .memql.v1.RevokeNodeTokenRequestH\x00R\x0frevokeNodeToken\x12`\n" +
+	"\x17update_cluster_settings\x18\x0f \x01(\v2&.memql.v1.UpdateClusterSettingsRequestH\x00R\x15updateClusterSettings\x12W\n" +
+	"\x14issue_enrolment_link\x18\x10 \x01(\v2#.memql.v1.IssueEnrolmentLinkRequestH\x00R\x12issueEnrolmentLink\x12Z\n" +
+	"\x15revoke_enrolment_link\x18\x11 \x01(\v2$.memql.v1.RevokeEnrolmentLinkRequestH\x00R\x13revokeEnrolmentLink\x12n\n" +
+	"\x1dset_oauth_client_cors_origins\x18\x12 \x01(\v2*.memql.v1.SetOAuthClientCorsOriginsRequestH\x00R\x19setOauthClientCorsOrigins\x12T\n" +
+	"\x13rotate_recovery_key\x18\x13 \x01(\v2\".memql.v1.RotateRecoveryKeyRequestH\x00R\x11rotateRecoveryKey\x12Z\n" +
+	"\x15issue_user_invitation\x18\x14 \x01(\v2$.memql.v1.IssueUserInvitationRequestH\x00R\x13issueUserInvitation\x12]\n" +
+	"\x16revoke_user_invitation\x18\x15 \x01(\v2%.memql.v1.RevokeUserInvitationRequestH\x00R\x14revokeUserInvitation\x12U\n" +
+	"\x14reset_sign_in_policy\x18\x16 \x01(\v2\".memql.v1.ResetSignInPolicyRequestH\x00R\x11resetSignInPolicy\x12^\n" +
+	"\x17set_user_shared_mailbox\x18\x17 \x01(\v2%.memql.v1.SetUserSharedMailboxRequestH\x00R\x14setUserSharedMailbox\x12Z\n" +
+	"\x15review_access_request\x18\x18 \x01(\v2$.memql.v1.ReviewAccessRequestRequestH\x00R\x13reviewAccessRequestB\t\n" +
+	"\arequest\"\xc1\x01\n" +
+	"\x1aReviewAccessRequestRequest\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
+	"\bdecision\x18\x02 \x01(\tR\bdecision\x12\x12\n" +
+	"\x04role\x18\x03 \x01(\tR\x04role\x12\x12\n" +
+	"\x04note\x18\x04 \x01(\tR\x04note\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\xce\x03\n" +
+	"\x13IdentityAdminResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
+	"\x02ok\x18\x02 \x01(\bR\x02ok\x12\x1d\n" +
+	"\n" +
+	"error_code\x18\x03 \x01(\x05R\terrorCode\x12#\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12$\n" +
+	"\x0eaudit_event_id\x18\x05 \x01(\tR\fauditEventId\x12\x18\n" +
+	"\amessage\x18\x06 \x01(\tR\amessage\x12#\n" +
+	"\renrolment_url\x18\a \x01(\tR\fenrolmentUrl\x12!\n" +
+	"\frecovery_key\x18\b \x01(\tR\vrecoveryKey\x12%\n" +
+	"\x0einvitation_url\x18\t \x01(\tR\rinvitationUrl\x12+\n" +
+	"\x11registration_mode\x18\n" +
+	" \x01(\tR\x10registrationMode\x122\n" +
+	"\x15invitation_email_sent\x18\v \x01(\bR\x13invitationEmailSent\x124\n" +
+	"\x16invitation_email_error\x18\f \x01(\tR\x14invitationEmailError\"\xc6\x01\n" +
+	"\x1aIssueUserInvitationRequest\x12\x14\n" +
+	"\x05email\x18\x01 \x01(\tR\x05email\x12\x12\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1f\n" +
+	"\vttl_seconds\x18\x03 \x01(\x05R\n" +
+	"ttlSeconds\x12\x1b\n" +
+	"\tgroup_ids\x18\x04 \x03(\tR\bgroupIds\x12\x1d\n" +
+	"\n" +
+	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"B\n" +
+	"\x1bRevokeUserInvitationRequest\x12#\n" +
+	"\rinvitation_id\x18\x01 \x01(\tR\finvitationId\"\x81\x02\n" +
+	"\x18UpdateUserProfileRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12!\n" +
+	"\fdisplay_name\x18\x02 \x01(\tR\vdisplayName\x12\x1d\n" +
+	"\n" +
+	"first_name\x18\x03 \x01(\tR\tfirstName\x12\x1b\n" +
+	"\tlast_name\x18\x04 \x01(\tR\blastName\x12\x14\n" +
+	"\x05phone\x18\x05 \x01(\tR\x05phone\x12!\n" +
+	"\fprimary_role\x18\x06 \x01(\tR\vprimaryRole\x12\x16\n" +
+	"\x06gender\x18\a \x01(\tR\x06gender\x12\x1c\n" +
+	"\tbirthdate\x18\b \x01(\tR\tbirthdate\"A\n" +
+	"\x12SetUserRoleRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x12\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role\"h\n" +
+	"\x17SetUserSuspendedRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1c\n" +
+	"\tsuspended\x18\x02 \x01(\bR\tsuspended\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"3\n" +
+	"\x18ResetSignInPolicyRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"N\n" +
+	"\x1bSetUserSharedMailboxRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x16\n" +
+	"\x06shared\x18\x02 \x01(\bR\x06shared\"9\n" +
+	"\x16RevokeUserTokenRequest\x12\x1f\n" +
+	"\videntity_id\x18\x01 \x01(\tR\n" +
+	"identityId\"9\n" +
+	"\x16RevokeNodeTokenRequest\x12\x1f\n" +
+	"\videntity_id\x18\x01 \x01(\tR\n" +
+	"identityId\"\x95\x06\n" +
+	"\x1cUpdateClusterSettingsRequest\x12\x1d\n" +
+	"\n" +
+	"brand_name\x18\x01 \x01(\tR\tbrandName\x12.\n" +
+	"\x13brand_primary_color\x18\x02 \x01(\tR\x11brandPrimaryColor\x12-\n" +
+	"\x13brand_logo_data_uri\x18\x03 \x01(\tR\x10brandLogoDataUri\x12-\n" +
+	"\x13brand_icon_data_uri\x18\x04 \x01(\tR\x10brandIconDataUri\x12+\n" +
+	"\x11registration_mode\x18\x05 \x01(\tR\x10registrationMode\x121\n" +
+	"\x14registration_domains\x18\x06 \x01(\tR\x13registrationDomains\x12)\n" +
+	"\x10internal_domains\x18\a \x01(\tR\x0finternalDomains\x122\n" +
+	"\x15internal_default_role\x18\b \x01(\tR\x13internalDefaultRole\x126\n" +
+	"\x17registered_clients_json\x18\t \x01(\tR\x15registeredClientsJson\x12?\n" +
+	"\x1caccess_request_notify_emails\x18\n" +
+	" \x01(\tR\x19accessRequestNotifyEmails\x127\n" +
+	"\x18access_token_ttl_seconds\x18\v \x01(\x05R\x15accessTokenTtlSeconds\x129\n" +
+	"\x19refresh_token_ttl_seconds\x18\f \x01(\x05R\x16refreshTokenTtlSeconds\x123\n" +
+	"\x16magic_link_ttl_seconds\x18\r \x01(\x05R\x13magicLinkTtlSeconds\x12.\n" +
+	"\x13invitation_ttl_days\x18\x0e \x01(\x05R\x11invitationTtlDays\x127\n" +
+	"\x18refresh_cookie_same_site\x18\x0f \x01(\tR\x15refreshCookieSameSite\"U\n" +
+	"\x19IssueEnrolmentLinkRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\x12\x1f\n" +
+	"\vttl_seconds\x18\x02 \x01(\x05R\n" +
+	"ttlSeconds\"J\n" +
+	"\x1aRevokeEnrolmentLinkRequest\x12,\n" +
+	"\x12enrolment_token_id\x18\x01 \x01(\tR\x10enrolmentTokenId\"3\n" +
+	"\x18RotateRecoveryKeyRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\tR\x06userId\"Y\n" +
+	" SetOAuthClientCorsOriginsRequest\x12\x1b\n" +
+	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12\x18\n" +
+	"\aorigins\x18\x02 \x03(\tR\aorigins*\xaa\x02\n" +
 	"\x10SubscriptionKind\x12!\n" +
 	"\x1dSUBSCRIPTION_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSUBSCRIPTION_KIND_TELEMETRY\x10d\x12\x1e\n" +
@@ -2293,42 +6186,78 @@ func file_memql_proto_rawDescGZIP() []byte {
 }
 
 var file_memql_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
 var file_memql_proto_goTypes = []any{
-	(SubscriptionKind)(0),         // 0: memql.v1.SubscriptionKind
-	(GraphNodeAction)(0),          // 1: memql.v1.GraphNodeAction
-	(EventKind)(0),                // 2: memql.v1.EventKind
-	(*MemqlClientMessage)(nil),    // 3: memql.v1.MemqlClientMessage
-	(*MemqlServerMessage)(nil),    // 4: memql.v1.MemqlServerMessage
-	(*Provenance)(nil),            // 5: memql.v1.Provenance
-	(*GraphBundle)(nil),           // 6: memql.v1.GraphBundle
-	(*MemoryNode)(nil),            // 7: memql.v1.MemoryNode
-	(*GraphEdge)(nil),             // 8: memql.v1.GraphEdge
-	(*ClientHello)(nil),           // 9: memql.v1.ClientHello
-	(*ServerHello)(nil),           // 10: memql.v1.ServerHello
-	(*HeartbeatMsg)(nil),          // 11: memql.v1.HeartbeatMsg
-	(*AckMsg)(nil),                // 12: memql.v1.AckMsg
-	(*ExecuteQueryMsg)(nil),       // 13: memql.v1.ExecuteQueryMsg
-	(*CancelRequestMsg)(nil),      // 14: memql.v1.CancelRequestMsg
-	(*QueryResultChunk)(nil),      // 15: memql.v1.QueryResultChunk
-	(*QueryErrorMsg)(nil),         // 16: memql.v1.QueryErrorMsg
-	(*SubscribeMsg)(nil),          // 17: memql.v1.SubscribeMsg
-	(*UnsubscribeMsg)(nil),        // 18: memql.v1.UnsubscribeMsg
-	(*EventNotification)(nil),     // 19: memql.v1.EventNotification
-	(*Result)(nil),                // 20: memql.v1.Result
-	(*ResultMeta)(nil),            // 21: memql.v1.ResultMeta
-	(*QueryError)(nil),            // 22: memql.v1.QueryError
-	(*RotateAuthMsg)(nil),         // 23: memql.v1.RotateAuthMsg
-	(*RotateAuthResult)(nil),      // 24: memql.v1.RotateAuthResult
-	nil,                           // 25: memql.v1.MemqlClientMessage.MetadataEntry
-	nil,                           // 26: memql.v1.MemqlServerMessage.MetadataEntry
-	nil,                           // 27: memql.v1.QueryError.MetadataEntry
-	(*timestamppb.Timestamp)(nil), // 28: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),       // 29: google.protobuf.Struct
-	(*structpb.Value)(nil),        // 30: google.protobuf.Value
+	(SubscriptionKind)(0),                    // 0: memql.v1.SubscriptionKind
+	(GraphNodeAction)(0),                     // 1: memql.v1.GraphNodeAction
+	(EventKind)(0),                           // 2: memql.v1.EventKind
+	(*MemqlClientMessage)(nil),               // 3: memql.v1.MemqlClientMessage
+	(*MemqlServerMessage)(nil),               // 4: memql.v1.MemqlServerMessage
+	(*Provenance)(nil),                       // 5: memql.v1.Provenance
+	(*GraphBundle)(nil),                      // 6: memql.v1.GraphBundle
+	(*MemoryNode)(nil),                       // 7: memql.v1.MemoryNode
+	(*GraphEdge)(nil),                        // 8: memql.v1.GraphEdge
+	(*ClientHello)(nil),                      // 9: memql.v1.ClientHello
+	(*ServerHello)(nil),                      // 10: memql.v1.ServerHello
+	(*HeartbeatMsg)(nil),                     // 11: memql.v1.HeartbeatMsg
+	(*AckMsg)(nil),                           // 12: memql.v1.AckMsg
+	(*ExecuteQueryMsg)(nil),                  // 13: memql.v1.ExecuteQueryMsg
+	(*CancelRequestMsg)(nil),                 // 14: memql.v1.CancelRequestMsg
+	(*QueryResultChunk)(nil),                 // 15: memql.v1.QueryResultChunk
+	(*QueryErrorMsg)(nil),                    // 16: memql.v1.QueryErrorMsg
+	(*SubscribeMsg)(nil),                     // 17: memql.v1.SubscribeMsg
+	(*UnsubscribeMsg)(nil),                   // 18: memql.v1.UnsubscribeMsg
+	(*EventNotification)(nil),                // 19: memql.v1.EventNotification
+	(*Result)(nil),                           // 20: memql.v1.Result
+	(*ResultMeta)(nil),                       // 21: memql.v1.ResultMeta
+	(*QueryError)(nil),                       // 22: memql.v1.QueryError
+	(*RotateAuthMsg)(nil),                    // 23: memql.v1.RotateAuthMsg
+	(*RotateAuthResult)(nil),                 // 24: memql.v1.RotateAuthResult
+	(*MyAccessMsg)(nil),                      // 25: memql.v1.MyAccessMsg
+	(*MyAccessResult)(nil),                   // 26: memql.v1.MyAccessResult
+	(*MyAccessGroup)(nil),                    // 27: memql.v1.MyAccessGroup
+	(*RevokeCurrentSessionMsg)(nil),          // 28: memql.v1.RevokeCurrentSessionMsg
+	(*RevokeCurrentSessionResult)(nil),       // 29: memql.v1.RevokeCurrentSessionResult
+	(*RevokeAllSessionsMsg)(nil),             // 30: memql.v1.RevokeAllSessionsMsg
+	(*RevokeAllSessionsResult)(nil),          // 31: memql.v1.RevokeAllSessionsResult
+	(*RevokeSessionMsg)(nil),                 // 32: memql.v1.RevokeSessionMsg
+	(*RevokeSessionResult)(nil),              // 33: memql.v1.RevokeSessionResult
+	(*SetSignInPolicyMsg)(nil),               // 34: memql.v1.SetSignInPolicyMsg
+	(*SetSignInPolicyResult)(nil),            // 35: memql.v1.SetSignInPolicyResult
+	(*CreateBadgeMsg)(nil),                   // 36: memql.v1.CreateBadgeMsg
+	(*CreateBadgeResult)(nil),                // 37: memql.v1.CreateBadgeResult
+	(*RevokeBadgeMsg)(nil),                   // 38: memql.v1.RevokeBadgeMsg
+	(*RevokeBadgeResult)(nil),                // 39: memql.v1.RevokeBadgeResult
+	(*CreateAccountTokenMsg)(nil),            // 40: memql.v1.CreateAccountTokenMsg
+	(*CreateAccountTokenResult)(nil),         // 41: memql.v1.CreateAccountTokenResult
+	(*RevokeAccountTokenMsg)(nil),            // 42: memql.v1.RevokeAccountTokenMsg
+	(*RevokeAccountTokenResult)(nil),         // 43: memql.v1.RevokeAccountTokenResult
+	(*IdentityAdminMsg)(nil),                 // 44: memql.v1.IdentityAdminMsg
+	(*ReviewAccessRequestRequest)(nil),       // 45: memql.v1.ReviewAccessRequestRequest
+	(*IdentityAdminResult)(nil),              // 46: memql.v1.IdentityAdminResult
+	(*IssueUserInvitationRequest)(nil),       // 47: memql.v1.IssueUserInvitationRequest
+	(*RevokeUserInvitationRequest)(nil),      // 48: memql.v1.RevokeUserInvitationRequest
+	(*UpdateUserProfileRequest)(nil),         // 49: memql.v1.UpdateUserProfileRequest
+	(*SetUserRoleRequest)(nil),               // 50: memql.v1.SetUserRoleRequest
+	(*SetUserSuspendedRequest)(nil),          // 51: memql.v1.SetUserSuspendedRequest
+	(*ResetSignInPolicyRequest)(nil),         // 52: memql.v1.ResetSignInPolicyRequest
+	(*SetUserSharedMailboxRequest)(nil),      // 53: memql.v1.SetUserSharedMailboxRequest
+	(*RevokeUserTokenRequest)(nil),           // 54: memql.v1.RevokeUserTokenRequest
+	(*RevokeNodeTokenRequest)(nil),           // 55: memql.v1.RevokeNodeTokenRequest
+	(*UpdateClusterSettingsRequest)(nil),     // 56: memql.v1.UpdateClusterSettingsRequest
+	(*IssueEnrolmentLinkRequest)(nil),        // 57: memql.v1.IssueEnrolmentLinkRequest
+	(*RevokeEnrolmentLinkRequest)(nil),       // 58: memql.v1.RevokeEnrolmentLinkRequest
+	(*RotateRecoveryKeyRequest)(nil),         // 59: memql.v1.RotateRecoveryKeyRequest
+	(*SetOAuthClientCorsOriginsRequest)(nil), // 60: memql.v1.SetOAuthClientCorsOriginsRequest
+	nil,                                      // 61: memql.v1.MemqlClientMessage.MetadataEntry
+	nil,                                      // 62: memql.v1.MemqlServerMessage.MetadataEntry
+	nil,                                      // 63: memql.v1.QueryError.MetadataEntry
+	(*timestamppb.Timestamp)(nil),            // 64: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),                  // 65: google.protobuf.Struct
+	(*structpb.Value)(nil),                   // 66: google.protobuf.Value
 }
 var file_memql_proto_depIdxs = []int32{
-	25, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
+	61, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
 	5,  // 1: memql.v1.MemqlClientMessage.provenance:type_name -> memql.v1.Provenance
 	9,  // 2: memql.v1.MemqlClientMessage.client_hello:type_name -> memql.v1.ClientHello
 	13, // 3: memql.v1.MemqlClientMessage.execute_query:type_name -> memql.v1.ExecuteQueryMsg
@@ -2336,42 +6265,78 @@ var file_memql_proto_depIdxs = []int32{
 	17, // 5: memql.v1.MemqlClientMessage.subscribe:type_name -> memql.v1.SubscribeMsg
 	18, // 6: memql.v1.MemqlClientMessage.unsubscribe:type_name -> memql.v1.UnsubscribeMsg
 	12, // 7: memql.v1.MemqlClientMessage.ack:type_name -> memql.v1.AckMsg
-	23, // 8: memql.v1.MemqlClientMessage.rotate_auth:type_name -> memql.v1.RotateAuthMsg
-	26, // 9: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
-	10, // 10: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
-	15, // 11: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
-	16, // 12: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
-	19, // 13: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
-	11, // 14: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
-	24, // 15: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
-	7,  // 16: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
-	8,  // 17: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
-	28, // 18: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
-	29, // 19: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
-	29, // 20: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
-	29, // 21: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
-	5,  // 22: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
-	28, // 23: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
-	29, // 24: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
-	20, // 25: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
-	22, // 26: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
-	0,  // 27: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
-	29, // 28: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
-	1,  // 29: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
-	2,  // 30: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
-	28, // 31: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
-	29, // 32: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
-	6,  // 33: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
-	30, // 34: memql.v1.Result.data:type_name -> google.protobuf.Value
-	21, // 35: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
-	27, // 36: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
-	3,  // 37: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
-	4,  // 38: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
-	38, // [38:39] is the sub-list for method output_type
-	37, // [37:38] is the sub-list for method input_type
-	37, // [37:37] is the sub-list for extension type_name
-	37, // [37:37] is the sub-list for extension extendee
-	0,  // [0:37] is the sub-list for field type_name
+	25, // 8: memql.v1.MemqlClientMessage.my_access:type_name -> memql.v1.MyAccessMsg
+	28, // 9: memql.v1.MemqlClientMessage.revoke_current_session:type_name -> memql.v1.RevokeCurrentSessionMsg
+	30, // 10: memql.v1.MemqlClientMessage.revoke_all_sessions:type_name -> memql.v1.RevokeAllSessionsMsg
+	32, // 11: memql.v1.MemqlClientMessage.revoke_session:type_name -> memql.v1.RevokeSessionMsg
+	34, // 12: memql.v1.MemqlClientMessage.set_sign_in_policy:type_name -> memql.v1.SetSignInPolicyMsg
+	23, // 13: memql.v1.MemqlClientMessage.rotate_auth:type_name -> memql.v1.RotateAuthMsg
+	36, // 14: memql.v1.MemqlClientMessage.create_badge:type_name -> memql.v1.CreateBadgeMsg
+	38, // 15: memql.v1.MemqlClientMessage.revoke_badge:type_name -> memql.v1.RevokeBadgeMsg
+	40, // 16: memql.v1.MemqlClientMessage.create_account_token:type_name -> memql.v1.CreateAccountTokenMsg
+	42, // 17: memql.v1.MemqlClientMessage.revoke_account_token:type_name -> memql.v1.RevokeAccountTokenMsg
+	44, // 18: memql.v1.MemqlClientMessage.identity_admin:type_name -> memql.v1.IdentityAdminMsg
+	62, // 19: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
+	10, // 20: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
+	15, // 21: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
+	16, // 22: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
+	19, // 23: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
+	11, // 24: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
+	26, // 25: memql.v1.MemqlServerMessage.my_access_result:type_name -> memql.v1.MyAccessResult
+	29, // 26: memql.v1.MemqlServerMessage.revoke_current_session_result:type_name -> memql.v1.RevokeCurrentSessionResult
+	31, // 27: memql.v1.MemqlServerMessage.revoke_all_sessions_result:type_name -> memql.v1.RevokeAllSessionsResult
+	33, // 28: memql.v1.MemqlServerMessage.revoke_session_result:type_name -> memql.v1.RevokeSessionResult
+	35, // 29: memql.v1.MemqlServerMessage.set_sign_in_policy_result:type_name -> memql.v1.SetSignInPolicyResult
+	24, // 30: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
+	37, // 31: memql.v1.MemqlServerMessage.create_badge_result:type_name -> memql.v1.CreateBadgeResult
+	39, // 32: memql.v1.MemqlServerMessage.revoke_badge_result:type_name -> memql.v1.RevokeBadgeResult
+	41, // 33: memql.v1.MemqlServerMessage.create_account_token_result:type_name -> memql.v1.CreateAccountTokenResult
+	43, // 34: memql.v1.MemqlServerMessage.revoke_account_token_result:type_name -> memql.v1.RevokeAccountTokenResult
+	46, // 35: memql.v1.MemqlServerMessage.identity_admin_result:type_name -> memql.v1.IdentityAdminResult
+	7,  // 36: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
+	8,  // 37: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
+	64, // 38: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
+	65, // 39: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
+	65, // 40: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
+	65, // 41: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
+	5,  // 42: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
+	64, // 43: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
+	65, // 44: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
+	20, // 45: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
+	22, // 46: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
+	0,  // 47: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
+	65, // 48: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
+	1,  // 49: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
+	2,  // 50: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
+	64, // 51: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
+	65, // 52: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
+	6,  // 53: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
+	66, // 54: memql.v1.Result.data:type_name -> google.protobuf.Value
+	21, // 55: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
+	63, // 56: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
+	27, // 57: memql.v1.MyAccessResult.groups:type_name -> memql.v1.MyAccessGroup
+	49, // 58: memql.v1.IdentityAdminMsg.update_user_profile:type_name -> memql.v1.UpdateUserProfileRequest
+	50, // 59: memql.v1.IdentityAdminMsg.set_user_role:type_name -> memql.v1.SetUserRoleRequest
+	51, // 60: memql.v1.IdentityAdminMsg.set_user_suspended:type_name -> memql.v1.SetUserSuspendedRequest
+	54, // 61: memql.v1.IdentityAdminMsg.revoke_user_token:type_name -> memql.v1.RevokeUserTokenRequest
+	55, // 62: memql.v1.IdentityAdminMsg.revoke_node_token:type_name -> memql.v1.RevokeNodeTokenRequest
+	56, // 63: memql.v1.IdentityAdminMsg.update_cluster_settings:type_name -> memql.v1.UpdateClusterSettingsRequest
+	57, // 64: memql.v1.IdentityAdminMsg.issue_enrolment_link:type_name -> memql.v1.IssueEnrolmentLinkRequest
+	58, // 65: memql.v1.IdentityAdminMsg.revoke_enrolment_link:type_name -> memql.v1.RevokeEnrolmentLinkRequest
+	60, // 66: memql.v1.IdentityAdminMsg.set_oauth_client_cors_origins:type_name -> memql.v1.SetOAuthClientCorsOriginsRequest
+	59, // 67: memql.v1.IdentityAdminMsg.rotate_recovery_key:type_name -> memql.v1.RotateRecoveryKeyRequest
+	47, // 68: memql.v1.IdentityAdminMsg.issue_user_invitation:type_name -> memql.v1.IssueUserInvitationRequest
+	48, // 69: memql.v1.IdentityAdminMsg.revoke_user_invitation:type_name -> memql.v1.RevokeUserInvitationRequest
+	52, // 70: memql.v1.IdentityAdminMsg.reset_sign_in_policy:type_name -> memql.v1.ResetSignInPolicyRequest
+	53, // 71: memql.v1.IdentityAdminMsg.set_user_shared_mailbox:type_name -> memql.v1.SetUserSharedMailboxRequest
+	45, // 72: memql.v1.IdentityAdminMsg.review_access_request:type_name -> memql.v1.ReviewAccessRequestRequest
+	3,  // 73: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
+	4,  // 74: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
+	74, // [74:75] is the sub-list for method output_type
+	73, // [73:74] is the sub-list for method input_type
+	73, // [73:73] is the sub-list for extension type_name
+	73, // [73:73] is the sub-list for extension extendee
+	0,  // [0:73] is the sub-list for field type_name
 }
 
 func init() { file_memql_proto_init() }
@@ -2386,7 +6351,17 @@ func file_memql_proto_init() {
 		(*MemqlClientMessage_Subscribe)(nil),
 		(*MemqlClientMessage_Unsubscribe)(nil),
 		(*MemqlClientMessage_Ack)(nil),
+		(*MemqlClientMessage_MyAccess)(nil),
+		(*MemqlClientMessage_RevokeCurrentSession)(nil),
+		(*MemqlClientMessage_RevokeAllSessions)(nil),
+		(*MemqlClientMessage_RevokeSession)(nil),
+		(*MemqlClientMessage_SetSignInPolicy)(nil),
 		(*MemqlClientMessage_RotateAuth)(nil),
+		(*MemqlClientMessage_CreateBadge)(nil),
+		(*MemqlClientMessage_RevokeBadge)(nil),
+		(*MemqlClientMessage_CreateAccountToken)(nil),
+		(*MemqlClientMessage_RevokeAccountToken)(nil),
+		(*MemqlClientMessage_IdentityAdmin)(nil),
 	}
 	file_memql_proto_msgTypes[1].OneofWrappers = []any{
 		(*MemqlServerMessage_ServerHello)(nil),
@@ -2394,16 +6369,43 @@ func file_memql_proto_init() {
 		(*MemqlServerMessage_QueryError)(nil),
 		(*MemqlServerMessage_Event)(nil),
 		(*MemqlServerMessage_Heartbeat)(nil),
+		(*MemqlServerMessage_MyAccessResult)(nil),
+		(*MemqlServerMessage_RevokeCurrentSessionResult)(nil),
+		(*MemqlServerMessage_RevokeAllSessionsResult)(nil),
+		(*MemqlServerMessage_RevokeSessionResult)(nil),
+		(*MemqlServerMessage_SetSignInPolicyResult)(nil),
 		(*MemqlServerMessage_RotateAuthResult)(nil),
+		(*MemqlServerMessage_CreateBadgeResult)(nil),
+		(*MemqlServerMessage_RevokeBadgeResult)(nil),
+		(*MemqlServerMessage_CreateAccountTokenResult)(nil),
+		(*MemqlServerMessage_RevokeAccountTokenResult)(nil),
+		(*MemqlServerMessage_IdentityAdminResult)(nil),
 	}
 	file_memql_proto_msgTypes[18].OneofWrappers = []any{}
+	file_memql_proto_msgTypes[41].OneofWrappers = []any{
+		(*IdentityAdminMsg_UpdateUserProfile)(nil),
+		(*IdentityAdminMsg_SetUserRole)(nil),
+		(*IdentityAdminMsg_SetUserSuspended)(nil),
+		(*IdentityAdminMsg_RevokeUserToken)(nil),
+		(*IdentityAdminMsg_RevokeNodeToken)(nil),
+		(*IdentityAdminMsg_UpdateClusterSettings)(nil),
+		(*IdentityAdminMsg_IssueEnrolmentLink)(nil),
+		(*IdentityAdminMsg_RevokeEnrolmentLink)(nil),
+		(*IdentityAdminMsg_SetOauthClientCorsOrigins)(nil),
+		(*IdentityAdminMsg_RotateRecoveryKey)(nil),
+		(*IdentityAdminMsg_IssueUserInvitation)(nil),
+		(*IdentityAdminMsg_RevokeUserInvitation)(nil),
+		(*IdentityAdminMsg_ResetSignInPolicy)(nil),
+		(*IdentityAdminMsg_SetUserSharedMailbox)(nil),
+		(*IdentityAdminMsg_ReviewAccessRequest)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memql_proto_rawDesc), len(file_memql_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   25,
+			NumMessages:   61,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

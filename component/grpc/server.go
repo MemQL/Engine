@@ -27,6 +27,7 @@ import (
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	identitycomp "github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/adminops"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -114,6 +115,12 @@ type Server struct {
 	tokenVerifier *verifier.Verifier
 	// standingInterval: see SetStandingRecheckInterval and stream_standing.go.
 	standingInterval time.Duration
+	// identityAdminHandler is the gated identity-admin write surface the
+	// IdentityAdminMsg handler dispatches to (memql#3324). Set by app
+	// bootstrap on every node that carries an engine + an audit sink, because
+	// the writes are ordinary engine mutations and the gate is Go. Nil
+	// elsewhere; the handler answers Unimplemented.
+	identityAdminHandler *adminops.Service
 }
 
 // serviceRef holds the service instance constructed during Run() so
@@ -257,12 +264,13 @@ func (s *Server) prepareForRun(ctx context.Context) (context.Context, context.Ca
 	s.shutdownMu.Unlock()
 	identityResolver := auth.NewIdentityResolver(&engineQueryRunner{engine: s.engine}, s.logger)
 	svc := &service{
-		logger:           s.logger,
-		engine:           s.engine,
-		eventBus:         s.eventBus,
-		identityResolver: identityResolver,
-		verifier:         s.tokenVerifier,
-		standingInterval: s.standingInterval,
+		logger:               s.logger,
+		engine:               s.engine,
+		eventBus:             s.eventBus,
+		identityResolver:     identityResolver,
+		verifier:             s.tokenVerifier,
+		standingInterval:     s.standingInterval,
+		identityAdminHandler: s.identityAdminHandler,
 	}
 	memqlv1.RegisterMemqlServiceServer(s.grpcServer, svc)
 	// A switch announced anywhere closes the session's streams held here.
@@ -509,6 +517,12 @@ type service struct {
 	// credential still stands (stream_standing.go); zero means
 	// DefaultStandingRecheckInterval. The check itself is the verifier's.
 	standingInterval time.Duration
+
+	// identityAdminHandler is the gated identity-admin write surface the
+	// IdentityAdminMsg handler dispatches to (memql#3324). Non-nil wherever
+	// app bootstrap wired an engine + audit sink; nil elsewhere, where the
+	// handler answers Unimplemented.
+	identityAdminHandler *adminops.Service
 }
 
 // engineQueryRunner adapts *memqlengine.MemQLEngine to
@@ -1260,6 +1274,7 @@ type badgeGateVerdict int
 const (
 	badgeGateAllow badgeGateVerdict = iota
 	badgeGateExpired
+	badgeGateRestricted
 )
 
 func (s *streamSession) authorityClass() string {
@@ -1308,6 +1323,7 @@ func (s *streamSession) badgeGate(envelope *memqlv1.MemqlClientMessage) badgeGat
 	s.ensureAuthorityStampedLocked()
 	active := !s.badgeExpiresAt.IsZero()
 	expiresAt := s.badgeExpiresAt
+	class := s.credentialClass
 	s.accessMu.Unlock()
 
 	if !active {
@@ -1316,10 +1332,74 @@ func (s *streamSession) badgeGate(envelope *memqlv1.MemqlClientMessage) badgeGat
 	if !time.Now().Before(expiresAt) {
 		return badgeGateExpired
 	}
-	// A live badge grant is attribution-grade, not a full user session, and
-	// is pinned away from credential, session and cluster management, whose
-	// effects outlive the grant's TTL containment. This stream carries none
-	// of those operations, so a live grant passes.
+	if class == auth.RoleTestClass {
+		return roleTestPayloadGate(envelope)
+	}
+	// A live badge grant is attribution-grade, not a full user session:
+	// pin it away from credential/session/admin management so a
+	// walked-away terminal can never mint the operator a DURABLE
+	// credential (badge, account token, invite) or revoke sessions --
+	// anything it could create would outlive the grant's own TTL
+	// containment. Mirrors the surface-pinning the machine classes get
+	// at stream-open, applied here because badge identities arrive
+	// mid-stream via RotateAuth where interceptors cannot see them.
+	switch envelope.GetPayload().(type) {
+	case *memqlv1.MemqlClientMessage_CreateBadge,
+		*memqlv1.MemqlClientMessage_RevokeBadge,
+		*memqlv1.MemqlClientMessage_RevokeCurrentSession,
+		*memqlv1.MemqlClientMessage_RevokeAllSessions,
+		*memqlv1.MemqlClientMessage_RevokeSession,
+		// Sign-in policy joins the list for the same reason the credential
+		// mints do: it changes how the ACCOUNT can be entered from now on,
+		// which outlives the grant's TTL containment by construction. A
+		// walked-away terminal must not be able to turn the owner's sign-in
+		// links off.
+		*memqlv1.MemqlClientMessage_SetSignInPolicy,
+		// Account credentials (memql#3322). A mint hands back a long-lived
+		// bearer -- exactly the thing a walked-away terminal must not be able
+		// to leave behind -- and its revoke sits beside it so a borrowed grant
+		// cannot quietly dismantle the operator's issued set either.
+		*memqlv1.MemqlClientMessage_CreateAccountToken,
+		*memqlv1.MemqlClientMessage_RevokeAccountToken,
+		// Identity administration (memql#3324). Changing a person's role,
+		// suspending them, or revoking a credential outlives the grant's TTL
+		// containment entirely -- a walked-away terminal must not be able to
+		// promote its holder to owner.
+		*memqlv1.MemqlClientMessage_IdentityAdmin:
+		return badgeGateRestricted
+	}
+	return badgeGateAllow
+}
+
+// roleTestPayloadGate is the badge gate's answer for a live role-test
+// session: it may not mint a credential or change how an account is entered,
+// and of the identity-admin writes it may not send those that issue a
+// credential or change cluster settings. An access request review is refused
+// unless it is a rejection, because an approval issues an invitation.
+func roleTestPayloadGate(envelope *memqlv1.MemqlClientMessage) badgeGateVerdict {
+	switch p := envelope.GetPayload().(type) {
+	case *memqlv1.MemqlClientMessage_CreateBadge,
+		*memqlv1.MemqlClientMessage_CreateAccountToken,
+		*memqlv1.MemqlClientMessage_SetSignInPolicy:
+		return badgeGateRestricted
+	case *memqlv1.MemqlClientMessage_IdentityAdmin:
+		switch r := p.IdentityAdmin.GetRequest().(type) {
+		case *memqlv1.IdentityAdminMsg_IssueEnrolmentLink,
+			*memqlv1.IdentityAdminMsg_IssueUserInvitation,
+			*memqlv1.IdentityAdminMsg_RotateRecoveryKey,
+			*memqlv1.IdentityAdminMsg_ResetSignInPolicy,
+			*memqlv1.IdentityAdminMsg_UpdateClusterSettings:
+			return badgeGateRestricted
+		case *memqlv1.IdentityAdminMsg_ReviewAccessRequest:
+			// An approval issues an invitation (adminops.ReviewAccessRequest
+			// calls IssueUserInvitation), so it is refused here as issuing one
+			// is. A rejection mints nothing; any other decision is refused
+			// rather than read as one.
+			if r.ReviewAccessRequest.GetDecision() != "reject" {
+				return badgeGateRestricted
+			}
+		}
+	}
 	return badgeGateAllow
 }
 
@@ -1338,6 +1418,24 @@ func badgePayloadRequestId(envelope *memqlv1.MemqlClientMessage) string {
 	switch p := envelope.GetPayload().(type) {
 	case *memqlv1.MemqlClientMessage_ExecuteQuery:
 		return p.ExecuteQuery.GetRequestId()
+	case *memqlv1.MemqlClientMessage_IdentityAdmin:
+		return p.IdentityAdmin.GetRequestId()
+	case *memqlv1.MemqlClientMessage_CreateAccountToken:
+		return p.CreateAccountToken.GetRequestId()
+	case *memqlv1.MemqlClientMessage_RevokeAccountToken:
+		return p.RevokeAccountToken.GetRequestId()
+	case *memqlv1.MemqlClientMessage_RevokeCurrentSession:
+		return p.RevokeCurrentSession.GetRequestId()
+	case *memqlv1.MemqlClientMessage_RevokeAllSessions:
+		return p.RevokeAllSessions.GetRequestId()
+	case *memqlv1.MemqlClientMessage_RevokeSession:
+		return p.RevokeSession.GetRequestId()
+	case *memqlv1.MemqlClientMessage_SetSignInPolicy:
+		return p.SetSignInPolicy.GetRequestId()
+	case *memqlv1.MemqlClientMessage_CreateBadge:
+		return p.CreateBadge.GetRequestId()
+	case *memqlv1.MemqlClientMessage_RevokeBadge:
+		return p.RevokeBadge.GetRequestId()
 	}
 	return ""
 }
@@ -1649,6 +1747,14 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 		// request instead of hanging.
 		return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.Unauthenticated,
 			"badge_grant_expired: the operator grant has expired; rotate back to the terminal bearer or present a fresh badge grant")
+	case badgeGateRestricted:
+		if s.authorityClass() == auth.RoleTestClass {
+			return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.PermissionDenied, "role_test_restricted: test sessions cannot manage credentials, other sessions, or cluster settings")
+		}
+		// Live grant, restricted surface: credential/session/admin
+		// management stays with real user sessions.
+		return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.PermissionDenied,
+			"badge_grant_restricted: operator grants cannot manage credentials, sessions, or cluster state; use a full user session")
 	}
 
 	payload := envelope.GetPayload()
@@ -1666,6 +1772,8 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 		return s.handleUnsubscribe(envelope, payload.Unsubscribe)
 	case *memqlv1.MemqlClientMessage_Ack:
 		return nil
+	case *memqlv1.MemqlClientMessage_MyAccess:
+		return s.handleMyAccess(envelope, payload.MyAccess)
 	// In-stream bearer rotation -- swap the session's identity
 	// without dropping the stream. Lives next to the
 	// other control-plane handlers so long-lived clients (cockpit)
@@ -1673,6 +1781,33 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 	// refresh-token rotation. See handleRotateAuth.
 	case *memqlv1.MemqlClientMessage_RotateAuth:
 		return s.handleRotateAuth(envelope, payload.RotateAuth)
+	// Account-token mint / revoke (memql#3322). A credential issued to the
+	// calling USER on behalf of one of their accounts; the account is a
+	// binding, never a subject. See account_token_handlers.go.
+	case *memqlv1.MemqlClientMessage_CreateAccountToken:
+		return s.handleCreateAccountToken(envelope, payload.CreateAccountToken)
+	case *memqlv1.MemqlClientMessage_RevokeAccountToken:
+		return s.handleRevokeAccountToken(envelope, payload.RevokeAccountToken)
+	case *memqlv1.MemqlClientMessage_RevokeCurrentSession:
+		return s.handleRevokeCurrentSession(envelope, payload.RevokeCurrentSession)
+	case *memqlv1.MemqlClientMessage_RevokeAllSessions:
+		return s.handleRevokeAllSessions(envelope, payload.RevokeAllSessions)
+	case *memqlv1.MemqlClientMessage_RevokeSession:
+		return s.handleRevokeSession(envelope, payload.RevokeSession)
+	case *memqlv1.MemqlClientMessage_SetSignInPolicy:
+		return s.handleSetSignInPolicy(envelope, payload.SetSignInPolicy)
+	// Badge registration lifecycle (memql#2513); the grant exchange
+	// itself lives on the identity HTTP surface. See badge_handlers.go.
+	case *memqlv1.MemqlClientMessage_CreateBadge:
+		return s.handleCreateBadge(envelope, payload.CreateBadge)
+	case *memqlv1.MemqlClientMessage_RevokeBadge:
+		return s.handleRevokeBadge(envelope, payload.RevokeBadge)
+	// Identity administration (memql#3324). The handler stamps the session's
+	// access context and calls component/identity/adminops; the owner/admin
+	// gate and the audit write live there, not here. See
+	// identity_admin_handlers.go.
+	case *memqlv1.MemqlClientMessage_IdentityAdmin:
+		return s.handleIdentityAdmin(envelope, payload.IdentityAdmin)
 	default:
 		if s.logger != nil {
 			s.logger.Warn("ignoring unsupported memql client payload", "message_id", envelope.GetMessageId())

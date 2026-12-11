@@ -146,3 +146,33 @@ func TestBadgeExpiryFromClaims(t *testing.T) {
 		"missing exp disables the gate rather than bricking the stream")
 	require.True(t, badgeExpiryFromClaims(nil).IsZero())
 }
+
+func TestBadgeGate_LiveGrantRestrictedFromCredentialSurfaces(t *testing.T) {
+	// A LIVE badge grant is attribution-grade, not a full user session:
+	// credential/session management must be rejected even before exp,
+	// so a walked-away terminal can never mint the operator a durable
+	// credential that outlives the grant's TTL containment.
+	s, stream := newBadgeGateSession(t, badgeStreamClaims("badge", time.Now().Add(time.Hour)))
+
+	mint := &memqlv1.MemqlClientMessage{
+		MessageId: "m1",
+		Payload: &memqlv1.MemqlClientMessage_CreateAccountToken{
+			CreateAccountToken: &memqlv1.CreateAccountTokenMsg{RequestId: "m1", AccountId: "acct-1", Label: "sneaky"},
+		},
+	}
+	require.NoError(t, s.handleMessage(mint))
+
+	msgs := stream.snapshot()
+	require.Len(t, msgs, 1)
+	qe := msgs[0].GetQueryError()
+	require.NotNil(t, qe, "credential mint under a badge grant must be rejected, got %v", msgs[0])
+	require.Contains(t, qe.GetError().GetMessage(), "badge_grant_restricted")
+
+	// Ordinary work still passes while the grant is live.
+	require.NoError(t, s.handleMessage(executeQueryEnvelope("q1")))
+	for _, m := range stream.snapshot()[1:] {
+		if e := m.GetQueryError(); e != nil {
+			require.NotContains(t, e.GetError().GetMessage(), "badge_grant_restricted")
+		}
+	}
+}

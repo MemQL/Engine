@@ -326,3 +326,17 @@ func TestEveryStreamContextBindsTheCallerThroughOneHelper(t *testing.T) {
 		}
 	}
 }
+
+// MyAccess reports what the stream is bound to.
+func TestAStreamsMyAccessShowsTheBoundAccount(t *testing.T) {
+	eng := gateTestEngine(t)
+	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{"sess-2": {Account: "other", SetBy: auth.SessionAccountDoor}}}
+	s := accountStream(t, src, ownClaims("sess-2"), nil)
+	s.service.engine = eng
+	stream := s.stream.(*captureStream)
+
+	got := askMyAccess(t, s, stream, "ma-1")
+	if got.GetSessionAccountId() != "other" || got.GetSessionAccountSetBy() != auth.SessionAccountDoor {
+		t.Fatalf("MyAccess named %q set by %q", got.GetSessionAccountId(), got.GetSessionAccountSetBy())
+	}
+}

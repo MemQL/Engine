@@ -430,3 +430,21 @@ func TestTheStreamLoopHandlesMessagesInOrderAndEndsOnEOF(t *testing.T) {
 		assert.NotNil(t, reply.GetServerHello())
 	}
 }
+
+func TestSessionIdsAreComparedByTheirShortId(t *testing.T) {
+	const short = "0b8f6f0e-4a55-4d0c-9a2e-3d3f0b6f7c11"
+	canonical := "v1:identity:authSession:" + short
+	assert.True(t, sameSessionId(short, canonical), "a first token carries the bare id and the row reads back canonical")
+	assert.True(t, sameSessionId(canonical, short))
+	assert.True(t, sameSessionId(canonical, canonical))
+	assert.False(t, sameSessionId(short, "v1:identity:authSession:another"))
+	assert.False(t, sameSessionId("", ""), "no session is not the same session as no session")
+	assert.False(t, sameSessionId("", canonical))
+
+	owned := []*authSessionSummary{{ID: canonical}, {ID: "v1:identity:authSession:other", RevokedAt: time.Now()}}
+	assert.Same(t, owned[0], pickOwnedSession(owned, short))
+	assert.Same(t, owned[1], pickOwnedSession(owned, "other"), "the per-device sign-out finds a revoked row too, to report it")
+	assert.Nil(t, pickOwnedSession(owned, "not-mine"))
+	assert.Same(t, owned[0], pickOwnedLiveSession(owned, short, time.Now()))
+	assert.Nil(t, pickOwnedLiveSession(owned, "other", time.Now()), "a revoked row is not a live one")
+}

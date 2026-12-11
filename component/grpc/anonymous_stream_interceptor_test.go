@@ -34,10 +34,13 @@ func TestAnonymousPayloadAllowlist(t *testing.T) {
 		assert.Truef(t, isAnonymousPayload(p), "%T must be admitted -- it is the read surface", p)
 	}
 
-	// Everything a stranger must not reach: on this stream, swapping in a
-	// credential.
+	// Everything a stranger must not reach: on this stream, the identity
+	// family -- swapping in a credential, signing sessions out, reading the
+	// caller's own access.
 	for _, p := range []any{
 		&memqlv1.MemqlClientMessage_RotateAuth{},
+		&memqlv1.MemqlClientMessage_RevokeAllSessions{},
+		&memqlv1.MemqlClientMessage_MyAccess{},
 	} {
 		assert.Falsef(t, isAnonymousPayload(p), "%T must be refused on an anonymous session", p)
 	}
