@@ -133,16 +133,19 @@ func HandlerWithOptions(handler ServerInterface, options StdHTTPServerOptions) h
 
 	basePath := strings.TrimSuffix(strings.TrimSpace(options.BaseURL), "/")
 
-	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/healthz"), handler.getHealthz())
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/healthz"), handler.getHealthz(), options.Logger)
 	// /readyz asserts critical schema presence (#657); plain handler, outside
 	// the OpenAPI strict surface, public + unauthenticated (see PublicPaths).
-	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/readyz"), readyzHandler(options.Logger))
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/readyz"), readyzHandler(options.Logger), options.Logger)
 	// /livez is a pure process-liveness probe (#1117): 200 while the process
 	// can serve HTTP, independent of dependency health AND draining, so a
 	// transient mesh/dep blip never liveness-kills an otherwise-alive pod.
-	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/livez"), LivezHandler())
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/livez"), LivezHandler(), options.Logger)
 
 	var final http.Handler = baseRouter
+	if mux, ok := baseRouter.(*http.ServeMux); ok {
+		final = &publicErrorMux{ServeMux: mux, logger: options.Logger}
+	}
 	for i := len(options.Middlewares) - 1; i >= 0; i-- {
 		if mw := options.Middlewares[i]; mw != nil {
 			final = mw(final)
@@ -162,7 +165,7 @@ func (h *strictHandler) applyMiddlewares(final StrictHandlerFunc, operationId st
 func (h *strictHandler) getHealthz() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
-			methodNotAllowed(w, r, http.MethodGet)
+			methodNotAllowed(w, r, http.MethodGet, nil)
 			return
 		}
 		handler := h.applyMiddlewares(func(ctx context.Context, _ http.ResponseWriter, _ *http.Request, _ interface{}) (interface{}, error) {
@@ -188,13 +191,13 @@ func (h *strictHandler) writeResponse(w http.ResponseWriter, r *http.Request, re
 	}
 }
 
-func registerRoute(m ServeMux, method, path string, handler http.HandlerFunc) {
+func registerRoute(m ServeMux, method, path string, handler http.HandlerFunc, logger *slog.Logger) {
 	if path == "" {
 		path = "/"
 	}
 	m.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method {
-			methodNotAllowed(w, r, method)
+			methodNotAllowed(w, r, method, logger)
 			return
 		}
 		handler(w, r)
@@ -208,7 +211,50 @@ func joinPath(base, suffix string) string {
 	return strings.TrimRight(base, "/") + suffix
 }
 
-func methodNotAllowed(w http.ResponseWriter, _ *http.Request, allowed string) {
+func methodNotAllowed(w http.ResponseWriter, r *http.Request, allowed string, logger *slog.Logger) {
 	w.Header().Set("Allow", allowed)
-	http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	WriteSafeError(w, r, logger, http.StatusMethodNotAllowed, "method_not_allowed", "request method is not allowed", nil)
+}
+
+// Embed the mux so consumers such as route-specific CORS can inspect its
+// registered method and path patterns.
+type publicErrorMux struct {
+	*http.ServeMux
+	logger *slog.Logger
+}
+
+func (m *publicErrorMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// A ServeMux generates its own 405 when a route matches only another
+	// method. Registered handlers, including streaming ones, receive the
+	// original writer. Only the built-in route fallback needs adapting.
+	if _, pattern := m.Handler(r); pattern == "" {
+		w = &routeFallbackWriter{ResponseWriter: w, request: r, logger: m.logger}
+	}
+	m.ServeMux.ServeHTTP(w, r)
+}
+
+// routeFallbackWriter preserves the mux's status and Allow header and replaces
+// the built-in plain-text 405 with the standard public failure. Its other
+// fallback responses pass through unchanged.
+type routeFallbackWriter struct {
+	http.ResponseWriter
+	request *http.Request
+	logger  *slog.Logger
+	refused bool
+}
+
+func (w *routeFallbackWriter) WriteHeader(status int) {
+	if status != http.StatusMethodNotAllowed {
+		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	w.refused = true
+	methodNotAllowed(w.ResponseWriter, w.request, w.Header().Get("Allow"), w.logger)
+}
+
+func (w *routeFallbackWriter) Write(body []byte) (int, error) {
+	if w.refused {
+		return len(body), nil
+	}
+	return w.ResponseWriter.Write(body)
 }

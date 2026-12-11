@@ -147,3 +147,14 @@ func TestRecordWithoutALoggerStillWrites(t *testing.T) {
 		t.Fatalf("the default logger did not get the line: %q", buf.String())
 	}
 }
+
+func TestAFilteredLoggerKeepsTheRefusalReference(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
+	ref := NewRef()
+	Record(context.Background(), logger, ref, Refusal, "code", "capability_not_held")
+	var record map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &record); err != nil || record["error_id"] != ref || record["level"] != "INFO" {
+		t.Fatal("the refusal reference is missing from the private log")
+	}
+}

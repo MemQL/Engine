@@ -20,10 +20,12 @@ import (
 	"github.com/MemQL/Engine/component/frontdoor"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/metrics"
+	"github.com/MemQL/Engine/component/server"
 	"github.com/MemQL/Engine/core/clientaddr"
 	"github.com/MemQL/Engine/core/grpclimits"
 	"github.com/MemQL/Engine/core/id"
 	"github.com/MemQL/Engine/core/publicerror"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -163,7 +165,8 @@ func sanitizeOriginPatterns(in []string) []string {
 // ServeHTTP upgrades eligible requests and proxies messages.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r == nil || r.Method != http.MethodGet {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		w.Header().Set("Allow", http.MethodGet)
+		server.WriteSafeError(w, r, h.logger, http.StatusMethodNotAllowed, "method_not_allowed", "websocket requires GET", nil)
 		return
 	}
 
@@ -185,11 +188,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// stream, and a bridge that told the stream "this one is anonymous"
 		// would have to say so over metadata a direct dialler can forge.
 		//
-		// With the flag off this branch is unreachable and the refusal is
-		// byte-for-byte what it has always been.
+		// With public reads disabled the upgrade requires an identity.
 		if !auth.PublicReadsEnabled() {
-			h.logWarn("memql websocket identity missing", "remote", remoteAddr(r))
-			http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+			server.WriteSafeError(w, r, h.logger, http.StatusUnauthorized, "unauthenticated", "websocket identity missing", nil)
 			return
 		}
 		identity = anonymousWebsocketIdentity()
@@ -1504,15 +1505,35 @@ func anonymousWebsocketIdentity() auth.UserIdentity {
 // the engine ended the stream because the session's account changed
 // (account switching). The browser reads it, with the reason
 // `account_switched`, from the close event and reloads behind its loading
-// screen. Every other end stays a normal closure.
+// screen.
 const StatusAccountSwitched websocket.StatusCode = 4001
 
 // closeFrameFor is the WebSocket close frame for the error a session ended
 // with. The engine ends a stream whose session switched account as gRPC
 // Aborted with the message `account_switched`.
 func closeFrameFor(err error) (websocket.StatusCode, string) {
-	if st, ok := status.FromError(err); ok && st.Code() == codes.Aborted && st.Message() == "account_switched" {
+	st, ok := status.FromError(err)
+	if !ok || st == nil {
+		return websocket.StatusNormalClosure, ""
+	}
+	if st.Code() == codes.Aborted && st.Message() == "account_switched" {
 		return StatusAccountSwitched, "account_switched"
+	}
+	// A terminal status from the upstream node may carry the reference it
+	// already logged. Only a structured reference goes in the close frame.
+	for _, detail := range st.Details() {
+		info, ok := detail.(*errdetails.ErrorInfo)
+		if !ok {
+			continue
+		}
+		ref := info.GetMetadata()["error_id"]
+		if !publicerror.IsRef(ref) {
+			continue
+		}
+		if st.Code() == codes.PermissionDenied || st.Code() == codes.Unauthenticated {
+			return websocket.StatusPolicyViolation, ref
+		}
+		return websocket.StatusInternalError, ref
 	}
 	return websocket.StatusNormalClosure, ""
 }

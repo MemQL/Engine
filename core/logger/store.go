@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // store.go -- the seam between a log line and the store that keeps it
@@ -492,7 +494,7 @@ func (f *fanoutHandler) Enabled(ctx context.Context, level slog.Level) bool {
 
 func (f *fanoutHandler) Handle(ctx context.Context, rec slog.Record) error {
 	var err error
-	if f.console.Enabled(ctx, rec.Level) {
+	if f.console.Enabled(ctx, rec.Level) || publicerror.Recording(ctx) {
 		err = f.console.Handle(ctx, rec)
 	}
 	if f.store.Enabled(ctx, rec.Level) {

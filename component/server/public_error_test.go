@@ -356,3 +356,54 @@ func TestReadyzSaysWhichCheckFailedAndKeepsWhyInTheLog(t *testing.T) {
 		t.Errorf("the line does not hold the failed check: %v", line)
 	}
 }
+
+func TestANamedRouteMethodRefusalUsesItsPrivateLog(t *testing.T) {
+	log := &logLines{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /operation/{id}", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	s, err := NewNetHTTP("public-error-test", WithStrictServer(failingHealth{}), WithBaseRouter(mux), WithLoggerWriter(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := servedBy(t, s)
+	for _, path := range []string{"/healthz", "/readyz", "/livez", "/operation/entry"} {
+		t.Run(path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodDelete, path, nil)
+			h.ServeHTTP(rec, req)
+			if rec.Header().Get("Allow") == "" {
+				t.Fatal("method refusal lost Allow")
+			}
+			env := envelopeOf(t, rec, http.StatusMethodNotAllowed, "method_not_allowed")
+			if lines := log.withRef(t, env.ErrorId); len(lines) != 1 {
+				t.Fatalf("private log has %d records for the reference", len(lines))
+			}
+		})
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/no-such-route", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown path got %d", rec.Code)
+	}
+}
+
+// The router exposes method matching to CORS so an operation with its own
+// preflight keeps that policy when method refusals are mapped to public errors.
+func TestAMappedMethodRefusalPreservesTheRoutesPreflight(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("OPTIONS /operation", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Access-Control-Allow-Headers", "X-Operation")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	s, err := NewNetHTTP("public-error-test", WithStrictServer(failingHealth{}), WithBaseRouter(mux))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodOptions, "/operation", nil)
+	req.Header.Set("Origin", "https://example.test")
+	rec := httptest.NewRecorder()
+	servedBy(t, s).ServeHTTP(rec, req)
+	if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "X-Operation" {
+		t.Fatalf("route preflight headers = %q", got)
+	}
+}

@@ -24,7 +24,9 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"nhooyr.io/websocket"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -327,4 +329,55 @@ func (s *queryErrorService) Stream(stream memqlv1.MemqlService_StreamServer) err
 			return err
 		}
 	}
+}
+
+func TestPreUpgradeRefusalHasOneLoggedReference(t *testing.T) {
+	t.Setenv(auth.PublicReadsEnabledEnv, "false")
+	for _, tc := range []struct {
+		method string
+		status int
+		code   string
+	}{{"POST", 405, "method_not_allowed"}, {"GET", 401, "unauthenticated"}} {
+		t.Run(tc.method, func(t *testing.T) {
+			log := &bridgeLog{}
+			h := &Handler{logger: log.logger()}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tc.method, "/ws", nil))
+			require.Equal(t, tc.status, rec.Code)
+			var body map[string]string
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+			require.Equal(t, publicerror.Message, body["message"])
+			require.Equal(t, tc.code, body["code"])
+			require.True(t, publicerror.IsRef(body["error_id"]))
+			require.Len(t, log.under(t, body["error_id"]), 1)
+		})
+	}
+}
+
+type terminalErrorService struct {
+	memqlv1.UnimplementedMemqlServiceServer
+	err error
+}
+
+func (s *terminalErrorService) Stream(stream memqlv1.MemqlService_StreamServer) error {
+	if _, err := stream.Recv(); err != nil {
+		return err
+	}
+	return s.err
+}
+
+func TestATerminalStreamRefusalRelaysTheNodesReference(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ref := publicerror.NewRef()
+	st, err := status.New(codes.PermissionDenied, publicerror.Message).WithDetails(&errdetails.ErrorInfo{Reason: "capability_not_held", Metadata: map[string]string{"error_id": ref}})
+	require.NoError(t, err)
+	bridge := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, &terminalErrorService{err: st.Err()}, bridgeSetup{log: bridge}))
+	_, _, err = conn.Read(ctx)
+	var closeErr websocket.CloseError
+	require.ErrorAs(t, err, &closeErr)
+	require.Equal(t, websocket.StatusPolicyViolation, closeErr.Code)
+	require.Equal(t, ref, closeErr.Reason)
+	require.Empty(t, bridge.under(t, ref))
 }

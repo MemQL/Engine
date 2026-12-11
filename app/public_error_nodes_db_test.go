@@ -110,6 +110,25 @@ func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) 
 	require.Len(t, who.Rows(), 1)
 	require.Equal(t, "reader", who.Rows()[0]["role"])
 
+	// This annotated read reaches the DSL capability gate separately from
+	// the data-plane write refusal below.
+	t.Run("missing DSL capability", func(t *testing.T) {
+		_, err := queries.PatIdentitiesForUser(ctx, client.PatIdentitiesForUserArgs{UserId: user})
+		var refused *client.QueryError
+		require.ErrorAs(t, err, &refused)
+		require.Equal(t, "PermissionDenied", refused.Code)
+		require.Equal(t, "capability_not_held", refused.ProtocolCode)
+		require.Equal(t, publicerror.Message, refused.Message)
+		require.True(t, publicerror.IsRef(refused.Reference))
+		require.NotContains(t, err.Error(), "reader")
+		require.NotContains(t, err.Error(), "principal")
+		lines := apiLog.linesWith(refused.Reference)
+		require.Len(t, lines, 1)
+		for _, diagnosis := range []string{"capability_not_held", "patIdentitiesForUser", "update on principal", "reader"} {
+			require.Contains(t, lines[0], diagnosis)
+		}
+	})
+
 	account := "refused-" + id.NewShortId()
 	_, err = queries.CreateAccount(ctx, client.CreateAccountArgs{AccountId: account, Name: "Refused"})
 	var refused *client.QueryError
