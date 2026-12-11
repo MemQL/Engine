@@ -27,6 +27,7 @@ replace (
 
 require (
 	github.com/MemQL/Engine/component/auth v0.0.0
+	github.com/MemQL/Engine/component/bus v0.0.0
 	github.com/MemQL/Engine/component/database v0.0.0
 	github.com/MemQL/Engine/component/events v0.0.0
 	github.com/MemQL/Engine/component/grpc/gen v0.0.0
@@ -38,6 +39,7 @@ require (
 	github.com/MemQL/Engine/component/provenance v0.0.0
 	github.com/MemQL/Engine/core v0.0.0
 	github.com/MemQL/Engine/dsl v0.0.0
+	github.com/robfig/cron/v3 v3.0.1
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
 	github.com/uptrace/bun/dialect/pgdialect v1.3.0
@@ -46,7 +48,6 @@ require (
 )
 
 require (
-	github.com/MemQL/Engine/component/bus v0.0.0 // indirect
 	github.com/MemQL/Engine/component/bus/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/config v0.0.0 // indirect
 	github.com/MemQL/Engine/component/frontdoor v0.0.0 // indirect

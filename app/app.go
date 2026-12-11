@@ -109,11 +109,12 @@ type App struct {
 	registry memoryNodesDatabase.Registry
 
 	// Phase 3: engine
-	engine           *memql.MemQLEngine
-	eventBus         *events.Bus
-	busWiring        *bus.Wiring
-	automationLoader *automations.Loader
-	stepRegistry     *automationSteps.Registry
+	engine              *memql.MemQLEngine
+	eventBus            *events.Bus
+	busWiring           *bus.Wiring
+	automationScheduler *automations.Scheduler
+	automationLoader    *automations.Loader
+	stepRegistry        *automationSteps.Registry
 
 	// Phase 4: integrations
 	// identityService is the sign-in node's own service; nil on the API node.

@@ -11,8 +11,9 @@ package automations
 //   - it does not run as the maintenance principal: it runs as the ordinary
 //     system actor of an automation that is not the engine's;
 //   - the engine's own automation of that name still does;
-//   - the name reaches the engine's automation, in the loaded set, whatever
-//     the order the two were loaded in;
+//   - the name reaches the engine's automation, in the loaded set and
+//     through the scheduler's registry, whatever the order the two were
+//     loaded in;
 //   - the node still starts: the other copy is left out, not a load refusal.
 
 import (
@@ -85,7 +86,8 @@ func (p *actorProbe) Execute(ctx context.Context, step *Step, _ *StepContext) (*
 	return &StepResult{StepId: step.ID, Status: "completed", Result: map[string]any{}, StartedAt: now, CompletedAt: now}, nil
 }
 
-// runAs runs a and answers the principal its one step ran as.
+// runAs runs a and answers the principal its steps ran as: every step runs
+// as the same one.
 func runAs(t *testing.T, a *Automation) *auth.AccessContext {
 	t.Helper()
 	probe := &actorProbe{}
@@ -94,8 +96,13 @@ func runAs(t *testing.T, a *Automation) *auth.AccessContext {
 	if _, err := e.Execute(context.Background(), a, "manual"); err != nil {
 		t.Fatalf("run %s (%s): %v", a.Name, a.Origin, err)
 	}
-	if len(probe.actors) != 1 || probe.actors[0] == nil {
-		t.Fatalf("run %s (%s): recorded %v, want one step's principal", a.Name, a.Origin, probe.actors)
+	if len(probe.actors) == 0 {
+		t.Fatalf("run %s (%s): no step ran, want each step's principal", a.Name, a.Origin)
+	}
+	for _, ac := range probe.actors {
+		if ac == nil || ac != probe.actors[0] {
+			t.Fatalf("run %s (%s): recorded %v, want one principal for every step", a.Name, a.Origin, probe.actors)
+		}
 	}
 	return probe.actors[0]
 }
@@ -124,6 +131,61 @@ func TestAnAutomationThatIsNotTheEnginesRunsAsTheOrdinaryActor(t *testing.T) {
 		if ac.UserId != "system:automation:"+name || ac.Role != auth.RoleReader {
 			t.Errorf("%s from %s ran as %q with role %q, want the ordinary system actor", name, a.Origin, ac.UserId, ac.Role)
 		}
+	}
+}
+
+// Loaded the way a node loads it: a mounted runtime domain declares an
+// automation under a name the engine's own tree also declares. The node loads
+// (no refusal), the name belongs to the engine's automation alone, and that
+// automation keeps the principal.
+func TestABorrowedNameLeavesTheEnginesAutomationAndItsPrincipal(t *testing.T) {
+	mountBorrowedDomain(t, borrowedName)
+
+	loaded, err := NewLoader(LoaderOptions{}).LoadAll()
+	if err != nil {
+		t.Fatalf("a runtime domain holding an engine automation's name must not refuse the load: %v", err)
+	}
+	var named []*Automation
+	for _, a := range loaded {
+		if a != nil && a.Name == borrowedName {
+			named = append(named, a)
+		}
+	}
+	for _, a := range named {
+		if !isEngineCopy(a) {
+			ac := runAs(t, a)
+			t.Errorf("the load kept %s from %s, which runs as %q (role %q, cluster owner %v): the name is the engine's own automation's",
+				a.Name, a.Origin, ac.UserId, ac.Role, ac.IsClusterOwner())
+		}
+	}
+	if len(named) != 1 || !isEngineCopy(named[0]) {
+		t.Fatalf("%d automations named %s loaded, want exactly the engine's", len(named), borrowedName)
+	}
+	if ac := runAs(t, named[0]); ac.UserId != "system:maintenance:"+borrowedName || !ac.IsClusterOwner() {
+		t.Errorf("the engine's %s ran as %q (cluster owner %v), want its maintenance principal", borrowedName, ac.UserId, ac.IsClusterOwner())
+	}
+
+	// The scheduler's registry holds the engine's automation too, and it is
+	// what a trigger by name and a sub-automation call read.
+	s, err := NewScheduler(SchedulerOptions{Loader: NewLoader(LoaderOptions{}), Engine: &memql.MemQLEngine{}, StepRegistry: &actorProbe{}})
+	if err != nil {
+		t.Fatalf("NewScheduler: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.Start(ctx)
+	defer s.Stop(context.Background())
+	select {
+	case <-s.Ready():
+	case <-time.After(30 * time.Second):
+		t.Fatal("scheduler did not become ready")
+	}
+	if got := s.LookupAutomation(borrowedName); got == nil || !isEngineCopy(got) {
+		origin := "<none>"
+		if got != nil {
+			origin = got.Origin
+		}
+		t.Fatalf("the scheduler registered %s from %s, want the engine's", borrowedName, origin)
 	}
 }
 

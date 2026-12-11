@@ -10,6 +10,7 @@ package automations
 // executor would see.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -320,6 +321,112 @@ func TestV1LogicReturnOnlyBodyRuns(t *testing.T) {
 // the trigger filter
 // ---------------------------------------------------------------------------
 
+// graphCreatedEvent is a graph.node.created event as executor_mutation.go
+// publishes it: the stored payload flattened onto the top level and again
+// under `payload`, with the node's intrinsics beside them.
+func graphCreatedEvent(concept, id string, payload map[string]any) events.Event {
+	flat := map[string]any{
+		"id": id, "nodeId": id, "concept": concept, "nodeType": "node",
+		"actor": "user-7", "createdAt": "2026-09-13T10:00:00Z",
+		"payload": payload,
+	}
+	for k, v := range payload {
+		flat[k] = v
+	}
+	ev := events.NewEvent("graph.node.created."+concept, events.KindNodeCreated, flat)
+	ev.Metadata = map[string]string{"actor": "user-7"}
+	return ev
+}
+
+// TestTriggerFilterStartsWithLoadsAndFires: a v1 `@filter(row => ...)` loads
+// (parsed once into Trigger.FilterLambda) and decides whether the automation
+// fires, reading the triggering ROW -- its payload bare, its intrinsics
+// (`row.concept`, `row.id`) as columns -- and `startsWith` over it.
+func TestTriggerFilterStartsWithLoadsAndFires(t *testing.T) {
+	const concept = "v1:probe:thing"
+	a := loadV1(t, `{
+		"name": "archivedOnly",
+		"trigger": {
+			"event": "graph.node.created.`+concept+`",
+			"filter": "row => row.status startsWith \"arch\" && row.concept == \"`+concept+`\" && row.id != \"\""
+		},
+		"steps": [{"id": "fire", "type": "function", "function": {"name": "fire", "args": {"status": {"$expr": "event.payload.status"}}}}]
+	}`)
+	if a.Trigger.FilterLambda == nil || a.Trigger.FilterLambda.Params[0] != "row" {
+		t.Fatalf("the filter was not parsed into a lambda at load: %+v", a.Trigger)
+	}
+
+	bus := events.NewBus()
+	defer bus.Close()
+	var buf bytes.Buffer
+	s := newMinimalScheduler(&buf, bus)
+	probe := &v1ProbeRegistry{}
+	s.eventExecutor = NewExecutor(ExecutorOptions{Logger: s.logger, EventBus: bus, StepRegistry: probe})
+	s.automations[a.Name] = a
+	if err := s.subscribeToEventTrigger(a); err != nil {
+		t.Fatalf("subscribe: %v", err)
+	}
+
+	bus.PublishSync(graphCreatedEvent(concept, "thing-1", map[string]any{"status": "active"}))
+	if probe.ran("fire") {
+		t.Fatalf("fired for status \"active\"; scheduler log:\n%s", buf.String())
+	}
+	bus.PublishSync(graphCreatedEvent(concept, "thing-2", map[string]any{"status": "archived"}))
+	c := probe.call(t, "fire")
+	wantValues(t, c, map[string]any{"status": "archived"})
+}
+
+// TestTriggerFilterScope: beside its row, a v1 filter reads the rest of the
+// filter's state -- the args binding validated before it, the event envelope
+// and the actor, which for a bus trigger is the denying no-caller envelope.
+// An args field is read args.<field>: a bare name is refused at load.
+func TestTriggerFilterScope(t *testing.T) {
+	const concept = "v1:probe:thing"
+	a := loadV1(t, `{
+		"name": "scoped",
+		"args": {"fields": [{"name": "status", "type": "string", "optional": true}]},
+		"trigger": {
+			"event": "graph.node.created.`+concept+`",
+			"filter": "row => row.status == args.status && args.status == \"archived\" && event.topic startsWith \"graph.node.created.\" && actor.userId == \"\" && !actor.isClusterOwner"
+		},
+		"steps": [{"id": "fire", "type": "function", "function": {"name": "fire"}}]
+	}`)
+	for _, c := range []struct {
+		status string
+		fires  bool
+	}{{"active", false}, {"archived", true}} {
+		ev := graphCreatedEvent(concept, "thing-"+c.status, map[string]any{"status": c.status})
+		bound, _, err := bindEventArgs(a, &ev)
+		if err != nil {
+			t.Fatalf("bind: %v", err)
+		}
+		got, err := evaluateTriggerFilter(a, &ev, bound)
+		if err != nil {
+			t.Fatalf("filter over status %q: %v", c.status, err)
+		}
+		if got != c.fires {
+			t.Fatalf("filter over status %q = %v, want %v", c.status, got, c.fires)
+		}
+	}
+}
+
+// TestTriggerRow: the row a filter's parameter binds, built from the parts of
+// a graph event a payload key cannot shadow.
+func TestTriggerRow(t *testing.T) {
+	ev := graphCreatedEvent("v1:probe:thing", "thing-9", map[string]any{"status": "x", "concept": "shadowed"})
+	row := TriggerRow(&ev)
+	if row.ID != "thing-9" || row.Concept != "v1:probe:thing" || row.Type != "node" || row.CreatedBy != "user-7" {
+		t.Fatalf("row intrinsics = %+v", row)
+	}
+	if row.Payload["status"] != "x" || row.CreatedAt.IsZero() {
+		t.Fatalf("row payload/createdAt = %+v", row)
+	}
+	plain := events.NewEvent("app.custom", events.KindMessage, map[string]any{"status": "y"})
+	if got := TriggerRow(&plain); got.Payload["status"] != "y" || got.ID != "" {
+		t.Fatalf("a non-graph event's row = %+v, want its payload and no intrinsics", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // the retired spellings
 // ---------------------------------------------------------------------------
@@ -417,6 +524,41 @@ func TestV1StringFieldsAreValueLeaves(t *testing.T) {
 	e.SetCustom("args", map[string]any{"kind": "done"})
 	if v, err := e.EvalV1(context.Background(), byID["pub"].Exprs.Topic); err != nil || v != "app.done" {
 		t.Errorf("topic = %#v, %v", v, err)
+	}
+}
+
+// TestTriggerFilterMustBeALambda: a trigger filter is a one-parameter lambda
+// over the triggering row, parsed at load and decided over that row. The
+// string evaluator's filter -- a bare condition over `payload` -- is refused
+// at load, rather than handed to anything as text.
+func TestTriggerFilterMustBeALambda(t *testing.T) {
+	const concept = "v1:probe:thing"
+	a, err := NewLoader(LoaderOptions{}).parseJSON([]byte(`{
+		"name": "lambdaFilter",
+		"trigger": {"event": "graph.node.created.`+concept+`", "filter": "row => row.status == \"archived\""},
+		"steps": [{"id": "fire", "type": "function", "function": {"name": "fire"}}]
+	}`), "test:lambda")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if a.Trigger.FilterLambda == nil {
+		t.Fatal("the filter was not parsed as a lambda")
+	}
+	for status, want := range map[string]bool{"archived": true, "active": false} {
+		ev := graphCreatedEvent(concept, "thing-"+status, map[string]any{"status": status})
+		got, err := evaluateTriggerFilter(a, &ev, nil)
+		if err != nil || got != want {
+			t.Fatalf("filter over %q = %v, %v; want %v", status, got, err, want)
+		}
+	}
+	// A filter that is not a lambda is refused at load.
+	_, err = NewLoader(LoaderOptions{}).parseJSON([]byte(`{
+		"name": "plainFilter",
+		"trigger": {"event": "graph.node.created.`+concept+`", "filter": "payload.status == \"archived\""},
+		"steps": [{"id": "fire", "type": "function", "function": {"name": "fire"}}]
+	}`), "test:plain")
+	if err == nil {
+		t.Fatal("a filter that is not a lambda loaded")
 	}
 }
 

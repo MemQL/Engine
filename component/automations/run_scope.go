@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/language/ast"
 	"github.com/MemQL/Engine/component/memql"
 )
@@ -246,4 +247,66 @@ func (s *bindScope) Lookup(name string) (any, bool) {
 		return s.value, true
 	}
 	return s.parent.Lookup(name)
+}
+
+// evaluateTriggerFilterV1 evaluates a v1 `@filter(row => ...)`: the lambda's
+// parameter is the triggering ROW, the rest of the scope is the filter's
+// run state (the event envelope, the args binding, the denying actor).
+func evaluateTriggerFilterV1(lam *ast.LambdaExpr, event *events.Event, evaluator *Evaluator) (bool, error) {
+	scope := &bindScope{name: lam.Params[0], value: TriggerRow(event), parent: evaluator.RunScope()}
+	return memql.EvalCondition(context.Background(), lam.Body, scope, evaluator.ExprOptions())
+}
+
+// TriggerRow is the row a trigger filter's parameter binds: the triggering
+// event read as a stored row.
+//
+// A graph CDC event (graph.node.<action>.<concept>, executor_mutation.go)
+// carries `id` / `nodeId`, `concept`, `nodeType`, `actor`, `createdAt` (on
+// .created), the stored payload FLATTENED onto the top level -- so a payload
+// key could shadow any of those -- and the full stored payload again under
+// `payload`. So the row is built from the parts that cannot be shadowed where
+// that is possible: its payload is the `payload` object, its id the `nodeId`
+// alias, its concept the topic's concept segment, its creator the actor the
+// bus stamped in the event metadata, and its createdAt the payload's
+// `createdAt`, else the event's own time (an .updated event carries none).
+//
+// Any other event has no row: its whole payload becomes the row's payload,
+// with no intrinsics, so `row.<field>` still reads what the event carried.
+func TriggerRow(event *events.Event) memql.ExprRow {
+	if event == nil {
+		return memql.ExprRow{}
+	}
+	payload := event.Payload
+	stored, isGraphRow := payload["payload"].(map[string]any)
+	if !strings.HasPrefix(event.Topic, "graph.node.") || !isGraphRow {
+		return memql.ExprRow{Payload: payload}
+	}
+	row := memql.ExprRow{Payload: stored}
+	if id, ok := payload["nodeId"].(string); ok {
+		row.ID = id
+	} else if id, ok := payload["id"].(string); ok {
+		row.ID = id
+	}
+	if segs := strings.SplitN(event.Topic, ".", 4); len(segs) == 4 {
+		row.Concept = segs[3]
+	} else if c, ok := payload["concept"].(string); ok {
+		row.Concept = c
+	}
+	if t, ok := payload["nodeType"].(string); ok {
+		row.Type = t
+	}
+	if a := event.Metadata["actor"]; a != "" {
+		row.CreatedBy = a
+	} else if a, ok := payload["actor"].(string); ok {
+		row.CreatedBy = a
+	}
+	if s, ok := payload["createdAt"].(string); ok {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			row.CreatedAt = t
+		}
+	}
+	if row.CreatedAt.IsZero() && !event.Timestamp.IsZero() {
+		row.CreatedAt = event.Timestamp
+	}
+	return row
 }

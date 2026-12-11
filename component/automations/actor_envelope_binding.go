@@ -28,3 +28,12 @@ func bindActorEnvelope(ctx context.Context, evaluator *Evaluator) {
 	ac, _ := auth.AccessFromContext(ctx)
 	evaluator.SetCustom("actor", auth.ActorEnvelopeMap(ac))
 }
+
+// bindNoCallerActorEnvelope binds the denying envelope where there is
+// provably no caller -- a background event trigger or scheduler tick is
+// not acting on anyone's behalf. Spelled separately so the absence is a
+// stated fact at the call site rather than an incidental
+// context.Background().
+func bindNoCallerActorEnvelope(evaluator *Evaluator) {
+	evaluator.SetCustom("actor", auth.ActorEnvelopeMap(nil))
+}

@@ -36,7 +36,7 @@ func TestReadinessRefusesAMissingNodeStoreTable(t *testing.T) {
 	if err := service.AssertCriticalSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{`"MemoryNodes"`, `"SecretMemoryNodes"`, "memory_node_schemas"} {
+	for _, table := range []string{`"MemoryNodes"`, `"SecretMemoryNodes"`, "memory_node_schemas", "automation_execution_claims"} {
 		execScratch(t, db, `ALTER TABLE `+table+` RENAME TO test_missing_table`)
 		if err := service.AssertCriticalSchema(ctx); err == nil || !strings.Contains(err.Error(), table) {
 			t.Errorf("readiness with %s missing: %v, want an error naming it", table, err)

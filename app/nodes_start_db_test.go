@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -24,11 +25,14 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
+	"github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/server"
 	"github.com/MemQL/Engine/integrations/groups"
 	"github.com/MemQL/Engine/sdk/go/client"
@@ -63,6 +67,12 @@ const nodesRedirectURI = "http://127.0.0.1:7421/callback"
 // seeds are written, and until the role rows are all in, the role catalog
 // built from them misses grants: a claim that early reads the owner's
 // organization as absent and answers "Setup could not finish", for a retry.
+//
+// It waits for the start-up automations too. Each node emits system.startup
+// once it is ready, and its scheduler fires the automations on it: every node
+// writes its own node row, and the API node writes the cluster row and the
+// self account, a starter nobody has configured. The claim then configures
+// that account as the owner's organization.
 func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.T) {
 	keepProcessState(t)
 	dsn := dbtest.EmptyDatabase(t, "two nodes on a brand-new database")
@@ -109,6 +119,18 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 		require.NoError(t, node.engine.ReloadCapabilityCatalog(ctx))
 	}
 
+	// The start-up automations' rows: each node's own, the cluster's and the
+	// self account, which the seed leaves unconfigured and ownerless.
+	db := signIn.BunDB()
+	for _, node := range []*App{signIn, api} {
+		waitForStartupRow(t, ctx, db, "v1:cluster:node", node.nodeIdentity.ID)
+	}
+	waitForStartupRow(t, ctx, db, "v1:cluster:cluster", "self")
+	seeded := waitForStartupRow(t, ctx, db, "v1:accounts:account", "self")
+	require.Equal(t, "My company", seeded["name"])
+	require.Empty(t, seeded["configuredAt"], "the seed leaves the account unconfigured")
+	require.Empty(t, seeded["ownerUserId"], "the seed leaves the account ownerless")
+
 	// 3. THE CLAIM, on the sign-in node.
 	cfg, err := identity.LoadConfigFromEnv()
 	require.NoError(t, err)
@@ -144,15 +166,36 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NoError(t, err)
 
 	passkey := newNodesPasskey(t)
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Bootstrap "+enrolment, identityhttp.WebAuthnRegisterFinishRequest{
-		ChallengeId: creation.ChallengeId,
-		Credential:  passkey.create(t, creation.CreationOptions.Response.Challenge.String()),
-	})
+	credential := passkey.create(t, creation.CreationOptions.Response.Challenge.String())
+	// The claim's own writes start automations that write rows it goes on to
+	// write: renaming the seeded account starts refreshAccountGroup, which
+	// renames the account's group and adds the owner to it, as the claim does.
+	// A claim that loses that race answers bootstrap_incomplete, and the setup
+	// page retries the step, which resumes at the same rows with the passkey
+	// already recorded.
+	for attempt := 1; ; attempt++ {
+		status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Bootstrap "+enrolment, identityhttp.WebAuthnRegisterFinishRequest{
+			ChallengeId: creation.ChallengeId,
+			Credential:  credential,
+		})
+		if status != http.StatusConflict || !strings.Contains(string(body), "bootstrap_incomplete") || attempt == 3 {
+			break
+		}
+		t.Logf("the claim's attempt %d answered %d %s; retrying the step", attempt, status, strings.TrimSpace(string(body)))
+	}
 	require.Equal(t, http.StatusOK, status, string(body))
 
 	hasOwner, err = store.HasOwnerUser(ctx)
 	require.NoError(t, err)
 	require.True(t, hasOwner, "the claim made an owner")
+
+	// The claim configured the account the seed wrote: the owner's
+	// organization, under the name the claim gave it.
+	claimed := startupRow(t, ctx, db, "v1:accounts:account", "self")
+	require.Equal(t, "Example Organization", claimed["name"])
+	require.NotEmpty(t, claimed["configuredAt"], "the claim configures the seeded account")
+	ownerID, _ := claimed["ownerUserId"].(string)
+	require.Equal(t, string(handle), memql.BareShortId(ownerID))
 
 	// 4. THE SIGN-IN, on the sign-in node: the passkey on its page, an auth
 	// code on the client's loopback callback, and the code redeemed with the
@@ -261,10 +304,12 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 }
 
 // nodeEnv points the next node at its own addresses: its HTTP server, its
-// stream server and its mesh listener.
+// stream server and its mesh listener. It gives the node an id of its own, as
+// each program of a deployment has, so each writes its own node row.
 func nodeEnv(t *testing.T, nodeType, httpAddress string) {
 	t.Helper()
 	t.Setenv("MEMQL_NODE_TYPE", nodeType)
+	t.Setenv("MEMQL_NODE_ID", "fresh-"+nodeType)
 	t.Setenv("MEMQL_SERVER_ADDRESS", httpAddress)
 	t.Setenv("MEMQL_GRPC_ADDRESS", loopbackAddress(t))
 	t.Setenv("MEMQL_NODE_SERVICE_ADDRESS", loopbackAddress(t))
@@ -331,6 +376,39 @@ func startNode(t *testing.T, ctx context.Context, name string, build func(*slog.
 	require.NotNil(t, seeds, "the %s node seeds its rows at start", name)
 	require.NoError(t, seeds.Start(readyCtx))
 	return a
+}
+
+// startupRow is the latest version of the row of concept whose short id is id,
+// read from the instance's database, or nil while there is none.
+func startupRow(t *testing.T, ctx context.Context, db *bun.DB, concept, id string) map[string]any {
+	t.Helper()
+	var row memorynodes.MemoryNode
+	err := db.NewSelect().Model(&row).Where("concept = ?", concept).Where("id = ?", concept+":"+id).
+		OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(row.Payload, &payload))
+	return payload
+}
+
+// waitForStartupRow waits for a row a start-up automation writes. The
+// automations run on system.startup, which a node emits once it is ready, so
+// the row can come after the node does.
+func waitForStartupRow(t *testing.T, ctx context.Context, db *bun.DB, concept, id string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if row := startupRow(t, ctx, db, concept, id); row != nil {
+			return row
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s row %q a minute after the nodes started: the start-up automations did not run", concept, id)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // keepProcessState puts back, when the test ends, what a running node sets for

@@ -131,3 +131,28 @@ func TestActorResolutionIsNotPositionDependent(t *testing.T) {
 		}
 	}
 }
+
+// TestUnresolvedActorPathIsNeverItsOwnText guards the failure MODE rather than
+// any one position: whatever a position does with an actor reference, it must
+// never hand back the path text, and with no caller it must never read as
+// owner.
+func TestUnresolvedActorPathIsNeverItsOwnText(t *testing.T) {
+	// The denying envelope -- no caller -- and an unseeded run, which RunScope
+	// answers with the same envelope (run_scope.go).
+	noCaller := NewEvaluator()
+	bindNoCallerActorEnvelope(noCaller)
+	for name, e := range map[string]*Evaluator{"no caller": noCaller, "unseeded": NewEvaluator()} {
+		for _, pos := range actorPositions() {
+			got := pos.eval(t, e, "isClusterOwner")
+			if s, ok := got.(string); ok && strings.Contains(s, "actor.") {
+				t.Errorf("%s: actor.isClusterOwner in a %s = %q -- the raw path text, which is truthy; an authorization predicate reading this is fail-OPEN", name, pos.name, s)
+			}
+			if got == true {
+				t.Errorf("%s: actor.isClusterOwner in a %s = true with NO caller; the denying envelope must not read as owner", name, pos.name)
+			}
+		}
+		if got := evalActorValue(t, e, `actor.isClusterOwner ? "ALLOW" : "DENY"`); got != "DENY" {
+			t.Errorf("%s: a ternary over the actor = %#v with NO caller, want \"DENY\" (memql#2819)", name, got)
+		}
+	}
+}

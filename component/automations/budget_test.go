@@ -1,8 +1,11 @@
 package automations
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/uptrace/bun"
 )
 
 // newTestBudget builds an automation budget with a controllable clock so the
@@ -95,5 +98,45 @@ func TestAutomationBudget_AlertReason_ThrottledOncePerWindow(t *testing.T) {
 	b.admit("a") // refills the cap
 	if ok, reason := b.admit("a"); ok || reason == "" {
 		t.Fatalf("after the window rolls, a new block must alert again")
+	}
+}
+
+// --- cluster-guard fail-open bound (memql#1142) --------------------------
+
+// TestClusterGuard_FailOpenBounded: with no DB the guard fails OPEN, but only
+// up to the unguarded budget; past it, it fails CLOSED (skips) so a DB outage
+// cannot become an unbounded double-fire multiplier.
+func TestClusterGuard_FailOpenBounded(t *testing.T) {
+	g := NewClusterExecutionGuard(func() *bun.DB { return nil }, nil)
+	clock := time.Unix(2000, 0)
+	g.now = func() time.Time { return clock }
+	g.unguardedMax = 3
+	g.unguardedWindow = 60 * time.Second
+
+	// First 3 unguarded executions are admitted (fail-open).
+	for i := 0; i < 3; i++ {
+		if !g.Claim(context.Background(), "stormAutomation", "key") {
+			t.Fatalf("unguarded execution %d should fail OPEN (<= budget 3)", i)
+		}
+	}
+	// The 4th fails CLOSED -- the fail-open path is now bounded.
+	if g.Claim(context.Background(), "stormAutomation", "key") {
+		t.Fatalf("4th unguarded execution must fail CLOSED once the budget is exhausted")
+	}
+	// After the window rolls, fail-open resumes.
+	clock = clock.Add(61 * time.Second)
+	if !g.Claim(context.Background(), "stormAutomation", "key") {
+		t.Fatalf("after the window rolls, the fail-open budget must replenish")
+	}
+}
+
+// A cap of 0 preserves the pre-#1142 pure fail-open behavior (unlimited).
+func TestClusterGuard_FailOpenUnlimitedWhenCapZero(t *testing.T) {
+	g := NewClusterExecutionGuard(func() *bun.DB { return nil }, nil)
+	g.unguardedMax = 0
+	for i := 0; i < 500; i++ {
+		if !g.Claim(context.Background(), "a", "k") {
+			t.Fatalf("with cap 0 the fail-open path must be unlimited (call %d)", i)
+		}
 	}
 }

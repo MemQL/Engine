@@ -12,7 +12,7 @@ import (
 )
 
 // engineAndBus creates the MemQL engine, the component bus wiring and the
-// event bus, and loads the automation tree.
+// event bus, loads the automation tree and builds its scheduler.
 func (a *App) engineAndBus() {
 	memEngine, err := a.overrides.NewEngine(nil)
 	if err != nil {
@@ -69,21 +69,66 @@ func (a *App) engineAndBus() {
 		Registry: a.registry,
 	})
 
-	// Strict automation boot: a load error refuses the start here, where
-	// a.fatal still can, instead of a node coming up green with a broken
-	// automation missing. MEMQL_DSL_ALLOW_SKIPS is the shared operator
-	// break-glass.
-	if _, err := a.automationLoader.LoadAll(); err != nil {
+	// Strict automation boot (memql#2830). The scheduler loads automations
+	// from its own goroutine, where a load error can only be LOGGED -- the
+	// node would come up green with the broken automation silently missing.
+	// So gate it here, synchronously, where a.fatal can still refuse the
+	// boot. This is the automation-tree half of the same strict-boot
+	// contract engine.Init enforces for every other construct kind;
+	// MEMQL_DSL_ALLOW_SKIPS is the shared operator break-glass.
+	loadedAutomations, err := a.automationLoader.LoadAll()
+	if err != nil {
 		a.fatal("automation tree failed to load", "error", err, "component", automations.ComponentName)
 	}
 
 	a.stepRegistry = automationSteps.NewRegistry()
+
+	// #561: elect one cluster-wide owner of SCHEDULED (cron) automations via
+	// a Postgres advisory lock, so the daily purges run once across the whole
+	// cluster instead of once per node-type (and once per replica once the
+	// node-types scale). Started BEFORE the scheduler so the lock is held by
+	// the time the first cron can fire.
+	//
+	// memql#1930: the lock is session-scoped and held for the leader's
+	// LIFETIME, so it resolves its connection via the DIRECT (non-pooled)
+	// endpoint -- a transaction-mode pooler would recycle the backend out
+	// from under the held lock. Unchanged when DIRECT_DSN is unset.
+	cronLeader := automations.NewCronLeader(a.directDBGetter(), a.Logger)
+	a.Dependencies = append(a.Dependencies, cronLeader)
+
+	// #561: cross-replica idempotency for EVENT-triggered automations. When a
+	// node-type runs >=2 replicas an event can reach more than one (the
+	// EventBridge dedup is per-process); the guard claims each execution in
+	// the DB so exactly one replica runs it, and logs/counts any prevented
+	// duplicate so a double-fire is always observable.
+	clusterGuard := automations.NewClusterExecutionGuard(a.db.BunDB, a.Logger)
+	a.Dependencies = append(a.Dependencies, clusterGuard)
+
+	scheduleGate, err := a.scheduledAutomationGate(cronLeader, loadedAutomations)
+	if err != nil {
+		a.fatal("invalid automation schedule placement", "error", err)
+	}
+	a.automationScheduler, err = automations.NewScheduler(automations.SchedulerOptions{
+		Logger:       nil,
+		Loader:       a.automationLoader,
+		Engine:       a.engine,
+		EventBus:     a.eventBus,
+		StepRegistry: a.stepRegistry,
+		LeaderGate:   cronLeader.IsLeader,
+		ScheduleGate: scheduleGate,
+		ClusterGuard: clusterGuard,
+	})
+	if err != nil {
+		a.fatal("failed to create automation scheduler", "error", err, "component", automations.ComponentName)
+	}
+	a.automationScheduler.SetWiring(a.busWiring)
 
 	// The multi-step logic dispatcher, over the same step registry the
 	// automation runtime uses.
 	a.engine.SetLogicRunner(automations.NewLogicRunner(a.engine, a.stepRegistry, a.Logger))
 
 	a.Dependencies = append(a.Dependencies, a.engine)
+	a.Dependencies = append(a.Dependencies, a.automationScheduler)
 
 	// Account stamping's rollout switch (component/memql/account_ownership_runner.go).
 	// The engine records the account of a row only once every live node runs

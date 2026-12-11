@@ -16,9 +16,10 @@ import (
 // mixed-case identifier MUST carry embedded double-quotes or Postgres folds it
 // to lower-case and the lookup spuriously fails.
 var criticalTables = []string{
-	`"MemoryNodes"`,       // the time-series node store
-	`"SecretMemoryNodes"`, // the rows of secret concepts
-	"memory_node_schemas", // every row's schema, stored once and referenced
+	`"MemoryNodes"`,               // the time-series node store
+	`"SecretMemoryNodes"`,         // the rows of secret concepts
+	"memory_node_schemas",         // every row's schema, stored once and referenced
+	"automation_execution_claims", // single-flight automation claims (#624 regression)
 }
 
 // AssertCriticalSchema returns a non-nil error if any required table is absent

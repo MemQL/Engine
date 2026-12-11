@@ -252,6 +252,12 @@ func (a *Automation) IsEventTriggered() bool {
 	return a != nil && a.Trigger != nil && a.Trigger.Event != ""
 }
 
+// IsTemplate reports whether this automation is invoked by name rather than
+// fired by the graph.
+func (a *Automation) IsTemplate() bool {
+	return a != nil && a.Template
+}
+
 // IsEnabled returns whether the automation should run.
 func (a *Automation) IsEnabled() bool {
 	if a == nil {
