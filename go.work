@@ -28,6 +28,8 @@ use (
 	./component/memql
 	./component/metadata
 	./component/metrics
+	./component/node
+	./component/node/gen
 	./component/provenance
 	./component/secret
 	./component/server

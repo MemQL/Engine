@@ -30,6 +30,7 @@ readonly PROTOC_VERSION="33.4"
 readonly PROTO_TARGETS=(
 	"component/grpc|yes|memql.proto"
 	"component/bus|no|bus.proto"
+	"component/node|yes|node.proto"
 )
 # Hunks whose only changed lines match this are ignored (the protoc stamp).
 readonly STAMP_IGNORE='^//[[:space:]].*protoc'

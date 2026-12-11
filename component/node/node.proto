@@ -1,0 +1,214 @@
+syntax = "proto3";
+
+package memql.node.v1;
+
+option go_package = "github.com/MemQL/Engine/component/node/gen;nodev1";
+
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+// NodeService provides bidirectional streaming for inter-node communication
+// in a MemQL cluster. All node types use this service to discover peers,
+// exchange heartbeats and forward events.
+service NodeService {
+  rpc Stream(stream NodeClientMessage) returns (stream NodeServerMessage);
+}
+
+// ---------------------------------------------------------------------------
+// Envelopes
+// ---------------------------------------------------------------------------
+
+message NodeClientMessage {
+  string message_id = 1;
+  string correlate_to = 2;
+  map<string, string> metadata = 3;
+
+  oneof payload {
+    NodeHello node_hello = 10;
+    NodeHeartbeat heartbeat = 11;
+    PeerIntroduction peer_intro = 12;
+    SpawnRequest spawn_request = 20;
+    SpawnResult spawn_result = 21;
+    EventForward event_forward = 30;
+    CapabilityQuery capability_query = 40;
+    CapabilityResponse capability_response = 41;
+  }
+}
+
+message NodeServerMessage {
+  string message_id = 1;
+  string correlate_to = 2;
+  map<string, string> metadata = 3;
+
+  oneof payload {
+    NodeWelcome node_welcome = 10;
+    NodeHeartbeat heartbeat = 11;
+    PeerIntroduction peer_intro = 12;
+    SpawnRequest spawn_request = 20;
+    SpawnResult spawn_result = 21;
+    EventForward event_forward = 30;
+    CapabilityQuery capability_query = 40;
+    CapabilityResponse capability_response = 41;
+    NodeShutdown node_shutdown = 50;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handshake
+// ---------------------------------------------------------------------------
+
+// NodeHello is sent by a connecting node to identify itself.
+message NodeHello {
+  string node_id = 1;
+  string node_type = 2;
+  string version = 3;
+  string address = 4;
+  string parent_id = 5;
+  map<string, string> labels = 6;
+  repeated string capabilities = 7;
+}
+
+// NodeWelcome is sent by the server in response to NodeHello.
+message NodeWelcome {
+  string node_id = 1;
+  repeated PeerInfo peers = 2;
+  // Server's own node type. Lets the client register the parent peer with a
+  // populated NodeType so downstream consumers (NodeStatusWriter) don't see
+  // an empty-type peer.
+  string node_type = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Heartbeat
+// ---------------------------------------------------------------------------
+
+message NodeHeartbeat {
+  google.protobuf.Timestamp ts = 1;
+  NodeHealthStatus health = 2;
+  map<string, string> metrics = 3;
+}
+
+enum NodeHealthStatus {
+  NODE_HEALTH_UNSPECIFIED = 0;
+  // Registered but has not yet sent a heartbeat. Transient startup state.
+  NODE_HEALTH_CONNECTING = 1;
+  // Heartbeating within the liveness timeout.
+  NODE_HEALTH_HEALTHY = 2;
+  // Missed heartbeats but not yet past the offline threshold.
+  NODE_HEALTH_DEGRADED = 3;
+  // Voluntarily winding down (advertised via heartbeat or shutdown).
+  NODE_HEALTH_DRAINING = 4;
+  // Missed heartbeats past the offline threshold. Concept record retained
+  // for display; removed from the in-memory peer routing table.
+  NODE_HEALTH_OFFLINE = 5;
+  // Received an explicit NodeShutdown.
+  NODE_HEALTH_STOPPED = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Peer Discovery
+// ---------------------------------------------------------------------------
+
+message PeerInfo {
+  string node_id = 1;
+  string node_type = 2;
+  string address = 3;
+  NodeHealthStatus health = 4;
+  repeated string capabilities = 5;
+  map<string, string> labels = 6;
+}
+
+message PeerIntroduction {
+  repeated PeerInfo peers = 1;
+  bool removal = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Spawn
+// ---------------------------------------------------------------------------
+
+message SpawnRequest {
+  string request_id = 1;
+  string node_type = 2;
+  map<string, string> labels = 3;
+  map<string, string> env = 4;
+}
+
+message SpawnResult {
+  string request_id = 1;
+  bool success = 2;
+  string node_id = 3;
+  string error = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Distributed Events
+// ---------------------------------------------------------------------------
+
+message EventForward {
+  string event_id = 1;
+  string topic = 2;
+  int32 kind = 3;
+  google.protobuf.Timestamp ts = 4;
+  google.protobuf.Struct payload = 5;
+  string origin_node_id = 6;
+  // The event's causal lineage (component/events.Cause). Optional: no cause
+  // reads as the zero cause -- a root event, never a refusal. A relay carries
+  // it untouched, the way OriginNodeId and Payload already ride through
+  // unchanged.
+  EventCause cause = 8;
+  // The links this copy has travelled, counting the one it arrives on: 1 as
+  // it leaves the node the event originated on, one more per relay. A node
+  // publishes an event once, relays a first sighting once, and relays a
+  // repeat only when it has travelled FEWER links than every copy before it;
+  // a copy that has travelled 16 is not relayed, so every node within 16
+  // links of the origin hears the event (component/node/eventbridge.go,
+  // meshMaxHops).
+  int32 hops = 9;
+}
+
+// EventCause carries an event's causal lineage across the mesh hop
+// (component/events.Cause): the automation run that caused it, the chain of
+// runs it belongs to, and how deep that chain is.
+// Structurally identical to component/bus/bus.proto's message of the same
+// name, and deliberately duplicated rather than shared -- the two protos are
+// independent wire contracts for independent hops (the mesh vs. the
+// in-process channel bus), and bus.proto is not imported here.
+message EventCause {
+  string causation_id = 1;
+  string correlation_id = 2;
+  int32 depth = 3;
+  repeated EventCauseLink chain = 4;
+}
+
+// EventCauseLink is one automation run in a Cause's chain, oldest first.
+message EventCauseLink {
+  string automation = 1;
+  string run_id = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Capability Query
+// ---------------------------------------------------------------------------
+
+message CapabilityQuery {
+  string request_id = 1;
+  string capability_name = 2;
+}
+
+message CapabilityResponse {
+  string request_id = 1;
+  bool available = 2;
+  string node_id = 3;
+  string address = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Shutdown
+// ---------------------------------------------------------------------------
+
+message NodeShutdown {
+  string reason = 1;
+  int32 grace_seconds = 2;
+}
+

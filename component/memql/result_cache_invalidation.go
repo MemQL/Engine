@@ -2,8 +2,10 @@ package memql
 
 import (
 	"context"
+	"time"
 
 	"github.com/MemQL/Engine/component/events"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/metrics"
 )
 
@@ -85,3 +87,32 @@ func (e *MemQLEngine) StartCacheInvalidationSubscriber(ctx context.Context) {
 // concept id spans (concept ids carry colon segments, not dots, so the
 // suffix is a single segment in practice).
 const cacheInvalidationPattern = "cache.invalidate.#"
+
+// SeedResultCacheForInvalidationTest inserts a synthetic cached result
+// under key, recorded as depending on concept, without executing a
+// query (no DB required). It exists so the cross-node cluster harness
+// can prove that a graph write handled on one replica evicts a cached
+// result on ANOTHER replica's independent cache -- the single-node
+// caches are intentionally separate, so the test seeds a key on the
+// remote node's engine, fires a write on the local node, and asserts
+// the remote key is gone. Not used on any production path.
+func (e *MemQLEngine) SeedResultCacheForInvalidationTest(key, concept string) {
+	if e == nil || e.cache == nil || key == "" || concept == "" {
+		return
+	}
+	res := newExecuteResult(&memqlv1.GraphBundle{
+		Nodes: []*memqlv1.MemoryNode{{Id: key, Concept: concept}},
+	})
+	e.cache.set(key, res, time.Minute, []string{concept})
+}
+
+// ResultCacheContainsForInvalidationTest reports whether key is still
+// present in the result cache. Companion to
+// SeedResultCacheForInvalidationTest for the cross-node harness.
+func (e *MemQLEngine) ResultCacheContainsForInvalidationTest(key string) bool {
+	if e == nil || e.cache == nil {
+		return false
+	}
+	_, ok := e.cache.get(key)
+	return ok
+}

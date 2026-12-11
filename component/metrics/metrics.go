@@ -119,6 +119,17 @@ var (
 	})
 )
 
+// The topology reconciler's continuous purge of superseded heartbeat versions.
+var statusHistoryVersionsPurged = prometheus.NewCounterVec(
+	prometheus.CounterOpts{
+		Namespace: namespace,
+		Subsystem: "status_history",
+		Name:      "versions_purged_total",
+		Help:      "BFF NODES ONLY, and of those only the ONE holding the topology-reconciler lease -- every other node and node type exports this at a constant 0. Superseded versions hard-deleted from the heartbeat concepts, labelled by `concept`: v1:cluster:node. A version goes when a newer version of the same id exists and it is more than an hour old; the latest version of an id is never touched. A version count, not a row count. The concept appends a full new version on every heartbeat (a node every 60 s) and nothing used to remove one: heartbeat versions were what once filled a 32Gi database volume. THE HEALTHY SHAPE IS A STEADY, NON-ZERO RATE: every running node restates its own v1:cluster:node row each minute, so there is always something superseded to remove, and the rate settles at what the heartbeats wrote an hour earlier. A burst after an upgrade is the old backlog being cleared, one batch of up to 500 versions per reconciler tick. Alert on the OTHER direction: no BFF node moving this counter for more than an hour on a running cluster means the purge is not running (no leader, or every statement failing -- the Warn line `status history purge failed` names the concept and the error) and the table is growing by the heartbeats again.",
+	},
+	[]string{"concept"},
+)
+
 func init() {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -142,6 +153,9 @@ func init() {
 		authActivityPruned,
 		subscriptionRowsDenied,
 		wsQueryRejected,
+		meshEventsTotal,
+		meshCopiesTotal,
+		statusHistoryVersionsPurged,
 	)
 	// Explicit zero so the series exists before the first keyset is
 	// observed; an alert on a missing series is harder to reason about
@@ -158,6 +172,13 @@ func init() {
 	identitySigningKeyCreatedTimestamp.Set(0)
 	identitySigningKeyAgeKnown.Set(0)
 	identitySigningKeyRotationSupported.Set(0)
+	// The status-history series exist at 0 from boot: the Help string tells an
+	// operator to alert on a counter that stops moving, and a rule over a
+	// series that does not exist yet evaluates to no data rather than to zero
+	// -- which is exactly the state of a purge that has never once run.
+	for _, concept := range StatusHistoryConcepts() {
+		statusHistoryVersionsPurged.WithLabelValues(concept).Add(0)
+	}
 }
 
 // SetIdentitySigningKey publishes the age surface for the ACTIVE Ed25519
@@ -297,4 +318,34 @@ func AuthActivityPrunedValue() float64 {
 		return 0
 	}
 	return m.GetCounter().GetValue()
+}
+
+// StatusHistoryConcepts is the closed set of values the `concept` label of
+// memql_status_history_versions_purged_total takes: the status concepts whose
+// superseded versions the topology reconciler purges. component/node holds the
+// same list (statusHistoryConcepts in status_history_purge.go) and is tested
+// against this one, so a series is never missing at 0 and never an orphan.
+func StatusHistoryConcepts() []string {
+	return []string{"v1:cluster:node"}
+}
+
+// StatusHistoryVersionsPurged records superseded versions hard-deleted from
+// one of the status concepts by the topology reconciler's continuous purge
+// (component/node/status_history_purge.go).
+//
+// LABELLED BY CONCEPT, so a heartbeat concept added to the purge is counted
+// apart from the others. Closed at StatusHistoryConcepts, so the cardinality
+// is fixed. Counted per batch, as each lands, rather than once per sweep: a
+// batch that committed is gone from the table whether or not the next one
+// fails.
+func StatusHistoryVersionsPurged(concept string, n int64) {
+	if n <= 0 {
+		return
+	}
+	statusHistoryVersionsPurged.WithLabelValues(concept).Add(float64(n))
+}
+
+// StatusHistoryVersionsPurgedValue returns one concept's count, for tests.
+func StatusHistoryVersionsPurgedValue(concept string) float64 {
+	return counterValue(statusHistoryVersionsPurged.WithLabelValues(concept))
 }
