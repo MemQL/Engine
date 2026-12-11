@@ -5,18 +5,18 @@ go 1.26.8
 toolchain go1.27.4
 
 require (
-	github.com/MemQL/Engine/component/grpc/gen v0.0.0
-	github.com/MemQL/Engine/component/language v0.0.0
-	github.com/MemQL/Engine/component/language/ast v0.0.0
-	github.com/MemQL/Engine/core v0.0.0
+	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.1
+	github.com/MemQL/Engine/component/language v1.0.0-alpha.1
+	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.1
+	github.com/MemQL/Engine/core v1.0.0-alpha.1
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
 	google.golang.org/protobuf v1.36.12
 )
 
 require (
-	github.com/MemQL/Engine/component/language/annotations v0.0.0 // indirect
-	github.com/MemQL/Engine/component/language/dslclause v0.0.0 // indirect
+	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.1 // indirect
+	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/net v0.63.0 // indirect
