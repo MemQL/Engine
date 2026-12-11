@@ -7,6 +7,12 @@ package app
 // A MemQL app outside the engine registers its plug-in the same way, from its
 // own package, and its program blank-imports that package beside this one.
 import (
+	// Retention: the sweep of the version lifetimes concepts declare, and the
+	// closed-chunk compaction that gives their space back.
+	_ "github.com/MemQL/Engine/component/retention"
+	// Accounts: what an account holds, the move of rows between accounts, the
+	// people in no account and their placement, and the account notices.
+	_ "github.com/MemQL/Engine/integrations/accounts"
 	// Auth: the caller's identity, and a check of their role.
 	_ "github.com/MemQL/Engine/integrations/auth"
 	// Database: the health of the node's database, and its pool's counters.

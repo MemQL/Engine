@@ -20,8 +20,7 @@
 
 /// What one account holds: one row per concept that declares an account form and holds at least
 /// one row for it ({kind: "concept", concept, namespace, name, rows, versions}, by namespace then
-/// name), then one {kind: "files", bytes} with the summed size of its current, unarchived files.
-/// Either spelling of the id is accepted; an empty or unknown account is refused.
+/// name). Either spelling of the id is accepted; an empty or unknown account is refused.
 @sdk
 @executor("integration.accounts.inventory")
 @requiresCapability("execute", "app:accounts/inventory")
@@ -29,10 +28,9 @@ builtin accountInventory {
   accountId  string!  @description("The account, as its bare id or v1:accounts:account:<bare>.")
 }
 
-/// How the assignment of existing rows to accounts is going: one {kind: "switch", enabled, held}
-/// (enabled is the cluster's switch, held is this node's MEMQL_ACCOUNT_STAMPING_ACTIVATE=false),
-/// one {kind: "progress", ...} per concept the job has worked on, one {kind: "account", accountId,
-/// rows} per account holding rows, and up to 200 unresolved {kind: "conflict", ...}, newest first.
+/// How the assignment of existing rows to accounts is going: one {kind: "progress", ...} per
+/// concept the job has worked on, one {kind: "account", accountId, rows} per account holding rows,
+/// and up to 200 unresolved {kind: "conflict", ...}, newest first.
 @sdk
 @executor("integration.accounts.assignmentStatus")
 @requiresCapability("execute", "app:accounts/inventory")
@@ -47,10 +45,9 @@ builtin accountAssignmentStatus { }
 // anything.
 
 /// Send the account notices that are owed: to a client account's previous and new owner when its
-/// owner is replaced or handed on, to its owner when somebody is placed in it, and to its owner the
-/// list of primary staff the client boundary pass placed there. Each notice is claimed by one pass
-/// only and carries no link; one whose send failed is tried again half an hour later, and one
-/// nobody can be told (the person is inactive or has no address) is settled unsent.
+/// owner is replaced or handed on, and to its owner when somebody is placed in it. Each notice is
+/// claimed by one pass only and carries no link; one whose send failed is tried again half an hour
+/// later, and one nobody can be told (the person is inactive or has no address) is settled unsent.
 ///
 /// Only the engine's own scheduled automation accountNotices may run it. A person is refused, a
 /// cluster owner included, and so is any other automation. One row: {owed, sent, failed, nobody}:
@@ -58,83 +55,6 @@ builtin accountAssignmentStatus { }
 /// later) or had nobody to tell. A node with no mail sender takes none and answers zeros.
 @executor("integration.accounts.sendNotices")
 builtin accountNoticesSend { }
-
-// THE EXPORT CALLS, backed by the accounts integration. Each declares execute
-// on app:accounts/export, seeded on owner and developer only. The part names no
-// account, so every call also refuses an account the caller may not handle in
-// bulk, and answers for an export of one exactly what an unknown id answers.
-// Every act (prepare, start, cancel, remove) also refuses any caller that is
-// not a person in their own signed-in session (person_session_required), which
-// the handler asks before it reads anything.
-
-/// Whether an account can be exported: one {kind: "condition", name, met, ...} for each of
-/// recording (enabled, held), assigned (kindsTotal, kindsFinished, waiting), declared (concepts),
-/// decided (rows) and followed (tasks); then {kind: "unplaced", rows}, the rows of account-scoped
-/// kinds in no account as of the assignment job's last pass; then {kind: "ready", ready}.
-@sdk
-@executor("integration.accounts.exportReadiness")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExportReadiness {
-  accountId  string!  @description("The account, as its bare id or v1:accounts:account:<bare>.")
-}
-
-/// Prepare an export of an account as a draft, refused with export_not_ready naming what is not
-/// met, or export_in_progress naming the account's active export. Answers {kind: "export", ...};
-/// when protected, that one answer also carries the passphrase, which is returned nowhere else.
-/// A draft not started within fifteen minutes is removed.
-@sdk
-@executor("integration.accounts.exportPrepare")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExportPrepare {
-  accountId  string!  @description("The account, as its bare id or v1:accounts:account:<bare>.")
-  protect    boolean  @description("Encrypt the file with a passphrase shown once.")
-}
-
-/// Queue a prepared export and mail every active owner that it was started. Answers
-/// {kind: "export", ...}.
-@sdk
-@executor("integration.accounts.exportStart")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExportStart {
-  exportId  string!  @description("The export, as accountExportPrepare answered it.")
-}
-
-/// An account's exports, newest first: {kind: "export", ...} per export, then {kind: "page",
-/// nextCursor}, empty on the last page.
-@sdk
-@executor("integration.accounts.exports")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExports {
-  accountId  string!  @description("The account, as its bare id or v1:accounts:account:<bare>.")
-  after      string   @description("The nextCursor of the previous page.")
-  limit      integer  @description("Exports per page: 20 when absent, at most 100.")
-}
-
-/// One export's state, phase and counts, as {kind: "export", ...} with its report.
-@sdk
-@executor("integration.accounts.exportStatus")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExportStatus {
-  exportId  string!  @description("The export.")
-}
-
-/// Cancel an export. A prepared or queued one ends at once; a running one is asked to stop
-/// (cancelRequested) and ends when its run does. Answers {kind: "export", ...}.
-@sdk
-@executor("integration.accounts.exportCancel")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExportCancel {
-  exportId  string!  @description("The export.")
-}
-
-/// Delete a complete export's file and keep its record, with who removed it and when. Answers
-/// {kind: "export", ...}.
-@sdk
-@executor("integration.accounts.exportRemove")
-@requiresCapability("execute", "app:accounts/export")
-builtin accountExportRemove {
-  exportId  string!  @description("The export.")
-}
 
 // THE MOVE CALLS, backed by the accounts integration. Each declares execute on
 // app:accounts/move, seeded on owner and developer only, and the engine
@@ -183,7 +103,7 @@ builtin accountUnplaced { }
 /// for a preview), {kind: "follows", concept} per kind whose rows follow them, with no count (what
 /// hangs off a moved row follows it in the background, after the call), {kind: "refused", concept,
 /// id, reason} per row it would not move, and {kind: "summary", moved, refused, followerKinds}. A
-/// preview writes nothing. Refused as a whole while the cluster does not yet record accounts.
+/// preview writes nothing.
 @sdk
 @executor("integration.accounts.rowsMove")
 @requiresCapability("execute", "app:accounts/move")

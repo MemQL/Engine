@@ -77,8 +77,8 @@ func TestBuiltinStepGateAdmitsAnEmptyCallTheProfileAccepts(t *testing.T) {
 		// An empty body, so the profile is "none".
 		"accountNoticesSend",
 		"accountAssignmentStatus",
-		"clusterBackgroundCapacity",
-		"clusterStorageStatus",
+		"accountUnplaced",
+		"accountlessPeople",
 		// @args(profile="object") with nothing required: an empty call is
 		// the empty object (meta_commands.go).
 		"effectiveCapabilitiesForActor",

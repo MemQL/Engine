@@ -292,6 +292,18 @@ func TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster(t *testing
 	require.False(t, unplacedRowAdmits(t, e, auth.ContextWithUserActor(context.Background(), "own2"), catalogBin, "bin-leftover"),
 		"work borrowed in another person's name is that person's, and the rule binds them")
 	require.Equal(t, readByNone, readEveryWay(t, e, developer(t, e), catalogBin, "Leftover", "bin-leftover"), "a developer reads the leftover")
+
+	// AdmitSourceRow, the gate integrations ask of rows they read directly
+	// (and a top-level builtin's rows, through the same wrapper).
+	row, found, err := authorityRow(context.Background(), e.database(), catalogBin, "bin-leftover")
+	require.NoError(t, err)
+	require.True(t, found)
+	source := func(ctx context.Context) bool {
+		return AdmitSourceRow(contextWithAccountScopeMemo(contextWithRankScopeMemo(ctx, e), e), row)
+	}
+	require.True(t, source(member(t, e)()), "AdmitSourceRow admits the owner")
+	require.True(t, source(primaryOwner(t, e)()), "AdmitSourceRow admits the primary owner")
+	require.False(t, source(ownerTwo(t, e)()), "AdmitSourceRow refuses own2 the leftover")
 }
 
 // TestARowTheJobHasNotJudgedReadsAsWithNoRule is the other half: a row with no

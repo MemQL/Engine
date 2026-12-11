@@ -25,9 +25,9 @@ func TestGeneratedBuilder_OptionalNumbersPreserveExplicitZero(t *testing.T) {
 		{RoleUpdateBuild(RoleUpdateArgs{Slug: "support", RankSet: true}), `builtin roleUpdate(slug: "support", rank: 0)`},
 		{RoleUpdateBuild(RoleUpdateArgs{Slug: "support", Rank: 40}), `builtin roleUpdate(slug: "support", rank: 40)`},
 		{RoleUpdateBuild(RoleUpdateArgs{Slug: "support"}), `builtin roleUpdate(slug: "support")`},
-		{AccountExportsBuild(AccountExportsArgs{AccountId: "acc-1", LimitSet: true}), `builtin accountExports(accountId: "acc-1", limit: 0)`},
-		{AccountExportsBuild(AccountExportsArgs{AccountId: "acc-1", Limit: 5}), `builtin accountExports(accountId: "acc-1", limit: 5)`},
-		{AccountExportsBuild(AccountExportsArgs{AccountId: "acc-1"}), `builtin accountExports(accountId: "acc-1")`},
+		{AccountMovesBuild(AccountMovesArgs{AccountId: "acc-1", LimitSet: true}), `builtin accountMoves(accountId: "acc-1", limit: 0)`},
+		{AccountMovesBuild(AccountMovesArgs{AccountId: "acc-1", Limit: 5}), `builtin accountMoves(accountId: "acc-1", limit: 5)`},
+		{AccountMovesBuild(AccountMovesArgs{AccountId: "acc-1"}), `builtin accountMoves(accountId: "acc-1")`},
 	} {
 		if tc.call != tc.want {
 			t.Errorf("call = %q, want %q", tc.call, tc.want)

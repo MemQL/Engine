@@ -293,23 +293,12 @@ seed capability cap-owner-execute-app-accounts-inventory { roleSlug: "owner"  ve
 @description("developer: the accounts inventory part -- the rows an account holds by concept, and the progress of assigning existing rows to accounts.")
 seed capability cap-developer-execute-app-accounts-inventory { roleSlug: "developer"  verb: "execute"  resourceType: "app:accounts/inventory"  predefined: true }
 
-// ---- app:accounts/export -- writing an account's rows and bytes to one file ----
-//
-// OWNER AND DEVELOPER: an export carries every row and every byte an account
-// holds, so it is the cluster's operators' act, never an admin's. An `execute`
-// part: the export builtins require it and refuse anyone else, then refuse
-// anything but a person's own signed-in session (auth.RequirePersonSession).
-@description("owner: the accounts export part -- preparing, starting, cancelling, downloading and removing an account's export.")
-seed capability cap-owner-execute-app-accounts-export { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/export"  predefined: true }
-@description("developer: the accounts export part -- preparing, starting, cancelling, downloading and removing an account's export.")
-seed capability cap-developer-execute-app-accounts-export { roleSlug: "developer"  verb: "execute"  resourceType: "app:accounts/export"  predefined: true }
-
 // ---- app:accounts/move -- listing an account's rows, and moving and placing them ----
 //
 // OWNER AND DEVELOPER, for the same reason: moving a row changes which
 // account's people can reach it, across every kind. A part of its own rather
-// than export's, because reading and carrying out an account is a different
-// consequence from changing what it holds.
+// than the inventory's, because reading what an account holds is a different
+// consequence from changing it.
 @description("owner: the accounts move part -- listing an account's rows, moving them between accounts and placing rows that have none.")
 seed capability cap-owner-execute-app-accounts-move { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/move"  predefined: true }
 @description("developer: the accounts move part -- listing an account's rows, moving them between accounts and placing rows that have none.")
@@ -329,11 +318,6 @@ seed capability cap-developer-execute-app-accounts-move { roleSlug: "developer" 
 seed capability cap-owner-read-app-accounts-placement { roleSlug: "owner"  verb: "read"  resourceType: "app:accounts/placement"  predefined: true }
 @description("owner: the accounts placement part -- listing the people who are in no account and placing each one in the primary account or a client account.")
 seed capability cap-owner-execute-app-accounts-placement { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/placement"  predefined: true }
-
-// ---- app:cluster/capacity -- the installation's background resource budget (owner only) ----
-@description("owner: read the installation's protected background resource budget (clusterBackgroundCapacity).")
-seed capability cap-owner-read-app-cluster-capacity { roleSlug: "owner" verb: "read" resourceType: "app:cluster/capacity" predefined: true }
-seed capability cap-owner-execute-app-cluster-capacity { roleSlug: "owner" verb: "execute" resourceType: "app:cluster/capacity" predefined: true }
 
 // ---- app:settings/language -- the MemQL line the cluster speaks, and where its DSL still spells a deprecated form ----
 //

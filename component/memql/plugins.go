@@ -112,6 +112,11 @@ type PluginContext struct {
 	// ResolveSystemSecret resolves a global encrypted secret: the
 	// instance-wide credentials.
 	ResolveSystemSecret func(ctx context.Context, name string) (string, error)
+
+	// AdmitSourceRow checks a directly fetched row under the current caller's
+	// identity. A provider that needs row authorization must require the hook
+	// and call it on each selected source row before aggregating the results.
+	AdmitSourceRow func(ctx context.Context, node memorynodes.MemoryNode) bool
 }
 
 // PluginFactory constructs an IntegrationProvider from a PluginContext.

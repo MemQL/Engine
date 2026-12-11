@@ -14,7 +14,7 @@ var (
 	_ = strings.Builder{}
 )
 
-// AccountAssignmentStatus -- How the assignment of existing rows to accounts is going: one {kind: "switch", enabled, held} (enabled is the cluster's switch, held is this node's MEMQL_ACCOUNT_STAMPING_ACTIVATE=false), one {kind: "progress", ...} per concept the job has worked on, one {kind: "account", accountId, rows} per account holding rows, and up to 200 unresolved {kind: "conflict", ...}, newest first.
+// AccountAssignmentStatus -- How the assignment of existing rows to accounts is going: one {kind: "progress", ...} per concept the job has worked on, one {kind: "account", accountId, rows} per account holding rows, and up to 200 unresolved {kind: "conflict", ...}, newest first.
 type AccountAssignmentStatusArgs struct {
 }
 
@@ -64,183 +64,7 @@ func AccountConflictLeaveOutBuild(args AccountConflictLeaveOutArgs) string {
 	return b.String()
 }
 
-// AccountExportCancel -- Cancel an export. A prepared or queued one ends at once; a running one is asked to stop (cancelRequested) and ends when its run does. Answers {kind: "export", ...}.
-type AccountExportCancelArgs struct {
-	// The export.
-	ExportId string
-}
-
-// AccountExportCancel calls the engine builtin accountExportCancel.
-func (qc *QueryClient) AccountExportCancel(ctx context.Context, args AccountExportCancelArgs) (*Result, error) {
-	call := AccountExportCancelBuild(args)
-	return qc.executeNamed(ctx, "accountExportCancel", call)
-}
-
-func AccountExportCancelBuild(args AccountExportCancelArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExportCancel(")
-	b.WriteString("exportId: ")
-	b.WriteString(quoteMemQL(args.ExportId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountExportPrepare -- Prepare an export of an account as a draft, refused with export_not_ready naming what is not met, or export_in_progress naming the account's active export. Answers {kind: "export", ...}; when protected, that one answer also carries the passphrase, which is returned nowhere else. A draft not started within fifteen minutes is removed.
-type AccountExportPrepareArgs struct {
-	// The account, as its bare id or v1:accounts:account:<bare>.
-	AccountId string
-	// Encrypt the file with a passphrase shown once.
-	Protect    bool
-	ProtectSet bool // set true to send protect; required because zero-value bool is ambiguous
-}
-
-// AccountExportPrepare calls the engine builtin accountExportPrepare.
-func (qc *QueryClient) AccountExportPrepare(ctx context.Context, args AccountExportPrepareArgs) (*Result, error) {
-	call := AccountExportPrepareBuild(args)
-	return qc.executeNamed(ctx, "accountExportPrepare", call)
-}
-
-func AccountExportPrepareBuild(args AccountExportPrepareArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExportPrepare(")
-	b.WriteString("accountId: ")
-	b.WriteString(quoteMemQL(args.AccountId))
-	if args.ProtectSet {
-		if b.Len() > 29 {
-			b.WriteString(", ")
-		}
-		b.WriteString("protect: ")
-		b.WriteString(fmt.Sprintf("%v", args.Protect))
-	}
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountExportReadiness -- Whether an account can be exported: one {kind: "condition", name, met, ...} for each of recording (enabled, held), assigned (kindsTotal, kindsFinished, waiting), declared (concepts), decided (rows) and followed (tasks); then {kind: "unplaced", rows}, the rows of account-scoped kinds in no account as of the assignment job's last pass; then {kind: "ready", ready}.
-type AccountExportReadinessArgs struct {
-	// The account, as its bare id or v1:accounts:account:<bare>.
-	AccountId string
-}
-
-// AccountExportReadiness calls the engine builtin accountExportReadiness.
-func (qc *QueryClient) AccountExportReadiness(ctx context.Context, args AccountExportReadinessArgs) (*Result, error) {
-	call := AccountExportReadinessBuild(args)
-	return qc.executeNamed(ctx, "accountExportReadiness", call)
-}
-
-func AccountExportReadinessBuild(args AccountExportReadinessArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExportReadiness(")
-	b.WriteString("accountId: ")
-	b.WriteString(quoteMemQL(args.AccountId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountExportRemove -- Delete a complete export's file and keep its record, with who removed it and when. Answers {kind: "export", ...}.
-type AccountExportRemoveArgs struct {
-	// The export.
-	ExportId string
-}
-
-// AccountExportRemove calls the engine builtin accountExportRemove.
-func (qc *QueryClient) AccountExportRemove(ctx context.Context, args AccountExportRemoveArgs) (*Result, error) {
-	call := AccountExportRemoveBuild(args)
-	return qc.executeNamed(ctx, "accountExportRemove", call)
-}
-
-func AccountExportRemoveBuild(args AccountExportRemoveArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExportRemove(")
-	b.WriteString("exportId: ")
-	b.WriteString(quoteMemQL(args.ExportId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountExportStart -- Queue a prepared export and mail every active owner that it was started. Answers {kind: "export", ...}.
-type AccountExportStartArgs struct {
-	// The export, as accountExportPrepare answered it.
-	ExportId string
-}
-
-// AccountExportStart calls the engine builtin accountExportStart.
-func (qc *QueryClient) AccountExportStart(ctx context.Context, args AccountExportStartArgs) (*Result, error) {
-	call := AccountExportStartBuild(args)
-	return qc.executeNamed(ctx, "accountExportStart", call)
-}
-
-func AccountExportStartBuild(args AccountExportStartArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExportStart(")
-	b.WriteString("exportId: ")
-	b.WriteString(quoteMemQL(args.ExportId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountExportStatus -- One export's state, phase and counts, as {kind: "export", ...} with its report.
-type AccountExportStatusArgs struct {
-	// The export.
-	ExportId string
-}
-
-// AccountExportStatus calls the engine builtin accountExportStatus.
-func (qc *QueryClient) AccountExportStatus(ctx context.Context, args AccountExportStatusArgs) (*Result, error) {
-	call := AccountExportStatusBuild(args)
-	return qc.executeNamed(ctx, "accountExportStatus", call)
-}
-
-func AccountExportStatusBuild(args AccountExportStatusArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExportStatus(")
-	b.WriteString("exportId: ")
-	b.WriteString(quoteMemQL(args.ExportId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountExports -- An account's exports, newest first: {kind: "export", ...} per export, then {kind: "page", nextCursor}, empty on the last page.
-type AccountExportsArgs struct {
-	// The account, as its bare id or v1:accounts:account:<bare>.
-	AccountId string
-	// The nextCursor of the previous page.
-	After string
-	// Exports per page: 20 when absent, at most 100.
-	Limit    int
-	LimitSet bool // set true to send an explicit zero; nonzero values are always sent
-}
-
-// AccountExports calls the engine builtin accountExports.
-func (qc *QueryClient) AccountExports(ctx context.Context, args AccountExportsArgs) (*Result, error) {
-	call := AccountExportsBuild(args)
-	return qc.executeNamed(ctx, "accountExports", call)
-}
-
-func AccountExportsBuild(args AccountExportsArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin accountExports(")
-	b.WriteString("accountId: ")
-	b.WriteString(quoteMemQL(args.AccountId))
-	if args.After != "" {
-		if b.Len() > 23 {
-			b.WriteString(", ")
-		}
-		b.WriteString("after: ")
-		b.WriteString(quoteMemQL(args.After))
-	}
-	if args.LimitSet || args.Limit != 0 {
-		if b.Len() > 23 {
-			b.WriteString(", ")
-		}
-		b.WriteString("limit: ")
-		b.WriteString(fmt.Sprintf("%v", args.Limit))
-	}
-	b.WriteString(")")
-	return b.String()
-}
-
-// AccountInventory -- What one account holds: one row per concept that declares an account form and holds at least one row for it ({kind: "concept", concept, namespace, name, rows, versions}, by namespace then name), then one {kind: "files", bytes} with the summed size of its current, unarchived files. Either spelling of the id is accepted; an empty or unknown account is refused.
+// AccountInventory -- What one account holds: one row per concept that declares an account form and holds at least one row for it ({kind: "concept", concept, namespace, name, rows, versions}, by namespace then name). Either spelling of the id is accepted; an empty or unknown account is refused.
 type AccountInventoryArgs struct {
 	// The account, as its bare id or v1:accounts:account:<bare>.
 	AccountId string
@@ -361,7 +185,7 @@ func AccountRowsBuild(args AccountRowsArgs) string {
 	return b.String()
 }
 
-// AccountRowsMove -- Move rows to an account, or place rows that have none. At most 500 rows in one call. Answers {kind: "moved", concept, rows} per kind of the rows moved or placed ({kind: "wouldMove", ...} for a preview), {kind: "follows", concept} per kind whose rows follow them, with no count (what hangs off a moved row follows it in the background, after the call), {kind: "refused", concept, id, reason} per row it would not move, and {kind: "summary", moved, refused, followerKinds}. A preview writes nothing. Refused as a whole while the cluster does not yet record accounts.
+// AccountRowsMove -- Move rows to an account, or place rows that have none. At most 500 rows in one call. Answers {kind: "moved", concept, rows} per kind of the rows moved or placed ({kind: "wouldMove", ...} for a preview), {kind: "follows", concept} per kind whose rows follow them, with no count (what hangs off a moved row follows it in the background, after the call), {kind: "refused", concept, id, reason} per row it would not move, and {kind: "summary", moved, refused, followerKinds}. A preview writes nothing.
 type AccountRowsMoveArgs struct {
 	// The rows, each {concept, id}.
 	Rows []map[string]any
@@ -471,86 +295,6 @@ func AccountlessPlaceBuild(args AccountlessPlaceArgs) string {
 	b.WriteString(quoteMemQL(args.Role))
 	b.WriteString(")")
 	return b.String()
-}
-
-// ClusterBackgroundCapacity -- Read the installation's protected background resource budget. Cluster owner only.
-type ClusterBackgroundCapacityArgs struct {
-}
-
-// ClusterBackgroundCapacity calls the engine builtin clusterBackgroundCapacity.
-func (qc *QueryClient) ClusterBackgroundCapacity(ctx context.Context, args ClusterBackgroundCapacityArgs) (*Result, error) {
-	call := ClusterBackgroundCapacityBuild(args)
-	return qc.executeNamed(ctx, "clusterBackgroundCapacity", call)
-}
-
-func ClusterBackgroundCapacityBuild(args ClusterBackgroundCapacityArgs) string {
-	_ = args
-	return "builtin clusterBackgroundCapacity()"
-}
-
-// ClusterSetBackgroundCapacity -- Adjust admission on existing background machines within the operator ceiling. Compare both revisions; never resize machines or interrupt admitted work.
-type ClusterSetBackgroundCapacityArgs struct {
-	Revision       string
-	PolicyRevision string
-	CpuMilli       int
-	MemoryMiB      int
-	Jobs           int
-	Accepting      bool
-}
-
-// ClusterSetBackgroundCapacity calls the engine builtin clusterSetBackgroundCapacity.
-func (qc *QueryClient) ClusterSetBackgroundCapacity(ctx context.Context, args ClusterSetBackgroundCapacityArgs) (*Result, error) {
-	call := ClusterSetBackgroundCapacityBuild(args)
-	return qc.executeNamed(ctx, "clusterSetBackgroundCapacity", call)
-}
-
-func ClusterSetBackgroundCapacityBuild(args ClusterSetBackgroundCapacityArgs) string {
-	var b strings.Builder
-	b.WriteString("builtin clusterSetBackgroundCapacity(")
-	b.WriteString("revision: ")
-	b.WriteString(quoteMemQL(args.Revision))
-	if b.Len() > 37 {
-		b.WriteString(", ")
-	}
-	b.WriteString("policyRevision: ")
-	b.WriteString(quoteMemQL(args.PolicyRevision))
-	if b.Len() > 37 {
-		b.WriteString(", ")
-	}
-	b.WriteString("cpuMilli: ")
-	b.WriteString(fmt.Sprintf("%v", args.CpuMilli))
-	if b.Len() > 37 {
-		b.WriteString(", ")
-	}
-	b.WriteString("memoryMiB: ")
-	b.WriteString(fmt.Sprintf("%v", args.MemoryMiB))
-	if b.Len() > 37 {
-		b.WriteString(", ")
-	}
-	b.WriteString("jobs: ")
-	b.WriteString(fmt.Sprintf("%v", args.Jobs))
-	if b.Len() > 37 {
-		b.WriteString(", ")
-	}
-	b.WriteString("accepting: ")
-	b.WriteString(fmt.Sprintf("%v", args.Accepting))
-	b.WriteString(")")
-	return b.String()
-}
-
-// ClusterStorageStatus -- Read the current installation's database storage report. Cluster owner only. The monitor owns its alert thresholds; consumers must show the report age.
-type ClusterStorageStatusArgs struct {
-}
-
-// ClusterStorageStatus calls the engine builtin clusterStorageStatus.
-func (qc *QueryClient) ClusterStorageStatus(ctx context.Context, args ClusterStorageStatusArgs) (*Result, error) {
-	call := ClusterStorageStatusBuild(args)
-	return qc.executeNamed(ctx, "clusterStorageStatus", call)
-}
-
-func ClusterStorageStatusBuild(args ClusterStorageStatusArgs) string {
-	_ = args
-	return "builtin clusterStorageStatus()"
 }
 
 // ConceptRowsSearch -- Ten recent readable rows matching public declared text fields. The rows keep their raw node structure; secret fields are never searched.

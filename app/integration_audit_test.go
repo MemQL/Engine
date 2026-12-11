@@ -18,13 +18,13 @@ import (
 // integration this binary does not register.
 const auditWarning = "builtins declare integration executors this binary does not register"
 
-// TestTheIntegrationAuditNamesExactlyTheProvidersThisBinaryLacks runs the
-// integrations phase as a node does -- the engine's own domains loaded, every
-// registered plug-in materialized -- and then the audit cluster.go runs after
-// it. The audit refuses nothing, and its one warning names exactly the
-// providers whose builtins the engine's DSL declares and this binary does not
-// register, with the number of those builtins.
-func TestTheIntegrationAuditNamesExactlyTheProvidersThisBinaryLacks(t *testing.T) {
+// TestEveryIntegrationExecutorTheEngineDeclaresIsServed runs the integrations
+// phase as a node does -- the engine's own domains loaded, every registered
+// plug-in materialized -- and then the audit cluster.go runs after it. Every
+// builtin the engine's DSL declares with an integration executor names a
+// capability a plug-in of this binary offers, so the audit refuses nothing and
+// warns of nothing.
+func TestEveryIntegrationExecutorTheEngineDeclaresIsServed(t *testing.T) {
 	keepProcessState(t)
 	concept.ReplaceAll(nil)
 	t.Cleanup(func() {
@@ -62,7 +62,5 @@ func TestTheIntegrationAuditNamesExactlyTheProvidersThisBinaryLacks(t *testing.T
 			audit = record
 		}
 	}
-	require.NotNil(t, audit, "the audit did not warn; the warnings logged were:\n%s", warnings.String())
-	require.Equal(t, "accounts, backgroundCapacity, retention, storageHealth", audit["integrations"], audit["detail"])
-	require.EqualValues(t, 23, audit["builtins"], audit["detail"])
+	require.Nil(t, audit, "the audit warned of %v builtins of %v: %v", audit["builtins"], audit["integrations"], audit["detail"])
 }

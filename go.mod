@@ -19,10 +19,12 @@ require (
 	github.com/MemQL/Engine/component/memql v0.0.0
 	github.com/MemQL/Engine/component/metrics v0.0.0
 	github.com/MemQL/Engine/component/node v0.0.0
+	github.com/MemQL/Engine/component/retention v0.0.0
 	github.com/MemQL/Engine/component/secret v0.0.0
 	github.com/MemQL/Engine/component/server v0.0.0
 	github.com/MemQL/Engine/core v0.0.0
 	github.com/MemQL/Engine/dsl v0.0.0
+	github.com/MemQL/Engine/integrations/accounts v0.0.0
 	github.com/MemQL/Engine/integrations/auth v0.0.0
 	github.com/MemQL/Engine/integrations/database v0.0.0
 	github.com/MemQL/Engine/integrations/groups v0.0.0
@@ -111,10 +113,12 @@ replace (
 	github.com/MemQL/Engine/component/node => ./component/node
 	github.com/MemQL/Engine/component/node/gen => ./component/node/gen
 	github.com/MemQL/Engine/component/provenance => ./component/provenance
+	github.com/MemQL/Engine/component/retention => ./component/retention
 	github.com/MemQL/Engine/component/secret => ./component/secret
 	github.com/MemQL/Engine/component/server => ./component/server
 	github.com/MemQL/Engine/core => ./core
 	github.com/MemQL/Engine/dsl => ./dsl
+	github.com/MemQL/Engine/integrations/accounts => ./integrations/accounts
 	github.com/MemQL/Engine/integrations/auth => ./integrations/auth
 	github.com/MemQL/Engine/integrations/database => ./integrations/database
 	github.com/MemQL/Engine/integrations/groups => ./integrations/groups

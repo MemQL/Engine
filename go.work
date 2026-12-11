@@ -33,10 +33,12 @@ use (
 	./component/node
 	./component/node/gen
 	./component/provenance
+	./component/retention
 	./component/secret
 	./component/server
 	./core
 	./dsl
+	./integrations/accounts
 	./integrations/auth
 	./integrations/database
 	./integrations/groups

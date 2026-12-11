@@ -84,5 +84,6 @@ func (a *App) pluginContext() memql.PluginContext {
 		ResolveSystemSecret: func(ctx context.Context, name string) (string, error) {
 			return a.engine.ResolveSystemSecret(ctx, name)
 		},
+		AdmitSourceRow: memql.AdmitSourceRow,
 	}
 }
