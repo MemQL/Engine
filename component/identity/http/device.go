@@ -90,7 +90,7 @@ func (s *Server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.DeviceCodes == nil {
-		s.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the device authorization grant is not wired on this node")
+		s.writeJSONError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable", "the device authorization grant is not wired on this node")
 		return
 	}
 	ctx := r.Context()
@@ -112,18 +112,18 @@ func (s *Server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	// Retry-After.
 	if allowed, retryAfter := deviceCodeLimiter(s).Allow(sourceIP); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		s.writeJSONError(w, http.StatusTooManyRequests, "temporarily_unavailable",
+		s.writeJSONError(w, r, http.StatusTooManyRequests, "temporarily_unavailable",
 			"too many device authorization requests from this address")
 		return
 	}
 
 	req, err := readDeviceAuthorizationRequest(r)
 	if err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if req.ClientId == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "client_id is required")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "client_id is required")
 		return
 	}
 	// Same client resolution the authorization_code grant uses, so a
@@ -137,30 +137,30 @@ func (s *Server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 			FailureReason: "unregistered_client",
 			Detail:        map[string]any{"clientId": req.ClientId},
 		})
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_client", "client_id is not registered")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client", "client_id is not registered")
 		return
 	}
 	if err := validateDevicePKCE(req.CodeChallenge, req.CodeChallengeMethod); err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
 	deviceCodePlain, deviceCodeHash, err := devicecode.MintDeviceCode()
 	if err != nil {
-		s.logErr("device: device_code mint failed", err)
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "code mint failed")
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "code mint failed",
+			"event", "device: device_code mint failed", "error", err.Error())
 		return
 	}
 	userCodeDisplay, userCodeHash, err := devicecode.MintUserCode()
 	if err != nil {
-		s.logErr("device: user_code mint failed", err)
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "code mint failed")
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "code mint failed",
+			"event", "device: user_code mint failed", "error", err.Error())
 		return
 	}
 	rowId, err := devicecode.NewId()
 	if err != nil {
-		s.logErr("device: id mint failed", err)
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "id mint failed")
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "id mint failed",
+			"event", "device: id mint failed", "error", err.Error())
 		return
 	}
 
@@ -181,8 +181,8 @@ func (s *Server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		SourceIP:            sourceIP,
 		UserAgent:           r.Header.Get("User-Agent"),
 	}); err != nil {
-		s.logErr("device: persist failed", err)
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "could not record the device authorization")
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "could not record the device authorization",
+			"event", "device: persist failed", "error", err.Error())
 		return
 	}
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // envAllowInsecurePair is the dev-only escape hatch that bypasses the
@@ -32,7 +33,7 @@ const envAllowInsecurePair = "MEMQL_IDENTITY_ALLOW_INSECURE_PAIR"
 // returns false otherwise.
 func (s *Server) requireSecureRequest(w http.ResponseWriter, r *http.Request) bool {
 	if r == nil {
-		http.Error(w, "no request", http.StatusBadRequest)
+		s.writeEnvelopeError(w, r, http.StatusBadRequest, "bad_request", "no request")
 		return false
 	}
 	if identity.RequestIsSecure(r) {
@@ -47,10 +48,7 @@ func (s *Server) requireSecureRequest(w http.ResponseWriter, r *http.Request) bo
 		}
 		return true
 	}
-	writeJSON(w, http.StatusForbidden, map[string]any{
-		"error":     "https required",
-		"errorCode": "insecure_transport",
-	})
+	s.writeCodedError(w, r, http.StatusForbidden, "insecure_transport", "https required")
 	return false
 }
 
@@ -68,12 +66,12 @@ func (s *Server) requireSecureRequest(w http.ResponseWriter, r *http.Request) bo
 func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) (*identity.AccessTokenClaims, bool) {
 	bearer := strings.TrimSpace(extractAuthScheme(r, "Bearer"))
 	if bearer == "" {
-		s.writeBearerError(w, http.StatusUnauthorized, "unauthenticated", "Authorization: Bearer <token> required")
+		s.writeBearerError(w, r, http.StatusUnauthorized, "unauthenticated", "Authorization: Bearer <token> required")
 		return nil, false
 	}
 	claims, err := s.Issuer.VerifyAccessToken(bearer, time.Now().UTC())
 	if err != nil {
-		s.writeBearerError(w, http.StatusUnauthorized, "unauthenticated", "token rejected: "+err.Error())
+		s.writeBearerError(w, r, http.StatusUnauthorized, "unauthenticated", "token rejected", "error", err.Error())
 		return nil, false
 	}
 	return claims, true
@@ -116,18 +114,25 @@ func (s *Server) logErr(msg string, err error) {
 	s.Logger.Warn(msg, slog.String("error", err.Error()))
 }
 
-// bearerErrorResponse is the body of a refused bearer route:
-// {"success":false,"error":...,"errorCode":...}.
-type bearerErrorResponse struct {
+// codedErrorResponse is the failure body of the passkey, badge, node
+// bootstrap and bearer routes: {success:false, error, errorCode, errorId}.
+// error is always publicerror.Message; a client branches on errorCode.
+type codedErrorResponse struct {
 	Success   bool   `json:"success"`
-	Error     string `json:"error,omitempty"`
-	ErrorCode string `json:"errorCode,omitempty"`
+	Error     string `json:"error"`
+	ErrorCode string `json:"errorCode"`
+	ErrorId   string `json:"errorId"`
 }
 
-func (s *Server) writeBearerError(w http.ResponseWriter, status int, code, message string) {
-	writeJSON(w, status, bearerErrorResponse{
-		Success:   false,
-		ErrorCode: code,
-		Error:     message,
-	})
+// writeCodedError answers a failed request with its code, the fixed message
+// and the reference of the one log line that holds diagnosis, the sentence
+// this route used to send, and attrs (recordFailure).
+func (s *Server) writeCodedError(w http.ResponseWriter, r *http.Request, status int, code, diagnosis string, attrs ...any) {
+	ref := s.recordFailure(r, status, code, diagnosis, attrs...)
+	writeJSON(w, status, codedErrorResponse{Error: publicerror.Message, ErrorCode: code, ErrorId: ref})
+}
+
+// writeBearerError is a refused bearer route's answer (writeCodedError).
+func (s *Server) writeBearerError(w http.ResponseWriter, r *http.Request, status int, code, diagnosis string, attrs ...any) {
+	s.writeCodedError(w, r, status, code, diagnosis, attrs...)
 }

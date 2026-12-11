@@ -78,7 +78,7 @@ func JWKSHandler(km *KeyManager) http.Handler {
 		EmitKeysetMetric(km, now)
 		body, err := json.Marshal(BuildJWKS(km, now))
 		if err != nil {
-			http.Error(w, "marshal jwks", http.StatusInternalServerError)
+			WriteHTTPError(w, r, nil, http.StatusInternalServerError, "internal", "marshal jwks", "error", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

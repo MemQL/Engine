@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -107,7 +106,7 @@ type registerResponse struct {
 // loopback http URI; non-empty; count capped.
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	if !s.Cfg.OAuthDCREnabled {
-		s.writeJSONError(w, http.StatusForbidden, "registration_disabled",
+		s.writeJSONError(w, r, http.StatusForbidden, "registration_disabled",
 			"dynamic client registration is disabled on this server")
 		return
 	}
@@ -131,21 +130,21 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 				"retry_after_seconds": retryAfter,
 			},
 		})
-		s.writeJSONError(w, http.StatusTooManyRequests, "rate_limited",
+		s.writeJSONError(w, r, http.StatusTooManyRequests, "rate_limited",
 			"too many registration attempts from this address")
 		return
 	}
 
 	// JSON only. RFC 7591 mandates application/json request bodies.
 	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.HasPrefix(ct, "application/json") {
-		s.writeJSONError(w, http.StatusUnsupportedMediaType, "invalid_request",
+		s.writeJSONError(w, r, http.StatusUnsupportedMediaType, "invalid_request",
 			"request body must be application/json")
 		return
 	}
 
 	body, err := readRegisterRequest(r)
 	if err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client_metadata", err.Error())
 		return
 	}
 
@@ -155,7 +154,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		authMethod = "none"
 	}
 	if authMethod != "none" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_client_metadata",
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client_metadata",
 			"only public clients are supported (token_endpoint_auth_method must be \"none\")")
 		return
 	}
@@ -163,7 +162,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// redirect_uris: required, non-empty, capped, each https or loopback.
 	uris, err := validateRegisterRedirectURIs(body.RedirectURIs)
 	if err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_redirect_uri", err.Error())
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_redirect_uri", err.Error())
 		return
 	}
 
@@ -178,20 +177,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	clientId, err := identity.NewRandomId("dcr_")
 	if err != nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("register_client_id_mint_failed",
-				slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error",
-			"could not mint client_id; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "could not mint client_id",
+			"event", "register_client_id_mint_failed", "error", err.Error())
 		return
 	}
 
 	now := time.Now().UTC()
 	if s.Store == nil {
 		// No persistence backend wired -- can't honor the registration.
-		s.writeJSONError(w, http.StatusServiceUnavailable, "internal_error",
+		s.writeJSONError(w, r, http.StatusServiceUnavailable, "internal_error",
 			"registration store is unavailable")
 		return
 	}
@@ -205,13 +199,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		authMethod,
 		now.Format(time.RFC3339),
 	); err != nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("register_client_persist_failed",
-				slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error",
-			"could not persist client; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "could not persist client",
+			"event", "register_client_persist_failed", "error", err.Error())
 		return
 	}
 

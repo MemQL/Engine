@@ -92,10 +92,7 @@ type BadgeGrantResponse struct {
 	OperatorUserId string `json:"operatorUserId,omitempty"`
 	Error          string `json:"error,omitempty"`
 	ErrorCode      string `json:"errorCode,omitempty"`
-}
-
-func (s *Server) writeBadgeGrantError(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, BadgeGrantResponse{Success: false, Error: msg, ErrorCode: code})
+	ErrorId        string `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
 // handleBadgeGrant exchanges (terminal bearer + badge id) for a
@@ -105,7 +102,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Store == nil || s.Issuer == nil {
-		s.writeBadgeGrantError(w, http.StatusInternalServerError, "server", "identity engine not wired")
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return
 	}
 	ctx := r.Context()
@@ -113,7 +110,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 
 	if allowed, retryAfter := grantLimiter(s).Allow(sourceIP); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		s.writeBadgeGrantError(w, http.StatusTooManyRequests, "rate_limited", "too many grant attempts from this address")
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many grant attempts from this address")
 		return
 	}
 
@@ -123,7 +120,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	terminalUserId := strings.TrimSpace(caller.Subject)
 	if terminalUserId == "" {
-		s.writeBadgeGrantError(w, http.StatusUnauthorized, "unauthenticated", "subject claim missing")
+		s.writeCodedError(w, r, http.StatusUnauthorized, "unauthenticated", "subject claim missing")
 		return
 	}
 	// Only a person's own terminal session may exchange
@@ -136,7 +133,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 	if !caller.IsPersonsOwnSession() {
 		class := strings.TrimSpace(caller.Class)
 		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, "terminal_class_"+class)
-		s.writeBadgeGrantError(w, http.StatusForbidden, "terminal_class_rejected",
+		s.writeCodedError(w, r, http.StatusForbidden, "terminal_class_rejected",
 			"badge grants require a user-class terminal session; got class="+class)
 		return
 	}
@@ -147,7 +144,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 	terminalRole := strings.TrimSpace(caller.Role)
 	if terminalRole == "" {
 		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, "terminal_role_missing")
-		s.writeBadgeGrantError(w, http.StatusForbidden, "terminal_role_missing",
+		s.writeCodedError(w, r, http.StatusForbidden, "terminal_role_missing",
 			"the terminal session carries no role; a badge grant needs a role to set its ceiling")
 		return
 	}
@@ -181,46 +178,46 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 				s.Logger.Warn("badge grant: the terminal session could not be checked; no grant", "error", serr)
 			}
 			w.Header().Set("Retry-After", "1")
-			s.writeBadgeGrantError(w, http.StatusServiceUnavailable, "session_check_unavailable",
+			s.writeCodedError(w, r, http.StatusServiceUnavailable, "session_check_unavailable",
 				"the terminal session could not be checked just now; tap again")
 			return
 		}
 		reason, message := terminalStandingRefusal(serr)
 		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, reason)
-		s.writeBadgeGrantError(w, http.StatusUnauthorized, reason, message)
+		s.writeCodedError(w, r, http.StatusUnauthorized, reason, message)
 		return
 	}
 	store := &badge.Store{Engine: s.Store.Engine, Logger: s.Logger}
 
 	var body BadgeGrantRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&body); err != nil {
-		s.writeBadgeGrantError(w, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
 	badgeId := strings.TrimSpace(body.BadgeId)
 	if badgeId == "" {
-		s.writeBadgeGrantError(w, http.StatusBadRequest, "bad_request", "badgeId required")
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "badgeId required")
 		return
 	}
 
 	row, err := store.LookupByKeyHash(ctx, badge.HashBadgeId(badgeId))
 	if err != nil {
-		s.writeBadgeGrantError(w, http.StatusInternalServerError, "lookup_failed", err.Error())
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", err.Error())
 		return
 	}
 	if row == nil {
 		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeFailure, "unknown_badge")
-		s.writeBadgeGrantError(w, http.StatusForbidden, "unknown_badge", "no registered badge matches")
+		s.writeCodedError(w, r, http.StatusForbidden, "unknown_badge", "no registered badge matches")
 		return
 	}
 	if !row.Active {
 		s.auditBadgeGrant(ctx, terminalUserId, row.ID, "", sourceIP, identity.AuditOutcomeBlocked, "badge_revoked")
-		s.writeBadgeGrantError(w, http.StatusForbidden, "badge_revoked", "badge has been revoked")
+		s.writeCodedError(w, r, http.StatusForbidden, "badge_revoked", "badge has been revoked")
 		return
 	}
 	operatorUserId := strings.TrimSpace(row.UserId)
 	if operatorUserId == "" {
-		s.writeBadgeGrantError(w, http.StatusInternalServerError, "badge_unowned", "badge row carries no owner")
+		s.writeCodedError(w, r, http.StatusInternalServerError, "badge_unowned", "badge row carries no owner")
 		return
 	}
 
@@ -236,7 +233,7 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		TTLOverride:     ttl,
 	}, now)
 	if err != nil {
-		s.writeBadgeGrantError(w, http.StatusInternalServerError, "mint_failed", err.Error())
+		s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", err.Error())
 		return
 	}
 

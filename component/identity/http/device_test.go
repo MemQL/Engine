@@ -759,17 +759,16 @@ func TestDeviceGrant_PKCEBindingSurvivesTheFlow(t *testing.T) {
 }
 
 // The token endpoint's grant switch must name the new grant when it
-// refuses an unknown one -- the message is the only discovery surface a
-// developer reading a 400 gets.
+// refuses an unknown one. The sentence that names it is on the node's log
+// under the answer's errorId; the caller is told the
+// code, the fixed message and the reference.
 func TestUnsupportedGrantMessageNamesTheDeviceGrant(t *testing.T) {
+	log := &logLines{}
 	s, _ := newDeviceTestServer(t)
+	s.Logger = log.logger()
 	rec := postTokenForm(t, s, "grant_type=password")
-	if got := errorCode(t, rec.Body.Bytes()); got != "unsupported_grant_type" {
-		t.Fatalf("error = %q, want unsupported_grant_type", got)
-	}
-	if !strings.Contains(rec.Body.String(), DeviceGrantType) {
-		t.Fatalf("the unsupported_grant_type message does not mention %q: %s", DeviceGrantType, rec.Body.String())
-	}
+	ref := answered(t, rec, http.StatusBadRequest, jsonErrorShape, "unsupported_grant_type", "")
+	loggedOnce(t, log, ref, DeviceGrantType)
 }
 
 // approveViaStore / denyViaStore stand in for the verification page:
@@ -930,7 +929,9 @@ func TestSlowDownIsOnlyEverThePollFloor(t *testing.T) {
 // buys nothing.
 func TestDeviceCodeRefusesPlainPKCEAtRequestTime(t *testing.T) {
 	t.Setenv(envDeviceCodePerHour, "50")
+	log := &logLines{}
 	s, _ := newDeviceTestServer(t)
+	s.Logger = log.logger()
 
 	req := httptest.NewRequest(http.MethodPost, "/device/code",
 		strings.NewReader("client_id="+deviceTestClientId+
@@ -945,9 +946,10 @@ func TestDeviceCodeRefusesPlainPKCEAtRequestTime(t *testing.T) {
 			"it here sells the client a round trip that cannot end in a token; body=%s",
 			rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "S256") {
-		t.Errorf("the refusal does not name S256, which is the client's whole fix: %s", rec.Body.String())
-	}
+	// The sentence naming S256, the client's whole fix, is on the log line
+	// under the answer's errorId.
+	ref := answered(t, rec, http.StatusBadRequest, jsonErrorShape, "invalid_request", "")
+	loggedOnce(t, log, ref, "S256")
 }
 
 // The two ends must agree, asserted as one statement rather than two

@@ -112,6 +112,7 @@ type WebAuthnRegisterBeginResponse struct {
 	CreationOptions *protocol.CredentialCreation `json:"creationOptions,omitempty"`
 	Error           string                       `json:"error,omitempty"`
 	ErrorCode       string                       `json:"errorCode,omitempty"`
+	ErrorId         string                       `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
 // WebAuthnRegisterFinishRequest is the JSON body for
@@ -140,6 +141,7 @@ type WebAuthnRegisterFinishResponse struct {
 	BackupState    bool     `json:"backupState,omitempty"`
 	Error          string   `json:"error,omitempty"`
 	ErrorCode      string   `json:"errorCode,omitempty"`
+	ErrorId        string   `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
 // passkeyLimiter returns this Server's per-IP registration limiter,
@@ -263,8 +265,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if s.Store == nil || s.Issuer == nil {
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "server", Error: "identity engine not wired"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return
 	}
 	ctx := r.Context()
@@ -272,8 +273,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 
 	if allowed, retryAfter := passkeyLimiter(s).Allow(sourceIP); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeJSON(w, http.StatusTooManyRequests, WebAuthnRegisterBeginResponse{
-			ErrorCode: "rate_limited", Error: "too many passkey registration attempts from this address"})
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey registration attempts from this address")
 		return
 	}
 
@@ -286,8 +286,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 	ceremony, err := s.webauthnCeremonyFor(r)
 	if err != nil {
 		s.auditPasskey(r, "passkey_registration_challenge_denied", userId, "", identity.AuditOutcomeFailure, "relying_party_unavailable", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "webauthn_unconfigured", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "webauthn_unconfigured", err.Error())
 		return
 	}
 
@@ -323,8 +322,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 	existing, err := store.ListForSelf(auth.ContextWithUserActor(ctx, userId))
 	if err != nil {
 		s.auditPasskey(r, "passkey_registration_challenge_denied", userId, "", identity.AuditOutcomeFailure, "exclusion_lookup_failed", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "lookup_failed", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", err.Error())
 		return
 	}
 	for _, row := range existing {
@@ -343,8 +341,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		status, code := passkeyBeginErrorCode(err)
 		s.auditPasskey(r, "passkey_registration_challenge_denied", userId, "", identity.AuditOutcomeFailure, code, nil)
-		writeJSON(w, status, WebAuthnRegisterBeginResponse{
-			ErrorCode: code, Error: s.passkeyErrorMessage(err)})
+		s.writeCodedError(w, r, status, code, passkeyErrorMessage(err), "error", err.Error())
 		return
 	}
 
@@ -374,8 +371,7 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if s.Store == nil || s.Issuer == nil {
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-			ErrorCode: "server", Error: "identity engine not wired"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return
 	}
 	ctx := r.Context()
@@ -383,8 +379,7 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 
 	if allowed, retryAfter := passkeyLimiter(s).Allow(sourceIP); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeJSON(w, http.StatusTooManyRequests, WebAuthnRegisterFinishResponse{
-			ErrorCode: "rate_limited", Error: "too many passkey registration attempts from this address"})
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey registration attempts from this address")
 		return
 	}
 
@@ -397,20 +392,17 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	ceremony, err := s.webauthnCeremonyFor(r)
 	if err != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "relying_party_unavailable", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-			ErrorCode: "webauthn_unconfigured", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "webauthn_unconfigured", err.Error())
 		return
 	}
 
 	var body WebAuthnRegisterFinishRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyRegisterBody)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, WebAuthnRegisterFinishResponse{
-			ErrorCode: "bad_request", Error: "invalid JSON body: " + err.Error()})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(body.ChallengeId) == "" || len(body.Credential) == 0 {
-		writeJSON(w, http.StatusBadRequest, WebAuthnRegisterFinishResponse{
-			ErrorCode: "bad_request", Error: "challengeId and credential are both required"})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "challengeId and credential are both required")
 		return
 	}
 
@@ -418,7 +410,7 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		status, code := passkeyCeremonyErrorCode(err)
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, code, nil)
-		writeJSON(w, status, WebAuthnRegisterFinishResponse{ErrorCode: code, Error: s.passkeyErrorMessage(err)})
+		s.writeCodedError(w, r, status, code, passkeyErrorMessage(err), "error", err.Error())
 		return
 	}
 
@@ -431,23 +423,19 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	existing, err := store.LookupByCredentialId(ctx, cred.CredentialId)
 	if err != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "duplicate_check_failed", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-			ErrorCode: "lookup_failed", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", err.Error())
 		return
 	}
 	if existing != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, existing.ID, identity.AuditOutcomeBlocked, "duplicate_credential", nil)
-		writeJSON(w, http.StatusConflict, WebAuthnRegisterFinishResponse{
-			ErrorCode: "duplicate_credential",
-			Error:     "this authenticator is already registered"})
+		s.writeCodedError(w, r, http.StatusConflict, "duplicate_credential", "this authenticator is already registered")
 		return
 	}
 
 	identityId, err := webauthn.NewId()
 	if err != nil {
-		s.logErr("webauthn: identity id mint failed", err)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-			ErrorCode: "internal", Error: "identity id mint failed"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "internal", "identity id mint failed",
+			"event", "webauthn: identity id mint failed", "error", err.Error())
 		return
 	}
 	label := resolvePasskeyLabel(body.Label, cred.CredentialId)
@@ -470,11 +458,10 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	if enroller.Enrolment != nil {
 		if err := (&enrolment.Store{Engine: s.Store.Engine, Logger: s.Logger}).
 			Consume(ctx, enroller.Enrolment.ID, sourceIP, time.Now().UTC()); err != nil {
-			s.logErr("enrolment: consume stamp failed", err)
 			s.auditPasskey(r, "passkey_registration_denied", userId, enrolmentTargetId(enroller.Enrolment),
 				identity.AuditOutcomeFailure, "enrolment_consume_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-				ErrorCode: "persist_failed", Error: "enrolment consume: " + err.Error()})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", "enrolment consume",
+				"event", "enrolment: consume stamp failed", "error", err.Error())
 			return
 		}
 	}
@@ -484,11 +471,10 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	// window on the cluster owner's account.
 	if enroller.Recovery != nil {
 		if err := s.spendRecoveryKey(r, enroller.Recovery, sourceIP); err != nil {
-			s.logErr("recovery: redeem stamp failed", err)
 			s.auditPasskey(r, "passkey_registration_denied", userId, recoveryTargetId(enroller.Recovery),
 				identity.AuditOutcomeFailure, "recovery_redeem_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-				ErrorCode: "persist_failed", Error: "recovery redeem: " + err.Error()})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", "recovery redeem",
+				"event", "recovery: redeem stamp failed", "error", err.Error())
 			return
 		}
 	}
@@ -501,8 +487,7 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	writeCtx := identity.ContextWithSystemCredentialActor(ctx)
 	if err := store.Create(writeCtx, identityId, userId, label, cred, userId); err != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "persist_failed", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterFinishResponse{
-			ErrorCode: "persist_failed", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", err.Error())
 		return
 	}
 
@@ -614,8 +599,7 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 	}
 	userId := strings.TrimSpace(caller.Subject)
 	if userId == "" {
-		writeJSON(w, http.StatusUnauthorized, WebAuthnRegisterBeginResponse{
-			ErrorCode: "unauthenticated", Error: "subject claim missing"})
+		s.writeCodedError(w, r, http.StatusUnauthorized, "unauthenticated", "subject claim missing")
 		return passkeyEnroller{}, false
 	}
 	// Only a person's own session enrols a passkey by bearer
@@ -625,9 +609,7 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 	if !caller.IsPersonsOwnSession() {
 		class := strings.TrimSpace(caller.Class)
 		s.auditPasskey(r, deniedAction, userId, "", identity.AuditOutcomeBlocked, "caller_class_"+class, nil)
-		writeJSON(w, http.StatusForbidden, WebAuthnRegisterBeginResponse{
-			ErrorCode: codeCallerClassRejected,
-			Error:     "passkey enrolment requires a user-class session; got class=" + class})
+		s.writeCodedError(w, r, http.StatusForbidden, codeCallerClassRejected, "passkey enrolment requires a user-class session; got class="+class)
 		return passkeyEnroller{}, false
 	}
 	// THE SESSION AUTHORIZING THE ENROLMENT MUST STILL STAND (session_standing.go).
@@ -647,16 +629,14 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 	// as blocked, because nothing was decided about the token.
 	if serr := s.sessionStands(r.Context(), caller); serr != nil {
 		if !verifier.StandingRefused(serr) {
-			s.logStandingUnchecked(r, caller, serr)
 			w.Header().Set("Retry-After", "1")
-			writeJSON(w, http.StatusServiceUnavailable, WebAuthnRegisterBeginResponse{
-				ErrorCode: codeSessionCheckUnavailable, Error: standingUnavailableMessage})
+			s.writeCodedError(w, r, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage,
+				standingLine(caller, serr)...)
 			return passkeyEnroller{}, false
 		}
 		code, message := standingRefusal(serr)
-		s.logStandingRefused(r, caller, code)
 		s.auditPasskey(r, deniedAction, userId, "", identity.AuditOutcomeBlocked, code, nil)
-		writeJSON(w, http.StatusUnauthorized, WebAuthnRegisterBeginResponse{ErrorCode: code, Error: message})
+		s.writeCodedError(w, r, http.StatusUnauthorized, code, message, standingLine(caller, nil)...)
 		return passkeyEnroller{}, false
 	}
 	return passkeyEnroller{UserId: userId}, true
@@ -670,17 +650,15 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 // would delete a user-facing requirement, not just a log line.
 func (s *Server) requireEnrolmentToken(w http.ResponseWriter, r *http.Request, deniedAction, plain string) (passkeyEnroller, bool) {
 	if s.Store == nil || s.Store.Engine == nil {
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "server", Error: "identity engine not wired"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return passkeyEnroller{}, false
 	}
 	store := &enrolment.Store{Engine: s.Store.Engine, Logger: s.Logger}
 	row, state, err := store.Resolve(r.Context(), plain, time.Now().UTC())
 	if err != nil {
-		s.logErr("enrolment: token lookup failed", err)
 		s.auditPasskey(r, deniedAction, "", "", identity.AuditOutcomeFailure, "enrolment_lookup_failed", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "lookup_failed", Error: "enrolment token lookup failed"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "enrolment token lookup failed",
+			"event", "enrolment: token lookup failed", "error", err.Error())
 		return passkeyEnroller{}, false
 	}
 
@@ -692,16 +670,14 @@ func (s *Server) requireEnrolmentToken(w http.ResponseWriter, r *http.Request, d
 		status, code := enrolmentRejectionCode(state)
 		s.auditPasskey(r, deniedAction, actorUserId, enrolmentTargetId(row), identity.AuditOutcomeBlocked,
 			"enrolment_"+strings.ReplaceAll(string(state), "-", "_"), nil)
-		writeJSON(w, status, WebAuthnRegisterBeginResponse{
-			ErrorCode: code, Error: enrolmentRejectionMessage(state)})
+		s.writeCodedError(w, r, status, code, enrolmentRejectionMessage(state))
 		return passkeyEnroller{}, false
 	}
 	if strings.TrimSpace(row.UserId) == "" {
 		// A row with no owner cannot authorize anything. Refused rather than
 		// defaulted, because every default here is somebody else's account.
 		s.auditPasskey(r, deniedAction, "", enrolmentTargetId(row), identity.AuditOutcomeFailure, "enrolment_row_has_no_user", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "enrolment_malformed", Error: "enrolment token names no user"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "enrolment_malformed", "enrolment token names no user")
 		return passkeyEnroller{}, false
 	}
 	return passkeyEnroller{UserId: row.UserId, Enrolment: row}, true
@@ -750,8 +726,8 @@ func enrolmentTargetId(row *enrolment.Row) string {
 // passkeyCeremonyErrorCode maps a ceremony failure onto an HTTP status
 // and a stable code. Every unmapped failure collapses to
 // attestation_rejected on purpose: the library's error text is useful in
-// a log and in the response body, but the CODE a client branches on
-// should not enumerate the ways verification can fail.
+// the log line under the answer's reference, but the CODE a client branches
+// on should not enumerate the ways verification can fail.
 func passkeyCeremonyErrorCode(err error) (int, string) {
 	switch {
 	case errors.Is(err, webauthn.ErrChallengeStorage):
@@ -776,9 +752,10 @@ func passkeyBeginErrorCode(err error) (int, string) {
 	return http.StatusInternalServerError, "begin_failed"
 }
 
-func (s *Server) passkeyErrorMessage(err error) string {
+// passkeyErrorMessage is the sentence a failed ceremony step logs under its
+// reference, with the error itself beside it.
+func passkeyErrorMessage(err error) string {
 	if errors.Is(err, webauthn.ErrChallengeStorage) {
-		s.logErr("webauthn: shared challenge storage failed", err)
 		return "Passkey verification is temporarily unavailable. Please try again."
 	}
 	return err.Error()

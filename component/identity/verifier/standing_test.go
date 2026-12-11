@@ -367,8 +367,11 @@ func TestAnHTTPRequestIsServedOnlyOnACredentialThatStillStands(t *testing.T) {
 				assert.NotEmpty(t, recorder.Header().Get("Retry-After"))
 				assert.False(t, reached)
 			case tc.refusal != nil:
+				// The refusal names itself by its code. Its sentence is on the
+				// log line under the body's error_id (public_error_test.go).
 				assert.Equal(t, http.StatusUnauthorized, recorder.Code)
-				assert.Contains(t, recorder.Body.String(), tc.refusal.Error(), "the refusal names itself")
+				assert.Contains(t, recorder.Body.String(), `"code":"`+verifier.StandingCode(tc.refusal)+`"`, "the refusal names itself")
+				assert.NotContains(t, recorder.Body.String(), tc.refusal.Error())
 				assert.False(t, reached)
 			default:
 				assert.Equal(t, http.StatusOK, recorder.Code)

@@ -124,6 +124,7 @@ type WebAuthnLoginBeginResponse struct {
 	RequestOptions *protocol.CredentialAssertion `json:"requestOptions,omitempty"`
 	Error          string                        `json:"error,omitempty"`
 	ErrorCode      string                        `json:"errorCode,omitempty"`
+	ErrorId        string                        `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
 // WebAuthnLoginFinishRequest is the JSON body for
@@ -146,6 +147,7 @@ type WebAuthnLoginFinishResponse struct {
 	RedirectTo string `json:"redirectTo,omitempty"`
 	Error      string `json:"error,omitempty"`
 	ErrorCode  string `json:"errorCode,omitempty"`
+	ErrorId    string `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
 // passkeyLoginLimiter returns this Server's per-IP login limiter, built
@@ -171,31 +173,27 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if s.Store == nil || s.Issuer == nil {
-		writeJSON(w, http.StatusInternalServerError, WebAuthnLoginBeginResponse{
-			ErrorCode: "server", Error: "identity engine not wired"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return
 	}
 	ctx := r.Context()
 
 	if allowed, retryAfter := passkeyLoginLimiter(s).Allow(clientIP(r)); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeJSON(w, http.StatusTooManyRequests, WebAuthnLoginBeginResponse{
-			ErrorCode: "rate_limited", Error: "too many passkey sign-in attempts from this address"})
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey sign-in attempts from this address")
 		return
 	}
 
 	ceremony, err := s.webauthnCeremonyFor(r)
 	if err != nil {
 		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeFailure, "relying_party_unavailable", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnLoginBeginResponse{
-			ErrorCode: "webauthn_unconfigured", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "webauthn_unconfigured", err.Error())
 		return
 	}
 
 	var body WebAuthnLoginBeginRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyLoginBody)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, WebAuthnLoginBeginResponse{
-			ErrorCode: "bad_request", Error: "invalid JSON body: " + err.Error()})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
 	oauth := webauthn.OAuthContext{
@@ -254,9 +252,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 			s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "first_party_names_a_client", map[string]any{
 				"clientId": oauth.ClientId,
 			})
-			writeJSON(w, http.StatusBadRequest, WebAuthnLoginBeginResponse{
-				ErrorCode: "ambiguous_ceremony",
-				Error:     "firstParty cannot be combined with clientId or redirectUri"})
+			s.writeCodedError(w, r, http.StatusBadRequest, "ambiguous_ceremony", "firstParty cannot be combined with clientId or redirectUri")
 			return
 		}
 		// Zeroed rather than merely unvalidated: the challenge is what the
@@ -267,9 +263,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 
 	case !oauth.HasClient():
 		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "no_relying_party", nil)
-		writeJSON(w, http.StatusBadRequest, WebAuthnLoginBeginResponse{
-			ErrorCode: "client_required",
-			Error:     "clientId and redirectUri are required for passkey sign-in"})
+		s.writeCodedError(w, r, http.StatusBadRequest, "client_required", "clientId and redirectUri are required for passkey sign-in")
 		return
 
 	default:
@@ -281,9 +275,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 			s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "unregistered_client", map[string]any{
 				"clientId": oauth.ClientId,
 			})
-			writeJSON(w, http.StatusBadRequest, WebAuthnLoginBeginResponse{
-				ErrorCode: "invalid_client",
-				Error:     "client_id or redirect_uri is not registered"})
+			s.writeCodedError(w, r, http.StatusBadRequest, "invalid_client", "client_id or redirect_uri is not registered")
 			return
 		}
 	}
@@ -292,8 +284,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		status, code := passkeyBeginErrorCode(err)
 		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeFailure, code, nil)
-		writeJSON(w, status, WebAuthnLoginBeginResponse{
-			ErrorCode: code, Error: s.passkeyErrorMessage(err)})
+		s.writeCodedError(w, r, status, code, passkeyErrorMessage(err), "error", err.Error())
 		return
 	}
 
@@ -320,36 +311,31 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if s.Store == nil || s.Issuer == nil {
-		writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-			ErrorCode: "server", Error: "identity engine not wired"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return
 	}
 	ctx := r.Context()
 
 	if allowed, retryAfter := passkeyLoginLimiter(s).Allow(clientIP(r)); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeJSON(w, http.StatusTooManyRequests, WebAuthnLoginFinishResponse{
-			ErrorCode: "rate_limited", Error: "too many passkey sign-in attempts from this address"})
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey sign-in attempts from this address")
 		return
 	}
 
 	ceremony, err := s.webauthnCeremonyFor(r)
 	if err != nil {
 		s.auditPasskey(r, "passkey_login_denied", "", "", identity.AuditOutcomeFailure, "relying_party_unavailable", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-			ErrorCode: "webauthn_unconfigured", Error: err.Error()})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "webauthn_unconfigured", err.Error())
 		return
 	}
 
 	var body WebAuthnLoginFinishRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyLoginBody)).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, WebAuthnLoginFinishResponse{
-			ErrorCode: "bad_request", Error: "invalid JSON body: " + err.Error()})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
 		return
 	}
 	if strings.TrimSpace(body.ChallengeId) == "" || len(body.Credential) == 0 {
-		writeJSON(w, http.StatusBadRequest, WebAuthnLoginFinishResponse{
-			ErrorCode: "bad_request", Error: "challengeId and credential are both required"})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "challengeId and credential are both required")
 		return
 	}
 
@@ -377,7 +363,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			action = "passkey_sign_count_regression"
 		}
 		s.auditPasskey(r, action, "", "", outcome, code, nil)
-		writeJSON(w, status, WebAuthnLoginFinishResponse{ErrorCode: code, Error: s.passkeyErrorMessage(err)})
+		s.writeCodedError(w, r, status, code, passkeyErrorMessage(err), "error", err.Error())
 		return
 	}
 
@@ -433,22 +419,19 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 				"clientId": asserted.OAuth.ClientId,
 				"page":     asserted.Origin,
 			})
-		writeJSON(w, http.StatusForbidden, WebAuthnLoginFinishResponse{
-			ErrorCode: refused,
-			Error:     "This page can sign people in to itself only."})
+		s.writeCodedError(w, r, http.StatusForbidden, refused, "This page can sign people in to itself only.")
 		return
 	}
 
 	userId := strings.TrimSpace(asserted.Row.UserId)
 	if userId == "" {
 		s.auditPasskey(r, "passkey_login_denied", "", asserted.Row.ID, identity.AuditOutcomeFailure, "credential_unowned", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-			ErrorCode: "credential_unowned", Error: "passkey row carries no owner"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "credential_unowned", "passkey row carries no owner")
 		return
 	}
 
 	if err := s.resumeBootstrapAfterAssertion(ctx, userId); err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	now := time.Now().UTC()
@@ -488,15 +471,13 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		plainCode, codeHash, err := newPasskeyAuthCode()
 		if err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "code_mint_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-				ErrorCode: "internal", Error: "auth code mint failed"})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "internal", "auth code mint failed")
 			return
 		}
 		codeId, err = identity.NewRandomId("")
 		if err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "code_id_mint_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-				ErrorCode: "internal", Error: "auth code id mint failed"})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "internal", "auth code id mint failed")
 			return
 		}
 		if err := s.Store.CreateAuthCode(
@@ -514,16 +495,14 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			now.Add(authCodeTTL).Format(time.RFC3339Nano),
 		); err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "auth_code_persist_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-				ErrorCode: "persist_failed", Error: err.Error()})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", err.Error())
 			return
 		}
 
 		target, err = buildClientCallback(asserted.OAuth.RedirectURI, plainCode, asserted.OAuth.State)
 		if err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "redirect_build_failed", nil)
-			writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-				ErrorCode: "internal", Error: "could not build the client callback target"})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "internal", "could not build the client callback target")
 			return
 		}
 	}
@@ -565,15 +544,14 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 				return s.Store.LookupUserById(ctx, userId)
 			},
 		}, "passkey_session_started"); err != nil {
-			s.logErr("webauthn: passkey browser session not started", err)
 			if firstParty {
 				s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID,
 					identity.AuditOutcomeFailure, "session_start_failed", nil)
-				writeJSON(w, http.StatusInternalServerError, WebAuthnLoginFinishResponse{
-					ErrorCode: "session_failed",
-					Error:     "the passkey was accepted but the sign-in could not be completed"})
+				s.writeCodedError(w, r, http.StatusInternalServerError, "session_failed", "the passkey was accepted but the sign-in could not be completed",
+					"event", "webauthn: passkey browser session not started", "error", err.Error())
 				return
 			}
+			s.logErr("webauthn: passkey browser session not started", err)
 		}
 	}
 

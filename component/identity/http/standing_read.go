@@ -102,8 +102,7 @@ func (s *Server) handleStandingRead(w http.ResponseWriter, r *http.Request) {
 		// The sign-in stands; its token may be older than the person's role.
 	case errors.Is(err, identity.ErrNotAPersonsSession):
 		code, message := standingRefusal(err)
-		s.logStandingRefused(r, claims, code)
-		s.writeBearerError(w, standingRefusalStatus(err), code, message)
+		s.writeBearerError(w, r, standingRefusalStatus(err), code, message, standingLine(claims, nil)...)
 		return
 	case verifier.StandingRefused(err):
 		writeJSON(w, http.StatusOK, standingAnswer{SignedOut: true})
@@ -150,7 +149,7 @@ func (s *Server) personAccessRevision(ctx context.Context, userId string) (revis
 
 // standingUnavailable answers a read that could not be made: try again.
 func (s *Server) standingUnavailable(w http.ResponseWriter, r *http.Request, claims *identity.AccessTokenClaims, err error) {
-	s.logStandingUnchecked(r, claims, err)
 	w.Header().Set("Retry-After", "1")
-	s.writeBearerError(w, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage)
+	s.writeBearerError(w, r, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage,
+		standingLine(claims, err)...)
 }

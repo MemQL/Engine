@@ -157,6 +157,30 @@ func TestSetupIsSealedUnlessTheInstanceIsProvablyUnclaimed(t *testing.T) {
 	require.Zero(t, enrolmentRows(t, s))
 }
 
+// TestSetupFailuresCarryTheFixedMessageAndALoggedReference: a refused claim
+// and one the instance could not take answer as every identity route does,
+// and what each would have said is on the one log line under the reference.
+func TestSetupFailuresCarryTheFixedMessageAndALoggedReference(t *testing.T) {
+	log := &logLines{}
+	s, _, _ := bootstrapServers(t, "docker-local")
+	s.Logger = log.logger()
+	details := ownerDetails
+	details.Domain = ""
+	ref := answered(t, postSetup(t, s, "https://identity.test", details), http.StatusBadRequest, jsonErrorShape, "invalid_request", "Domain is required.")
+	if line := loggedOnce(t, log, ref, "Domain is required."); line["level"] != "INFO" {
+		t.Errorf("a refusal logs at Info: %v", line)
+	}
+
+	log = &logLines{}
+	s, _, e := bootstrapServers(t, "docker-local")
+	s.Logger = log.logger()
+	e.fail = "clusterSettingsCurrent("
+	ref = answered(t, postSetup(t, s, "https://identity.test", ownerDetails), http.StatusServiceUnavailable, jsonErrorShape, "setup_unavailable", "injected persistence failure")
+	if line := loggedOnce(t, log, ref, "injected persistence failure"); line["level"] != "ERROR" {
+		t.Errorf("a failure logs at Error: %v", line)
+	}
+}
+
 func TestSetupIsMountedOnTheSignInNode(t *testing.T) {
 	s, _, _ := bootstrapServers(t, "docker-local")
 	mux := http.NewServeMux()

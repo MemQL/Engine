@@ -67,7 +67,7 @@ const nodesRedirectURI = "http://127.0.0.1:7421/callback"
 // The claim waits for each node's start-up seeding. A node is ready before its
 // seeds are written, and until the role rows are all in, the role catalog
 // built from them misses grants: a claim that early reads the owner's
-// organization as absent and answers "Setup could not finish", for a retry.
+// organization as absent and answers bootstrap_incomplete, for a retry.
 //
 // It waits for the start-up automations too. Each node emits system.startup
 // once it is ready, and its scheduler fires the automations on it: every node

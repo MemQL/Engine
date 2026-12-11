@@ -42,11 +42,14 @@ func TestReadyz_AllChecksPass(t *testing.T) {
 
 // TestReadyz_FailingCheckReturns503 is the #657 regression: a violated
 // invariant (e.g. a missing critical table) makes /readyz report 503 with the
-// failure surfaced, so the deep-smoke gate fails the deploy.
+// failure surfaced, so the deep-smoke gate fails the deploy. The check that
+// failed is named in the body; why it failed is in the node's log under the
+// body's error_id, never in the public body.
 func TestReadyz_FailingCheckReturns503(t *testing.T) {
 	ResetReadinessChecks()
 	t.Cleanup(func() { ResetReadinessChecks(); SetDraining(false) })
 	SetDraining(false)
+	log := defaultLog(t)
 
 	RegisterReadinessCheck("schema", func(context.Context) error {
 		return errors.New("required table \"session_account\" is missing (to_regclass IS NULL)")
@@ -57,7 +60,11 @@ func TestReadyz_FailingCheckReturns503(t *testing.T) {
 	assert.Equal(t, "not_ready", body.Status)
 	require.Len(t, body.Checks, 1)
 	assert.False(t, body.Checks[0].Ready)
-	assert.Contains(t, body.Checks[0].Error, "session_account")
+	assert.Equal(t, "schema", body.Checks[0].Name)
+	require.Regexp(t, publicRef, body.ErrorId)
+	line := oneLine(t, log, body.ErrorId)
+	assert.Equal(t, "schema", line["check"])
+	assert.Contains(t, line["error"], "session_account")
 }
 
 // TestReadyz_DrainingReturns503 mirrors the /healthz contract: a pod in its

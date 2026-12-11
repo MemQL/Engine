@@ -128,6 +128,7 @@ type NodeBootstrapResponse struct {
 	ExpiresAt  string `json:"expiresAt,omitempty"`
 	Error      string `json:"error,omitempty"`
 	ErrorCode  string `json:"errorCode,omitempty"`
+	ErrorId    string `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
 // handleNodeBootstrap mints a class="node" JWT for a presenting
@@ -146,31 +147,19 @@ func (s *Server) handleNodeBootstrap(w http.ResponseWriter, r *http.Request) {
 
 	configured := strings.TrimSpace(s.Cfg.NodeBootstrapToken)
 	if configured == "" {
-		writeJSON(w, http.StatusServiceUnavailable, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "node bootstrap is disabled (MEMQL_NODE_BOOTSTRAP_TOKEN not set on identity service)",
-			ErrorCode: "bootstrap_disabled",
-		})
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "bootstrap_disabled", "node bootstrap is disabled (MEMQL_NODE_BOOTSTRAP_TOKEN not set on identity service)")
 		return
 	}
 
 	presented := extractAuthScheme(r, "Bootstrap")
 	if presented == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(configured)) != 1 {
-		writeJSON(w, http.StatusUnauthorized, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "invalid bootstrap secret",
-			ErrorCode: "invalid_bootstrap_secret",
-		})
+		s.writeCodedError(w, r, http.StatusUnauthorized, "invalid_bootstrap_secret", "invalid bootstrap secret")
 		return
 	}
 
 	var body NodeBootstrapRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeJSON(w, http.StatusBadRequest, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "malformed JSON body: " + err.Error(),
-			ErrorCode: "bad_request",
-		})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "malformed JSON body", "error", err.Error())
 		return
 	}
 
@@ -185,11 +174,7 @@ func (s *Server) handleNodeBootstrap(w http.ResponseWriter, r *http.Request) {
 	case "app_session":
 		s.mintAppSessionCredential(w, r, body)
 	default:
-		writeJSON(w, http.StatusBadRequest, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "tokenClass must be \"node\" or \"app_session\", got " + tokenClass,
-			ErrorCode: "bad_request",
-		})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "tokenClass must be \"node\" or \"app_session\"", "requested_class", tokenClass)
 	}
 }
 
@@ -200,11 +185,7 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 	nodeType := strings.TrimSpace(body.NodeType)
 	nodeId := strings.TrimSpace(body.NodeId)
 	if nodeType == "" || nodeId == "" {
-		writeJSON(w, http.StatusBadRequest, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "nodeId and nodeType are required",
-			ErrorCode: "bad_request",
-		})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "nodeId and nodeType are required")
 		return
 	}
 
@@ -239,20 +220,12 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 		binding := identity.NodeTokenBinding{NodeType: nodeType, NodeId: nodeId}
 		lookup, lookupErr := s.Store.LookupNodeTokenIdentityByBinding(ctx, binding)
 		if lookupErr != nil {
-			errorId := generateErrorId()
-			if s.Logger != nil {
-				s.Logger.Error("node_bootstrap_lookup_failed",
-					"error_id", errorId,
-					"error", lookupErr.Error(),
-					"node_type", nodeType,
-					"node_id", nodeId,
-				)
-			}
-			writeJSON(w, http.StatusInternalServerError, NodeBootstrapResponse{
-				Success:   false,
-				Error:     "node-token lookup failed; see identity logs (errorId=" + errorId + ")",
-				ErrorCode: "mint_failed",
-			})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "node-token lookup failed",
+				"event", "node_bootstrap_lookup_failed",
+				"error", lookupErr.Error(),
+				"node_type", nodeType,
+				"node_id", nodeId,
+			)
 			return
 		}
 		existing = lookup
@@ -262,11 +235,7 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 			// token for the same (nodeType, nodeId) -- restoring the
 			// row to active status is the explicit, audit-emitting
 			// path.
-			writeJSON(w, http.StatusForbidden, NodeBootstrapResponse{
-				Success:   false,
-				Error:     "node_token identity for this (nodeType, nodeId) is revoked; re-activate via /admin/tokens before bootstrapping again",
-				ErrorCode: "credential_revoked",
-			})
+			s.writeCodedError(w, r, http.StatusForbidden, "credential_revoked", "node_token identity for this (nodeType, nodeId) is revoked; re-activate via /admin/tokens before bootstrapping again")
 			return
 		}
 
@@ -278,18 +247,10 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 		// operational credential.
 		_, hash, hashErr := newNodeTokenAuxBearer()
 		if hashErr != nil {
-			errorId := generateErrorId()
-			if s.Logger != nil {
-				s.Logger.Error("node_bootstrap_aux_bearer_failed",
-					"error_id", errorId,
-					"error", hashErr.Error(),
-				)
-			}
-			writeJSON(w, http.StatusInternalServerError, NodeBootstrapResponse{
-				Success:   false,
-				Error:     "node-token mint failed; see identity logs (errorId=" + errorId + ")",
-				ErrorCode: "mint_failed",
-			})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "node-token mint failed",
+				"event", "node_bootstrap_aux_bearer_failed",
+				"error", hashErr.Error(),
+			)
 			return
 		}
 		keyHash = hash
@@ -301,18 +262,10 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 	} else if s.Store != nil {
 		newId, idErr := newNodeTokenIdentityId(nodeType)
 		if idErr != nil {
-			errorId := generateErrorId()
-			if s.Logger != nil {
-				s.Logger.Error("node_bootstrap_id_gen_failed",
-					"error_id", errorId,
-					"error", idErr.Error(),
-				)
-			}
-			writeJSON(w, http.StatusInternalServerError, NodeBootstrapResponse{
-				Success:   false,
-				Error:     "node-token mint failed; see identity logs (errorId=" + errorId + ")",
-				ErrorCode: "mint_failed",
-			})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "node-token mint failed",
+				"event", "node_bootstrap_id_gen_failed",
+				"error", idErr.Error(),
+			)
 			return
 		}
 		identityId = newId
@@ -327,21 +280,13 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 		NodeType:   nodeType,
 	}, now)
 	if err != nil {
-		errorId := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("node_bootstrap_mint_failed",
-				"error_id", errorId,
-				"error", err.Error(),
-				"token_class", "node",
-				"node_type", nodeType,
-				"node_id", nodeId,
-			)
-		}
-		writeJSON(w, http.StatusInternalServerError, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "node-token mint failed; see identity logs (errorId=" + errorId + ")",
-			ErrorCode: "mint_failed",
-		})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "node-token mint failed",
+			"event", "node_bootstrap_mint_failed",
+			"error", err.Error(),
+			"token_class", "node",
+			"node_type", nodeType,
+			"node_id", nodeId,
+		)
 		return
 	}
 
@@ -379,21 +324,13 @@ func (s *Server) mintNodeBootstrapToken(w http.ResponseWriter, r *http.Request, 
 				bootstrapMintedBy, expiresAtStr, bootstrappedAt, bootstrappedFrom)
 		}
 		if persistErr != nil {
-			errorId := generateErrorId()
-			if s.Logger != nil {
-				s.Logger.Error("node_bootstrap_persist_failed",
-					"error_id", errorId,
-					"error", persistErr.Error(),
-					"node_type", nodeType,
-					"node_id", nodeId,
-					"identity_id", identityId,
-				)
-			}
-			writeJSON(w, http.StatusInternalServerError, NodeBootstrapResponse{
-				Success:   false,
-				Error:     "node-token audit persist failed; see identity logs (errorId=" + errorId + ")",
-				ErrorCode: "mint_failed",
-			})
+			s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "node-token audit persist failed",
+				"event", "node_bootstrap_persist_failed",
+				"error", persistErr.Error(),
+				"node_type", nodeType,
+				"node_id", nodeId,
+				"identity_id", identityId,
+			)
 			return
 		}
 	}
@@ -458,7 +395,7 @@ func newNodeTokenAuxBearer() (bearer, keyHash string, err error) {
 // the other.
 func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Request) bool {
 	if r == nil {
-		http.Error(w, "no request", http.StatusBadRequest)
+		s.writeEnvelopeError(w, r, http.StatusBadRequest, "bad_request", "no request")
 		return false
 	}
 	if r.TLS != nil {
@@ -476,11 +413,7 @@ func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Re
 		}
 		return true
 	}
-	writeJSON(w, http.StatusForbidden, NodeBootstrapResponse{
-		Success:   false,
-		Error:     "https required for node bootstrap",
-		ErrorCode: "insecure_transport",
-	})
+	s.writeCodedError(w, r, http.StatusForbidden, "insecure_transport", "https required for node bootstrap")
 	return false
 }
 
@@ -525,11 +458,7 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 	ownerUserId := strings.TrimSpace(body.OwnerUserId)
 	sessionId := strings.TrimSpace(body.SessionId)
 	if ownerUserId == "" || sessionId == "" {
-		writeJSON(w, http.StatusBadRequest, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "ownerUserId and sessionId are required for tokenClass=app_session",
-			ErrorCode: "bad_request",
-		})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "ownerUserId and sessionId are required for tokenClass=app_session")
 		return
 	}
 
@@ -538,33 +467,21 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 	// verify (the verify path is JWKS-only and DB-free) and then act
 	// as a user nobody can point at in an audit.
 	if s.Store == nil {
-		writeJSON(w, http.StatusServiceUnavailable, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "app-session credentials require an engine-backed identity store",
-			ErrorCode: "store_unavailable",
-		})
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "store_unavailable", "app-session credentials require an engine-backed identity store")
 		return
 	}
 	user, err := s.Store.LookupUserById(r.Context(), ownerUserId)
 	if err != nil || user == nil {
-		errorId := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Warn("app_session_credential_refused",
-				"error_id", errorId,
-				"reason", "unknown_owner",
-				"owner_user_id", ownerUserId,
-				"session_id", sessionId,
-				"remote", clientIP(r),
-			)
-		}
 		// Deliberately the same shape as any other bad request: the
 		// caller already holds the bootstrap secret, but there is no
 		// reason to turn this endpoint into a user-existence oracle.
-		writeJSON(w, http.StatusBadRequest, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "ownerUserId does not name a user (errorId=" + errorId + ")",
-			ErrorCode: "bad_request",
-		})
+		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "ownerUserId does not name a user",
+			"event", "app_session_credential_refused",
+			"reason", "unknown_owner",
+			"owner_user_id", ownerUserId,
+			"session_id", sessionId,
+			"remote", clientIP(r),
+		)
 		return
 	}
 
@@ -587,20 +504,12 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 		TTLOverride: ttl,
 	}, now)
 	if err != nil {
-		errorId := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("node_bootstrap_mint_failed",
-				"error_id", errorId,
-				"error", err.Error(),
-				"token_class", "app_session",
-				"session_id", sessionId,
-			)
-		}
-		writeJSON(w, http.StatusInternalServerError, NodeBootstrapResponse{
-			Success:   false,
-			Error:     "app-session credential mint failed; see identity logs (errorId=" + errorId + ")",
-			ErrorCode: "mint_failed",
-		})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "app-session credential mint failed",
+			"event", "node_bootstrap_mint_failed",
+			"error", err.Error(),
+			"token_class", "app_session",
+			"session_id", sessionId,
+		)
 		return
 	}
 

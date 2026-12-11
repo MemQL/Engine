@@ -68,27 +68,27 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if allowed, _ := passkeyLimiter(s).Allow(clientIP(r)); !allowed {
-		s.writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "Too many setup attempts. Try again later.")
+		s.writeJSONError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many setup attempts. Try again later.")
 		return
 	}
 	if s.Store == nil {
-		s.setupUnavailable(w, errors.New("no identity store"))
+		s.setupUnavailable(w, r, errors.New("no identity store"))
 		return
 	}
 	ctx := r.Context()
 	release, err := s.Store.AcquireBootstrapGate(ctx)
 	if err != nil {
-		s.setupUnavailable(w, err)
+		s.setupUnavailable(w, r, err)
 		return
 	}
 	defer release()
 	pending, err := s.Store.PendingOwnerSetup(ctx, s.Cfg)
 	if err != nil {
-		s.setupUnavailable(w, err)
+		s.setupUnavailable(w, r, err)
 		return
 	}
 	if pending != nil {
-		s.writeJSONError(w, http.StatusConflict, "setup_pending", "An owner is already named for this instance and has not enrolled yet; that setup is resumed, not replaced.")
+		s.writeJSONError(w, r, http.StatusConflict, "setup_pending", "An owner is already named for this instance and has not enrolled yet; that setup is resumed, not replaced.")
 		return
 	}
 	if s.setupSealed(ctx, r) {
@@ -100,42 +100,42 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(io.LimitReader(r.Body, setupBodyLimit))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil || dec.More() {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "The claim must be one JSON object of the setup fields.")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "The claim must be one JSON object of the setup fields.")
 		return
 	}
 	settings := setupSettings(in)
 	if settings.BrandName == "" || utf8.RuneCountInString(settings.BrandName) > 200 {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "Organization name is required and must be at most 200 characters.")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "Organization name is required and must be at most 200 characters.")
 		return
 	}
 	if settings.ClusterDomain == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "Domain is required.")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "Domain is required.")
 		return
 	}
 	if settings.BootstrapEmail == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "Owner email is required.")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "Owner email is required.")
 		return
 	}
 	if settings.BootstrapFirstName == "" || settings.BootstrapLastName == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "Owner first name and last name are required.")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "Owner first name and last name are required.")
 		return
 	}
 	if err := identity.ValidateOwnerSetup(settings); err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	reserved, err := s.Store.ReservedBootstrap(ctx)
 	if err != nil {
-		s.setupUnavailable(w, err)
+		s.setupUnavailable(w, r, err)
 		return
 	}
 	if reserved != nil {
-		s.writeJSONError(w, http.StatusConflict, "setup_in_progress", "Ownership setup is already in progress.")
+		s.writeJSONError(w, r, http.StatusConflict, "setup_in_progress", "Ownership setup is already in progress.")
 		return
 	}
 	token, err := s.Store.BeginBootstrapEnrollmentLocked(ctx, s.Cfg, settings, nil, false)
 	if err != nil {
-		s.setupUnavailable(w, err)
+		s.setupUnavailable(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, SetupResponse{BootstrapToken: token})
@@ -195,16 +195,9 @@ func (s *Server) logSetupSeal(r *http.Request, reason string, err error) {
 }
 
 // setupUnavailable answers a claim the instance could not take for a reason of
-// its own. The cause goes to the log under the reference the caller is given.
-func (s *Server) setupUnavailable(w http.ResponseWriter, err error) {
-	eid := generateErrorId()
-	if s.Logger != nil {
-		s.Logger.Error("identity: setup could not begin the owner's enrolment",
-			slog.String("error_id", eid), slog.String("error", err.Error()))
-	}
-	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-		"error":   "setup_unavailable",
-		"message": "Setup is unavailable. Retry, or quote this reference: " + eid,
-		"errorId": eid,
-	})
+// its own: the fixed message and a reference, with the cause on the log line
+// under it.
+func (s *Server) setupUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	s.writeJSONError(w, r, http.StatusServiceUnavailable, "setup_unavailable",
+		"setup could not begin the owner's enrolment", "error", err.Error())
 }

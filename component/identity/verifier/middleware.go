@@ -8,7 +8,9 @@ import (
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/metrics"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // MiddlewareOptions configures HTTPMiddleware.
@@ -47,15 +49,20 @@ type MiddlewareOptions struct {
 // (Authorization header; the bearer Sec-WebSocket-Protocol entry for
 // browser WebSocket upgrades, #2511; the memql_auth cookie; or the
 // deprecated `?bearer_token=` / `?token=` query params).
+//
+// A refused request is answered with the server's envelope, {code, message,
+// error_id}: the protocol code (unauthenticated, a standing code, or
+// verifier_unconfigured), the fixed message and a reference. Why it was
+// refused is on one line of the log under that reference (refuse).
 func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http.Handler {
+	logger := opts.Logger
 	if v == nil {
 		return func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				http.Error(w, "verifier not configured", http.StatusInternalServerError)
+				identity.WriteHTTPError(w, r, logger, http.StatusInternalServerError, "verifier_unconfigured", "verifier not configured")
 			})
 		}
 	}
-	logger := opts.Logger
 	publicPaths := normalizePublicPathSet(opts.PublicPaths)
 	selfAuthPaths := normalizeSelfAuthSet(opts.SelfAuthenticatedPaths)
 
@@ -67,16 +74,16 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 			}
 			token, source, err := extractTokenHTTP(r)
 			if err != nil {
-				logAuthFailure(logger, err, r, source)
 				metrics.AuthReject(metrics.SurfaceHTTP, metrics.ReasonMissingToken, metrics.CodeUnauthenticated)
-				respondUnauthorized(w, r, opts.UnauthorizedHandler)
+				refuse(w, r, logger, http.StatusUnauthorized, "unauthenticated", "http auth failed", opts.UnauthorizedHandler,
+					"error", err.Error(), "source", source)
 				return
 			}
 			vc, err := v.VerifyBearer(r.Context(), token)
 			if err != nil {
-				logAuthFailure(logger, err, r, source)
 				metrics.AuthReject(metrics.SurfaceHTTP, rejectReason(err), metrics.CodeUnauthenticated)
-				respondUnauthorized(w, r, opts.UnauthorizedHandler)
+				refuse(w, r, logger, http.StatusUnauthorized, "unauthenticated", "http auth failed", opts.UnauthorizedHandler,
+					"error", err.Error(), "source", source)
 				return
 			}
 			// After the signature, before the claims are attached: a
@@ -89,16 +96,12 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 			// before any token was read, so a bearer nobody verified still
 			// costs no database read.
 			if serr := v.CheckStanding(r.Context(), vc); serr != nil {
-				if logger != nil {
-					logger.Info("http auth: credential no longer stands",
-						"subject", vc.UserId,
-						"session_id", vc.SessionId,
-						"reason", describeStanding(serr),
-						"path", r.URL.Path,
-						"token_source", source)
-				}
 				RecordStandingReject(metrics.SurfaceHTTP, serr)
-				respondStanding(w, r, serr, opts.UnauthorizedHandler)
+				respondStanding(w, r, logger, serr, opts.UnauthorizedHandler,
+					"subject", vc.UserId,
+					"session_id", vc.SessionId,
+					"reason", describeStanding(serr),
+					"source", source)
 				return
 			}
 			if logger != nil {
@@ -337,12 +340,19 @@ func normalizePath(path string) string {
 	return path
 }
 
-func respondUnauthorized(w http.ResponseWriter, r *http.Request, handler func(http.ResponseWriter, *http.Request)) {
-	if handler != nil {
-		handler(w, r)
+// refuse answers a request this middleware turns down. It writes the log line
+// first -- diagnosis and attrs under a reference -- then the server's envelope
+// with the code, the fixed message and that reference. A 401 goes through
+// MiddlewareOptions.UnauthorizedHandler when one is set, which finds the
+// reference on the request (publicerror.RefFrom) to answer with.
+func refuse(w http.ResponseWriter, r *http.Request, logger *slog.Logger, status int, code, diagnosis string,
+	unauthorized func(http.ResponseWriter, *http.Request), attrs ...any) {
+	ref := identity.RecordHTTPError(r, logger, status, code, diagnosis, attrs...)
+	if status == http.StatusUnauthorized && unauthorized != nil {
+		unauthorized(w, r.WithContext(publicerror.WithRef(r.Context(), ref)))
 		return
 	}
-	http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
+	identity.WriteErrorEnvelope(w, status, code, ref)
 }
 
 // respondStanding answers a request whose credential verified and then
@@ -352,32 +362,18 @@ func respondUnauthorized(w http.ResponseWriter, r *http.Request, handler func(ht
 // it has one: an OAuth-protected endpoint's adds the WWW-Authenticate hint
 // its clients re-authorize from, and a revoked session is exactly when they
 // should.
-// Otherwise the body is the refusal's own sentence ("session revoked"), which
-// is what the revocation middleware this replaces answered.
+// Otherwise the body is the envelope with the refusal's code
+// (StandingCode: "session_revoked" and so on); the refusal's sentence is on
+// the log line.
 //
 // A check that could not be MADE is a 503 with Retry-After, never a 401. A
 // 401 tells a client its session is gone, and it would discard a session
 // nothing is wrong with because the database was slow for a moment.
-func respondStanding(w http.ResponseWriter, r *http.Request, err error, unauthorized func(http.ResponseWriter, *http.Request)) {
-	code, message := StandingHTTPStatus(err)
-	switch code {
-	case http.StatusUnauthorized:
-		if unauthorized != nil {
-			unauthorized(w, r)
-			return
-		}
-	case http.StatusServiceUnavailable:
+func respondStanding(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error,
+	unauthorized func(http.ResponseWriter, *http.Request), attrs ...any) {
+	status, sentence := StandingHTTPStatus(err)
+	if status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
 	}
-	http.Error(w, message, code)
-}
-
-func logAuthFailure(logger *slog.Logger, err error, r *http.Request, tokenSource string) {
-	if logger == nil {
-		return
-	}
-	logger.Warn("http auth failed",
-		"error", err,
-		"path", r.URL.Path,
-		"token_source", tokenSource)
+	refuse(w, r, logger, status, StandingCode(err), sentence, unauthorized, attrs...)
 }

@@ -2,8 +2,6 @@ package abuse
 
 import (
 	"bytes"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -14,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // Failure-reason constants — used in audit-event failureReason and in
@@ -243,6 +242,12 @@ func (m *Middleware) shouldGate(r *http.Request) bool {
 // (or whatever status the caller passed), and emits the audit event. On
 // POST /login with RenderReject set, the renderer writes the response
 // instead. Email may be empty when we couldn't extract it from the body.
+//
+// The refusal is referenced once (core/publicerror): the reference is on the
+// node's log line, with the reason and the detail, in the audit event's
+// detail, in the envelope's errorId, and on the request the renderer is
+// handed (publicerror.RefFrom). The address and the source are the audit
+// row's, not the log line's.
 func (m *Middleware) reject(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -252,7 +257,12 @@ func (m *Middleware) reject(
 	email string,
 	detail map[string]any,
 ) {
-	errorId := generateErrorId()
+	var logger *slog.Logger
+	if m != nil {
+		logger = m.Logger
+	}
+	errorId := identity.RecordHTTPError(r, logger, status, "request_blocked", "refused by the anti-abuse checks",
+		"reason", reason, "detail", detail)
 	if detail == nil {
 		detail = map[string]any{}
 	}
@@ -280,7 +290,7 @@ func (m *Middleware) reject(
 	// answered POST /auth/magic-link with identity's HTML error page, which
 	// none of that API's clients parse.
 	if m.RenderReject != nil && r.URL.Path == webLoginPath {
-		m.RenderReject(w, r, status, reason)
+		m.RenderReject(w, r.WithContext(publicerror.WithRef(r.Context(), errorId)), status, reason)
 		return
 	}
 
@@ -289,7 +299,7 @@ func (m *Middleware) reject(
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"error":   "request_blocked",
 		"errorId": errorId,
-		"message": "Your request couldn't be processed.",
+		"message": publicerror.Message,
 	})
 }
 
@@ -336,18 +346,6 @@ func (m *Middleware) logWarn(msg string, attrs ...any) {
 		return
 	}
 	m.Logger.Warn(msg, attrs...)
-}
-
-// generateErrorId returns a stable short id callers can reference in
-// support tickets. Format: ERR-XXXXXX (6 hex chars). Mirrors the
-// helper in component/identity/http/server.go so the abuse rejection
-// surface looks identical to the rest of identity.
-func generateErrorId() string {
-	buf := make([]byte, 3)
-	if _, err := rand.Read(buf); err != nil {
-		return "ERR-000000"
-	}
-	return "ERR-" + hex.EncodeToString(buf)
 }
 
 // clientIP pulls the originating IP off the request, honoring common

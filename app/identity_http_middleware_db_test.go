@@ -105,7 +105,9 @@ func aRevokedSessionIsRefusedOnEveryTokenOfIt(t *testing.T, cluster *standingClu
 				if got.Code != http.StatusUnauthorized || reached {
 					t.Errorf("HTTP, carried as %s: status %d, handler reached=%v -- a revoked session was served", carrier.name, got.Code, reached)
 				}
-				if !strings.Contains(got.Body.String(), "session revoked") {
+				// The refusal says why by its code; its sentence is on the log
+				// line under the body's error_id.
+				if !strings.Contains(got.Body.String(), `"code":"session_revoked"`) {
 					t.Errorf("HTTP, carried as %s: the refusal does not say why: %q", carrier.name, got.Body)
 				}
 			}
@@ -194,7 +196,7 @@ func aTokenMintedBeforeARoleChangeIsRefused(t *testing.T, cluster *standingClust
 	if got.Code != http.StatusUnauthorized || reached {
 		t.Errorf("HTTP: status %d, handler reached=%v -- a token minted as an admin was served after the person became a reader", got.Code, reached)
 	}
-	if !strings.Contains(got.Body.String(), "token revoked") {
+	if !strings.Contains(got.Body.String(), `"code":"token_revoked"`) {
 		t.Errorf("HTTP: the refusal does not say why: %q", got.Body)
 	}
 	opened, err := node.open(minted)
@@ -237,7 +239,7 @@ func aDeactivatedPersonsTokenIsRefused(t *testing.T, cluster *standingCluster, n
 	if got.Code != http.StatusUnauthorized || reached {
 		t.Errorf("HTTP: status %d, handler reached=%v -- a deactivated person was served", got.Code, reached)
 	}
-	if !strings.Contains(got.Body.String(), "account not active") {
+	if !strings.Contains(got.Body.String(), `"code":"account_not_active"`) {
 		t.Errorf("HTTP: the refusal does not say why: %q", got.Body)
 	}
 	if opened, err := node.open(token); opened || status.Code(err) != codes.Unauthenticated {

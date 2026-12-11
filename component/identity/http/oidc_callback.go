@@ -62,7 +62,7 @@ import (
 // handleOIDCCallback completes an upstream sign-in.
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if s.Cfg.LocalPasskeyOnly() {
-		http.Error(w, "This local installation uses passkeys only", http.StatusForbidden)
+		s.writeEnvelopeError(w, r, http.StatusForbidden, "passkeys_only", "This local installation uses passkeys only")
 		return
 	}
 	if !s.requireSecureRequest(w, r) {

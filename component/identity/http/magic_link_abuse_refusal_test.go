@@ -80,7 +80,7 @@ func TestAnAllowlistedClientCanReadTheAntiAbuseRefusals(t *testing.T) {
 			Error   string `json:"error"`
 			ErrorId string `json:"errorId"`
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Error != "request_blocked" || envelope.ErrorId == "" {
+		if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || envelope.Error != "request_blocked" || !publicRef.MatchString(envelope.ErrorId) {
 			t.Errorf("body %q (decode error %v), want the request_blocked envelope with an errorId", rec.Body.String(), err)
 		}
 	}

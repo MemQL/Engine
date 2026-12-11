@@ -58,7 +58,7 @@ const (
 // handleOIDCStart begins an upstream sign-in.
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	if s.Cfg.LocalPasskeyOnly() {
-		http.Error(w, "This local installation uses passkeys only", http.StatusForbidden)
+		s.writeEnvelopeError(w, r, http.StatusForbidden, "passkeys_only", "This local installation uses passkeys only")
 		return
 	}
 	if !s.requireSecureRequest(w, r) {
@@ -75,19 +75,19 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 
 	meta, err := s.oidcDiscoverer().Discover(r.Context(), cfg.ResolvedIssuer())
 	if err != nil {
-		s.writeJSONError(w, http.StatusBadGateway, "temporarily_unavailable",
-			"the identity provider could not be reached: "+err.Error())
+		s.writeJSONError(w, r, http.StatusBadGateway, "temporarily_unavailable",
+			"the identity provider could not be reached", "error", err.Error())
 		return
 	}
 	if !meta.SupportsS256() {
-		s.writeJSONError(w, http.StatusBadGateway, "temporarily_unavailable",
+		s.writeJSONError(w, r, http.StatusBadGateway, "temporarily_unavailable",
 			"the identity provider does not advertise S256 PKCE")
 		return
 	}
 
 	state, nonce, verifier := randToken(), randToken(), randToken()
 	if state == "" || nonce == "" || verifier == "" {
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "could not mint sign-in state")
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "could not mint sign-in state")
 		return
 	}
 	sum := sha256.Sum256([]byte(verifier))
@@ -106,7 +106,8 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		LoginHint: strings.TrimSpace(r.URL.Query().Get("login_hint")),
 	})
 	if err != nil {
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", err.Error())
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "could not build the upstream authorize address",
+			"error", err.Error())
 		return
 	}
 

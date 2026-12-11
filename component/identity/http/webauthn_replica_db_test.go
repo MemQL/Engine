@@ -128,9 +128,15 @@ func TestPasskeyHTTPStorageOutageIsRetryableAndRecovers(t *testing.T) {
 		if registration {
 			handler = s.handleWebAuthnRegisterFinish
 		}
+		log := &logLines{}
+		s.Logger = log.logger()
 		failed := drivePasskey(t, s, path, bearer, map[string]any{"challengeId": handle, "credential": map[string]any{}}, handler)
 		require.Equal(t, http.StatusServiceUnavailable, failed.Code, failed.Body.String())
-		require.Contains(t, failed.Body.String(), "temporarily unavailable")
+		// The sentence is on the log line under the answer's errorId; the body
+		// carries the code and the fixed message.
+		ref := answered(t, failed, http.StatusServiceUnavailable, codedShape, "challenge_unavailable", "")
+		loggedOnce(t, log, ref, "temporarily unavailable")
+		s.Logger = nil
 		s.Store.DirectDB = func() *sql.DB { return db }
 		kind := webauthn.CeremonyLogin
 		if registration {

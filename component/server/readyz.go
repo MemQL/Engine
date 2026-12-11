@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync"
+
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // ReadinessCheck is a named server-side invariant asserted by GET /readyz.
@@ -65,20 +68,27 @@ func snapshotReadinessChecks() []ReadinessCheck {
 	return out
 }
 
+// readyCheckResult says which check held. Why one did not is logged, under the
+// response's error_id, never sent: the route is public, and a check's error
+// names tables and carries a driver's words.
 type readyCheckResult struct {
 	Name  string `json:"name"`
 	Ready bool   `json:"ready"`
-	Error string `json:"error,omitempty"`
 }
 
 type readyzResponse struct {
 	Status string             `json:"status"`
 	Checks []readyCheckResult `json:"checks,omitempty"`
+	// ErrorId is the reference each failed check's error is logged under,
+	// present only when one failed.
+	ErrorId string `json:"error_id,omitempty"`
 }
 
 // buildReadyzResponse runs every registered check and reports overall readiness
 // plus the per-check breakdown. Returns the HTTP status to emit alongside it.
-func buildReadyzResponse(ctx context.Context) (int, readyzResponse) {
+// Each failed check's error is logged at Warn under the response's error_id; a
+// nil logger logs to slog.Default().
+func buildReadyzResponse(ctx context.Context, logger *slog.Logger) (int, readyzResponse) {
 	// Draining wins: a pod in its shutdown window is not ready (mirrors the
 	// /healthz contract so the two endpoints don't disagree during a rollout).
 	if IsDraining() {
@@ -87,7 +97,7 @@ func buildReadyzResponse(ctx context.Context) (int, readyzResponse) {
 
 	checks := snapshotReadinessChecks()
 	results := make([]readyCheckResult, 0, len(checks))
-	allReady := true
+	ref := ""
 
 	for _, c := range checks {
 		if c.Check == nil {
@@ -95,16 +105,17 @@ func buildReadyzResponse(ctx context.Context) (int, readyzResponse) {
 		}
 
 		err := c.Check(ctx)
-		res := readyCheckResult{Name: c.Name, Ready: err == nil}
+		results = append(results, readyCheckResult{Name: c.Name, Ready: err == nil})
 		if err != nil {
-			res.Error = err.Error()
-			allReady = false
+			if ref == "" {
+				ref = publicerror.NewRef()
+			}
+			publicerror.Record(ctx, logger, ref, publicerror.NotReady, "check", c.Name, "error", err.Error())
 		}
-		results = append(results, res)
 	}
 
-	if !allReady {
-		return http.StatusServiceUnavailable, readyzResponse{Status: "not_ready", Checks: results}
+	if ref != "" {
+		return http.StatusServiceUnavailable, readyzResponse{Status: "not_ready", Checks: results, ErrorId: ref}
 	}
 	return http.StatusOK, readyzResponse{Status: "ready", Checks: results}
 }
@@ -112,15 +123,20 @@ func buildReadyzResponse(ctx context.Context) (int, readyzResponse) {
 // ReadyzHandler serves GET /readyz: 200 when every registered readiness
 // invariant holds, 503 otherwise (or while draining). It is public +
 // unauthenticated (see PublicPaths) so an external deploy gate without DB
-// credentials can probe critical schema presence.
+// credentials can probe critical schema presence. It logs a failed check to
+// slog.Default(); the server's own route logs to the server's logger.
 func ReadyzHandler() http.HandlerFunc {
+	return readyzHandler(nil)
+}
+
+func readyzHandler(logger *slog.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, r, http.MethodGet)
 			return
 		}
 
-		status, body := buildReadyzResponse(r.Context())
+		status, body := buildReadyzResponse(r.Context(), logger)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)

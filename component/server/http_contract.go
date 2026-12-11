@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -41,6 +42,9 @@ type StdHTTPServerOptions struct {
 	BaseRouter       ServeMux
 	Middlewares      []MiddlewareFunc
 	ErrorHandlerFunc func(http.ResponseWriter, *http.Request, error)
+	// Logger is where /readyz logs a check that failed. Nil logs to
+	// slog.Default().
+	Logger *slog.Logger
 }
 
 type (
@@ -105,8 +109,8 @@ func NewStrictHandlerWithOptions(si StrictServerInterface, middlewares []StrictM
 	handler := &strictHandler{
 		server:               si,
 		middlewares:          append([]StrictMiddlewareFunc(nil), middlewares...),
-		requestErrorHandler:  defaultStrictRequestErrorHandler,
-		responseErrorHandler: defaultStrictResponseErrorHandler,
+		requestErrorHandler:  strictRequestErrorHandler(nil),
+		responseErrorHandler: strictResponseErrorHandler(nil),
 	}
 	if opts.RequestErrorHandlerFunc != nil {
 		handler.requestErrorHandler = opts.RequestErrorHandlerFunc
@@ -132,7 +136,7 @@ func HandlerWithOptions(handler ServerInterface, options StdHTTPServerOptions) h
 	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/healthz"), handler.getHealthz())
 	// /readyz asserts critical schema presence (#657); plain handler, outside
 	// the OpenAPI strict surface, public + unauthenticated (see PublicPaths).
-	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/readyz"), ReadyzHandler())
+	registerRoute(baseRouter, http.MethodGet, joinPath(basePath, "/readyz"), readyzHandler(options.Logger))
 	// /livez is a pure process-liveness probe (#1117): 200 while the process
 	// can serve HTTP, independent of dependency health AND draining, so a
 	// transient mesh/dep blip never liveness-kills an otherwise-alive pod.

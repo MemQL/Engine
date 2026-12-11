@@ -276,7 +276,8 @@ func StandingStatus(err error) error {
 }
 
 // StandingHTTPStatus is StandingStatus for an HTTP caller: the status code and
-// the one-line body.
+// the refusal's sentence, which the middleware logs under the reference its
+// answer carries (StandingCode is the code it answers with).
 func StandingHTTPStatus(err error) (int, string) {
 	switch {
 	case err == nil:
@@ -287,6 +288,28 @@ func StandingHTTPStatus(err error) (int, string) {
 		return http.StatusInternalServerError, ErrStandingNotConfigured.Error()
 	default:
 		return http.StatusServiceUnavailable, "session check unavailable"
+	}
+}
+
+// StandingCode is the protocol code a failed check is answered with: the
+// vocabulary identity's own bearer routes and an in-stream rotation answer
+// with, so a client learns one set of words for "this session is over".
+func StandingCode(err error) string {
+	switch {
+	case errors.Is(err, identity.ErrNotAPersonsSession):
+		return "caller_class_rejected"
+	case errors.Is(err, ErrSessionRevoked):
+		return "session_revoked"
+	case errors.Is(err, ErrSessionUnknown):
+		return "session_not_found"
+	case errors.Is(err, ErrPersonInactive):
+		return "account_not_active"
+	case errors.Is(err, ErrTokenSuperseded):
+		return "token_revoked"
+	case errors.Is(err, ErrStandingNotConfigured):
+		return "session_check_unconfigured"
+	default:
+		return "session_check_unavailable"
 	}
 }
 

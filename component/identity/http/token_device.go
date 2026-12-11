@@ -31,6 +31,7 @@ import (
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/devicecode"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // DeviceGrantType is the RFC 8628 grant_type URN.
@@ -47,40 +48,43 @@ type deviceGrantErrorResponse struct {
 	ErrorId          string `json:"errorId,omitempty"`
 }
 
-func writeDeviceGrantError(w http.ResponseWriter, status int, code, description string, interval int) {
+// writeDeviceGrantError answers a poll with an RFC 8628 code, the fixed
+// message as its error_description, the interval where one applies, and the
+// reference of the one log line that holds diagnosis (recordFailure).
+func (s *Server) writeDeviceGrantError(w http.ResponseWriter, r *http.Request, status int, code, diagnosis string, interval int, attrs ...any) {
+	if interval > 0 {
+		attrs = append(attrs, "interval", interval)
+	}
 	writeJSON(w, status, deviceGrantErrorResponse{
 		Error:            code,
-		ErrorDescription: description,
+		ErrorDescription: publicerror.Message,
 		Interval:         interval,
-		ErrorId:          generateErrorId(),
+		ErrorId:          s.recordFailure(r, status, code, diagnosis, attrs...),
 	})
 }
 
 // handleDeviceCodeGrant redeems (or refuses) one poll.
 func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, body *tokenRequest) {
 	if s.DeviceCodes == nil {
-		writeDeviceGrantError(w, http.StatusServiceUnavailable, "temporarily_unavailable",
+		s.writeDeviceGrantError(w, r, http.StatusServiceUnavailable, "temporarily_unavailable",
 			"the device authorization grant is not wired on this node", 0)
 		return
 	}
 	ctx := r.Context()
 	presented := trim(body.DeviceCode)
 	if presented == "" {
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_request", "device_code is required", 0)
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_request", "device_code is required", 0)
 		return
 	}
 	if body.ClientId == "" {
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_request", "client_id is required", 0)
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_request", "client_id is required", 0)
 		return
 	}
 
 	row, err := s.DeviceCodes.LookupByDeviceCodeHash(ctx, devicecode.HashDeviceCode(presented))
 	if err != nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("device_grant_lookup_failed", slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "lookup failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "lookup failed",
+			"event", "device_grant_lookup_failed", "error", err.Error())
 		return
 	}
 	if row == nil {
@@ -89,7 +93,7 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "device_code_not_found",
 		})
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_grant", "device_code is invalid", 0)
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "device_code is invalid", 0)
 		return
 	}
 
@@ -107,7 +111,7 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 			FailureReason: "client_mismatch",
 			Detail:        map[string]any{"presentedClientId": body.ClientId},
 		})
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_grant", "device_code does not match client_id", 0)
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "device_code does not match client_id", 0)
 		return
 	}
 
@@ -123,7 +127,7 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 			raised = devicecode.MaxIntervalSeconds
 		}
 		s.touchDevicePoll(ctx, row.ID, now, raised)
-		writeDeviceGrantError(w, http.StatusBadRequest, "slow_down",
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "slow_down",
 			"polling faster than the interval; the interval has been increased", raised)
 		return
 	}
@@ -133,18 +137,18 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 	// device that comes back late learns the window closed rather than
 	// being told to keep waiting on a row that can never be approved.
 	if row.IsExpired(now) {
-		writeDeviceGrantError(w, http.StatusBadRequest, "expired_token",
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "expired_token",
 			"the device authorization has expired; request a new one", 0)
 		return
 	}
 
 	switch row.Status {
 	case devicecode.StatusPending:
-		writeDeviceGrantError(w, http.StatusBadRequest, "authorization_pending",
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "authorization_pending",
 			"the user has not yet approved this request", 0)
 		return
 	case devicecode.StatusDenied:
-		writeDeviceGrantError(w, http.StatusBadRequest, "access_denied",
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "access_denied",
 			"the user denied this request", 0)
 		return
 	case devicecode.StatusRedeemed:
@@ -159,13 +163,13 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "already_redeemed",
 		})
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_grant",
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant",
 			"this device authorization has already been redeemed", 0)
 		return
 	case devicecode.StatusApproved:
 		// fall through
 	default:
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_grant", "device authorization is in an unusable state", 0)
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "device authorization is in an unusable state", 0)
 		return
 	}
 
@@ -175,7 +179,7 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 		if s.Logger != nil {
 			s.Logger.Error("device_grant_approved_without_user", slog.String("device_code_id", row.ID))
 		}
-		writeDeviceGrantError(w, http.StatusBadRequest, "invalid_grant", "device authorization has no approver recorded", 0)
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "device authorization has no approver recorded", 0)
 		return
 	}
 
@@ -193,7 +197,7 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 				Outcome:       identity.AuditOutcomeBlocked,
 				FailureReason: "pkce_failed",
 			})
-			writeDeviceGrantError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed", 0)
+			s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "PKCE verification failed", 0)
 			return
 		}
 	}
@@ -201,11 +205,8 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 	// Spend the authorization BEFORE minting, so a concurrent second
 	// poll reads status=redeemed and is refused.
 	if err := s.DeviceCodes.Redeem(ctx, row.ID, now); err != nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("device_grant_redeem_failed", slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "redeem failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "redeem failed",
+			"event", "device_grant_redeem_failed", "error", err.Error())
 		return
 	}
 
@@ -217,14 +218,11 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 	})
 	if err != nil {
 		if s.refusedAtSessionLimit(r, err, row.ApprovedByUserId, row.ClientId, "device_code") {
-			writeDeviceGrantError(w, http.StatusBadRequest, "access_denied", sessionLimitMessage, 0)
+			s.writeDeviceGrantError(w, r, http.StatusBadRequest, "access_denied", sessionLimitMessage, 0)
 			return
 		}
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("device_grant_issue_failed", slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "server_error", "issue failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "issue failed",
+			"event", "device_grant_issue_failed", "error", err.Error())
 		return
 	}
 

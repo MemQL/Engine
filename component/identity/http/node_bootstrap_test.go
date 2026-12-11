@@ -244,15 +244,18 @@ func TestHandleNodeBootstrap_AdmitsPlaintextWithXForwardedProto(t *testing.T) {
 // before clients can request it. The grammar stays exhaustive.
 func TestHandleNodeBootstrap_RejectsUnknownTokenClass(t *testing.T) {
 	const secret = "secret"
+	log := &logLines{}
 	s := newBootstrapTestServer(t, secret)
+	s.Logger = log.logger()
 
 	body := `{"tokenClass":"admin","nodeId":"x","nodeType":"bff"}`
 	rec := driveBootstrapRequest(t, s, secret, body)
 
 	require.Equal(t, http.StatusBadRequest, rec.Code, "body=%s", rec.Body.String())
-	resp := decodeBootstrapResponse(t, rec)
-	assert.Equal(t, "bad_request", resp.ErrorCode)
-	assert.Contains(t, resp.Error, "tokenClass")
+	// The sentence naming tokenClass is on the log line under the answer's
+	// errorId; the body carries the code.
+	ref := answered(t, rec, http.StatusBadRequest, codedShape, "bad_request", "")
+	loggedOnce(t, log, ref, "tokenClass")
 }
 
 // TestHandleNodeBootstrap_EmptyTokenClassDefaultsToNode asserts

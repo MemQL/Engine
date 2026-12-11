@@ -46,17 +46,15 @@ const AuthSchemeRecovery = "Recovery"
 // one code means something quite different from a burst of another.
 func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deniedAction, plain string) (passkeyEnroller, bool) {
 	if s.Store == nil || s.Store.Engine == nil {
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "server", Error: "identity engine not wired"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return passkeyEnroller{}, false
 	}
 	store := &recoverykey.Store{Engine: s.Store.Engine, Logger: s.Logger}
 	row, state, err := store.Resolve(r.Context(), plain)
 	if err != nil {
-		s.logErr("recovery: key lookup failed", err)
 		s.auditPasskey(r, deniedAction, "", "", identity.AuditOutcomeFailure, "recovery_lookup_failed", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "lookup_failed", Error: "recovery key lookup failed"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "recovery key lookup failed",
+			"event", "recovery: key lookup failed", "error", err.Error())
 		return passkeyEnroller{}, false
 	}
 
@@ -71,8 +69,7 @@ func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deni
 		status, code := recoveryRejectionCode(state)
 		s.auditPasskey(r, deniedAction, actorUserId, recoveryTargetId(row), identity.AuditOutcomeBlocked,
 			"recovery_"+strings.ReplaceAll(string(state), "-", "_"), nil)
-		writeJSON(w, status, WebAuthnRegisterBeginResponse{
-			ErrorCode: code, Error: recoveryRejectionMessage(state)})
+		s.writeCodedError(w, r, status, code, recoveryRejectionMessage(state))
 		return passkeyEnroller{}, false
 	}
 
@@ -87,8 +84,7 @@ func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deni
 	if owner == "" {
 		s.auditPasskey(r, deniedAction, "", recoveryTargetId(row), identity.AuditOutcomeFailure,
 			"recovery_row_has_no_owner", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "recovery_malformed", Error: "recovery key names no owner"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "recovery_malformed", "recovery key names no owner")
 		return passkeyEnroller{}, false
 	}
 
@@ -103,22 +99,18 @@ func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deni
 	// database read would want.
 	hasRoute, err := s.Store.HasSignInRoute(r.Context(), owner)
 	if err != nil {
-		s.logErr("recovery: sign-in route check failed", err)
 		s.auditPasskey(r, deniedAction, owner, recoveryTargetId(row), identity.AuditOutcomeFailure,
 			"recovery_route_check_failed", nil)
-		writeJSON(w, http.StatusInternalServerError, WebAuthnRegisterBeginResponse{
-			ErrorCode: "lookup_failed",
-			Error:     "could not determine whether this account still has a sign-in route; refusing"})
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "could not determine whether this account still has a sign-in route; refusing",
+			"event", "recovery: sign-in route check failed", "error", err.Error())
 		return passkeyEnroller{}, false
 	}
 	if hasRoute {
 		s.auditPasskey(r, deniedAction, owner, recoveryTargetId(row), identity.AuditOutcomeBlocked,
 			"recovery_owner_still_has_sign_in_route", nil)
-		writeJSON(w, http.StatusForbidden, WebAuthnRegisterBeginResponse{
-			ErrorCode: "recovery_not_needed",
-			Error: "this account can still sign in normally, so the recovery key is refused. " +
-				"Sign in and add a passkey from your device settings; the recovery key stays " +
-				"unspent for when it is genuinely needed."})
+		s.writeCodedError(w, r, http.StatusForbidden, "recovery_not_needed", "this account can still sign in normally, so the recovery key is refused. "+
+			"Sign in and add a passkey from your device settings; the recovery key stays "+
+			"unspent for when it is genuinely needed.")
 		return passkeyEnroller{}, false
 	}
 

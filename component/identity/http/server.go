@@ -23,8 +23,6 @@ package http
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -423,14 +421,23 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	}
 }
 
-// generateErrorId returns a stable short id callers can reference in
-// support tickets. Format: ERR-XXXXXX (6 hex chars).
-func generateErrorId() string {
-	buf := make([]byte, 3)
-	if _, err := rand.Read(buf); err != nil {
-		return "ERR-000000"
+// recordFailure writes the log line of a request this server fails or
+// refuses and returns the reference the answer carries
+// (identity.RecordHTTPError): diagnosis is the sentence the route used to
+// send, attrs the details that go with it, such as "error", err.Error(). A
+// failed request leaves this line and no other under its reference.
+func (s *Server) recordFailure(r *http.Request, status int, code, diagnosis string, attrs ...any) string {
+	var logger *slog.Logger
+	if s != nil {
+		logger = s.Logger
 	}
-	return "ERR-" + hex.EncodeToString(buf)
+	return identity.RecordHTTPError(r, logger, status, code, diagnosis, attrs...)
+}
+
+// writeEnvelopeError answers a route with no body shape of its own with the
+// server's envelope, {code, message, error_id}.
+func (s *Server) writeEnvelopeError(w http.ResponseWriter, r *http.Request, status int, code, diagnosis string, attrs ...any) {
+	identity.WriteErrorEnvelope(w, status, code, s.recordFailure(r, status, code, diagnosis, attrs...))
 }
 
 // audit nil-guards the audit logger so handlers stay readable.

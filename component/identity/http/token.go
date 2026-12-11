@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -47,7 +46,7 @@ type tokenResponse struct {
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	body, err := readTokenRequest(r)
 	if err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 
@@ -61,12 +60,12 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		s.handleDeviceCodeGrant(w, r, body)
 		return
 	default:
-		s.writeJSONError(w, http.StatusBadRequest, "unsupported_grant_type",
+		s.writeJSONError(w, r, http.StatusBadRequest, "unsupported_grant_type",
 			"only authorization_code, refresh_token and "+DeviceGrantType+" are supported")
 		return
 	}
 	if body.Code == "" || body.ClientId == "" || body.RedirectURI == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "code, client_id, and redirect_uri are required")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "code, client_id, and redirect_uri are required")
 		return
 	}
 
@@ -75,18 +74,15 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	// the store work exactly like static MEMQL_IDENTITY_REGISTERED_CLIENTS.
 	if identity.ResolveClient(r.Context(), s.Cfg, s.Store, body.ClientId) == nil ||
 		!identity.ClientAllowsRedirectURI(r.Context(), s.Cfg, s.Store, body.ClientId, body.RedirectURI) {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_client", "client_id or redirect_uri is not registered")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client", "client_id or redirect_uri is not registered")
 		return
 	}
 
 	codeHash := hashCode(body.Code)
 	row, err := s.Store.LookupAuthCodeByCodeHash(r.Context(), codeHash)
 	if err != nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("token_lookup_failed", slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "lookup failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "lookup failed",
+			"event", "token_lookup_failed", "error", err.Error())
 		return
 	}
 	if row == nil {
@@ -96,7 +92,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "code_not_found",
 		})
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "auth code is invalid")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code is invalid")
 		return
 	}
 
@@ -111,7 +107,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "code_expired",
 		})
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "auth code has expired")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code has expired")
 		return
 
 	case !row.ConsumedAt.IsZero():
@@ -124,15 +120,15 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "code_replay",
 		})
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "auth code has already been used")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code has already been used")
 		return
 
 	case !constantTimeEq(row.ClientId, body.ClientId):
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "auth code does not match client_id")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code does not match client_id")
 		return
 
 	case !constantTimeEq(row.RedirectURI, body.RedirectURI):
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "auth code does not match redirect_uri")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code does not match redirect_uri")
 		return
 	}
 
@@ -153,7 +149,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "no_pkce",
 		})
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant",
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant",
 			"authorization codes must be bound to a PKCE code_challenge; start the flow at /authorize")
 		return
 	}
@@ -170,18 +166,15 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: reason,
 		})
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "PKCE verification failed")
 		return
 	}
 
 	// Consume the code BEFORE minting tokens so a concurrent replay
 	// hits the consumedAt check.
 	if err := s.Store.ConsumeAuthCode(r.Context(), row.ID, clientIP(r)); err != nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("token_consume_failed", slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "consume failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "consume failed",
+			"event", "token_consume_failed", "error", err.Error())
 		return
 	}
 
@@ -198,14 +191,11 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		if s.refusedAtSessionLimit(r, err, row.UserId, row.ClientId, "bff_exchange") {
-			s.writeJSONError(w, http.StatusBadRequest, "access_denied", sessionLimitMessage)
+			s.writeJSONError(w, r, http.StatusBadRequest, "access_denied", sessionLimitMessage)
 			return
 		}
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("token_issue_failed", slog.String("error_id", eid), slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "issue failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "issue failed",
+			"event", "token_issue_failed", "error", err.Error())
 		return
 	}
 
@@ -228,17 +218,14 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 // explicitly; there is no cookie to fall back to on this path.
 func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request, body *tokenRequest) {
 	if s.Rotator == nil {
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("token_refresh_no_rotator", slog.String("error_id", eid))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "refresh unavailable; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "refresh unavailable",
+			"event", "token_refresh_no_rotator")
 		return
 	}
 
 	presented := strings.TrimSpace(body.RefreshToken)
 	if presented == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "refresh_token is required")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 		return
 	}
 
@@ -249,7 +236,7 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// is the credential and is bound to the session row.
 	if body.ClientId != "" &&
 		identity.ResolveClient(r.Context(), s.Cfg, s.Store, body.ClientId) == nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_client", "client_id is not registered")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client", "client_id is not registered")
 		return
 	}
 
@@ -270,19 +257,14 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			// client re-runs the full authorization flow from here. The one
 			// answer for all of them is deliberate: which of these it was is
 			// on the person's own sign-in activity, not on the wire.
-			s.writeJSONError(w, http.StatusBadRequest, "invalid_grant", "refresh token is no longer valid")
+			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "refresh token is no longer valid")
 			return
 		case errors.Is(err, refresh.ErrNoToken):
-			s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "refresh_token is required")
+			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "refresh_token is required")
 			return
 		default:
-			eid := generateErrorId()
-			if s.Logger != nil {
-				s.Logger.Error("token_refresh_failed",
-					slog.String("error_id", eid),
-					slog.String("error", err.Error()))
-			}
-			s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "refresh failed; reference "+eid)
+			s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "refresh failed",
+				"event", "token_refresh_failed", "error", err.Error())
 			return
 		}
 	}

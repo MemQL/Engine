@@ -171,10 +171,21 @@ func mustBeRefused(t *testing.T, r *replica, token, why string) {
 	if _, _, err := r.dial(t, token); status.Code(err) != codes.Unauthenticated || !strings.Contains(err.Error(), why) {
 		t.Errorf("a new stream on the other replica: err=%v, want Unauthenticated %q", err, why)
 	}
+	// Over HTTP the refusal says why by its code; the sentence is on the log
+	// line under the body's error_id.
+	code := refusalCodes[why]
 	got, reached := r.get("/memql/query", token, nil)
-	if got.Code != http.StatusUnauthorized || reached || !strings.Contains(got.Body.String(), why) {
-		t.Errorf("an HTTP request on the other replica: status %d body %q, want 401 %q", got.Code, got.Body, why)
+	if got.Code != http.StatusUnauthorized || reached || code == "" || !strings.Contains(got.Body.String(), `"code":"`+code+`"`) {
+		t.Errorf("an HTTP request on the other replica: status %d body %q, want 401 %q", got.Code, got.Body, code)
 	}
+}
+
+// refusalCodes is the code an HTTP refusal answers with, by the refusal's
+// sentence.
+var refusalCodes = map[string]string{
+	"session revoked":    "session_revoked",
+	"token revoked":      "token_revoked",
+	"account not active": "account_not_active",
 }
 
 func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {

@@ -66,8 +66,8 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		revoke(s.Store.LookupAuthSessionByTokenHash(r.Context(), identity.HashSessionToken(cookie.Value)))
 	}
 	if failures != nil {
-		s.logErr("logout: session revocation failed", failures)
-		s.writeJSONError(w, http.StatusServiceUnavailable, "logout_failed", "Some sessions could not be ended. Please try again.")
+		s.writeJSONError(w, r, http.StatusServiceUnavailable, "logout_failed", "Some sessions could not be ended. Please try again.",
+			"event", "logout: session revocation failed", "error", failures.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

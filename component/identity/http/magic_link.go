@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/identity/magiclink"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // magicLinkRequest is the JSON body POST /auth/magic-link expects, typed
@@ -159,7 +160,7 @@ func (s *Server) requireJSONBody(next http.Handler) http.Handler {
 				slog.String("remote", clientIP(r)),
 			)
 		}
-		s.writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type",
+		s.writeJSONError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type",
 			"request body must be application/json")
 	})
 }
@@ -169,12 +170,12 @@ func (s *Server) requireJSONBody(next http.Handler) http.Handler {
 func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
 	var body magicLinkRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "request body must be JSON")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "request body must be JSON")
 		return
 	}
 	body.Email = strings.TrimSpace(strings.ToLower(body.Email))
 	if body.Email == "" || body.ClientId == "" || body.RedirectURI == "" {
-		s.writeJSONError(w, http.StatusBadRequest, "missing_field", "email, clientId, and redirectURI are required")
+		s.writeJSONError(w, r, http.StatusBadRequest, "missing_field", "email, clientId, and redirectURI are required")
 		return
 	}
 
@@ -223,25 +224,20 @@ func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case errors.Is(err, magiclink.ErrUnknownClient), errors.Is(err, magiclink.ErrRedirectMismatch):
-		s.writeJSONError(w, http.StatusBadRequest, "invalid_client", "clientId or redirectURI is not registered")
+		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client", "clientId or redirectURI is not registered")
 		return
 
 	case errors.Is(err, magiclink.ErrClusterNotBootstrapped):
 		// 423 Locked + a stable error code so SPAs can surface a
 		// "this cluster hasn't been set up yet" message and direct
 		// the operator to /setup.
-		s.writeJSONError(w, http.StatusLocked, "cluster_not_bootstrapped",
+		s.writeJSONError(w, r, http.StatusLocked, "cluster_not_bootstrapped",
 			"This cluster has not completed first-run setup. The operator must finish /setup before sign-in is available.")
 		return
 
 	default:
-		eid := generateErrorId()
-		if s.Logger != nil {
-			s.Logger.Error("magic_link_handler_failed",
-				slog.String("error_id", eid),
-				slog.String("error", err.Error()))
-		}
-		s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "magic link request failed; reference "+eid)
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "magic link request failed",
+			"event", "magic_link_handler_failed", "error", err.Error())
 		return
 	}
 }
@@ -255,15 +251,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// writeJSONError standardizes the error envelope across handlers.
-// Adds an errorId so support / debugging can correlate user reports
-// with server logs.
-func (s *Server) writeJSONError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error":   code,
-		"message": message,
-		"errorId": generateErrorId(),
-	})
+// jsonErrorResponse is the failure body of the OAuth-style routes:
+// {error: code, message, errorId}. message is always publicerror.Message.
+type jsonErrorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+	ErrorId string `json:"errorId"`
+}
+
+// writeJSONError answers a failed request with its code, the fixed message
+// and the reference of the one log line that holds diagnosis, the sentence
+// this route used to send, and attrs (recordFailure).
+func (s *Server) writeJSONError(w http.ResponseWriter, r *http.Request, status int, code, diagnosis string, attrs ...any) {
+	ref := s.recordFailure(r, status, code, diagnosis, attrs...)
+	writeJSON(w, status, jsonErrorResponse{Error: code, Message: publicerror.Message, ErrorId: ref})
 }

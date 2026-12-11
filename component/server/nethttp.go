@@ -385,6 +385,7 @@ func (s *NetHTTP) prepareForRun(ctx context.Context) (context.Context, context.C
 		BaseURL:          baseURL,
 		BaseRouter:       cfg.router,
 		ErrorHandlerFunc: cfg.stdErrorHandler,
+		Logger:           s.logger,
 	})
 
 	handler := http.Handler(routerHandler)
@@ -526,27 +527,23 @@ func (s *NetHTTP) reset() {
 	s.running = false
 }
 
+// buildStrictHandler gives the strict handlers this server's logger, so a
+// request or response they cannot handle is logged under the reference its
+// envelope carries.
 func (s *NetHTTP) buildStrictHandler(cfg *config) ServerInterface {
 	middlewares := append([]StrictMiddlewareFunc(nil), cfg.strictMiddlewares...)
 
-	if cfg.strictReqErrHandler != nil || cfg.strictResErrHandler != nil {
-		options := StrictHTTPServerOptions{
-			RequestErrorHandlerFunc:  cfg.strictReqErrHandler,
-			ResponseErrorHandlerFunc: cfg.strictResErrHandler,
-		}
-
-		if options.RequestErrorHandlerFunc == nil {
-			options.RequestErrorHandlerFunc = defaultStrictRequestErrorHandler
-		}
-
-		if options.ResponseErrorHandlerFunc == nil {
-			options.ResponseErrorHandlerFunc = defaultStrictResponseErrorHandler
-		}
-
-		return NewStrictHandlerWithOptions(cfg.strictServer, middlewares, options)
+	options := StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  cfg.strictReqErrHandler,
+		ResponseErrorHandlerFunc: cfg.strictResErrHandler,
 	}
-
-	return NewStrictHandler(cfg.strictServer, middlewares)
+	if options.RequestErrorHandlerFunc == nil {
+		options.RequestErrorHandlerFunc = strictRequestErrorHandler(s.logger)
+	}
+	if options.ResponseErrorHandlerFunc == nil {
+		options.ResponseErrorHandlerFunc = strictResponseErrorHandler(s.logger)
+	}
+	return NewStrictHandlerWithOptions(cfg.strictServer, middlewares, options)
 }
 
 func (s *NetHTTP) Addr() string {
@@ -568,12 +565,20 @@ func (s *NetHTTP) Addr() string {
 	return ""
 }
 
-func defaultStrictRequestErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	WriteSafeError(w, r, nil, http.StatusBadRequest, "bad_request", "invalid request", err)
+// strictRequestErrorHandler answers a request the strict handlers cannot
+// decode. A nil logger logs to slog.Default().
+func strictRequestErrorHandler(logger *slog.Logger) func(http.ResponseWriter, *http.Request, error) {
+	return func(w http.ResponseWriter, r *http.Request, err error) {
+		WriteSafeError(w, r, logger, http.StatusBadRequest, "bad_request", "invalid request", err)
+	}
 }
 
-func defaultStrictResponseErrorHandler(w http.ResponseWriter, r *http.Request, err error) {
-	WriteSafeError(w, r, nil, http.StatusInternalServerError, "internal", "internal server error", err)
+// strictResponseErrorHandler answers an operation that failed. A nil logger
+// logs to slog.Default().
+func strictResponseErrorHandler(logger *slog.Logger) func(http.ResponseWriter, *http.Request, error) {
+	return func(w http.ResponseWriter, r *http.Request, err error) {
+		WriteSafeError(w, r, logger, http.StatusInternalServerError, "internal", "internal server error", err)
+	}
 }
 
 func ensureContext(ctx context.Context) context.Context {

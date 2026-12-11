@@ -179,8 +179,9 @@ func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (
 // is no second layer to order or to leave out.
 //
 // No UnauthorizedHandler: the default answers a refused session with the
-// refusal's own sentence ("session revoked"), which a custom handler would
-// replace with a bare "Unauthorized".
+// server's envelope and the refusal's own code ("session_revoked"), the
+// sentence on the log line under its reference; a custom handler would
+// replace the code with whatever it writes.
 //
 // An app's routes (Wiring.Handle) are told apart by the route the request
 // matches, not by its path: a route an app declared public skips the check,

@@ -3,7 +3,6 @@ package http
 import (
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -56,7 +55,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		// transient infrastructure failure. RFC 6749 isn't crisp
 		// on missing-credentials for refresh; we follow the same
 		// posture as the rest of the bearer-auth surface.
-		s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", "no refresh token presented")
+		s.writeJSONError(w, r, http.StatusUnauthorized, "invalid_grant", "no refresh token presented")
 		return
 	}
 
@@ -84,19 +83,14 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			// designed to break.
 			live := s.effectiveTokenSettings(r.Context())
 			clearRefreshCookie(w, s.Cfg.BaseURL, live.RefreshCookieSameSite)
-			s.writeJSONError(w, http.StatusUnauthorized, "invalid_grant", "refresh token is no longer valid")
+			s.writeJSONError(w, r, http.StatusUnauthorized, "invalid_grant", "refresh token is no longer valid")
 			return
 		case errors.Is(err, refresh.ErrNoToken):
-			s.writeJSONError(w, http.StatusBadRequest, "invalid_request", "refresh token required")
+			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "refresh token required")
 			return
 		default:
-			eid := generateErrorId()
-			if s.Logger != nil {
-				s.Logger.Error("refresh_failed",
-					slog.String("error_id", eid),
-					slog.String("error", err.Error()))
-			}
-			s.writeJSONError(w, http.StatusInternalServerError, "internal_error", "refresh failed; reference "+eid)
+			s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "refresh failed",
+				"event", "refresh_failed", "error", err.Error())
 			return
 		}
 	}

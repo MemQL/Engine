@@ -161,39 +161,29 @@ func (s *Server) requireStandingBearer(w http.ResponseWriter, r *http.Request) (
 	}
 	if err := s.sessionStands(r.Context(), claims); err != nil {
 		if !verifier.StandingRefused(err) {
-			s.logStandingUnchecked(r, claims, err)
 			w.Header().Set("Retry-After", "1")
-			s.writeBearerError(w, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage)
+			s.writeBearerError(w, r, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage,
+				standingLine(claims, err)...)
 			return nil, false
 		}
 		code, message := standingRefusal(err)
-		s.logStandingRefused(r, claims, code)
-		s.writeBearerError(w, standingRefusalStatus(err), code, message)
+		s.writeBearerError(w, r, standingRefusalStatus(err), code, message, standingLine(claims, nil)...)
 		return nil, false
 	}
 	return claims, true
 }
 
-// logStandingRefused records a refusal the way the verifier's middleware does
-// on the other nodes: who, which session, why, and on which route.
-func (s *Server) logStandingRefused(r *http.Request, claims *identity.AccessTokenClaims, code string) {
-	if s == nil || s.Logger == nil || claims == nil {
-		return
+// standingLine is what the log line of a standing refusal holds besides the
+// sentence and the route, as the verifier's middleware records it on the
+// other nodes: whose token, which session, and, when the rows could not be
+// read, why.
+func standingLine(claims *identity.AccessTokenClaims, err error) []any {
+	var attrs []any
+	if claims != nil {
+		attrs = append(attrs, "subject", claims.Subject, "session_id", claims.SessionId)
 	}
-	s.Logger.Info("identity auth: credential no longer stands",
-		"subject", claims.Subject,
-		"session_id", claims.SessionId,
-		"reason", code,
-		"path", r.URL.Path)
-}
-
-func (s *Server) logStandingUnchecked(r *http.Request, claims *identity.AccessTokenClaims, err error) {
-	if s == nil || s.Logger == nil || claims == nil {
-		return
+	if err != nil {
+		attrs = append(attrs, "error", err.Error())
 	}
-	s.Logger.Warn("identity auth: the session could not be checked; refusing for now",
-		"subject", claims.Subject,
-		"session_id", claims.SessionId,
-		"path", r.URL.Path,
-		"error", err.Error())
+	return attrs
 }

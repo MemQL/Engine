@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 func TestWriteSafeError_ResponseShape(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := &logLines{}
+	logger := log.logger()
 	req := httptest.NewRequest(http.MethodGet, "/some/path", nil)
 	rec := httptest.NewRecorder()
 
@@ -32,14 +35,20 @@ func TestWriteSafeError_ResponseShape(t *testing.T) {
 	if body.Code != "bad_request" {
 		t.Errorf("code = %q, want %q", body.Code, "bad_request")
 	}
-	if body.Message != "invalid request" {
-		t.Errorf("message = %q, want %q", body.Message, "invalid request")
+	// The sentence the caller was sent is diagnosis now: the body carries the
+	// fixed message, and the sentence is logged under the reference.
+	if body.Message != publicerror.Message {
+		t.Errorf("message = %q, want %q", body.Message, publicerror.Message)
 	}
-	if !strings.HasPrefix(body.ErrorId, "ERR-") {
-		t.Errorf("error_id = %q, want ERR-* prefix", body.ErrorId)
+	if !publicRef.MatchString(body.ErrorId) {
+		t.Errorf("error_id = %q, want ^ERR-[0-9a-f]{32}$", body.ErrorId)
 	}
-	if strings.Contains(body.Message, innerErr.Error()) {
-		t.Fatalf("envelope leaks inner err: %q", body.Message)
+	if strings.Contains(rec.Body.String(), innerErr.Error()) {
+		t.Fatalf("envelope leaks inner err: %q", rec.Body.String())
+	}
+	line := oneLine(t, log, body.ErrorId)
+	if line["message"] != "invalid request" || line["error"] != innerErr.Error() {
+		t.Errorf("the log line does not hold the sentence and the error: %v", line)
 	}
 }
 
@@ -90,8 +99,11 @@ func TestPanicRecoveryMiddleware_CatchesPanic(t *testing.T) {
 	if envelope.Code != "internal" {
 		t.Errorf("code = %q, want internal", envelope.Code)
 	}
-	if !strings.HasPrefix(envelope.ErrorId, "ERR-") {
-		t.Errorf("error_id = %q, want ERR-* prefix", envelope.ErrorId)
+	if !publicRef.MatchString(envelope.ErrorId) {
+		t.Errorf("error_id = %q, want ^ERR-[0-9a-f]{32}$", envelope.ErrorId)
+	}
+	if envelope.Message != publicerror.Message {
+		t.Errorf("message = %q, want %q", envelope.Message, publicerror.Message)
 	}
 }
 

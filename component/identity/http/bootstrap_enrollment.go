@@ -18,9 +18,11 @@ func bootstrapToken(r *http.Request) (string, bool) {
 	return strings.TrimSpace(token), ok && strings.EqualFold(scheme, identity.BootstrapScheme)
 }
 
-func (s *Server) bootstrapError(w http.ResponseWriter, err error) {
-	s.logErr("ownership enrollment failed", err)
-	writeJSON(w, http.StatusConflict, map[string]any{"error": "Setup could not finish. Retry this step, or return to setup to resume with your passkey or verified owner email.", "errorCode": "bootstrap_incomplete"})
+// bootstrapError answers a setup step that could not finish. The setup page
+// branches on bootstrap_incomplete and tells the person how to resume; what
+// went wrong is on the log line under the answer's reference.
+func (s *Server) bootstrapError(w http.ResponseWriter, r *http.Request, err error) {
+	s.writeCodedError(w, r, http.StatusConflict, "bootstrap_incomplete", "ownership enrollment failed", "error", err.Error())
 }
 
 func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request, token string, finish bool) {
@@ -28,23 +30,23 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if s.Store == nil || s.Issuer == nil {
-		s.bootstrapError(w, identity.ErrBootstrapEnrollment)
+		s.bootstrapError(w, r, identity.ErrBootstrapEnrollment)
 		return
 	}
 	if allowed, _ := passkeyLimiter(s).Allow(clientIP(r)); !allowed {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many enrollment attempts. Try again later."})
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "Too many enrollment attempts. Try again later.")
 		return
 	}
 	ctx := r.Context()
 	release, err := s.Store.AcquireBootstrapGate(ctx)
 	if err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	defer release()
 	row, err := s.Store.BootstrapEnrollment(ctx, token, s.Cfg)
 	if err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	if row.Complete {
@@ -53,32 +55,32 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 	}
 	reserved, err := s.Store.ReservedBootstrap(ctx)
 	if err != nil || (reserved != nil && reserved.TokenHash != row.TokenHash) {
-		s.bootstrapError(w, identity.ErrBootstrapEnrollment)
+		s.bootstrapError(w, r, identity.ErrBootstrapEnrollment)
 		return
 	}
 	claimed, err := s.Store.IsClusterBootstrappedE(ctx)
 	if err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	hasOwner, err := s.Store.HasOwnerUser(ctx)
 	if err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	if row.Recovery && len(row.Proof) == 0 {
 		candidate, readErr := s.Store.PendingOwnerSetup(ctx, s.Cfg)
 		if readErr != nil || candidate == nil || candidate.TokenHash != row.TokenHash || candidate.UserID != row.UserID {
-			s.bootstrapError(w, identity.ErrBootstrapEnrollment)
+			s.bootstrapError(w, r, identity.ErrBootstrapEnrollment)
 			return
 		}
 	} else if (claimed || hasOwner) && len(row.Proof) == 0 {
-		s.bootstrapError(w, identity.ErrBootstrapEnrollment)
+		s.bootstrapError(w, r, identity.ErrBootstrapEnrollment)
 		return
 	}
 	ceremony, err := s.webauthnCeremonyFor(r)
 	if err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	if !finish {
@@ -88,7 +90,7 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 		}
 		challenge, err := ceremony.BeginRegistration(&webauthn.User{Id: row.UserID, Name: row.Settings.BootstrapEmail, DisplayName: strings.TrimSpace(row.Settings.BootstrapFirstName + " " + row.Settings.BootstrapLastName)})
 		if err != nil {
-			s.bootstrapError(w, err)
+			s.bootstrapError(w, r, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, WebAuthnRegisterBeginResponse{Success: true, ChallengeId: challenge.ChallengeId, CreationOptions: challenge.Options, RelyingPartyId: ceremony.RPID()})
@@ -97,36 +99,36 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 	if len(row.Proof) == 0 {
 		var body WebAuthnRegisterFinishRequest
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyRegisterBody)).Decode(&body); err != nil {
-			s.bootstrapError(w, err)
+			s.bootstrapError(w, r, err)
 			return
 		}
 		cred, err := ceremony.FinishRegistration(body.ChallengeId, row.UserID, bytes.NewReader(body.Credential))
 		if err != nil {
-			s.bootstrapError(w, err)
+			s.bootstrapError(w, r, err)
 			return
 		}
 		existing, err := (&webauthn.Store{Engine: s.Store.Engine}).LookupByCredentialId(ctx, cred.CredentialId)
 		if err != nil || existing != nil {
-			s.bootstrapError(w, identity.ErrBootstrapEnrollment)
+			s.bootstrapError(w, r, identity.ErrBootstrapEnrollment)
 			return
 		}
 		row.Proof, err = json.Marshal(cred)
 		if err != nil {
-			s.bootstrapError(w, err)
+			s.bootstrapError(w, r, err)
 			return
 		}
 		if err := s.Store.SaveBootstrapEnrollmentLocked(ctx, row); err != nil {
-			s.bootstrapError(w, err)
+			s.bootstrapError(w, r, err)
 			return
 		}
 	}
 	if err := s.finishBootstrapLocked(ctx, row); err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	s.ownerClaimed(ctx)
 	if err := s.StartBrowserSessionFor(w, r, row.UserID, row.Settings.BootstrapEmail, "owner_passkey_setup_completed"); err != nil {
-		s.bootstrapError(w, err)
+		s.bootstrapError(w, r, err)
 		return
 	}
 	s.auditPasskey(r, "owner_passkey_setup_completed", row.UserID, row.IdentityID, identity.AuditOutcomeSuccess, "", map[string]any{"local": row.Local, "emailVerified": row.EmailVerified})
