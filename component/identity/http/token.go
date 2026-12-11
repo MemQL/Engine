@@ -197,6 +197,10 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		Now:        now,
 	})
 	if err != nil {
+		if s.refusedAtSessionLimit(r, err, row.UserId, row.ClientId, "bff_exchange") {
+			s.writeJSONError(w, http.StatusBadRequest, "access_denied", sessionLimitMessage)
+			return
+		}
 		eid := generateErrorId()
 		if s.Logger != nil {
 			s.Logger.Error("token_issue_failed", slog.String("error_id", eid), slog.String("error", err.Error()))

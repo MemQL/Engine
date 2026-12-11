@@ -1310,28 +1310,26 @@ func nodeTokenRowFromNode(node *memqlv1.MemoryNode) *NodeTokenRow {
 // ---------------------------------------------------------------------------
 
 // CreateAuthSession persists a freshly minted session row at token
-// issuance time. Always passes optional fields (empty default) for
-// the same JSON-schema-validation reason as CreateMagicLinkRequest.
+// issuance time, held by no client. Always passes optional fields (empty
+// default) for the same JSON-schema-validation reason as
+// CreateMagicLinkRequest. A session a token grant issues to a registered
+// client is written by CreateClientAuthSession (session_limit.go), which
+// records the client and holds its session limit.
 func (s *Store) CreateAuthSession(
 	ctx context.Context,
 	sessionId, subject, tokenHash, source, userId, identityId,
 	clientLabel, expiresAt string,
 ) error {
-	var b strings.Builder
-	b.WriteString(`mutation createAuthSession(`)
-	writeKVString(&b, "sessionId", sessionId, true)
-	writeKVString(&b, "subject", subject, false)
-	writeKVString(&b, "tokenHash", tokenHash, false)
-	writeKVString(&b, "source", source, false)
-	writeKVString(&b, "userId", userId, false)
-	writeKVString(&b, "identityId", identityId, false)
-	writeKVString(&b, "clientLabel", clientLabel, false)
-	writeKVString(&b, "expiresAt", expiresAt, false)
-	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
-		return fmt.Errorf("identity.store: create auth session: %w", err)
-	}
-	return nil
+	return s.createAuthSessionRow(ctx, NewAuthSession{
+		SessionId:   sessionId,
+		Subject:     subject,
+		TokenHash:   tokenHash,
+		Source:      source,
+		UserId:      userId,
+		IdentityId:  identityId,
+		ClientLabel: clientLabel,
+		ExpiresAt:   expiresAt,
+	})
 }
 
 // LookupAuthSessionByTokenHash returns the session row whose tokenHash

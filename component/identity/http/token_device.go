@@ -216,6 +216,10 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 		Now:      now,
 	})
 	if err != nil {
+		if s.refusedAtSessionLimit(r, err, row.ApprovedByUserId, row.ClientId, "device_code") {
+			writeDeviceGrantError(w, http.StatusBadRequest, "access_denied", sessionLimitMessage, 0)
+			return
+		}
 		eid := generateErrorId()
 		if s.Logger != nil {
 			s.Logger.Error("device_grant_issue_failed", slog.String("error_id", eid), slog.String("error", err.Error()))

@@ -770,6 +770,7 @@ type CreateAuthSessionArgs struct {
 	IdentityId  string
 	ClientLabel string
 	ExpiresAt   string
+	ClientId    string
 }
 
 // CreateAuthSession calls the engine mutation createAuthSession.
@@ -824,6 +825,13 @@ func CreateAuthSessionBuild(args CreateAuthSessionArgs) string {
 	}
 	b.WriteString("expiresAt: ")
 	b.WriteString(quoteMemQL(args.ExpiresAt))
+	if args.ClientId != "" {
+		if b.Len() > 27 {
+			b.WriteString(", ")
+		}
+		b.WriteString("clientId: ")
+		b.WriteString(quoteMemQL(args.ClientId))
+	}
 	b.WriteString(")")
 	return b.String()
 }

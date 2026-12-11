@@ -818,6 +818,7 @@ mutation oauthClient setOAuthClientCORSOrigins {
 //   identityId   (string, optional)  - v1:identity:identity row authorizing the session; same caveat as userId
 //   clientLabel  (string, optional)  - Human label parsed from User-Agent
 //   expiresAt    (string)            - ISO 8601 expiration timestamp
+//   clientId     (string, optional)  - registered client a token grant issued the session to
 //
 
 /// Create a bearer-token session record at issuance time.
@@ -831,6 +832,7 @@ mutation authSession createAuthSession {
     identityId   string
     clientLabel  string
     expiresAt    string!
+    clientId     string
   }
   insert {
     accept { subject, tokenHash, source, expiresAt }
@@ -839,6 +841,7 @@ mutation authSession createAuthSession {
       userId: args.userId ?? ""
       identityId: args.identityId ?? ""
       clientLabel: args.clientLabel ?? ""
+      clientId: args.clientId ?? ""
       lastActivityAt: now
       firstAuthenticatedAt: now
       refreshTokenHash: ""

@@ -240,6 +240,13 @@ type RegisteredClient struct {
 	// client; empty for static config clients (the consent page falls back
 	// to the clientId).
 	Name string `json:"name,omitempty"`
+	// MaxActiveSessions is how many live sessions one person may hold in
+	// this client; zero is no limit. Whoever registers the client sets it,
+	// and the engine keeps the number it is given: the token grants count
+	// the person's live sessions in the client and refuse a new sign-in at
+	// the limit (session_limit.go). Dynamically-registered clients have
+	// none.
+	MaxActiveSessions int `json:"maxActiveSessions,omitempty"`
 }
 
 // Config is the runtime configuration for the identity service.
@@ -811,6 +818,15 @@ func LoadConfigFromEnv() (Config, error) {
 			}
 			cfg.RegisteredClients[i].RedirectURIs = append(
 				cfg.RegisteredClients[i].RedirectURIs, extra.RedirectURIs...)
+			// One client has one session limit. The extras may give one to a
+			// client that has none; two different ones are refused, because
+			// which held would depend on which list was read last.
+			if limit := extra.MaxActiveSessions; limit != 0 {
+				if base := cfg.RegisteredClients[i].MaxActiveSessions; base != 0 && base != limit {
+					return cfg, fmt.Errorf("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS: client %q has maxActiveSessions %d, and MEMQL_IDENTITY_REGISTERED_CLIENTS gives it %d", extra.ClientId, limit, base)
+				}
+				cfg.RegisteredClients[i].MaxActiveSessions = limit
+			}
 			merged = true
 			break
 		}
@@ -1247,6 +1263,13 @@ func envRegisteredClients(key string) ([]RegisteredClient, error) {
 	clients, err := parseRegisteredClientsJSON(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid JSON: %w", err)
+	}
+	for _, client := range clients {
+		// Neither reading of a negative limit is safe to guess: "no limit"
+		// lets everyone in, "no sessions" locks everyone out.
+		if client.MaxActiveSessions < 0 {
+			return nil, fmt.Errorf("client %q has a negative maxActiveSessions, %d", client.ClientId, client.MaxActiveSessions)
+		}
 	}
 	return clients, nil
 }

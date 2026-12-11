@@ -326,6 +326,20 @@ const undeclaredSessionsForSubjectAdminReason = "owner/admin operator read of an
 // identity store, stamps internal origin for this read alone.
 const undeclaredSessionStandingReason = "session standing check -- pre-actor by construction: the by-id session read every node makes while deciding whether a request has an identity; @serverOnly, called only by the identity store; a by-bearer-hash lookup would find a session for its first token only"
 
+// undeclaredSessionLimitReason covers liveAuthSessionsForClientSystem, the
+// count behind a registered client's session limit.
+//
+// It runs while a token grant decides whether to issue a session, before the
+// request has an actor: the person whose live sessions it counts is the one
+// signing in, and the session the count decides is the one that would give
+// them an identity. The CONCEPT cannot carry a tier, for the reason recorded
+// on undeclaredSelfSessionsReason.
+//
+// What bounds it instead: @serverOnly, so a client-origin call is refused by
+// name and it never reaches the generated SDK; and its one caller, the
+// identity store, stamps internal origin for this read alone.
+const undeclaredSessionLimitReason = "session limit count -- pre-actor by construction: the count of one registered client's live sessions of one person that a token grant makes before it issues a session; @serverOnly, called only by the identity store"
+
 const undeclaredMagicLinkByIdReason = "device-bound flow's by-id read; pre-actor by construction AND the row names an email rather than a user, so no owner field exists to compare; @serverOnly, authorized by the binding cookie in Go"
 
 // undeclaredPendingAccessRequestReason covers the identity store's read of an
@@ -553,6 +567,7 @@ var undeclaredRowAuthzConstructs = map[string]struct {
 	"authSessionByTokenHash":                {"v1:identity:authSession", undeclaredGrandfatherReason},
 	"authSessionsForSelfIncludingRevoked":   {"v1:identity:authSession", undeclaredOwnSessionsReason},
 	"authSessionsForSelf":                   {"v1:identity:authSession", undeclaredSelfSessionsReason},
+	"liveAuthSessionsForClientSystem":       {"v1:identity:authSession", undeclaredSessionLimitReason},
 	"sessionsForSubjectAdmin":               {"v1:identity:authSession", undeclaredSessionsForSubjectAdminReason},
 
 	// v1:identity:clusterSettings

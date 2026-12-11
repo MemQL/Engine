@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ type sessionRowInput struct {
 	ExpiresAt   string
 	Email       string
 	Now         time.Time
+	// ClientId is the registered client a token grant issues the session
+	// to, whose session limit the row is held to. Empty for the
+	// first-party cookie, which no client holds.
+	ClientId string
 }
 
 // createSessionRow persists the row and notifies the account.
@@ -51,21 +56,25 @@ type sessionRowInput struct {
 // revoked by the person it belongs to, so minting one silently is worse than
 // refusing to sign in. A session nobody was emailed about is a session that
 // works, held by somebody who will find it on their profile page instead.
+//
+// A session issued to a registered client is held to the client's session
+// limit: at the limit the row is not written, the error is
+// identity.ErrSessionLimitReached, and the caller hands out no credentials.
 func (s *Server) createSessionRow(ctx context.Context, r *http.Request, in sessionRowInput) error {
 	if s == nil || s.Store == nil {
 		return nil
 	}
-	if err := s.Store.CreateAuthSession(
-		ctx,
-		in.SessionId,
-		in.Subject,
-		in.TokenHash,
-		in.Source,
-		in.UserId,
-		in.IdentityId,
-		in.ClientLabel,
-		in.ExpiresAt,
-	); err != nil {
+	if err := s.Store.CreateClientAuthSession(ctx, s.sessionLimit(ctx, in.ClientId), identity.NewAuthSession{
+		SessionId:   in.SessionId,
+		Subject:     in.Subject,
+		TokenHash:   in.TokenHash,
+		Source:      in.Source,
+		UserId:      in.UserId,
+		IdentityId:  in.IdentityId,
+		ClientLabel: in.ClientLabel,
+		ExpiresAt:   in.ExpiresAt,
+		ClientId:    in.ClientId,
+	}); err != nil {
 		return err
 	}
 	s.recordLegalAcceptance(r, in)
@@ -78,6 +87,43 @@ func (s *Server) createSessionRow(ctx context.Context, r *http.Request, in sessi
 		At:          in.Now,
 	})
 	return nil
+}
+
+// sessionLimit is how many live sessions the registered client allows one
+// person, resolved as the token endpoint resolves the client; zero is none.
+// The first-party cookie has no client and so no limit.
+func (s *Server) sessionLimit(ctx context.Context, clientId string) int {
+	if clientId == "" {
+		return 0
+	}
+	client := identity.ResolveClient(ctx, s.Cfg, s.Store, clientId)
+	if client == nil {
+		return 0
+	}
+	return client.MaxActiveSessions
+}
+
+// sessionLimitMessage is what a sign-in refused at the limit is told.
+const sessionLimitMessage = "sign-in limit reached"
+
+// refusedAtSessionLimit reports whether err is the client's session limit
+// refusing a sign-in, and audits the refusal when it is. The caller answers
+// it in its grant's own error shape.
+func (s *Server) refusedAtSessionLimit(r *http.Request, err error, userId, clientId, source string) bool {
+	if !errors.Is(err, identity.ErrSessionLimitReached) {
+		return false
+	}
+	s.audit(r, identity.AuditEvent{
+		Category:      identity.AuditCategoryAuth,
+		Action:        "session_limit_reached",
+		TargetType:    "user",
+		TargetId:      userId,
+		ActorUserId:   userId,
+		Outcome:       identity.AuditOutcomeBlocked,
+		FailureReason: "session_limit",
+		Detail:        map[string]any{"clientId": clientId, "source": source},
+	})
+	return true
 }
 
 // recordLegalAcceptance appends the legal-document versions in force that

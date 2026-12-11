@@ -36,7 +36,8 @@ type sessionMintInput struct {
 	// is a human clicking Approve, not an identity row.
 	IdentityId string
 	// ClientId is the OAuth client the session belongs to; recorded on
-	// the audit event.
+	// the session row and the audit event, and the client whose session
+	// limit the session is held to.
 	ClientId string
 	// Source labels the session row's origin ("bff_exchange",
 	// "device_code"). It is what makes a device-originated session
@@ -125,6 +126,7 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 		ExpiresAt:   expiresAt,
 		Email:       tokenInput.Email,
 		Now:         now,
+		ClientId:    in.ClientId,
 	}); err != nil {
 		return out, fmt.Errorf("session persist: %w", err)
 	}

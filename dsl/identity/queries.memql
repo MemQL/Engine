@@ -726,6 +726,46 @@ query authSession authSessionsForSelfIncludingRevoked {
   shape   authSessionAdminSummary
 }
 
+// liveAuthSessionsForClientSystem - one client's live sessions of one person
+// =========================================================================
+//
+// Backs a registered client's session limit: the issuer counts these rows
+// and writes a new session only while there are fewer than the client
+// allows, under a lock that makes the count and the write one step across
+// identity processes (component/identity/session_limit.go).
+//
+// @serverOnly, for authSessionByIdSystem's reason: it runs while a sign-in
+// is being decided, before there is an actor to scope it to, and a read of
+// anybody's sessions by a caller-supplied person must not be on the wire.
+// Its one caller stamps internal origin for this read alone.
+//
+// BOTH SPELLINGS of the person, as authSessionsForSelfIncludingRevoked asks
+// for them: the sign-in that creates a person writes the bare id and later
+// ones the canonical id, and counting one spelling would give a person a
+// second set of slots.
+//
+// LIVE ONLY, as authSessionsForSelf counts live: not revoked and not past
+// expiresAt. A session that has ended holds no slot.
+//
+// Arguments:
+//   clientId  (string) - the registered client
+//   subject   (string) - the person, in either spelling
+//
+
+/// One registered client's live auth sessions of one person, either spelling of the person. No
+/// token hashes. @serverOnly: the issuer's session limit counts them before any actor exists.
+@serverOnly
+query authSession liveAuthSessionsForClientSystem {
+  args {
+    clientId  string!
+    subject   string!
+  }
+  filter   row => row.clientId == args.clientId && (row.subject == canonicalId(args.subject, "user") || row.subject == shortId(args.subject)) && row.revokedAt == "" && row.expiresAt > now
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape    authSessionAdminSummary
+}
+
 // ---- sessionsForSubjectAdmin ----
 
 // sessionsForSubjectAdmin - another person's sessions, for an operator
