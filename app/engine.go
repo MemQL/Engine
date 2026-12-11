@@ -1,0 +1,119 @@
+package app
+
+import (
+	"context"
+	"time"
+
+	"github.com/MemQL/Engine/component/automations"
+	automationSteps "github.com/MemQL/Engine/component/automations/steps"
+	"github.com/MemQL/Engine/component/bus"
+	"github.com/MemQL/Engine/component/events"
+	"github.com/MemQL/Engine/component/memql"
+)
+
+// engineAndBus creates the MemQL engine, the component bus wiring and the
+// event bus, and loads the automation tree.
+func (a *App) engineAndBus() {
+	memEngine, err := a.overrides.NewEngine(nil)
+	if err != nil {
+		a.fatal("failed to create memory engine", "error", err, "component", memql.ComponentName)
+	}
+	a.engine = memEngine
+
+	// Start the database synchronously and wire its handle into the engine
+	// BEFORE Init: Init's loaders read rows. Database.Start is idempotent, so
+	// the later start of every dependency is safe.
+	//
+	// The context passed to a.db.Start becomes the lifetime context of the
+	// database's run loop, so it MUST NOT be cancelled when this function
+	// returns: that would close the handle under every later query. The wait
+	// for ready is bounded by a SEPARATE short-lived timeout, so a stuck
+	// database still fails the start fast.
+	a.db.Start(context.Background())
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer waitCancel()
+	select {
+	case <-a.db.Ready():
+	case <-waitCtx.Done():
+		a.fatal("database did not become ready before engine init", "error", waitCtx.Err(), "component", memql.ComponentName)
+	}
+	if a.db.BunDB() == nil {
+		a.fatal("memory nodes database bun handle not available", "component", memql.ComponentName)
+	}
+	a.engine.SetDatabaseGetter(a.db.BunDB)
+
+	if err := a.engine.Init(a.registry); err != nil {
+		a.fatal("failed to initialize memory engine", "error", err, "component", memql.ComponentName)
+	}
+	a.engine.SetServiceVersion(a.Version)
+
+	a.eventBus = events.NewBus()
+
+	// The channel-based component bus.
+	channelCfg := bus.DefaultChannelConfig()
+	a.wiring = bus.NewWiring(channelCfg)
+
+	// Bridge channel-based EventPublish messages into the event bus.
+	go a.eventBus.RunWithChannel(context.Background(), a.wiring.EventPublishCh)
+
+	a.Logger.Info("channel-based component bus initialized",
+		"default_buffer", channelCfg.Default,
+		"channels", len(a.wiring.Channels()),
+	)
+
+	a.engine.SetWiring(a.wiring)
+	a.engine.SetEventBus(a.eventBus)
+
+	a.automationLoader = automations.NewLoader(automations.LoaderOptions{
+		Logger:   a.Logger,
+		Registry: a.registry,
+	})
+
+	// Strict automation boot: a load error refuses the start here, where
+	// a.fatal still can, instead of a node coming up green with a broken
+	// automation missing. MEMQL_DSL_ALLOW_SKIPS is the shared operator
+	// break-glass.
+	if _, err := a.automationLoader.LoadAll(); err != nil {
+		a.fatal("automation tree failed to load", "error", err, "component", automations.ComponentName)
+	}
+
+	a.stepRegistry = automationSteps.NewRegistry()
+
+	// The multi-step logic dispatcher, over the same step registry the
+	// automation runtime uses.
+	a.engine.SetLogicRunner(automations.NewLogicRunner(a.engine, a.stepRegistry, a.Logger))
+
+	a.Dependencies = append(a.Dependencies, a.engine)
+
+	// Account stamping's rollout switch (component/memql/account_ownership_runner.go).
+	// The engine records the account of a row only once every live node runs
+	// an engine that knows the accountId field, and a node learns that from
+	// the database through this runner. On EVERY node type: the stamp is in
+	// the write path every node type runs. Registered after the engine, so it
+	// is started after it and stopped before it.
+	accountOwnership, err := memql.NewAccountOwnershipRunner(a.engine, a.BunDB, a.Logger)
+	if err != nil {
+		a.fatal("invalid account-stamping activation configuration", "error", err, "component", memql.ComponentName)
+	}
+	a.Dependencies = append(a.Dependencies, accountOwnership)
+
+	// Required accounts' day-one list (component/memql/account_required.go).
+	// Once per installation the engine records who is in no account on the
+	// day this release first runs. On EVERY node type: whichever node asks
+	// first records the list, and the others find it recorded and stop.
+	accountRequired := memql.NewAccountRequiredRunner(a.engine, a.BunDB, a.Logger)
+	a.Dependencies = append(a.Dependencies, accountRequired)
+
+	// The seed materializer starts in the background once the engine is
+	// ready: the engine's database getter is live only then. Failures are
+	// logged and do not stop the start.
+	if sm := a.engine.SeedMaterializer(); sm != nil {
+		go func() {
+			<-a.engine.Ready()
+			if err := sm.Start(context.Background()); err != nil {
+				a.Logger.Warn("seed materializer failed to start",
+					"component", "memql.seedMaterializer", "error", err)
+			}
+		}()
+	}
+}

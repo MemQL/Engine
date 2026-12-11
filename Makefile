@@ -8,11 +8,16 @@ ALL_PKGS := $(MODULE)/...
 GO       ?= go
 DB_IMAGE ?= memql-db:16-dev
 
-.PHONY: build test db-image proto-gen proto-gen-check sdk-gen sdk-gen-check
+.PHONY: build nodes test db-image proto-gen proto-gen-check sdk-gen sdk-gen-check
 
 ## Build every package of every module.
 build:
 	$(GO) build $(ALL_PKGS)
+
+## Build the two node programs into bin/: the sign-in node and the API node.
+nodes:
+	$(GO) build -tags identity -o bin/memql-identity .
+	$(GO) build -tags bff -o bin/memql-bff .
 
 ## Run every test of every module against a database.
 test:

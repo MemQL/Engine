@@ -1,6 +1,12 @@
 package groups
 
-// The groups plug-in (epic memql#5165).
+// The groups plug-in.
+//
+// Registered on EVERY node type: the concepts and their queries load
+// everywhere anyway, and the caller-facing verbs are reached from whichever
+// node serves a client's connection. Gating the registration by build tag
+// would make a verb's availability depend on which replica a stream happened
+// to land on.
 
 import (
 	"context"
@@ -8,21 +14,21 @@ import (
 	"github.com/MemQL/Engine/component/memql"
 )
 
-// NewForEngine builds the plug-in over a running engine, through the adapter
-// below: the wiring a node's start-up gives it.
-func NewForEngine(engine *memql.MemQLEngine, warn func(msg string, args ...any)) *Integration {
-	return New(engineAdapter{engine}, warn)
+func init() {
+	memql.RegisterPlugin("groups", func(pctx memql.PluginContext) (memql.IntegrationProvider, error) {
+		warn := func(msg string, args ...any) {}
+		if pctx.Logger != nil {
+			logger := pctx.Logger
+			warn = func(msg string, args ...any) { logger.Warn(msg, args...) }
+		}
+		return New(engineAdapter{pctx.Engine}, warn), nil
+	})
 }
 
-// engineAccess is the one engine method this package uses.
-type engineAccess interface {
-	Execute(ctx context.Context, query string) (*memql.ExecuteResult, error)
-}
-
-// engineAdapter narrows the engine to the one method this package uses.
-// Narrow deliberately: nothing here should be able to reach anything else of
-// the engine.
-type engineAdapter struct{ engine engineAccess }
+// engineAdapter narrows IntegrationEngineAccess to the one method this package
+// uses. Narrow deliberately: nothing here should be able to reach anything
+// else of the engine.
+type engineAdapter struct{ engine memql.IntegrationEngineAccess }
 
 func (a engineAdapter) Execute(ctx context.Context, query string) (any, error) {
 	return a.engine.Execute(ctx, query)

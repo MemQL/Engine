@@ -1,0 +1,15 @@
+package app
+
+// Blank-import the engine's own plug-in packages so their init() registrations
+// run. Each imported package calls memql.RegisterPlugin in its init() and is
+// materialized by a.materializePlugins at start-up.
+//
+// A MemQL app outside the engine registers its plug-in the same way, from its
+// own package, and its program blank-imports that package beside this one.
+import (
+	// Groups. On every node type: the caller-facing verbs are reached from
+	// whichever node serves a client's connection, and gating by build tag
+	// would make a verb's availability depend on which replica a stream
+	// landed on.
+	_ "github.com/MemQL/Engine/integrations/groups"
+)

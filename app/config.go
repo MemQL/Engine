@@ -1,0 +1,192 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/MemQL/Engine/component/config"
+	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/metrics"
+	"github.com/MemQL/Engine/component/server"
+)
+
+// configAndAuth loads service configuration, builds the node's identity
+// verifier (a JWT validator over the sign-in node's JWKS), sets up the base
+// HTTP mux, and configures the auth middleware.
+//
+// On a node that verifies bearers (verifierRequired), the verifier's base URL
+// (MEMQL_IDENTITY_VERIFIER_BASE_URL) is required: every call carries a token
+// the sign-in node issued, and this node checks it against that node's JWKS.
+//
+// On the sign-in node (verifierRequired=false) the verifier is skipped
+// entirely: that node IS the JWKS authority and does not verify against
+// itself.
+func (a *App) configAndAuth() {
+	if _, err := a.overrides.LoadServiceEnvOpt(); err != nil {
+		a.fatal("failed to load service environment options", "error", err)
+	}
+
+	a.mux = http.NewServeMux()
+	a.httpArgs = make([]server.ServerArg, 0, 2)
+	a.httpArgs = append(a.httpArgs, server.WithBaseRouter(a.mux))
+	// The Prometheus scrape endpoint, on every node type. Public via
+	// server.MetricsPaths(), so the verifier HTTP middleware below does not
+	// gate it: an in-cluster scrape cannot present a bearer token.
+	for _, p := range server.MetricsPaths() {
+		a.handleRoute("GET "+p, metrics.Handler())
+	}
+	a.middlewares = make([]server.MiddlewareFunc, 0, 4)
+	// Panic recovery is the outermost layer of the HTTP chain: a panic in any
+	// downstream middleware or handler is caught here, logged, and answered
+	// with a 500 envelope, never the raw panic value. It must be the first
+	// middleware because the chain is composed back-to-front.
+	a.middlewares = append(a.middlewares, server.PanicRecoveryMiddleware(a.Logger))
+	// Security headers on every HTTP response.
+	a.middlewares = append(a.middlewares, server.SecurityHeadersMiddleware)
+
+	if !a.verifierRequired {
+		// The sign-in node: no per-node verifier, because it is the JWKS
+		// authority and must not verify against itself.
+		//
+		// Returning here means NO HTTP auth middleware is installed, so every
+		// route on this node is reachable unauthenticated. That surface is
+		// declared rather than incidental: createHTTPServer asserts that every
+		// route the start-up mounts through handleRoute is in PublicPaths() or
+		// HandlerAuthorizedPaths(), and refuses to start otherwise. Routes
+		// handed to the mux through a service's own RegisterRoutes are not
+		// covered by that assertion.
+		a.Logger.Info("sign-in node: per-node verifier intentionally disabled (this node is the JWKS authority); no HTTP auth middleware -- unauthenticated surface asserted in createHTTPServer")
+		return
+	}
+
+	// The master auth toggle (MEMQL_IDENTITY_ENABLED, default true). On a node
+	// that verifies bearers an explicit false DISABLES authentication for
+	// troubleshooting: the verifier is skipped and transportBase installs the
+	// local-dev no-auth admit path, where every stream is treated as the
+	// instance owner. Loud and metered by design: never set in staging or
+	// production.
+	//
+	// This takes the same early return as the sign-in node, so it has the
+	// same consequence: no HTTP auth middleware, and the HTTP surface is
+	// simply unauthenticated. createHTTPServer still asserts the contract
+	// routes as a floor.
+	if !config.IdentityAuthEnabled() {
+		a.authDisabled = true
+		metrics.SetAuthEnabled(false)
+		a.Logger.Warn("SECURITY: authentication DISABLED on this node (MEMQL_IDENTITY_ENABLED=false) -- running local-dev no-auth identity; EVERY request is treated as the instance owner with no credential. Troubleshooting only; never enable in staging/production.")
+		return
+	}
+	metrics.SetAuthEnabled(true)
+
+	verifierCfg, err := verifier.LoadConfigFromEnv()
+	if err != nil {
+		a.fatal("failed to load identity verifier configuration", "error", err)
+	}
+	if err := verifierCfg.Validate(); err != nil {
+		a.fatal("invalid identity verifier configuration", "error", err)
+	}
+	if !verifierCfg.Enabled() {
+		a.fatal("identity verifier not configured: set MEMQL_IDENTITY_VERIFIER_BASE_URL to the sign-in node's base URL")
+	}
+
+	cache, err := verifier.NewJWKSCache(verifierCfg, a.Logger)
+	if err != nil {
+		a.fatal("failed to construct identity verifier JWKS cache", "error", err, "jwks_url", verifierCfg.EffectiveJWKSURL())
+	}
+	// The background refresh runs for the lifetime of the process; the HTTP
+	// client underneath carries its own per-request timeout.
+	cache.Start(context.Background())
+
+	// Personal access tokens are verified by the sign-in node, which holds
+	// their store; nil here refuses a token with the mql_pat_ prefix outright.
+	v, err := verifier.New(verifierCfg, cache, nil, a.Logger)
+	if err != nil {
+		a.fatal("failed to construct identity verifier", "error", err)
+	}
+	a.adoptVerifier(v)
+	a.Logger.Info("identity verifier enabled",
+		"jwks_url", verifierCfg.EffectiveJWKSURL(),
+		"expected_issuer", verifierCfg.EffectiveIssuer(),
+		"expected_audience", verifierCfg.EffectiveAudience(),
+	)
+
+	a.middlewares = append(a.middlewares, a.identityHTTPMiddleware())
+	a.Logger.Info("identity verifier HTTP middleware configured")
+}
+
+// adoptVerifier makes v this node's verifier and installs, on it, the check
+// that a credential it accepts still stands: its session is not revoked, its
+// person is active, and its token is not older than the person's last change
+// of role (component/identity/verifier/standing.go).
+//
+// It is the one place that check is wired, and it is wired on the verifier
+// rather than on any surface: everything on this node that accepts a
+// person's token is handed this same object (the stream chain, the HTTP
+// middleware and in-stream rotation), and each asks it.
+//
+// A verifier this function did not adopt has no checker and REFUSES every
+// person, so assigning a.identityVerifier directly is a node nobody can use
+// rather than a node that skips the check.
+//
+// The source reads the rows through this node's engine, resolved when a
+// request arrives: the verifier is built in the config phase and the engine
+// in a later one. Until the engine exists the check cannot be made and a
+// request is refused as unavailable; nothing is served that early.
+func (a *App) adoptVerifier(v *verifier.Verifier) {
+	if v != nil {
+		v.SetStanding(verifier.SessionStanding{Source: nodeStandingSource{app: a}})
+	}
+	a.identityVerifier = v
+}
+
+// nodeStandingSource is verifier.StandingSource over this node's engine: the
+// identity store's two reads by id (component/identity/session_standing.go).
+// Every node reads the same two rows from the shared store, which is what
+// makes a revocation made through one node hold on all the others.
+type nodeStandingSource struct{ app *App }
+
+func (s nodeStandingSource) store() (*identity.Store, error) {
+	if s.app == nil || s.app.engine == nil {
+		return nil, errors.New("this node has no engine yet")
+	}
+	return &identity.Store{Engine: s.app.engine, Logger: s.app.Logger}, nil
+}
+
+func (s nodeStandingSource) SessionRevocation(ctx context.Context, sessionId string) (bool, bool, string, error) {
+	store, err := s.store()
+	if err != nil {
+		return false, false, "", err
+	}
+	return store.SessionRevocation(ctx, sessionId)
+}
+
+func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (bool, int64, error) {
+	store, err := s.store()
+	if err != nil {
+		return false, 0, err
+	}
+	return store.PersonStanding(ctx, userId)
+}
+
+// identityHTTPMiddleware wraps the completed mux in the verifier's HTTP
+// middleware. The route declarations are read when the mux is wrapped, after
+// every phase has mounted its routes.
+//
+// The check that a verified session still stands is part of the verifier's
+// own middleware, installed on the verifier itself (adoptVerifier), so there
+// is no second layer to order or to leave out.
+//
+// No UnauthorizedHandler: the default answers a refused session with the
+// refusal's own sentence ("session revoked"), which a custom handler would
+// replace with a bare "Unauthorized".
+func (a *App) identityHTTPMiddleware() server.MiddlewareFunc {
+	return func(next http.Handler) http.Handler {
+		return verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{
+			Logger:                 a.Logger,
+			PublicPaths:            server.PublicPaths(),
+			SelfAuthenticatedPaths: server.SelfAuthenticatedPaths(),
+		})(next)
+	}
+}

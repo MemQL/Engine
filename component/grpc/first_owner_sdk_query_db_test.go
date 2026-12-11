@@ -71,9 +71,10 @@ func TestTheOwnerOfAFreshDatabaseIsClaimedAndANamedQueryAnswersThroughTheSDK(t *
 	require.NoError(t, err)
 	eng.Logger = quiet
 	require.NoError(t, eng.Init(concept.DefaultRegistry()))
-	// The groups plug-in, as a node's start-up registers it: finishing the
-	// claim names the owner's organization through it.
-	require.NoError(t, eng.RegisterIntegration(groups.NewForEngine(eng, func(string, ...any) {})))
+	// The groups plug-in, from the registry its package fills at init, as a
+	// node's start-up registers it: finishing the claim names the owner's
+	// organization through it.
+	registerPlugin(t, eng, "groups", quiet)
 
 	// Identity, configured from the environment as a node configures it, with
 	// the signing seed an installation generates: the service holds the keys
@@ -456,4 +457,20 @@ func (p *firstOwnerPasskey) assert(t *testing.T, challenge, userHandle string) j
 		"signature":         base64.RawURLEncoding.EncodeToString(signature),
 		"userHandle":        base64.RawURLEncoding.EncodeToString([]byte(userHandle)),
 	})
+}
+
+// registerPlugin builds the named plug-in from the registry and registers it
+// on eng, as a node's start-up does for every registered plug-in.
+func registerPlugin(t *testing.T, eng *memqlengine.MemQLEngine, name string, logger *slog.Logger) {
+	t.Helper()
+	for _, reg := range memqlengine.RegisteredPlugins() {
+		if reg.Name != name {
+			continue
+		}
+		provider, err := reg.Factory(memqlengine.PluginContext{Logger: logger, Engine: eng})
+		require.NoError(t, err)
+		require.NoError(t, eng.RegisterIntegration(provider))
+		return
+	}
+	t.Fatalf("no plug-in named %q is registered", name)
 }

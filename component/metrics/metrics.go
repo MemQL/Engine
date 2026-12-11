@@ -119,6 +119,14 @@ var (
 	})
 )
 
+// authEnabled is 1 while authentication is enforced on this node.
+var authEnabled = prometheus.NewGauge(prometheus.GaugeOpts{
+	Namespace: namespace,
+	Subsystem: "auth",
+	Name:      "enabled",
+	Help:      "1 when authentication is enforced on this node, 0 when disabled via MEMQL_IDENTITY_ENABLED=false (troubleshooting only -- never staging/prod). Alert on any 0.",
+})
+
 // The topology reconciler's continuous purge of superseded heartbeat versions.
 var statusHistoryVersionsPurged = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
@@ -156,12 +164,16 @@ func init() {
 		meshEventsTotal,
 		meshCopiesTotal,
 		statusHistoryVersionsPurged,
+		authEnabled,
 	)
 	// Explicit zero so the series exists before the first keyset is
 	// observed; an alert on a missing series is harder to reason about
 	// than one on a stable 0.
 	jwksKeysetFingerprint.Set(0)
 	jwksKeysetKeys.Set(0)
+	// Auth is enforced by default; the start-up pins this to 0 when the
+	// master toggle disables auth for troubleshooting.
+	authEnabled.Set(1)
 	// The signing-key series are written ONLY by the identity binary
 	// (identity.EmitKeysetMetric). Every other node exports them at these
 	// zeros, which is honest -- it holds no signing key -- so every alert
@@ -227,6 +239,21 @@ func gaugeValue(g prometheus.Gauge) float64 {
 	}
 	return m.GetGauge().GetValue()
 }
+
+// SetAuthEnabled records whether authentication is enforced on this node.
+// Called once at boot: 1 in the normal (verifier) path, 0 when
+// MEMQL_IDENTITY_ENABLED=false selects the local-dev no-auth path.
+func SetAuthEnabled(enabled bool) {
+	if enabled {
+		authEnabled.Set(1)
+		return
+	}
+	authEnabled.Set(0)
+}
+
+// AuthEnabledValue returns the current value of the auth-enabled gauge. An
+// introspection/testing aid; production code only ever calls SetAuthEnabled.
+func AuthEnabledValue() float64 { return gaugeValue(authEnabled) }
 
 // Registry returns the process-wide Prometheus registry. Exposed for
 // tests and for callers that want to register additional collectors.

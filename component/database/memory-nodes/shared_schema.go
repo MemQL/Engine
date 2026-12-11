@@ -35,7 +35,9 @@ func HydrateSchemas(ctx context.Context, db bun.IDB, nodes []MemoryNode) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	if db == nil {
+	// A released node's database reaches here as a nil *bun.DB inside a
+	// non-nil bun.IDB, which a plain nil check does not see.
+	if released, ok := db.(*bun.DB); db == nil || (ok && released == nil) {
 		return ErrBunNotConfigured
 	}
 	keys := make([]string, 0, len(refs))

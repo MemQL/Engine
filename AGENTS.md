@@ -13,6 +13,7 @@ servers and its nodes. It knows nothing of any app, client or screen.
 |---|---|
 | `go.work` | The workspace: every module of the repository is listed here. |
 | `go.mod` | The root module, `github.com/MemQL/Engine`. |
+| `main.go`, `app` | The node program and its start-up; the build tag picks the node. |
 | `internal/testdb` | Tells the test suite whether its database answers. |
 | `scripts/test.sh` | What `make test` runs. |
 | `deploy/db-image` | The database image: PostgreSQL 16, TimescaleDB Community, pgvector. |
@@ -24,6 +25,7 @@ servers and its nodes. It knows nothing of any app, client or screen.
 |---|---|
 | `make test` | Runs every test of every module against a database. |
 | `make build` | Builds every package of every module. |
+| `make nodes` | Builds the sign-in node and the API node into `bin/`. |
 | `make db-image` | Builds the database image, once its checks pass. |
 
 `make test` is the way to run the tests, and it never skips a database test: it
