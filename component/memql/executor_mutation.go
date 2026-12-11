@@ -631,6 +631,12 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	if conceptName == "" {
 		return nil, meta, fmt.Errorf("mutation must specify a concept")
 	}
+	// A WRITE GUARD DOES NOT WRITE. It is given its context to read with, and
+	// a write made with it would run inside the write the guard is judging.
+	// See write_guard.go.
+	if inWriteGuard(ctx) {
+		return nil, meta, fmt.Errorf("%s: a write guard may read but not write", conceptName)
+	}
 
 	// THERE IS NO ANONYMOUS WRITE, EVER.
 	//
@@ -667,6 +673,12 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		return nil, meta, fmt.Errorf("concept %q not found: %w", conceptName, err)
 	}
 	meta.conceptName = conceptMeta.Name
+	// The app's guard for this concept, if it registered one. What it is
+	// shown is captured on the way: the fields as supplied, before the
+	// read-merge folds them into the stored row, and the stored row, before
+	// the merge writes over it. See write_guard.go.
+	guard := writeGuardFor(conceptMeta.Name)
+	var guardSupplied, guardPrior map[string]any
 
 	// A concept can reserve its writes for validated server capabilities.
 	// Check before reading the stored row, covering raw and named writes alike;
@@ -732,6 +744,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// one map entry, and the account stamp refuses a raw write that names a
 	// different account than the stored one. See account_stamp.go.
 	accountDeltaBefore := captureAccountDelta(payload)
+	if guard != nil {
+		guardSupplied = cloneMap(payload)
+	}
 	// THE STORED OWNER of the row this write lands on, captured before the
 	// read-merge: afterwards the stored owner and a freshly stamped
 	// `ownerUserId: actor.userId` are one map entry. Two restores below read it -- the organization boundary's
@@ -763,6 +778,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		meta.priorExisted = existed
+		if guard != nil && existed {
+			guardPrior = cloneMap(priorPayload)
+		}
 		// ROW-AUTHZ ON THE WRITE PATH. When the target
 		// concept declares a tier, the caller must satisfy it against
 		// the row being written -- update, soft-delete/status-flip, or a
@@ -1099,6 +1117,15 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		if err := normalizeAccountCreationDomains(payload); err != nil {
+			return nil, meta, err
+		}
+	}
+	// THE APP'S GUARD, after every stamp and rule of the engine's own, so it
+	// judges the row exactly as it will be stored, and before the store, so a
+	// write it refuses is neither stored nor published. The same call serves
+	// a direct insert() and a named mutation. See write_guard.go.
+	if guard != nil {
+		if err := e.runWriteGuard(ctx, guard, conceptMeta, mutation, actor, guardPrior, guardSupplied, payload); err != nil {
 			return nil, meta, err
 		}
 	}

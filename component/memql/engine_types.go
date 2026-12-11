@@ -557,6 +557,10 @@ type MutationNode struct {
 	// opened by omission.
 	FromTemplate bool
 
+	// Name is the named mutation the node was rendered from, empty for a
+	// direct insert(). A concept's write guard is shown it.
+	Name string
+
 	Concept    string
 	ID         string
 	PayloadRaw string

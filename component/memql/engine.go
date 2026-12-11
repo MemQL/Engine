@@ -1440,6 +1440,7 @@ func (e *MemQLEngine) executeMutationFunctionCall(ctx context.Context, call *Fun
 	if err != nil {
 		return nil, fmt.Errorf("function %q: %w", fn.Name, err)
 	}
+	mutation.Name = fn.Name
 
 	// Stamp default provenance on ctx if the caller didn't already
 	// supply one. The default {kind: "mutation", name: <mutationName>}

@@ -63,6 +63,7 @@ func (a *App) databaseAndConcepts() {
 	}
 
 	a.registry = memoryNodesDatabase.DefaultRegistry()
+	a.checkWriteGuards()
 
 	server.RegisterConceptsEndpoint(a.mux, a.registry)
 
@@ -78,4 +79,22 @@ func (a *App) databaseAndConcepts() {
 		}
 		return a.db.AssertCriticalSchema(ctx)
 	})
+}
+
+// checkWriteGuards refuses the start when an app's write guard names a
+// concept this node did not load: that guard would never run, and the writes
+// it was written to refuse would be stored. Under the break-glass that boots
+// despite skipped concepts it logs instead, because a concept the loader
+// skipped takes no writes for its guard to miss.
+func (a *App) checkWriteGuards() {
+	err := memql.CheckWriteGuards(a.registry)
+	if err == nil {
+		return
+	}
+	if memql.DSLAllowSkips() {
+		a.Logger.Error(memql.AllowSkipsEnvVar+" set: booting with a write guard whose concept is not loaded (operator break-glass)",
+			"error", err)
+		return
+	}
+	a.fatal("an app's write guard names a concept this node did not load", "error", err)
 }
