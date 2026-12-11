@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -23,8 +24,15 @@ import (
 
 func subscribeAs(t *testing.T, role auth.Role, kind memqlv1.SubscriptionKind) (*streamSession, *recordingClientStream) {
 	t.Helper()
+	return subscribeAsLogging(t, role, kind, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+// subscribeAsLogging is subscribeAs writing the node's log to logger, where a
+// refusal's sentence is.
+func subscribeAsLogging(t *testing.T, role auth.Role, kind memqlv1.SubscriptionKind, logger *slog.Logger) (*streamSession, *recordingClientStream) {
+	t.Helper()
 	rec := newRecordingClientStream(context.Background())
-	svc := &service{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	svc := &service{logger: logger}
 	s := newTestStreamSession(svc, rec)
 	s.accessMu.Lock()
 	s.access = &auth.AccessContext{UserId: "u1", Role: role}
@@ -75,13 +83,17 @@ func TestNonGraphSubscriptionKindsAreRefusedBelowAdmin(t *testing.T) {
 	for name, kind := range kinds {
 		for _, role := range []auth.Role{auth.RoleReader, auth.RoleWriter, auth.RoleDeveloper} {
 			t.Run(name+"/"+string(role), func(t *testing.T) {
-				s, rec := subscribeAs(t, role, kind)
-				status, message := subscriptionOutcome(t, rec)
+				log := &logLines{}
+				s, rec := subscribeAsLogging(t, role, kind, log.logger())
+				status, _ := subscriptionOutcome(t, rec)
 				require.Equal(t, "error", status,
 					"%s subscribed to %s and was not refused. These kinds carry node-level events "+
 						"with no row owner to gate on, and ALL includes every graph topic.", role, name)
-				require.Contains(t, message, "PermissionDenied")
-				require.NotEmpty(t, message, "a refusal must carry a reason")
+				// The code is the event's own field and the reason is on the
+				// node's log under its reference; the message is
+				// the fixed one.
+				ref := subscriptionError(t, rec, codes.PermissionDenied)
+				loggedOnce(t, log, ref, "INFO", "restricted to the owner and admin roles")
 				require.Zero(t, subscriptionCount(s),
 					"the subscription was registered anyway, so the refusal refused nothing")
 			})

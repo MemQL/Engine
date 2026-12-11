@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -261,18 +262,31 @@ func checkStanding(ctx context.Context, checker StandingChecker, vc *VerifiedCla
 }
 
 // StandingStatus maps a failed check to what a stream caller is told. See
-// "What a failed check does" above for why the two codes differ.
+// "What a failed check does" above for why the two codes differ. The status
+// carries StandingCode as its ErrorInfo reason: the gRPC server's outermost
+// layer logs the sentence and sends the fixed message in its place,
+// and the reason is what still tells the caller which refusal it was.
 func StandingStatus(err error) error {
 	switch {
 	case err == nil:
 		return nil
 	case StandingRefused(err):
-		return status.Error(codes.Unauthenticated, standingWireMessage(err))
+		return standingStatus(codes.Unauthenticated, standingWireMessage(err), StandingCode(err))
 	case errors.Is(err, ErrStandingNotConfigured):
-		return status.Error(codes.Internal, ErrStandingNotConfigured.Error())
+		return standingStatus(codes.Internal, ErrStandingNotConfigured.Error(), StandingCode(err))
 	default:
-		return status.Error(codes.Unavailable, "session check unavailable")
+		return standingStatus(codes.Unavailable, "session check unavailable", StandingCode(err))
 	}
+}
+
+// standingStatus is a status whose ErrorInfo reason is the refusal's code.
+func standingStatus(code codes.Code, sentence, reason string) error {
+	st, err := status.New(code, sentence).WithDetails(&errdetails.ErrorInfo{Reason: reason})
+	if err != nil {
+		// WithDetails fails only for a code of OK, which no refusal has.
+		return status.Error(code, sentence)
+	}
+	return st.Err()
 }
 
 // StandingHTTPStatus is StandingStatus for an HTTP caller: the status code and

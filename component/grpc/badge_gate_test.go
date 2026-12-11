@@ -15,6 +15,7 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 )
 
 func badgeStreamClaims(class string, exp time.Time) map[string]any {
@@ -45,8 +46,12 @@ func executeQueryEnvelope(id string) *memqlv1.MemqlClientMessage {
 	}
 }
 
+// The gate's code is metadata "code"; the sentence that says
+// what to do next is on the node's log under the QueryError's reference.
 func TestBadgeGate_ExpiredGrantRejectsWork(t *testing.T) {
 	s, stream := newBadgeGateSession(t, badgeStreamClaims("badge", time.Now().Add(-time.Minute)))
+	log := &logLines{}
+	s.logger = log.logger()
 
 	require.NoError(t, s.handleMessage(executeQueryEnvelope("q1")))
 
@@ -54,18 +59,20 @@ func TestBadgeGate_ExpiredGrantRejectsWork(t *testing.T) {
 	require.Len(t, msgs, 1)
 	qe := msgs[0].GetQueryError()
 	require.NotNil(t, qe, "expired badge grant must yield a QueryError, got %v", msgs[0])
-	require.Contains(t, qe.GetError().GetMessage(), "badge_grant_expired")
+	ref := publicQueryError(t, qe.GetError(), codes.Unauthenticated, "badge_grant_expired")
+	loggedOnce(t, log, ref, "INFO", "badge_grant_expired: the operator grant has expired")
 }
 
 func TestBadgeGate_LiveGrantPassesWork(t *testing.T) {
 	s, stream := newBadgeGateSession(t, badgeStreamClaims("badge", time.Now().Add(time.Hour)))
 
 	// The stub service has no engine, so the query fails downstream --
-	// what matters is that it is NOT the gate's typed rejection.
+	// what matters is that it is NOT the gate's typed rejection, whose code
+	// is metadata "code" (the message is the fixed one for every failure).
 	require.NoError(t, s.handleMessage(executeQueryEnvelope("q1")))
 	for _, m := range stream.snapshot() {
 		if qe := m.GetQueryError(); qe != nil {
-			require.NotContains(t, qe.GetError().GetMessage(), "badge_grant_expired")
+			require.NotEqual(t, "badge_grant_expired", qe.GetError().GetMetadata()["code"])
 		}
 	}
 }
@@ -76,7 +83,7 @@ func TestBadgeGate_NonBadgeClassNeverGated(t *testing.T) {
 	require.NoError(t, s.handleMessage(executeQueryEnvelope("q1")))
 	for _, m := range stream.snapshot() {
 		if qe := m.GetQueryError(); qe != nil {
-			require.NotContains(t, qe.GetError().GetMessage(), "badge_grant_expired")
+			require.NotEqual(t, "badge_grant_expired", qe.GetError().GetMetadata()["code"])
 		}
 	}
 }
@@ -153,6 +160,8 @@ func TestBadgeGate_LiveGrantRestrictedFromCredentialSurfaces(t *testing.T) {
 	// so a walked-away terminal can never mint the operator a durable
 	// credential that outlives the grant's TTL containment.
 	s, stream := newBadgeGateSession(t, badgeStreamClaims("badge", time.Now().Add(time.Hour)))
+	log := &logLines{}
+	s.logger = log.logger()
 
 	mint := &memqlv1.MemqlClientMessage{
 		MessageId: "m1",
@@ -166,13 +175,45 @@ func TestBadgeGate_LiveGrantRestrictedFromCredentialSurfaces(t *testing.T) {
 	require.Len(t, msgs, 1)
 	qe := msgs[0].GetQueryError()
 	require.NotNil(t, qe, "credential mint under a badge grant must be rejected, got %v", msgs[0])
-	require.Contains(t, qe.GetError().GetMessage(), "badge_grant_restricted")
+	ref := publicQueryError(t, qe.GetError(), codes.PermissionDenied, "badge_grant_restricted")
+	loggedOnce(t, log, ref, "INFO", "badge_grant_restricted: operator grants cannot manage credentials")
 
 	// Ordinary work still passes while the grant is live.
 	require.NoError(t, s.handleMessage(executeQueryEnvelope("q1")))
 	for _, m := range stream.snapshot()[1:] {
 		if e := m.GetQueryError(); e != nil {
-			require.NotContains(t, e.GetError().GetMessage(), "badge_grant_restricted")
+			require.NotEqual(t, "badge_grant_restricted", e.GetError().GetMetadata()["code"])
 		}
 	}
+}
+
+// A role test's refusals carry their own codes, role_test_expired and
+// role_test_restricted, as metadata "code"; the sentences are on the log.
+func TestARoleTestsRefusalsCarryTheirCodes(t *testing.T) {
+	t.Run("expired", func(t *testing.T) {
+		s, stream := newBadgeGateSession(t, badgeStreamClaims(auth.RoleTestClass, time.Now().Add(-time.Minute)))
+		log := &logLines{}
+		s.logger = log.logger()
+		require.NoError(t, s.handleMessage(executeQueryEnvelope("q1")))
+		msgs := stream.snapshot()
+		require.Len(t, msgs, 1)
+		ref := publicQueryError(t, msgs[0].GetQueryError().GetError(), codes.Unauthenticated, "role_test_expired")
+		loggedOnce(t, log, ref, "INFO", "role_test_expired: start another role test")
+	})
+	t.Run("restricted", func(t *testing.T) {
+		s, stream := newBadgeGateSession(t, badgeStreamClaims(auth.RoleTestClass, time.Now().Add(time.Hour)))
+		log := &logLines{}
+		s.logger = log.logger()
+		mint := &memqlv1.MemqlClientMessage{
+			MessageId: "m1",
+			Payload: &memqlv1.MemqlClientMessage_CreateAccountToken{
+				CreateAccountToken: &memqlv1.CreateAccountTokenMsg{RequestId: "m1", AccountId: "acct-1", Label: "l"},
+			},
+		}
+		require.NoError(t, s.handleMessage(mint))
+		msgs := stream.snapshot()
+		require.Len(t, msgs, 1)
+		ref := publicQueryError(t, msgs[0].GetQueryError().GetError(), codes.PermissionDenied, "role_test_restricted")
+		loggedOnce(t, log, ref, "INFO", "role_test_restricted: test sessions cannot manage credentials")
+	})
 }

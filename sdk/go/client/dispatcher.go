@@ -446,6 +446,11 @@ func (d *Dispatcher) RotateAuth(ctx context.Context, accessToken string) error {
 		if code == "" {
 			code = "unknown"
 		}
+		// The node's reference for the refusal, the line on its log that
+		// says why, when it gives one.
+		if ref := result.GetErrorId(); ref != "" {
+			return fmt.Errorf("%w: %s: %s (reference %s)", ErrRotateAuthRejected, code, result.GetErrorDescription(), ref)
+		}
 		return fmt.Errorf("%w: %s: %s", ErrRotateAuthRejected, code, result.GetErrorDescription())
 	}
 	return nil

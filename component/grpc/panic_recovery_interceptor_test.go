@@ -6,17 +6,24 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/MemQL/Engine/core/publicerror"
 )
+
+// The panic net is the outermost layer of this server's chain (withPublicErrors,
+// public_error.go); it took over from the interceptor these tests were written
+// for, which app/transport.go wrapped around two of the three chains.
 
 // TestPanicRecoveryStreamInterceptor_CatchesPanic asserts the central
 // invariant: a panic in the downstream handler is caught, never reaches
-// the client raw, and produces a codes.Internal + ERR-* trace id.
+// the client raw, and produces a codes.Internal and a reference.
 func TestPanicRecoveryStreamInterceptor_CatchesPanic(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	interceptor := NewPanicRecoveryStreamInterceptor(nil, logger)
+	interceptor := withPublicErrors(nil, logger)
 
 	handler := func(_ interface{}, _ grpc.ServerStream) error {
 		panic("SECRET-CANARY-do-not-leak")
@@ -37,16 +44,28 @@ func TestPanicRecoveryStreamInterceptor_CatchesPanic(t *testing.T) {
 	if strings.Contains(st.Message(), "SECRET-CANARY") {
 		t.Fatalf("message leaks panic value: %q", st.Message())
 	}
-	if !strings.Contains(st.Message(), "ERR-") {
-		t.Errorf("message lacks ERR-* trace id: %q", st.Message())
+	// The reference was in the message as ERR- and six hex digits; it is the
+	// ErrorInfo detail's error_id now, 32 hex digits, beside the fixed message.
+	if st.Message() != publicerror.Message {
+		t.Errorf("message = %q, want the fixed message", st.Message())
+	}
+	var ref string
+	for _, d := range st.Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok {
+			ref = info.GetMetadata()["error_id"]
+		}
+	}
+	if !publicRef.MatchString(ref) {
+		t.Errorf("error_id = %q, want ^ERR-[0-9a-f]{32}$", ref)
 	}
 }
 
 // TestPanicRecoveryStreamInterceptor_PassesThroughNonPanic asserts the
-// interceptor doesn't disturb normal handler returns -- the wrapped
-// handler's err (or nil) is propagated unchanged.
+// interceptor doesn't disturb normal handler returns: nil stays nil, and an
+// error keeps its code. Its message is the fixed message, with the
+// handler's words on the log.
 func TestPanicRecoveryStreamInterceptor_PassesThroughNonPanic(t *testing.T) {
-	interceptor := NewPanicRecoveryStreamInterceptor(nil, nil)
+	interceptor := withPublicErrors(nil, nil)
 
 	t.Run("nil err", func(t *testing.T) {
 		handler := func(_ interface{}, _ grpc.ServerStream) error { return nil }
@@ -59,8 +78,9 @@ func TestPanicRecoveryStreamInterceptor_PassesThroughNonPanic(t *testing.T) {
 		sentinel := status.Error(codes.NotFound, "not found")
 		handler := func(_ interface{}, _ grpc.ServerStream) error { return sentinel }
 		got := interceptor(nil, &fakeServerStream{}, &grpc.StreamServerInfo{}, handler)
-		if got != sentinel {
-			t.Fatalf("expected sentinel, got %v", got)
+		st, _ := status.FromError(got)
+		if st.Code() != codes.NotFound || st.Message() != publicerror.Message {
+			t.Fatalf("expected NotFound with the fixed message, got %v", got)
 		}
 	})
 }
@@ -76,7 +96,7 @@ func TestPanicRecoveryStreamInterceptor_WrapsBaseInterceptor(t *testing.T) {
 		panic("base-layer panic")
 	}
 
-	wrapped := NewPanicRecoveryStreamInterceptor(base, logger)
+	wrapped := withPublicErrors(base, logger)
 
 	handler := func(_ interface{}, _ grpc.ServerStream) error { return nil }
 	err := wrapped(nil, &fakeServerStream{}, &grpc.StreamServerInfo{FullMethod: "/test/BasePanic"}, handler)

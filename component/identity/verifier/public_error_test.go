@@ -3,6 +3,7 @@ package verifier_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/core/publicerror"
 )
@@ -144,3 +150,42 @@ func TestTheMiddlewareRefusesWithTheEnvelope(t *testing.T) {
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+// A failed check ends a stream with its code as the status's ErrorInfo reason,
+// so the code survives when the server's outermost layer puts the fixed
+// message in place of the sentence. The sentence stays for that layer's log.
+func TestAStreamRefusalCarriesItsCodeAsTheReason(t *testing.T) {
+	for _, tc := range []struct {
+		refusal  error
+		code     codes.Code
+		sentence string
+	}{
+		{verifier.ErrSessionRevoked, codes.Unauthenticated, "session revoked"},
+		{verifier.ErrSessionUnknown, codes.Unauthenticated, "session not found"},
+		{verifier.ErrPersonInactive, codes.Unauthenticated, "account not active"},
+		{verifier.ErrTokenSuperseded, codes.Unauthenticated, "token revoked"},
+		{identity.ErrNotAPersonsSession, codes.Unauthenticated, identity.ErrNotAPersonsSession.Error()},
+		{verifier.ErrStandingNotConfigured, codes.Internal, verifier.ErrStandingNotConfigured.Error()},
+		{errors.New("sentinel-db: connection refused"), codes.Unavailable, "session check unavailable"},
+	} {
+		st, ok := status.FromError(verifier.StandingStatus(tc.refusal))
+		if !ok || st.Code() != tc.code || st.Message() != tc.sentence {
+			t.Errorf("%v: status = %v, want %s %q", tc.refusal, st, tc.code, tc.sentence)
+			continue
+		}
+		details := st.Details()
+		info, _ := firstErrorInfo(details)
+		if len(details) != 1 || info == nil || info.GetReason() != verifier.StandingCode(tc.refusal) || len(info.GetMetadata()) != 0 {
+			t.Errorf("%v: details = %v, want one ErrorInfo with reason %q", tc.refusal, details, verifier.StandingCode(tc.refusal))
+		}
+	}
+}
+
+func firstErrorInfo(details []any) (*errdetails.ErrorInfo, bool) {
+	for _, d := range details {
+		if info, ok := d.(*errdetails.ErrorInfo); ok {
+			return info, true
+		}
+	}
+	return nil, false
+}

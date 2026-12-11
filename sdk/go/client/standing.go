@@ -37,14 +37,21 @@ type Standing struct {
 type StandingError struct {
 	StatusCode int    // the HTTP status
 	Code       string // the node's errorCode, such as session_check_unavailable
-	Message    string // the node's own words, for a log
+	Message    string // the node's message: its fixed public message
+	// Reference is the node's errorId, the reference of the line on its log
+	// that says what went wrong. Quote it to whoever runs the node.
+	Reference string
 }
 
 func (e *StandingError) Error() string {
-	if e.Code == "" {
-		return fmt.Sprintf("standing read: the sign-in node answered %d", e.StatusCode)
+	text := fmt.Sprintf("standing read: the sign-in node answered %d", e.StatusCode)
+	if e.Code != "" {
+		text += " " + e.Code
 	}
-	return fmt.Sprintf("standing read: the sign-in node answered %d %s", e.StatusCode, e.Code)
+	if e.Reference != "" {
+		text += " (reference " + e.Reference + ")"
+	}
+	return text
 }
 
 // TokenRejected reports that the node did not accept the access token: none,
@@ -98,9 +105,10 @@ func ReadStanding(ctx context.Context, hc *http.Client, signInBaseURL, accessTok
 		var reason struct {
 			ErrorCode string `json:"errorCode"`
 			Error     string `json:"error"`
+			ErrorId   string `json:"errorId"`
 		}
 		if json.Unmarshal(body, &reason) == nil {
-			refused.Code, refused.Message = reason.ErrorCode, reason.Error
+			refused.Code, refused.Message, refused.Reference = reason.ErrorCode, reason.Error, reason.ErrorId
 		}
 		return Standing{}, refused
 	}

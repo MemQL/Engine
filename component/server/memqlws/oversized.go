@@ -146,13 +146,13 @@ func (s *session) refuseRequest(messageID, requestID string, over overLimit) {
 	if named == "" {
 		named = messageID
 	}
-	s.logDebug("memql ws request refused: over a limit", "request_id", named, "unit", string(over.unit), "size", over.size, "limit", over.limit)
 	s.queueLocalErrorItem(&queuedLocalError{
 		requestId: named,
 		correlate: messageID,
 		code:      codes.ResourceExhausted,
 		message:   over.sentence(),
 		metadata:  over.metadata(),
+		attrs:     []any{"unit", string(over.unit), "size", over.size, "limit", over.limit},
 	})
 }
 
@@ -176,7 +176,8 @@ const (
 	inLevels limitUnit = "levels"
 )
 
-// sentence is what the person whose request it was is told. A request too deep is
+// sentence is what the person whose request it was used to be told; it
+// is the refusal's log line now, beside metadata. A request too deep is
 // told the bound and not its own depth, which the measure of protocol buffers
 // stops at the bound to find.
 func (o overLimit) sentence() string {
@@ -192,7 +193,8 @@ func (o overLimit) sentence() string {
 	}
 }
 
-// metadata is what the refusal tells a client in a form it can read.
+// metadata is the refusal's code, which the client is told, and its sizes,
+// which are logged (sendQueuedLocalError).
 func (o overLimit) metadata() map[string]string {
 	size, limit := strconv.FormatInt(o.size, 10), strconv.FormatInt(o.limit, 10)
 	switch o.unit {
@@ -205,7 +207,7 @@ func (o overLimit) metadata() map[string]string {
 	}
 }
 
-// requestTooLargeSentence is what the person whose request it was is told.
+// requestTooLargeSentence is the sentence for a request too large to send.
 func requestTooLargeSentence(size, limit int64) string {
 	return fmt.Sprintf("This request is too large to send: it is %s and one request can carry at most %s. Send less at once and try again.",
 		describeBytes(size), describeBytes(limit))

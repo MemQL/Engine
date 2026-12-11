@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,7 @@ import (
 	"github.com/MemQL/Engine/core/clientaddr"
 	"github.com/MemQL/Engine/core/grpclimits"
 	"github.com/MemQL/Engine/core/id"
+	"github.com/MemQL/Engine/core/publicerror"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -225,8 +228,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logError("websocket accept failed", err)
 		return
 	}
-	defer conn.Close(websocket.StatusInternalError, "unexpected error")
+	// A panic from here on is logged with its stack under the reference the
+	// session closes with, and the server's own panic net is told
+	// only to abort: the answer is a WebSocket, not an HTTP body. returned is
+	// false when the session left by a panic, panic(nil) included.
+	returned := false
+	defer func() {
+		if !returned {
+			h.closeAfterPanic(r, conn, recover())
+		}
+	}()
+	h.serveSession(r, conn, identity, signedIn)
+	returned = true
+}
 
+// serveSession runs an accepted session to its end.
+func (h *Handler) serveSession(r *http.Request, conn *websocket.Conn, identity auth.UserIdentity, signedIn bool) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -234,15 +251,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	stream, grpcConn, err := h.openStream(ctx, r)
 	if err != nil {
-		h.logError("failed to open memql stream", err)
-		conn.Close(websocket.StatusInternalError, "memql stream unavailable")
+		h.closeUnavailable(r, conn, "could not open the memql stream", err)
 		return
 	}
 	defer grpcConn.Close()
 
 	if err := h.sendClientHello(ctx, stream); err != nil {
-		h.logError("failed to send client hello", err)
-		conn.Close(websocket.StatusInternalError, "memql stream unavailable")
+		h.closeUnavailable(r, conn, "could not send the client hello on the memql stream", err)
 		return
 	}
 
@@ -277,6 +292,27 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		h.logInfo("memql websocket session closed", "subject", identity.Subject)
 	}
+}
+
+// closeUnavailable ends a session the bridge could not start: 1011, with the
+// reference of the line that says why as the reason. A reference is
+// 36 bytes, well inside a close reason's 123.
+func (h *Handler) closeUnavailable(r *http.Request, conn *websocket.Conn, diagnosis string, err error) {
+	ref := publicerror.NewRef()
+	publicerror.Record(r.Context(), h.logger, ref, publicerror.Failure,
+		"message", diagnosis, "error", err.Error(), "remote", remoteAddr(r))
+	conn.Close(websocket.StatusInternalError, ref)
+}
+
+// closeAfterPanic is what a session that panicked ends with: its stack on the
+// log under a reference, 1011 with that reference as the reason, and an abort
+// the server's panic net passes on without a line of its own.
+func (h *Handler) closeAfterPanic(r *http.Request, conn *websocket.Conn, rec any) {
+	ref := publicerror.NewRef()
+	publicerror.Record(r.Context(), h.logger, ref, publicerror.Panic,
+		"panic", fmt.Sprint(rec), "remote", remoteAddr(r), "stack", string(debug.Stack()))
+	conn.Close(websocket.StatusInternalError, ref)
+	panic(http.ErrAbortHandler)
 }
 
 // errPingUnanswered is what pingLoop ends a session with when the client
@@ -457,10 +493,15 @@ type queuedExecute struct {
 type queuedLocalError struct {
 	requestId string
 	code      codes.Code
-	message   string
+	// message is what the bridge used to send, now the log line's.
+	message string
 	// correlate and metadata are for an error that names the message it answers.
 	correlate string
-	metadata  map[string]string
+	// metadata's "code" is sent; every other entry is logged
+	// (sendQueuedLocalError).
+	metadata map[string]string
+	// attrs are logged with the refusal.
+	attrs []any
 }
 
 func newSession(cfg sessionConfig) *session {
@@ -939,7 +980,30 @@ func (s *session) releaseRequest(requestId string) bool {
 	return existed
 }
 
+// sendQueuedLocalError writes a refusal the bridge makes itself. The caller is
+// told the code, the fixed message, and metadata holding the reference and the
+// refusal's "code" (REQUEST_TOO_LARGE, REQUEST_TOO_DEEP); the sentence it used to
+// be told, the sizes and the bounds are logged under the reference first.
 func (s *session) sendQueuedLocalError(item *queuedLocalError) error {
+	ref := publicerror.NewRef()
+	line := []any{"request_id", item.requestId, "grpc_code", item.code.String(), "message", item.message}
+	public := map[string]string{"errorId": ref}
+	if code := item.metadata["code"]; code != "" {
+		public["code"] = code
+		line = append(line, "code", code)
+	}
+	if detail := maps.Clone(item.metadata); len(detail) > 0 {
+		delete(detail, "code")
+		if len(detail) > 0 {
+			line = append(line, "metadata", detail)
+		}
+	}
+	line = append(line, item.attrs...)
+	if s.principal != "" {
+		line = append(line, "principal", s.principal)
+	}
+	publicerror.Record(s.ctx, s.logger, ref, publicerror.Refusal, line...)
+
 	errMsg := &memqlv1.MemqlServerMessage{
 		MessageId:   id.NewShortId(),
 		CorrelateTo: item.correlate,
@@ -948,8 +1012,8 @@ func (s *session) sendQueuedLocalError(item *queuedLocalError) error {
 				RequestId: item.requestId,
 				Error: &memqlv1.QueryError{
 					Code:     item.code.String(),
-					Message:  item.message,
-					Metadata: item.metadata,
+					Message:  publicerror.Message,
+					Metadata: public,
 				},
 			},
 		},
@@ -958,7 +1022,6 @@ func (s *session) sendQueuedLocalError(item *queuedLocalError) error {
 	if err != nil {
 		return err
 	}
-	s.logDebug("memql ws local error", "request_id", item.requestId, "code", item.code.String())
 	return s.writeMessage(payload)
 }
 

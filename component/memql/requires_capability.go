@@ -30,6 +30,7 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -47,6 +48,12 @@ import (
 // the requirement and the caller's role and nothing else, for the reasons the
 // refusal below states.
 const CodeCapabilityNotHeld = "capability_not_held"
+
+// ErrCapabilityNotHeld is the refusal's identity: every capability refusal
+// wraps it, so a transport matches it with errors.Is and answers with
+// CodeCapabilityNotHeld rather than reading the sentence. Its text is the code,
+// so the sentence reads exactly as it always has.
+var ErrCapabilityNotHeld = errors.New(CodeCapabilityNotHeld)
 
 // CapabilityRequirement is one (verb, resource) pair a construct requires.
 //
@@ -127,8 +134,8 @@ func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Fun
 	// which level refused -- a deny is a decision about a person, and naming it
 	// on the refusal path would tell them somebody singled them out.
 	return fmt.Errorf(
-		"%s: %q requires the %s capability; the caller (role %q) does not hold it",
-		CodeCapabilityNotHeld, name, required, string(subject.Role))
+		"%w: %q requires the %s capability; the caller (role %q) does not hold it",
+		ErrCapabilityNotHeld, name, required, string(subject.Role))
 }
 
 // refusePlanBelowRequiredCapability enforces every requirement a plan

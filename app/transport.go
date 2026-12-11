@@ -97,10 +97,10 @@ func (a *App) transportBase() {
 		// The operator credential path is layered on top so operator tooling
 		// still works. Never in staging or production: the master toggle
 		// defaults on, and the start-up SECURITY warning fires when it is not.
+		// The gRPC server wraps whichever chain is set here in its panic
+		// net (installedStreamInterceptor).
 		localDev := memqlgrpc.NewLocalDevStreamInterceptor(a.Logger)
-		operatorChecked := memqlgrpc.NewOperatorAwareStreamInterceptor(localDev, a.Logger)
-		recovered := memqlgrpc.NewPanicRecoveryStreamInterceptor(operatorChecked, a.Logger)
-		a.grpcServer.SetStreamInterceptor(recovered)
+		a.grpcServer.SetStreamInterceptor(memqlgrpc.NewOperatorAwareStreamInterceptor(localDev, a.Logger))
 	} else {
 		// The sign-in node (verifierRequired=false). The operator credential
 		// is the only admit path; everything else is refused. The WebSocket
@@ -187,11 +187,11 @@ func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 			"env", auth.PublicReadsEnabledEnv,
 			"note", "no concept in the engine tree declares @rowAuthz(public), so this publishes nothing until a domain declares the tier")
 	}
-	anonymousChecked := memqlgrpc.NewAnonymousStreamInterceptor(serviceAccountChecked, publicReads, a.Logger)
-	// Panic recovery wraps the entire chain: a panic anywhere downstream is
-	// caught here, logged, and surfaced to the client as codes.Internal with
-	// a safe message, never the raw panic value.
-	return memqlgrpc.NewPanicRecoveryStreamInterceptor(anonymousChecked, a.Logger)
+	// Panic recovery is not added here: the gRPC server wraps every chain it
+	// is given in it (installedStreamInterceptor), so a panic anywhere
+	// downstream is logged under a reference and the caller is told
+	// codes.Internal and the fixed message, never the raw panic value.
+	return memqlgrpc.NewAnonymousStreamInterceptor(serviceAccountChecked, publicReads, a.Logger)
 }
 
 // createHTTPServer finalizes the middleware and creates the HTTP server.

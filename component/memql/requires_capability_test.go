@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -112,6 +113,26 @@ func TestRequiresCapabilityAdmitsAHolderAndRefusesEverybodyElse(t *testing.T) {
 		if tc.refused && err != nil && !strings.HasPrefix(err.Error(), CodeCapabilityNotHeld+": ") {
 			t.Errorf("%s's refusal does not lead with %s: %v", tc.role, CodeCapabilityNotHeld, err)
 		}
+	}
+}
+
+// A refusal is matched by its identity, ErrCapabilityNotHeld, which a
+// transport answers with the code alone (the sentence, naming the
+// requirement and the role, goes to the node's log). The sentence reads as it
+// always has.
+func TestACapabilityRefusalIsMatchedByItsIdentity(t *testing.T) {
+	installCapabilityFake(t)
+	e := &MemQLEngine{}
+	fn := &Function{RequiresCapability: CapabilityRequirement{
+		Verb: auth.VerbRead, Resource: auth.ResourcePrincipal,
+	}}
+	err := e.refuseBelowRequiredCapability(asCaller("viewer"), fn, "userById")
+	if !errors.Is(err, ErrCapabilityNotHeld) {
+		t.Fatalf("the refusal %v is not ErrCapabilityNotHeld", err)
+	}
+	const want = `capability_not_held: "userById" requires the read on principal capability; the caller (role "viewer") does not hold it`
+	if err.Error() != want {
+		t.Errorf("the sentence changed:\n got %s\nwant %s", err, want)
 	}
 }
 

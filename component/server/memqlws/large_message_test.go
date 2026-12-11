@@ -54,6 +54,9 @@ type bridgeSetup struct {
 	// identity, as the auth middleware leaves a request it verified no credential
 	// on. The bridge takes it only with public reads enabled.
 	anonymous bool
+	// log, when set, is where the bridge's log goes; a refusal's sentence is
+	// there. Nil discards it.
+	log *bridgeLog
 }
 
 func startBridgeWith(t *testing.T, opts Options, svc memqlv1.MemqlServiceServer, setup bridgeSetup) string {
@@ -73,6 +76,9 @@ func startBridgeWith(t *testing.T, opts Options, svc memqlv1.MemqlServiceServer,
 	t.Cleanup(grpcServer.Stop)
 
 	opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	if setup.log != nil {
+		opts.Logger = setup.log.logger()
+	}
 	opts.Endpoint = lis.Addr().String()
 	handler, err := New(opts)
 	require.NoError(t, err)
@@ -173,7 +179,8 @@ func TestHandlerRefusesAnOversizedRequestWithoutEndingTheSession(t *testing.T) {
 	defer cancel()
 	svc := &stubMemqlService{}
 	const limit = 64 << 10
-	conn := dialBridge(t, ctx, startBridge(t, Options{MaxMessageBytes: limit}, svc))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{MaxMessageBytes: limit}, svc, bridgeSetup{log: log}))
 
 	// 100 KiB: over the limit, under twice the limit.
 	over := strings.Repeat("q", 100<<10)
@@ -201,11 +208,13 @@ func TestHandlerRefusesAnOversizedRequestWithoutEndingTheSession(t *testing.T) {
 			require.Equal(t, messageID, frame["correlateTo"], "the refusal must carry the id the sender waits for")
 			detail := refusal["error"].(map[string]any)
 			require.Equal(t, "ResourceExhausted", detail["code"])
+			// The code is the caller's; the sentence and the sizes are on the
+			// log under the refusal's reference.
+			require.Equal(t, "REQUEST_TOO_LARGE", detail["metadata"].(map[string]any)["code"])
+			line := refusalLine(t, log, detail)
 			require.Regexp(t, regexp.MustCompile(`^This request is too large to send: it is \d+ KiB and one request can carry at most 64 KiB\. Send less at once and try again\.$`),
-				detail["message"])
-			metadata := detail["metadata"].(map[string]any)
-			require.Equal(t, "REQUEST_TOO_LARGE", metadata["code"])
-			require.Equal(t, "65536", metadata["limitBytes"])
+				line["message"])
+			require.Equal(t, "65536", line["metadata"].(map[string]any)["limitBytes"])
 			for _, query := range receivedQueries(svc) {
 				require.NotEqual(t, over, query, "the server must never see a request the bridge refused")
 			}

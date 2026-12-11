@@ -2431,6 +2431,12 @@ func (x *ResultMeta) GetVersion() int64 {
 	return 0
 }
 
+// QueryError answers one request that failed. code is the gRPC code's name;
+// message is the fixed public message, the same for every failure; metadata
+// carries errorId, the reference of the node's log line that holds what went
+// wrong (the sentence, sizes, positions, query fragments), and, where one
+// applies, code, from a fixed vocabulary (SYNTAX_ERROR, capability_not_held,
+// RESULT_TOO_LARGE, ...).
 type QueryError struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Code          string                 `protobuf:"bytes,1,opt,name=code,proto3" json:"code,omitempty"`
@@ -2547,7 +2553,9 @@ func (x *RotateAuthMsg) GetAccessToken() string {
 //   - ok=true:  identity and access have been swapped on this stream;
 //     every subsequent envelope is checked against the new
 //     identity.
-//   - ok=false: the new token was rejected (see error / error_description).
+//   - ok=false: the new token was rejected (see error). error_description
+//     is the fixed public message and error_id the reference
+//     of the log line that holds why.
 //     The existing identity remains in effect; the stream is
 //     NOT torn down so the client has time to fall back to
 //     a fresh login on its own schedule.
@@ -2564,8 +2572,12 @@ type RotateAuthResult struct {
 	Ok               bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
 	Error            string                 `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
 	ErrorDescription string                 `protobuf:"bytes,3,opt,name=error_description,json=errorDescription,proto3" json:"error_description,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,4,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RotateAuthResult) Reset() {
@@ -2615,6 +2627,13 @@ func (x *RotateAuthResult) GetError() string {
 func (x *RotateAuthResult) GetErrorDescription() string {
 	if x != nil {
 		return x.ErrorDescription
+	}
+	return ""
+}
+
+func (x *RotateAuthResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -3047,12 +3066,18 @@ func (x *RevokeCurrentSessionMsg) GetRequestId() string {
 //	                       The frontend still clears local state.
 //	"unauthenticated"   -- no bearer token on the stream metadata
 type RevokeCurrentSessionResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	SessionId     string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	SessionId string                 `protobuf:"bytes,3,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ErrorCode string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,6,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3122,6 +3147,13 @@ func (x *RevokeCurrentSessionResult) GetErrorMessage() string {
 	return ""
 }
 
+func (x *RevokeCurrentSessionResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
+	}
+	return ""
+}
+
 // RevokeAllSessionsMsg revokes every session owned by the caller.
 // Used by a "Sign out of all sessions" button.
 type RevokeAllSessionsMsg struct {
@@ -3172,12 +3204,18 @@ func (x *RevokeAllSessionsMsg) GetRequestId() string {
 // revoked. revoked_count counts only rows newly transitioning to
 // revoked -- already-revoked or already-expired rows are skipped.
 type RevokeAllSessionsResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	RevokedCount  int32                  `protobuf:"varint,3,opt,name=revoked_count,json=revokedCount,proto3" json:"revoked_count,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	RequestId    string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success      bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	RevokedCount int32                  `protobuf:"varint,3,opt,name=revoked_count,json=revokedCount,proto3" json:"revoked_count,omitempty"`
+	ErrorCode    string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,6,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3243,6 +3281,13 @@ func (x *RevokeAllSessionsResult) GetErrorCode() string {
 func (x *RevokeAllSessionsResult) GetErrorMessage() string {
 	if x != nil {
 		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *RevokeAllSessionsResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -3335,9 +3380,15 @@ type RevokeSessionResult struct {
 	// True when the revoked row is the one backing THIS connection, so a
 	// client knows to clear its local credential and land on sign-in
 	// rather than re-reading a list it can no longer read.
-	WasCurrent    bool   `protobuf:"varint,4,opt,name=was_current,json=wasCurrent,proto3" json:"was_current,omitempty"`
-	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	WasCurrent bool   `protobuf:"varint,4,opt,name=was_current,json=wasCurrent,proto3" json:"was_current,omitempty"`
+	ErrorCode  string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,7,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3410,6 +3461,13 @@ func (x *RevokeSessionResult) GetErrorCode() string {
 func (x *RevokeSessionResult) GetErrorMessage() string {
 	if x != nil {
 		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *RevokeSessionResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -3490,8 +3548,8 @@ func (x *SetSignInPolicyMsg) GetPolicy() string {
 //	""                  -- success (including a no-op re-set)
 //	"invalid"           -- policy is not one of any|passkey_only
 //	"no_passkey"        -- passkey_only requested with zero active
-//	                       passkeys enrolled. error_message is the
-//	                       sentence to show the person.
+//	                       passkeys enrolled. A client says what this
+//	                       means in its own words.
 //	"precondition_unknown" -- the passkey list could not be read, so
 //	                       the change was refused rather than made
 //	                       blind.
@@ -3503,9 +3561,15 @@ type SetSignInPolicyResult struct {
 	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
 	// The policy in force after the call -- what the client should render,
 	// rather than what it optimistically assumed.
-	Policy        string `protobuf:"bytes,3,opt,name=policy,proto3" json:"policy,omitempty"`
-	ErrorCode     string `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	Policy    string `protobuf:"bytes,3,opt,name=policy,proto3" json:"policy,omitempty"`
+	ErrorCode string `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,6,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3571,6 +3635,13 @@ func (x *SetSignInPolicyResult) GetErrorCode() string {
 func (x *SetSignInPolicyResult) GetErrorMessage() string {
 	if x != nil {
 		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *SetSignInPolicyResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -3661,9 +3732,15 @@ type CreateBadgeResult struct {
 	// Identity row id (v1:identity:identity).
 	IdentityId string `protobuf:"bytes,3,opt,name=identity_id,json=identityId,proto3" json:"identity_id,omitempty"`
 	// Resolved owner user id.
-	OwnerUserId   string `protobuf:"bytes,4,opt,name=owner_user_id,json=ownerUserId,proto3" json:"owner_user_id,omitempty"`
-	ErrorCode     string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	OwnerUserId string `protobuf:"bytes,4,opt,name=owner_user_id,json=ownerUserId,proto3" json:"owner_user_id,omitempty"`
+	ErrorCode   string `protobuf:"bytes,5,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,6,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,7,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3740,6 +3817,13 @@ func (x *CreateBadgeResult) GetErrorMessage() string {
 	return ""
 }
 
+func (x *CreateBadgeResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
+	}
+	return ""
+}
+
 // RevokeBadgeMsg soft-revokes a badge identity row (active=false).
 // Future grant exchanges are blocked immediately; outstanding
 // short-TTL grant tokens expire on their own.
@@ -3796,11 +3880,17 @@ func (x *RevokeBadgeMsg) GetIdentityId() string {
 }
 
 type RevokeBadgeResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	ErrorCode string                 `protobuf:"bytes,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,5,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3859,6 +3949,13 @@ func (x *RevokeBadgeResult) GetErrorCode() string {
 func (x *RevokeBadgeResult) GetErrorMessage() string {
 	if x != nil {
 		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *RevokeBadgeResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -3965,8 +4062,13 @@ type NodeMaintenanceResult struct {
 	// no maintenance entrypoint, e.g. a non-mesh binary), "bad_request"
 	// (unknown action).
 	ErrorCode string `protobuf:"bytes,6,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	// error_message is a human-readable failure detail on !ok.
-	ErrorMessage  string `protobuf:"bytes,7,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// error_message is the fixed public message on !ok; the detail is on the
+	// node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,7,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,8,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4046,6 +4148,13 @@ func (x *NodeMaintenanceResult) GetErrorCode() string {
 func (x *NodeMaintenanceResult) GetErrorMessage() string {
 	if x != nil {
 		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *NodeMaintenanceResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -4155,9 +4264,15 @@ type CreateAccountTokenResult struct {
 	SubjectUserId string `protobuf:"bytes,6,opt,name=subject_user_id,json=subjectUserId,proto3" json:"subject_user_id,omitempty"`
 	// Correlation id of the emitted audit event: the audit row's
 	// correlationId, not its primary key.
-	AuditEventId  string `protobuf:"bytes,7,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
-	ErrorCode     string `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string `protobuf:"bytes,9,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	AuditEventId string `protobuf:"bytes,7,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
+	ErrorCode    string `protobuf:"bytes,8,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,9,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,10,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4255,6 +4370,13 @@ func (x *CreateAccountTokenResult) GetErrorMessage() string {
 	return ""
 }
 
+func (x *CreateAccountTokenResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
+	}
+	return ""
+}
+
 type RevokeAccountTokenMsg struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -4308,12 +4430,18 @@ func (x *RevokeAccountTokenMsg) GetIdentityId() string {
 }
 
 type RevokeAccountTokenResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
-	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	AuditEventId  string                 `protobuf:"bytes,3,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	RequestId    string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Success      bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	AuditEventId string                 `protobuf:"bytes,3,opt,name=audit_event_id,json=auditEventId,proto3" json:"audit_event_id,omitempty"`
+	ErrorCode    string                 `protobuf:"bytes,4,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure error_message is the fixed public message; what went wrong
+	// is on the node's log under error_id.
+	ErrorMessage string `protobuf:"bytes,5,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
+	// The reference of the node's log line that holds what went wrong, set on
+	// every failure: ERR- and 32 hex digits. A person quotes it to whoever
+	// runs the node.
+	ErrorId       string `protobuf:"bytes,6,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4379,6 +4507,13 @@ func (x *RevokeAccountTokenResult) GetErrorCode() string {
 func (x *RevokeAccountTokenResult) GetErrorMessage() string {
 	if x != nil {
 		return x.ErrorMessage
+	}
+	return ""
+}
+
+func (x *RevokeAccountTokenResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -4810,7 +4945,9 @@ type IdentityAdminResult struct {
 	Ok bool `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
 	// Canonical gRPC code (0 = OK, 3 = INVALID_ARGUMENT, 5 = NOT_FOUND,
 	// 7 = PERMISSION_DENIED, 13 = INTERNAL, 16 = UNAUTHENTICATED).
-	ErrorCode    int32  `protobuf:"varint,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	ErrorCode int32 `protobuf:"varint,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// On a failure, the fixed public message; what went wrong is on the
+	// node's log under error_id.
 	ErrorMessage string `protobuf:"bytes,4,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	// The v1:identity:auditEvent correlation id this call wrote -- present on
 	// a REFUSAL too, because the refusal is itself an audited event and an
@@ -4877,18 +5014,21 @@ type IdentityAdminResult struct {
 	// failed. A console must be able to tell those apart -- the first is a
 	// configuration statement, the second is an incident.
 	InvitationEmailSent bool `protobuf:"varint,11,opt,name=invitation_email_sent,json=invitationEmailSent,proto3" json:"invitation_email_sent,omitempty"`
-	// Why invitation delivery failed; empty when it did not fail.
+	// Whether invitation delivery failed: the fixed public message when it
+	// did, empty when it did not.
 	//
-	// Present so the failure is retrievable by the caller rather than buried in
-	// a log line on a node nobody is tailing. The defect this closes was an
-	// invitation that looked sent and never was; one that looks sent, fails, and
-	// says so only to slog is the same defect wearing a different hat.
-	//
-	// Never carries the link. It is the sender's own error text, which names
-	// transport and configuration faults only.
+	// Present so the caller learns of the failure rather than it being found
+	// only on a node nobody is tailing. The defect this closes was an
+	// invitation that looked sent and never was; one that looks sent, fails,
+	// and says so only to slog is the same defect wearing a different hat. The
+	// sender's own error text is on the node's log under error_id.
 	InvitationEmailError string `protobuf:"bytes,12,opt,name=invitation_email_error,json=invitationEmailError,proto3" json:"invitation_email_error,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// The reference of the node's log line that holds what went wrong, set on
+	// a refusal and on a failed delivery: ERR- and 32 hex digits. A person
+	// quotes it to whoever runs the node.
+	ErrorId       string `protobuf:"bytes,13,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *IdentityAdminResult) Reset() {
@@ -5001,6 +5141,13 @@ func (x *IdentityAdminResult) GetInvitationEmailSent() bool {
 func (x *IdentityAdminResult) GetInvitationEmailError() string {
 	if x != nil {
 		return x.InvitationEmailError
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetErrorId() string {
+	if x != nil {
+		return x.ErrorId
 	}
 	return ""
 }
@@ -7273,11 +7420,12 @@ const file_memql_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"2\n" +
 	"\rRotateAuthMsg\x12!\n" +
-	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\"e\n" +
+	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\"\x80\x01\n" +
 	"\x10RotateAuthResult\x12\x0e\n" +
 	"\x02ok\x18\x01 \x01(\bR\x02ok\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12+\n" +
-	"\x11error_description\x18\x03 \x01(\tR\x10errorDescription\",\n" +
+	"\x11error_description\x18\x03 \x01(\tR\x10errorDescription\x12\x19\n" +
+	"\berror_id\x18\x04 \x01(\tR\aerrorId\",\n" +
 	"\vMyAccessMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\"\x99\x04\n" +
@@ -7310,7 +7458,7 @@ const file_memql_proto_rawDesc = "" +
 	"\faccount_name\x18\x05 \x01(\tR\vaccountName\"8\n" +
 	"\x17RevokeCurrentSessionMsg\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\tR\trequestId\"\xb8\x01\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xd3\x01\n" +
 	"\x1aRevokeCurrentSessionResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7319,10 +7467,11 @@ const file_memql_proto_rawDesc = "" +
 	"session_id\x18\x03 \x01(\tR\tsessionId\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"5\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\x06 \x01(\tR\aerrorId\"5\n" +
 	"\x14RevokeAllSessionsMsg\x12\x1d\n" +
 	"\n" +
-	"request_id\x18\x01 \x01(\tR\trequestId\"\xbb\x01\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xd6\x01\n" +
 	"\x17RevokeAllSessionsResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7330,12 +7479,13 @@ const file_memql_proto_rawDesc = "" +
 	"\rrevoked_count\x18\x03 \x01(\x05R\frevokedCount\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"P\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\x06 \x01(\tR\aerrorId\"P\n" +
 	"\x10RevokeSessionMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId\"\xd2\x01\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\"\xed\x01\n" +
 	"\x13RevokeSessionResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7346,11 +7496,12 @@ const file_memql_proto_rawDesc = "" +
 	"wasCurrent\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x05 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"K\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\a \x01(\tR\aerrorId\"K\n" +
 	"\x12SetSignInPolicyMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
-	"\x06policy\x18\x02 \x01(\tR\x06policy\"\xac\x01\n" +
+	"\x06policy\x18\x02 \x01(\tR\x06policy\"\xc7\x01\n" +
 	"\x15SetSignInPolicyResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7358,13 +7509,14 @@ const file_memql_proto_rawDesc = "" +
 	"\x06policy\x18\x03 \x01(\tR\x06policy\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x84\x01\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\x06 \x01(\tR\aerrorId\"\x84\x01\n" +
 	"\x0eCreateBadgeMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x19\n" +
 	"\bbadge_id\x18\x02 \x01(\tR\abadgeId\x12\x14\n" +
 	"\x05label\x18\x03 \x01(\tR\x05label\x12\"\n" +
-	"\rowner_user_id\x18\x04 \x01(\tR\vownerUserId\"\xd5\x01\n" +
+	"\rowner_user_id\x18\x04 \x01(\tR\vownerUserId\"\xf0\x01\n" +
 	"\x11CreateBadgeResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7374,24 +7526,26 @@ const file_memql_proto_rawDesc = "" +
 	"\rowner_user_id\x18\x04 \x01(\tR\vownerUserId\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x05 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\"P\n" +
+	"\rerror_message\x18\x06 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\a \x01(\tR\aerrorId\"P\n" +
 	"\x0eRevokeBadgeMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1f\n" +
 	"\videntity_id\x18\x02 \x01(\tR\n" +
-	"identityId\"\x90\x01\n" +
+	"identityId\"\xab\x01\n" +
 	"\x11RevokeBadgeResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x03 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\"c\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\x05 \x01(\tR\aerrorId\"c\n" +
 	"\x12NodeMaintenanceMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x16\n" +
 	"\x06action\x18\x02 \x01(\tR\x06action\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xe4\x01\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xff\x01\n" +
 	"\x15NodeMaintenanceResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
@@ -7401,7 +7555,8 @@ const file_memql_proto_rawDesc = "" +
 	"\x05state\x18\x05 \x01(\tR\x05state\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x06 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\a \x01(\tR\ferrorMessage\"\x8a\x01\n" +
+	"\rerror_message\x18\a \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\b \x01(\tR\aerrorId\"\x8a\x01\n" +
 	"\x15CreateAccountTokenMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1d\n" +
@@ -7409,7 +7564,7 @@ const file_memql_proto_rawDesc = "" +
 	"account_id\x18\x02 \x01(\tR\taccountId\x12\x14\n" +
 	"\x05label\x18\x03 \x01(\tR\x05label\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\tR\texpiresAt\"\xc6\x02\n" +
+	"expires_at\x18\x04 \x01(\tR\texpiresAt\"\xe1\x02\n" +
 	"\x18CreateAccountTokenResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7424,12 +7579,14 @@ const file_memql_proto_rawDesc = "" +
 	"\x0eaudit_event_id\x18\a \x01(\tR\fauditEventId\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\b \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\t \x01(\tR\ferrorMessage\"W\n" +
+	"\rerror_message\x18\t \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\n" +
+	" \x01(\tR\aerrorId\"W\n" +
 	"\x15RevokeAccountTokenMsg\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1f\n" +
 	"\videntity_id\x18\x02 \x01(\tR\n" +
-	"identityId\"\xbd\x01\n" +
+	"identityId\"\xd8\x01\n" +
 	"\x18RevokeAccountTokenResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
@@ -7437,7 +7594,8 @@ const file_memql_proto_rawDesc = "" +
 	"\x0eaudit_event_id\x18\x03 \x01(\tR\fauditEventId\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\xf4\n" +
+	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\x12\x19\n" +
+	"\berror_id\x18\x06 \x01(\tR\aerrorId\"\xf4\n" +
 	"\n" +
 	"\x10IdentityAdminMsg\x12\x1d\n" +
 	"\n" +
@@ -7467,7 +7625,7 @@ const file_memql_proto_rawDesc = "" +
 	"\x04note\x18\x04 \x01(\tR\x04note\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
-	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\xce\x03\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\xe9\x03\n" +
 	"\x13IdentityAdminResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
@@ -7483,7 +7641,8 @@ const file_memql_proto_rawDesc = "" +
 	"\x11registration_mode\x18\n" +
 	" \x01(\tR\x10registrationMode\x122\n" +
 	"\x15invitation_email_sent\x18\v \x01(\bR\x13invitationEmailSent\x124\n" +
-	"\x16invitation_email_error\x18\f \x01(\tR\x14invitationEmailError\"\xc6\x01\n" +
+	"\x16invitation_email_error\x18\f \x01(\tR\x14invitationEmailError\x12\x19\n" +
+	"\berror_id\x18\r \x01(\tR\aerrorId\"\xc6\x01\n" +
 	"\x1aIssueUserInvitationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1f\n" +

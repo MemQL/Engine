@@ -195,14 +195,8 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 	// on adminops.Result for why withholding it there would be worse.
 	out.RecoveryKey = res.RecoveryKey
 
-	if s.logger != nil && !res.OK {
-		s.logger.Warn("identity admin (streamed) rejected",
-			"request_id", msg.GetRequestId(),
-			"error_code", res.Code,
-			"error_message", res.ErrorMessage,
-			"audit_event_id", res.AuditEventId)
-	}
-
+	// A refusal is logged where the reply is sent, on the line under its
+	// error_id, with its code, message and audit event (publicReply).
 	return s.replyIdentityAdmin(envelope, out)
 }
 

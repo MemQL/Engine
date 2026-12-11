@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"fmt"
 	"strings"
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -81,18 +82,16 @@ func (s *streamSession) handleNodeMaintenance(envelope *memqlv1.MemqlClientMessa
 	// AccessContext; fail closed when it is missing or below admin.
 	ac := s.ensureAccess(s.stream.Context())
 	if !isOwnerOrAdmin(ac) {
-		if s.logger != nil {
-			role := ""
-			if ac != nil {
-				role = string(ac.Role)
-			}
-			s.logger.Warn("node maintenance trigger rejected -- caller not owner/admin",
-				"role", role, "request_id", requestId)
+		role := ""
+		if ac != nil {
+			role = string(ac.Role)
 		}
+		// The caller is told the code; the sentence and the role are on the
+		// log line under the reply's error_id (publicReply).
 		return send(&memqlv1.NodeMaintenanceResult{
 			Ok:           false,
 			ErrorCode:    "permission_denied",
-			ErrorMessage: "node maintenance requires a cluster owner or admin",
+			ErrorMessage: fmt.Sprintf("node maintenance requires a cluster owner or admin; the caller's role is %q", role),
 		})
 	}
 

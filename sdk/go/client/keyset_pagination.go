@@ -53,7 +53,7 @@ func (qc *QueryClient) ExecutePaginated(ctx context.Context, query, cursor strin
 		return nil, fmt.Errorf("paginated query: %w", err)
 	}
 	if qErr := resp.GetQueryError(); qErr != nil {
-		return nil, fmt.Errorf("paginated query error: %s", qErr.GetError().GetMessage())
+		return nil, queryErrorFrom("paginated query error", qErr)
 	}
 
 	result := resp.GetQueryResult()

@@ -7,6 +7,7 @@ package memql
 // entrypoint reports unavailable, and (4) an unknown action is rejected.
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // fakeMaintenanceHandler records BeginDrain calls so the tests can assert
@@ -115,11 +117,15 @@ func TestNodeMaintenance_AdminTriggersDrain(t *testing.T) {
 
 // TestNodeMaintenance_NonAdminRejected: a writer/reader is rejected with
 // permission_denied and the drain is NEVER triggered (no open endpoint).
+// The reply says the fixed message; the caller's role is on the line under
+// its reference.
 func TestNodeMaintenance_NonAdminRejected(t *testing.T) {
 	for _, role := range []auth.Role{auth.RoleWriter, auth.RoleReader} {
 		t.Run(string(role), func(t *testing.T) {
 			h := &fakeMaintenanceHandler{nodeID: "bff-2", state: "ready"}
 			s, cs := newMaintenanceSession(t, role, h)
+			log := &logLines{}
+			s.logger = log.logger()
 
 			require.NoError(t, dispatchMaintenance(s, "drain", "sneaky"))
 
@@ -127,6 +133,10 @@ func TestNodeMaintenance_NonAdminRejected(t *testing.T) {
 			assert.False(t, res.GetOk(), "non-admin must be rejected")
 			assert.Equal(t, "permission_denied", res.GetErrorCode())
 			assert.Equal(t, 0, h.beginCalls, "a rejected caller must NEVER reach the drain")
+			assert.Equal(t, publicerror.Message, res.GetErrorMessage())
+			require.True(t, publicerror.IsRef(res.GetErrorId()), "error_id = %q", res.GetErrorId())
+			line := loggedOnce(t, log, res.GetErrorId(), "INFO")
+			assert.Contains(t, line["message"], fmt.Sprintf("role is %q", role))
 		})
 	}
 }

@@ -459,6 +459,12 @@ message ResultMeta {
   int64 version = 7;
 }
 
+// QueryError answers one request that failed. code is the gRPC code's name;
+// message is the fixed public message, the same for every failure; metadata
+// carries errorId, the reference of the node's log line that holds what went
+// wrong (the sentence, sizes, positions, query fragments), and, where one
+// applies, code, from a fixed vocabulary (SYNTAX_ERROR, capability_not_held,
+// RESULT_TOO_LARGE, ...).
 message QueryError {
   string code = 1;
   string message = 2;
@@ -481,7 +487,9 @@ message RotateAuthMsg {
 //   - ok=true:  identity and access have been swapped on this stream;
 //               every subsequent envelope is checked against the new
 //               identity.
-//   - ok=false: the new token was rejected (see error / error_description).
+//   - ok=false: the new token was rejected (see error). error_description
+//               is the fixed public message and error_id the reference
+//               of the log line that holds why.
 //               The existing identity remains in effect; the stream is
 //               NOT torn down so the client has time to fall back to
 //               a fresh login on its own schedule.
@@ -497,6 +505,10 @@ message RotateAuthResult {
   bool ok = 1;
   string error = 2;
   string error_description = 3;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 4;
 }
 
 // MyAccessMsg requests the caller's own identity record: userId,
@@ -662,7 +674,13 @@ message RevokeCurrentSessionResult {
   bool success = 2;
   string session_id = 3;
   string error_code = 4;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 5;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 6;
 }
 
 // RevokeAllSessionsMsg revokes every session owned by the caller.
@@ -679,7 +697,13 @@ message RevokeAllSessionsResult {
   bool success = 2;
   int32 revoked_count = 3;
   string error_code = 4;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 5;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 6;
 }
 
 // RevokeSessionMsg revokes ONE named session belonging to the caller.
@@ -723,7 +747,13 @@ message RevokeSessionResult {
   // rather than re-reading a list it can no longer read.
   bool was_current = 4;
   string error_code = 5;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 6;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 7;
 }
 
 // SetSignInPolicyMsg sets the CALLER'S OWN sign-in policy.
@@ -754,8 +784,8 @@ message SetSignInPolicyMsg {
 //   ""                  -- success (including a no-op re-set)
 //   "invalid"           -- policy is not one of any|passkey_only
 //   "no_passkey"        -- passkey_only requested with zero active
-//                          passkeys enrolled. error_message is the
-//                          sentence to show the person.
+//                          passkeys enrolled. A client says what this
+//                          means in its own words.
 //   "precondition_unknown" -- the passkey list could not be read, so
 //                          the change was refused rather than made
 //                          blind.
@@ -768,7 +798,13 @@ message SetSignInPolicyResult {
   // rather than what it optimistically assumed.
   string policy = 3;
   string error_code = 4;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 5;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 6;
 }
 
 // CreateBadgeMsg registers a shared-terminal operator badge: it maps a
@@ -797,7 +833,13 @@ message CreateBadgeResult {
   // Resolved owner user id.
   string owner_user_id = 4;
   string error_code = 5;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 6;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 7;
 }
 
 // RevokeBadgeMsg soft-revokes a badge identity row (active=false).
@@ -812,7 +854,13 @@ message RevokeBadgeResult {
   string request_id = 1;
   bool success = 2;
   string error_code = 3;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 4;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 5;
 }
 
 // -----------------------------------------------------------------------------
@@ -866,8 +914,13 @@ message NodeMaintenanceResult {
   // no maintenance entrypoint, e.g. a non-mesh binary), "bad_request"
   // (unknown action).
   string error_code = 6;
-  // error_message is a human-readable failure detail on !ok.
+  // error_message is the fixed public message on !ok; the detail is on the
+  // node's log under error_id.
   string error_message = 7;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 8;
 }
 
 // -----------------------------------------------------------------------------
@@ -915,7 +968,13 @@ message CreateAccountTokenResult {
   // correlationId, not its primary key.
   string audit_event_id = 7;
   string error_code = 8;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 9;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 10;
 }
 
 message RevokeAccountTokenMsg {
@@ -928,7 +987,13 @@ message RevokeAccountTokenResult {
   bool success = 2;
   string audit_event_id = 3;
   string error_code = 4;
+  // On a failure error_message is the fixed public message; what went wrong
+  // is on the node's log under error_id.
   string error_message = 5;
+  // The reference of the node's log line that holds what went wrong, set on
+  // every failure: ERR- and 32 hex digits. A person quotes it to whoever
+  // runs the node.
+  string error_id = 6;
 }
 
 // -----------------------------------------------------------------------------
@@ -1006,6 +1071,8 @@ message IdentityAdminResult {
   // Canonical gRPC code (0 = OK, 3 = INVALID_ARGUMENT, 5 = NOT_FOUND,
   // 7 = PERMISSION_DENIED, 13 = INTERNAL, 16 = UNAUTHENTICATED).
   int32 error_code = 3;
+  // On a failure, the fixed public message; what went wrong is on the
+  // node's log under error_id.
   string error_message = 4;
   // The v1:identity:auditEvent correlation id this call wrote -- present on
   // a REFUSAL too, because the refusal is itself an audited event and an
@@ -1072,16 +1139,19 @@ message IdentityAdminResult {
   // failed. A console must be able to tell those apart -- the first is a
   // configuration statement, the second is an incident.
   bool invitation_email_sent = 11;
-  // Why invitation delivery failed; empty when it did not fail.
+  // Whether invitation delivery failed: the fixed public message when it
+  // did, empty when it did not.
   //
-  // Present so the failure is retrievable by the caller rather than buried in
-  // a log line on a node nobody is tailing. The defect this closes was an
-  // invitation that looked sent and never was; one that looks sent, fails, and
-  // says so only to slog is the same defect wearing a different hat.
-  //
-  // Never carries the link. It is the sender's own error text, which names
-  // transport and configuration faults only.
+  // Present so the caller learns of the failure rather than it being found
+  // only on a node nobody is tailing. The defect this closes was an
+  // invitation that looked sent and never was; one that looks sent, fails,
+  // and says so only to slog is the same defect wearing a different hat. The
+  // sender's own error text is on the node's log under error_id.
   string invitation_email_error = 12;
+  // The reference of the node's log line that holds what went wrong, set on
+  // a refusal and on a failed delivery: ERR- and 32 hex digits. A person
+  // quotes it to whoever runs the node.
+  string error_id = 13;
 }
 
 // IssueUserInvitationRequest mints a user-targeted invitation.

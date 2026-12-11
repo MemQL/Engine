@@ -122,7 +122,8 @@ func TestRefusingA32MiBListOfZerosAllocatesLittle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	svc := &stubMemqlService{}
-	conn := dialBridge(t, ctx, startBridge(t, Options{}, svc))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{log: log}))
 	// What the session sets up once is not part of what a request costs.
 	requireTheSessionCarriesOn(t, ctx, conn)
 
@@ -149,10 +150,13 @@ func TestRefusingA32MiBListOfZerosAllocatesLittle(t *testing.T) {
 		size, zeros+7, allocated, float64(allocated)/float64(size))
 	require.Less(t, allocated, uint64(64<<20), "refusing one request allocated %d bytes", allocated)
 
+	// The sentence and the sizes are on the log under the refusal's reference;
+	// the caller is told the code.
 	values := zeros + 7
-	require.Equal(t, fmt.Sprintf("This request is too large to send: it holds %s values and one request can hold at most 100,000. Send less at once and try again.",
-		groupedDigits(int64(values))), detail["message"])
-	require.Equal(t, map[string]any{"code": "REQUEST_TOO_LARGE", "values": strconv.Itoa(values), "limitValues": "100000"}, detail["metadata"])
+	refusedWith(t, log, detail,
+		fmt.Sprintf("This request is too large to send: it holds %s values and one request can hold at most 100,000. Send less at once and try again.",
+			groupedDigits(int64(values))),
+		map[string]any{"code": "REQUEST_TOO_LARGE", "values": strconv.Itoa(values), "limitValues": "100000"})
 	require.Equal(t, []string{"small"}, receivedQueries(svc), "the server must never see a request the bridge refused")
 	requireTheSessionCarriesOn(t, ctx, conn)
 }
@@ -163,7 +167,8 @@ func TestARequestHoldingTooManyValuesIsRefusedByItself(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	svc := &stubMemqlService{}
-	conn := dialBridge(t, ctx, startBridge(t, Options{}, svc))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{log: log}))
 
 	messageID, requestID := uuid.NewString(), uuid.NewString()
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, zerosRequest(messageID, requestID, maxRequestValues-7)))
@@ -172,9 +177,9 @@ func TestARequestHoldingTooManyValuesIsRefusedByItself(t *testing.T) {
 	messageID, requestID = uuid.NewString(), uuid.NewString()
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, zerosRequest(messageID, requestID, maxRequestValues-6)))
 	detail := requireRefused(t, ctx, conn, messageID, requestID)
-	require.Equal(t, "This request is too large to send: it holds 100,001 values and one request can hold at most 100,000. Send less at once and try again.",
-		detail["message"])
-	require.Equal(t, map[string]any{"code": "REQUEST_TOO_LARGE", "values": "100001", "limitValues": "100000"}, detail["metadata"])
+	refusedWith(t, log, detail,
+		"This request is too large to send: it holds 100,001 values and one request can hold at most 100,000. Send less at once and try again.",
+		map[string]any{"code": "REQUEST_TOO_LARGE", "values": "100001", "limitValues": "100000"})
 	require.Equal(t, []string{"q"}, receivedQueries(svc), "the server must never see a request the bridge refused")
 	requireTheSessionCarriesOn(t, ctx, conn)
 }
@@ -189,7 +194,8 @@ func TestARequestNestedTooDeeplyIsRefusedByItself(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	svc := &stubMemqlService{}
-	conn := dialBridge(t, ctx, startBridge(t, Options{}, svc))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{log: log}))
 
 	messageID, requestID := uuid.NewString(), uuid.NewString()
 	require.NoError(t, conn.Write(ctx, websocket.MessageText, nestedRequest(messageID, requestID, maxRequestDepth)))
@@ -199,9 +205,9 @@ func TestARequestNestedTooDeeplyIsRefusedByItself(t *testing.T) {
 		messageID, requestID = uuid.NewString(), uuid.NewString()
 		require.NoError(t, conn.Write(ctx, websocket.MessageText, nestedRequest(messageID, requestID, deepest)))
 		detail := requireRefused(t, ctx, conn, messageID, requestID)
-		require.Equal(t, "This request is nested too deeply to send: one request can go at most 1,000 levels deep. Send it with less nesting and try again.",
-			detail["message"])
-		require.Equal(t, map[string]any{"code": "REQUEST_TOO_DEEP", "limitDepth": "1000"}, detail["metadata"])
+		refusedWith(t, log, detail,
+			"This request is nested too deeply to send: one request can go at most 1,000 levels deep. Send it with less nesting and try again.",
+			map[string]any{"code": "REQUEST_TOO_DEEP", "limitDepth": "1000"})
 		requireTheSessionCarriesOn(t, ctx, conn)
 	}
 	require.Equal(t, []string{"q", "small", "small"}, receivedQueries(svc), "the server must never see a request the bridge refused")
@@ -213,7 +219,8 @@ func TestABinaryRequestIsMeasuredByItsShapeToo(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	svc := &stubMemqlService{}
-	conn := dialBridge(t, ctx, startBridge(t, Options{}, svc))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{log: log}))
 	send := func(msg *memqlv1.MemqlClientMessage) {
 		t.Helper()
 		raw, err := proto.Marshal(msg)
@@ -241,7 +248,8 @@ func TestABinaryRequestIsMeasuredByItsShapeToo(t *testing.T) {
 	id = uuid.NewString()
 	send(withVariable(id, structpb.NewListValue(&structpb.ListValue{Values: empties})))
 	detail := requireRefused(t, ctx, conn, id, id)
-	require.Equal(t, map[string]any{"code": "REQUEST_TOO_LARGE", "values": strconv.Itoa(maxRequestValues + 10), "limitValues": "100000"}, detail["metadata"])
+	// The sizes are on the log under the refusal's reference.
+	refusedWithMetadata(t, log, detail, map[string]any{"code": "REQUEST_TOO_LARGE", "values": strconv.Itoa(maxRequestValues + 10), "limitValues": "100000"})
 	requireTheSessionCarriesOn(t, ctx, conn)
 
 	// Lists inside lists: every message inside another is a level.
@@ -252,7 +260,7 @@ func TestABinaryRequestIsMeasuredByItsShapeToo(t *testing.T) {
 	id = uuid.NewString()
 	send(withVariable(id, nested))
 	detail = requireRefused(t, ctx, conn, id, id)
-	require.Equal(t, map[string]any{"code": "REQUEST_TOO_DEEP", "limitDepth": "1000"}, detail["metadata"])
+	refusedWithMetadata(t, log, detail, map[string]any{"code": "REQUEST_TOO_DEEP", "limitDepth": "1000"})
 	requireTheSessionCarriesOn(t, ctx, conn)
 	require.Equal(t, []string{"q", "small", "small"}, receivedQueries(svc), "the server must never see a request the bridge refused")
 }

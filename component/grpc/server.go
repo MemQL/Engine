@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,7 @@ import (
 	"github.com/MemQL/Engine/core/grpctls"
 	"github.com/MemQL/Engine/core/id"
 	"github.com/MemQL/Engine/core/num"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // contextWithEnvelopeProvenance attaches the envelope's
@@ -429,7 +431,8 @@ func (s *Server) SetStandingRecheckInterval(d time.Duration) {
 
 // installedStreamInterceptor returns the interceptor this server actually
 // installs: the configured auth chain, wrapped so every handler beneath it is
-// stamped client-origin.
+// stamped client-origin, inside the layer that recovers panics and says the
+// fixed message for every failure.
 //
 // This exists as a named seam rather than being inlined into the ServerOption
 // list so that a test can assert the WIRING, not just the wrapper. Without it,
@@ -437,7 +440,9 @@ func (s *Server) SetStandingRecheckInterval(d time.Duration) {
 // which is precisely the defect memql#2889 was filed about, one level up:
 // withClientOrigin would have been thoroughly tested and never installed.
 func (s *Server) installedStreamInterceptor() grpc.StreamServerInterceptor {
-	return withClientOrigin(s.streamInterceptor)
+	// Outermost, around whichever chain is set and around none: what any
+	// failure or panic says to the caller (withPublicErrors).
+	return withPublicErrors(withClientOrigin(s.streamInterceptor), s.logger)
 }
 
 // withClientOrigin wraps a stream interceptor so every handler beneath it sees
@@ -700,10 +705,13 @@ func (s *service) publishSessionEvent(topic string, kind events.Kind, identity a
 }
 
 // structuredQueryError wraps a gRPC status error with structured error metadata.
+// message and metadata are what the caller used to be sent; they and cause, the
+// engine's own error, are now the log line's content (answerQueryError).
 type structuredQueryError struct {
 	code     codes.Code
 	message  string
 	metadata map[string]string
+	cause    error
 }
 
 func (e *structuredQueryError) Error() string {
@@ -712,6 +720,57 @@ func (e *structuredQueryError) Error() string {
 
 func (e *structuredQueryError) GRPCStatus() *status.Status {
 	return status.New(e.code, e.message)
+}
+
+// queryFailure is what a query the engine refused or failed answers with: its
+// code, and the sentence and metadata answerQueryError logs.
+func (s *service) queryFailure(ctx context.Context, err error) error {
+	// A capability refusal is PermissionDenied with its stable code. The
+	// sentence names the requirement and the caller's role, so it is the log
+	// line's (requires_capability.go), matched here by identity, not words.
+	if errors.Is(err, memqlengine.ErrCapabilityNotHeld) {
+		return &structuredQueryError{
+			code:     codes.PermissionDenied,
+			message:  err.Error(),
+			metadata: map[string]string{"code": memqlengine.CodeCapabilityNotHeld},
+			cause:    err,
+		}
+	}
+
+	// Wrap error to extract structured information
+	wrappedErr := memqlengine.WrapError(err)
+
+	code := classifyEngineError(err)
+	if gone, ok := callerGoneCode(ctx); ok {
+		// The caller went away first -- a closed tab, a client timeout --
+		// and the engine stopped because of it. Nobody is waiting for
+		// this answer and nothing failed on the engine's side, so it is
+		// not an ERROR: the code says what happened, and the line is a
+		// refusal's (kindOf).
+		code = gone
+	}
+	msg := strings.TrimSpace(wrappedErr.Error())
+	if msg == "" {
+		msg = "MemQL query failed."
+	}
+	if code == codes.Internal {
+		msg = buildEngineErrorMessage(err)
+	}
+
+	// Extract structured metadata if available
+	var metadata map[string]string
+	if se, ok := wrappedErr.(*memqlengine.StructuredError); ok {
+		metadata = se.ToMetadata()
+		// Use the structured error code for the gRPC code field
+		metadata["code"] = string(se.Code)
+	}
+
+	return &structuredQueryError{
+		code:     code,
+		message:  msg,
+		metadata: metadata,
+		cause:    err,
+	}
 }
 
 // executeQuery executes a query and returns the result with metadata.
@@ -728,45 +787,7 @@ func (s *service) executeQuery(ctx context.Context, query string, clientId strin
 
 	execResult, err := s.engine.Execute(ctx, query)
 	if err != nil {
-		// Wrap error to extract structured information
-		wrappedErr := memqlengine.WrapError(err)
-
-		code := classifyEngineError(err)
-		if gone, ok := callerGoneCode(ctx); ok {
-			// The caller went away first -- a closed tab, a client timeout --
-			// and the engine stopped because of it. Nobody is waiting for
-			// this answer and nothing failed on the engine's side, so it is
-			// not an ERROR; the code says what happened to a caller still
-			// reading.
-			code = gone
-			if s.logger != nil {
-				s.logger.Debug("memql query ended with its caller", "code", gone.String(), "error", err)
-			}
-		}
-		msg := strings.TrimSpace(wrappedErr.Error())
-		if msg == "" {
-			msg = "MemQL query failed."
-		}
-		if code == codes.Internal {
-			if s.logger != nil {
-				s.logger.Error("memql query execution failed", "error", err)
-			}
-			msg = buildEngineErrorMessage(err)
-		}
-
-		// Extract structured metadata if available
-		var metadata map[string]string
-		if se, ok := wrappedErr.(*memqlengine.StructuredError); ok {
-			metadata = se.ToMetadata()
-			// Use the structured error code for the gRPC code field
-			metadata["code"] = string(se.Code)
-		}
-
-		return nil, &structuredQueryError{
-			code:     code,
-			message:  msg,
-			metadata: metadata,
-		}
+		return nil, s.queryFailure(ctx, err)
 	}
 
 	var bundle *memqlv1.GraphBundle
@@ -1773,7 +1794,8 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 	switch s.badgeGate(envelope) {
 	case badgeGateExpired:
 		if s.authorityClass() == auth.RoleTestClass {
-			return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.Unauthenticated, "role_test_expired: start another role test from Users")
+			return s.sendQueryErrorWithMetadata(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.Unauthenticated,
+				"role_test_expired: start another role test from Users", map[string]string{"code": "role_test_expired"})
 		}
 		// The operator grant this stream rotated in has expired: the
 		// operator walked away (or the terminal missed the re-tap). Reject
@@ -1783,16 +1805,20 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 		// always possible. Preserve the payload's inner request_id so
 		// stream-keyed clients route the rejection to the waiting
 		// request instead of hanging.
-		return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.Unauthenticated,
-			"badge_grant_expired: the operator grant has expired; rotate back to the terminal bearer or present a fresh badge grant")
+		return s.sendQueryErrorWithMetadata(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.Unauthenticated,
+			"badge_grant_expired: the operator grant has expired; rotate back to the terminal bearer or present a fresh badge grant",
+			map[string]string{"code": "badge_grant_expired"})
 	case badgeGateRestricted:
 		if s.authorityClass() == auth.RoleTestClass {
-			return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.PermissionDenied, "role_test_restricted: test sessions cannot manage credentials, other sessions, or cluster settings")
+			return s.sendQueryErrorWithMetadata(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.PermissionDenied,
+				"role_test_restricted: test sessions cannot manage credentials, other sessions, or cluster settings",
+				map[string]string{"code": "role_test_restricted"})
 		}
 		// Live grant, restricted surface: credential/session/admin
 		// management stays with real user sessions.
-		return s.sendQueryError(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.PermissionDenied,
-			"badge_grant_restricted: operator grants cannot manage credentials, sessions, or cluster state; use a full user session")
+		return s.sendQueryErrorWithMetadata(badgePayloadRequestId(envelope), envelope.GetMessageId(), codes.PermissionDenied,
+			"badge_grant_restricted: operator grants cannot manage credentials, sessions, or cluster state; use a full user session",
+			map[string]string{"code": "badge_grant_restricted"})
 	}
 
 	payload := envelope.GetPayload()
@@ -1982,21 +2008,32 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	go func() {
 		defer cancel()
 		defer s.activeRequests.Delete(requestId)
+		// A panic on this goroutine would end the node: nothing above it
+		// recovers. It is logged with its stack under a reference, and the
+		// request is answered Internal with that reference. returned is false
+		// when the work left by a panic, panic(nil) included.
+		returned := false
+		defer func() {
+			if returned {
+				return
+			}
+			rec := recover()
+			ref := publicerror.NewRef()
+			publicerror.Record(ctx, s.logger, ref, publicerror.Panic,
+				"request_id", requestId, "panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
+			_ = s.answerQueryError(requestId, envelope.GetMessageId(), codes.Internal, ref, "", nil)
+		}()
 
 		result, err := s.service.executeQuery(ctx, query, clientId, msg.GetCursor())
 		if err != nil {
-			// Extract structured metadata if available
-			var metadata map[string]string
-			if sqe, ok := err.(*structuredQueryError); ok {
-				metadata = sqe.metadata
-			}
-			s.sendQueryErrorWithMetadata(requestId, envelope.GetMessageId(), status.Code(err), status.Convert(err).Message(), metadata)
-			return
+			_ = s.answerQueryFailure(requestId, envelope.GetMessageId(), err)
+		} else {
+			// An answer over the stream's limit fails THIS request with a
+			// sentence (sendQueryResult); it is never handed to gRPC, which
+			// would end the stream and every other request riding it.
+			_ = s.sendQueryResult(requestId, envelope.GetMessageId(), result)
 		}
-		// An answer over the stream's limit fails THIS request with a
-		// sentence (sendQueryResult); it is never handed to gRPC, which would
-		// end the stream and every other request riding it.
-		_ = s.sendQueryResult(requestId, envelope.GetMessageId(), result)
+		returned = true
 	}()
 
 	return nil
@@ -2030,10 +2067,7 @@ func (s *streamSession) handleCancelRequest(envelope *memqlv1.MemqlClientMessage
 
 func (s *streamSession) handleSubscribe(envelope *memqlv1.MemqlClientMessage, msg *memqlv1.SubscribeMsg) error {
 	if msg == nil {
-		return s.sendEventNotification(envelope.GetMessageId(), "", "subscription-error", map[string]any{
-			"status":  "error",
-			"message": "subscription payload missing",
-		})
+		return s.sendSubscriptionError(envelope.GetMessageId(), "", codes.InvalidArgument, "subscription payload missing")
 	}
 	if s.logger != nil {
 		s.logger.Info("handleSubscribe called", "kind", msg.GetKind().String(), "filter", msg.GetFilter(), "concept", msg.GetConcept())
@@ -2097,18 +2131,11 @@ func (s *streamSession) handleSubscribe(envelope *memqlv1.MemqlClientMessage, ms
 
 	if msg.GetKind() != memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_GRAPH_EVENTS {
 		if !isOwnerOrAdmin(access) {
-			if s.logger != nil {
-				s.logger.Info("subscription rejected: non-graph kind requires owner or admin",
-					"kind", msg.GetKind().String(),
-					"subscriptionId", strings.TrimSpace(msg.GetSubscriptionId()))
-			}
-			return s.sendEventNotification(envelope.GetMessageId(), strings.TrimSpace(msg.GetSubscriptionId()), "subscription-error", map[string]any{
-				"status": "error",
-				"code":   codes.PermissionDenied.String(),
-				"message": fmt.Sprintf(
+			return s.sendSubscriptionError(envelope.GetMessageId(), strings.TrimSpace(msg.GetSubscriptionId()), codes.PermissionDenied,
+				fmt.Sprintf(
 					"%s: subscription kind %s carries node-level events with no row owner to authorize against, so it is restricted to the owner and admin roles (memql#4311). Use SUBSCRIPTION_KIND_GRAPH_EVENTS, which is authorized per row at delivery.",
 					codes.PermissionDenied.String(), msg.GetKind().String()),
-			})
+				"kind", msg.GetKind().String())
 		}
 	}
 
@@ -2118,13 +2145,8 @@ func (s *streamSession) handleSubscribe(envelope *memqlv1.MemqlClientMessage, ms
 	// loudly rather than silently subscribing to nothing.
 	patterns, err := composeSubscriptionPatterns(msg)
 	if err != nil {
-		if s.logger != nil {
-			s.logger.Warn("subscription rejected", "kind", msg.GetKind().String(), "error", err)
-		}
-		return s.sendEventNotification(envelope.GetMessageId(), strings.TrimSpace(msg.GetSubscriptionId()), "subscription-error", map[string]any{
-			"status":  "error",
-			"message": err.Error(),
-		})
+		return s.sendSubscriptionError(envelope.GetMessageId(), strings.TrimSpace(msg.GetSubscriptionId()), codes.InvalidArgument,
+			err.Error(), "kind", msg.GetKind().String())
 	}
 
 	subscriptionId := strings.TrimSpace(msg.GetSubscriptionId())
@@ -2257,17 +2279,11 @@ func composeSubscriptionPatterns(msg *memqlv1.SubscribeMsg) ([]string, error) {
 
 func (s *streamSession) handleUnsubscribe(envelope *memqlv1.MemqlClientMessage, msg *memqlv1.UnsubscribeMsg) error {
 	if msg == nil {
-		return s.sendEventNotification(envelope.GetMessageId(), "", "subscription-error", map[string]any{
-			"status":  "error",
-			"message": "unsubscribe payload missing",
-		})
+		return s.sendSubscriptionError(envelope.GetMessageId(), "", codes.InvalidArgument, "unsubscribe payload missing")
 	}
 	subscriptionId := strings.TrimSpace(msg.GetSubscriptionId())
 	if subscriptionId == "" {
-		return s.sendEventNotification(envelope.GetMessageId(), "", "subscription-error", map[string]any{
-			"status":  "error",
-			"message": "subscription_id required",
-		})
+		return s.sendSubscriptionError(envelope.GetMessageId(), "", codes.InvalidArgument, "subscription_id required")
 	}
 
 	// Call the unsubscribe function if it exists
@@ -2284,30 +2300,34 @@ func (s *streamSession) handleUnsubscribe(envelope *memqlv1.MemqlClientMessage, 
 	})
 }
 
+// answerQueryFailure answers a request whose query failed, with the engine's
+// own error on the log line beside the sentence the caller used to get.
+func (s *streamSession) answerQueryFailure(requestId, correlate string, err error) error {
+	// Extract structured metadata if available
+	var metadata map[string]string
+	var attrs []any
+	if sqe, ok := err.(*structuredQueryError); ok {
+		metadata = sqe.metadata
+		if sqe.cause != nil {
+			attrs = append(attrs, "error", sqe.cause.Error())
+		}
+	}
+	return s.answerQueryError(requestId, correlate, status.Code(err), "", status.Convert(err).Message(), metadata, attrs...)
+}
+
+// sendQueryError answers one request with a QueryError; message is the
+// diagnosis, logged under the reference the caller is sent (answerQueryError).
 func (s *streamSession) sendQueryError(requestId, correlate string, code codes.Code, message string) error {
 	return s.sendQueryErrorWithMetadata(requestId, correlate, code, message, nil)
 }
 
+// sendQueryErrorWithMetadata is sendQueryError with metadata: its "code"
+// stays public, every other entry is logged (answerQueryError).
 func (s *streamSession) sendQueryErrorWithMetadata(requestId, correlate string, code codes.Code, message string, metadata map[string]string) error {
-	if requestId == "" {
-		requestId = correlate
-	}
 	if message == "" {
 		message = code.String()
 	}
-	errMsg := &memqlv1.QueryErrorMsg{
-		RequestId: requestId,
-		Error: &memqlv1.QueryError{
-			Code:     code.String(),
-			Message:  message,
-			Metadata: metadata,
-		},
-	}
-	return s.sendServerMessage(correlate, &memqlv1.MemqlServerMessage{
-		Payload: &memqlv1.MemqlServerMessage_QueryError{
-			QueryError: errMsg,
-		},
-	})
+	return s.answerQueryError(requestId, correlate, code, "", message, metadata)
 }
 
 func (s *streamSession) sendEventNotification(correlate, subscriptionId, eventType string, payload map[string]any) error {
@@ -2351,6 +2371,9 @@ func (s *streamSession) sendServerMessage(correlate string, msg *memqlv1.MemqlSe
 	if msg == nil {
 		return nil
 	}
+	// A reply that reports a failure says the fixed message and carries the
+	// reference of the line that holds its words (public_error.go).
+	s.publicReply(msg)
 	msg.MessageId = id.NewShortId()
 	msg.CorrelateTo = s.safeCorrelate(correlate)
 

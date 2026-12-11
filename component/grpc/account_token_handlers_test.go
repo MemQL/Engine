@@ -15,6 +15,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/accounttoken"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // The runnable half of the account-token handler's behaviour: the
@@ -90,15 +91,23 @@ func TestCreateAccountTokenRefusesIncompleteRequests(t *testing.T) {
 // revoke surface lists credentials by label, so a blank one is a row an
 // operator cannot confidently pick out of a list of blanks -- and the
 // consequence of picking the wrong one is revoking a live integration.
+//
+// The reply says the fixed message; the sentence that says what
+// a blank label costs is on the node's log under the reply's error_id.
 func TestCreateAccountTokenSaysWhyALabelIsRequired(t *testing.T) {
 	s, cs := accountTokenSession(t, "v1:identity:user:ada")
+	log := &logLines{}
+	s.logger = log.logger()
 	msg := &memqlv1.CreateAccountTokenMsg{RequestId: "r", AccountId: "a", Label: "   "}
 	require.NoError(t, s.handleCreateAccountToken(
 		&memqlv1.MemqlClientMessage{MessageId: "m"}, msg))
 	res := cs.lastSent().GetCreateAccountTokenResult()
 	require.NotNil(t, res)
 	assert.Equal(t, "bad_request", res.GetErrorCode())
-	assert.Contains(t, res.GetErrorMessage(), "revoke",
+	assert.Equal(t, publicerror.Message, res.GetErrorMessage())
+	require.Regexp(t, publicRef, res.GetErrorId())
+	line := loggedOnce(t, log, res.GetErrorId(), "INFO")
+	assert.Contains(t, line["message"], "revoke",
 		"the message should say what a blank label costs, not just that it is missing")
 }
 

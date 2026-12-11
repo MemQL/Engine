@@ -17,6 +17,7 @@ import (
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/provenance"
 	"github.com/MemQL/Engine/component/secret"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // THE SECRET CONCEPTS' TIER, THROUGH THE REQUEST HANDLER.
@@ -73,8 +74,9 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 	require.NoError(t, err, "seed the row")
 	readSeed := fmt.Sprintf(`concept==v1:platform:globalSecret && payload.name==%s`, quote(seedName))
 
-	newSession := func(role auth.Role) (*streamSession, *captureStream) {
-		logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	newSession := func(role auth.Role) (*streamSession, *captureStream, *logLines) {
+		log := &logLines{}
+		logger := log.logger()
 		who := "secret-wire-" + string(role)
 		cs := newCaptureStream(t)
 		// The stream interceptor stamps client origin on every request-derived
@@ -84,11 +86,12 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 			service: &service{engine: eng, logger: logger}, stream: cs, logger: logger,
 			access:       &auth.AccessContext{UserId: who, Role: role},
 			accessLoaded: true,
-		}, cs
+		}, cs, log
 	}
 	// outcome waits for a request's answer: the nodes it returned, or the
-	// refusal it got.
-	outcome := func(cs *captureStream, requestId string) (nodes int, payload map[string]any, refusal string) {
+	// refusal it got -- the sentence on the node's log under the reference
+	// the caller was sent with the fixed message.
+	outcome := func(cs *captureStream, log *logLines, requestId string) (nodes int, payload map[string]any, refusal string) {
 		t.Helper()
 		deadline := time.Now().Add(8 * time.Second)
 		for time.Now().Before(deadline) {
@@ -96,7 +99,10 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 			for _, m := range cs.sent {
 				if qe := m.GetQueryError(); qe != nil && qe.GetRequestId() == requestId {
 					cs.mu.Unlock()
-					return 0, nil, qe.GetError().GetMessage()
+					require.Equal(t, publicerror.Message, qe.GetError().GetMessage())
+					lines := log.under(t, qe.GetError().GetMetadata()["errorId"])
+					require.Len(t, lines, 1, "the refusal's reference names no one log line")
+					return 0, nil, fmt.Sprint(lines[0]["message"])
 				}
 				if qr := m.GetQueryResult(); qr != nil && qr.GetRequestId() == requestId && qr.GetDone() {
 					cs.mu.Unlock()
@@ -131,10 +137,10 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 		{auth.RoleOwner, "", true},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
-			s, cs := newSession(tc.role)
+			s, cs, log := newSession(tc.role)
 
 			driveGateQuery(t, s, "read", readSeed)
-			nodes, payload, refusal := outcome(cs, "read")
+			nodes, payload, refusal := outcome(cs, log, "read")
 			if tc.readsTheRow {
 				require.Empty(t, refusal)
 				require.Equal(t, 1, nodes, "a cluster owner's stream did not read the row")
@@ -152,7 +158,7 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 			for kind, query := range writes {
 				id := "secret-wire-" + kind + "-" + string(tc.role) + "-" + suffix
 				driveGateQuery(t, s, kind, query)
-				nodes, _, refusal := outcome(cs, kind)
+				nodes, _, refusal := outcome(cs, log, kind)
 				if tc.refusedBy == "" {
 					require.Empty(t, refusal, "a cluster owner's %s write was refused", kind)
 					require.Equal(t, 1, nodes)

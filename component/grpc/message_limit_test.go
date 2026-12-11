@@ -84,10 +84,14 @@ func queryResultFor(cs *captureStream, requestID string) *memqlv1.QueryResultChu
 }
 
 // TestAnAnswerTooLargeToSendFailsOnlyItsOwnRequest is the contract: an answer
-// over the limit is never written to the stream, the request that asked gets a
-// sentence it can show, and the next answer on the same stream goes out.
+// over the limit is never written to the stream, the request that asked gets
+// its code, RESULT_TOO_LARGE, and a reference, and the next answer on the same
+// stream goes out. The sentence and the sizes are on the node's log under that
+// reference; the caller is told the fixed message.
 func TestAnAnswerTooLargeToSendFailsOnlyItsOwnRequest(t *testing.T) {
 	s, cs := limitTestSession(t)
+	log := &logLines{}
+	s.logger = log.logger()
 	limit := grpclimits.MaxMessageBytes
 	body := strings.Repeat("x", limit+1)
 
@@ -109,12 +113,14 @@ func TestAnAnswerTooLargeToSendFailsOnlyItsOwnRequest(t *testing.T) {
 	}
 	const want = "This answer is too large to send: it is 32.1 MiB and one answer can carry at most 32 MiB. " +
 		"Ask for fewer rows or fewer fields and try again."
-	if qe.GetMessage() != want {
-		t.Errorf("message =\n%q\nwant\n%q", qe.GetMessage(), want)
+	ref := publicQueryError(t, qe, codes.ResourceExhausted, "RESULT_TOO_LARGE")
+	line := loggedOnce(t, log, ref, "INFO")
+	if line["message"] != want {
+		t.Errorf("logged message =\n%q\nwant\n%q", line["message"], want)
 	}
-	md := qe.GetMetadata()
-	if md["code"] != "RESULT_TOO_LARGE" || md["limitBytes"] != "33554432" || md["sizeBytes"] != "33554433" {
-		t.Errorf("metadata = %v, want code RESULT_TOO_LARGE with sizeBytes 33554433 and limitBytes 33554432", md)
+	md, _ := line["metadata"].(map[string]any)
+	if md["limitBytes"] != "33554432" || md["sizeBytes"] != "33554433" {
+		t.Errorf("logged metadata = %v, want sizeBytes 33554433 and limitBytes 33554432", md)
 	}
 
 	// The stream is still there: the next answer is delivered.

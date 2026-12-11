@@ -4,10 +4,67 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+// QueryError is a request the node answered with an error. What went wrong is
+// on the node's own log, on the line under Reference; the answer says what kind
+// of failure it was and how to find that line.
+type QueryError struct {
+	// Code is the gRPC code's name, such as PermissionDenied or
+	// InvalidArgument.
+	Code string
+	// ProtocolCode is the failure's code from a fixed vocabulary, such as
+	// capability_not_held, SYNTAX_ERROR or REQUEST_TOO_LARGE; empty when none
+	// applies.
+	ProtocolCode string
+	// Reference is the node's reference for the failure: ERR- and 32 hex
+	// digits. A person quotes it to whoever runs the node. Empty from a node
+	// that gives none.
+	Reference string
+	// Message is what the node said: its fixed public message.
+	Message string
+
+	// op is what the SDK was doing, which the error's text starts with.
+	op string
+}
+
+func (e *QueryError) Error() string {
+	var b strings.Builder
+	b.WriteString(e.op)
+	b.WriteString(": ")
+	b.WriteString(e.Code)
+	if e.ProtocolCode != "" {
+		b.WriteString(" ")
+		b.WriteString(e.ProtocolCode)
+	}
+	if e.Message != "" {
+		b.WriteString(": ")
+		b.WriteString(e.Message)
+	}
+	if e.Reference != "" {
+		b.WriteString(" (reference ")
+		b.WriteString(e.Reference)
+		b.WriteString(")")
+	}
+	return b.String()
+}
+
+// queryErrorFrom is the *QueryError for a QueryError the node sent, op naming
+// what the SDK was doing.
+func queryErrorFrom(op string, msg *memqlv1.QueryErrorMsg) *QueryError {
+	wire := msg.GetError()
+	return &QueryError{
+		Code:         wire.GetCode(),
+		ProtocolCode: wire.GetMetadata()["code"],
+		Reference:    wire.GetMetadata()["errorId"],
+		Message:      wire.GetMessage(),
+		op:           op,
+	}
+}
 
 // QueryClient provides convenience methods for MemQL query operations over gRPC.
 type QueryClient struct {
@@ -44,7 +101,7 @@ func (qc *QueryClient) executeRaw(ctx context.Context, query string) (any, error
 
 	// Check for error response.
 	if qErr := resp.GetQueryError(); qErr != nil {
-		return nil, fmt.Errorf("query error: %s", qErr.GetError().GetMessage())
+		return nil, queryErrorFrom("query error", qErr)
 	}
 
 	// Extract result.
@@ -123,7 +180,7 @@ func (qc *QueryClient) GetMyAccess(ctx context.Context) (*AccessSummary, error) 
 	}
 
 	if qErr := resp.GetQueryError(); qErr != nil {
-		return nil, fmt.Errorf("my access: %s", qErr.GetError().GetMessage())
+		return nil, queryErrorFrom("my access", qErr)
 	}
 
 	return accessSummaryFromProto(resp.GetMyAccessResult()), nil

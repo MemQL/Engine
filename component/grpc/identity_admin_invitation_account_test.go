@@ -2,8 +2,6 @@ package memql
 
 import (
 	"context"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 
@@ -14,6 +12,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // identity_admin_invitation_account_test.go -- the stream hands the account and
@@ -69,6 +68,15 @@ func (discardIdentityAudit) Log(context.Context, identity.AuditEvent) {}
 // returns the reply.
 func issueInvitationOverTheStream(t *testing.T, eng *invitationAccountEngine, request *memqlv1.IssueUserInvitationRequest) *memqlv1.IdentityAdminResult {
 	t.Helper()
+	reply, _ := issueInvitationLogging(t, eng, request)
+	return reply
+}
+
+// issueInvitationLogging is issueInvitationOverTheStream with the node's log:
+// what a refused request used to be told is there, under the reply's
+// error_id.
+func issueInvitationLogging(t *testing.T, eng *invitationAccountEngine, request *memqlv1.IssueUserInvitationRequest) (*memqlv1.IdentityAdminResult, *logLines) {
+	t.Helper()
 	svc, err := adminops.New(&adminops.Service{
 		Engine: eng,
 		Audit:  discardIdentityAudit{},
@@ -77,7 +85,8 @@ func issueInvitationOverTheStream(t *testing.T, eng *invitationAccountEngine, re
 		},
 	})
 	require.NoError(t, err)
-	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	log := &logLines{}
+	logger := log.logger()
 	stream := newCaptureStream(t)
 	session := &streamSession{
 		service:      &service{identityAdminHandler: svc, logger: logger},
@@ -91,7 +100,7 @@ func issueInvitationOverTheStream(t *testing.T, eng *invitationAccountEngine, re
 	require.NoError(t, session.handleIdentityAdmin(envelope, msg))
 	reply := stream.lastSent().GetIdentityAdminResult()
 	require.NotNil(t, reply, "no IdentityAdminResult was sent")
-	return reply
+	return reply, log
 }
 
 func TestTheIssueRequestCarriesTheAccountAndItsRole(t *testing.T) {
@@ -125,11 +134,14 @@ func TestTheIssueRequestCarriesTheAccountAndItsRole(t *testing.T) {
 		// none, and the reply says which choice is missing.
 		eng := &invitationAccountEngine{}
 
-		reply := issueInvitationOverTheStream(t, eng, &memqlv1.IssueUserInvitationRequest{Email: "kit@example.test", AccountRole: "admin"})
+		reply, log := issueInvitationLogging(t, eng, &memqlv1.IssueUserInvitationRequest{Email: "kit@example.test", AccountRole: "admin"})
 
 		require.False(t, reply.GetOk())
 		require.Equal(t, int32(adminops.CodeInvalidArgument), reply.GetErrorCode(), reply.GetErrorMessage())
-		require.Equal(t, "identity admin: choose the account this person joins", reply.GetErrorMessage())
+		require.Equal(t, publicerror.Message, reply.GetErrorMessage())
+		require.Regexp(t, publicRef, reply.GetErrorId())
+		line := loggedOnce(t, log, reply.GetErrorId(), "INFO")
+		require.Equal(t, "identity admin: choose the account this person joins", line["message"])
 		require.Empty(t, eng.minted())
 	})
 }

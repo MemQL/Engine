@@ -43,7 +43,8 @@ func TestARequestOverTheServersCapAsProtocolBuffersIsRefusedByItself(t *testing.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	svc := &stubMemqlService{}
-	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{serverCap: testServerCap}))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{serverCap: testServerCap, log: log}))
 
 	// 8000 zeros: 16 KB of JSON, under the cap and the frame limit, and about 88 KB
 	// as protocol buffers, over the cap.
@@ -63,10 +64,13 @@ func TestARequestOverTheServersCapAsProtocolBuffersIsRefusedByItself(t *testing.
 	require.Equal(t, messageID, frame["correlateTo"])
 	detail := refusal["error"].(map[string]any)
 	require.Equal(t, "ResourceExhausted", detail["code"])
+	// The code is the caller's; the sentence and the sizes are on the log under
+	// the refusal's reference.
+	require.Equal(t, "REQUEST_TOO_LARGE", detail["metadata"].(map[string]any)["code"])
+	line := refusalLine(t, log, detail)
 	require.Regexp(t, regexp.MustCompile(`^This request is too large to send: it is \d+ KiB and one request can carry at most 64 KiB\. Send less at once and try again\.$`),
-		detail["message"])
-	metadata := detail["metadata"].(map[string]any)
-	require.Equal(t, "REQUEST_TOO_LARGE", metadata["code"])
+		line["message"])
+	metadata := line["metadata"].(map[string]any)
 	require.Equal(t, strconv.Itoa(encoded), metadata["sizeBytes"], "the size is the one the server counts")
 	require.Equal(t, strconv.Itoa(testServerCap), metadata["limitBytes"])
 	require.Empty(t, receivedQueries(svc), "the server must never see a request the bridge refused")
@@ -89,7 +93,8 @@ func TestARequestIsMeasuredWithTheIdTheBridgeGivesIt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	svc := &stubMemqlService{}
-	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{serverCap: testServerCap}))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{serverCap: testServerCap, log: log}))
 
 	// Exactly at the cap as it was sent, with no request id: the id takes it over.
 	messageID := uuid.NewString()
@@ -100,11 +105,13 @@ func TestARequestIsMeasuredWithTheIdTheBridgeGivesIt(t *testing.T) {
 	require.True(t, ok, "a request the bridge's id took over the cap was not refused: %v", frame)
 	require.Equal(t, messageID, frame["correlateTo"])
 	require.Equal(t, messageID, refusal["requestId"], "a request with no request id is named by its message id")
-	metadata := refusal["error"].(map[string]any)["metadata"].(map[string]any)
-	require.Equal(t, "REQUEST_TOO_LARGE", metadata["code"])
+	detail := refusal["error"].(map[string]any)
+	require.Equal(t, "REQUEST_TOO_LARGE", detail["metadata"].(map[string]any)["code"])
 	withId := proto.Size(executeQueryMessage(messageID, messageID, query))
 	require.Equal(t, testServerCap+2+len(messageID), withId)
-	require.Equal(t, strconv.Itoa(withId), metadata["sizeBytes"], "the size is the request's with the id in it")
+	// The size is on the log under the refusal's reference.
+	require.Equal(t, strconv.Itoa(withId), refusalLine(t, log, detail)["metadata"].(map[string]any)["sizeBytes"],
+		"the size is the request's with the id in it")
 	require.Empty(t, receivedQueries(svc), "the server must never see a request the bridge refused")
 
 	// Exactly at the cap with the id in it: taken whole, and answered by that id.

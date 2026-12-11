@@ -391,6 +391,13 @@ func nodeEnv(t *testing.T, nodeType, httpAddress string) {
 // is printed if the test fails.
 func startNode(t *testing.T, ctx context.Context, name string, build func(*slog.Logger, string, Overrides) *App) *App {
 	t.Helper()
+	a, _ := startNodeLogging(t, ctx, name, build)
+	return a
+}
+
+// startNodeLogging is startNode, and the node's log, for a test that reads it.
+func startNodeLogging(t *testing.T, ctx context.Context, name string, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
+	t.Helper()
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	t.Cleanup(func() {
@@ -446,7 +453,7 @@ func startNode(t *testing.T, ctx context.Context, name string, build func(*slog.
 	seeds := a.engine.SeedMaterializer()
 	require.NotNil(t, seeds, "the %s node seeds its rows at start", name)
 	require.NoError(t, seeds.Start(readyCtx))
-	return a
+	return a, logs
 }
 
 // startupRow is the latest version of the row of concept whose short id is id,
@@ -550,6 +557,19 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.Write(p)
+}
+
+// linesWith is every line written that holds s.
+func (b *lockedBuffer) linesWith(s string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for _, line := range strings.Split(b.buf.String(), "\n") {
+		if strings.Contains(line, s) {
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // tail is the last n lines written.

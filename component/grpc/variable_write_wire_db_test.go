@@ -17,6 +17,7 @@ import (
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/provenance"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // TWO WRITE RULES OF THE PLATFORM'S CONFIGURATION ROWS, THROUGH THE REQUEST
@@ -44,6 +45,8 @@ type wireConfigHarness struct {
 	eng    *memqlengine.MemQLEngine
 	suffix string
 	stored func(conceptName, id string) (versions int, payload map[string]any)
+	// logs is each session's log, where a refusal's sentence is.
+	logs map[*captureStream]*logLines
 }
 
 func newWireConfigHarness(t *testing.T) *wireConfigHarness {
@@ -58,6 +61,7 @@ func newWireConfigHarness(t *testing.T) *wireConfigHarness {
 	require.NoError(t, eng.Init(concept.DefaultRegistry()))
 	return &wireConfigHarness{
 		t: t, eng: eng, suffix: fmt.Sprintf("wire-%d", time.Now().UnixNano()),
+		logs: map[*captureStream]*logLines{},
 		stored: func(conceptName, id string) (int, map[string]any) {
 			t.Helper()
 			var nodes []concept.MemoryNode
@@ -84,8 +88,10 @@ func (h *wireConfigHarness) actor(who string, role auth.Role) context.Context {
 // session is one role's stream, as the interceptor presents it: client origin
 // on every request-derived context.
 func (h *wireConfigHarness) session(who string, role auth.Role) (*streamSession, *captureStream) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	log := &logLines{}
+	logger := log.logger()
 	cs := newCaptureStream(h.t)
+	h.logs[cs] = log
 	cs.ctx = auth.ContextWithClientOrigin(auth.ContextWithToken(context.Background(), &auth.TokenInfo{Subject: who}))
 	return &streamSession{
 		service: &service{engine: h.eng, logger: logger}, stream: cs, logger: logger,
@@ -95,7 +101,8 @@ func (h *wireConfigHarness) session(who string, role auth.Role) (*streamSession,
 }
 
 // outcome waits for a request's answer: the nodes it returned, or the refusal
-// it got.
+// it got -- the sentence on the session's log under the reference the caller
+// was sent with the fixed message.
 func (h *wireConfigHarness) outcome(cs *captureStream, requestId string) (nodes int, payload map[string]any, refusal string) {
 	h.t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
@@ -104,7 +111,10 @@ func (h *wireConfigHarness) outcome(cs *captureStream, requestId string) (nodes 
 		for _, m := range cs.sent {
 			if qe := m.GetQueryError(); qe != nil && qe.GetRequestId() == requestId {
 				cs.mu.Unlock()
-				return 0, nil, qe.GetError().GetMessage()
+				require.Equal(h.t, publicerror.Message, qe.GetError().GetMessage())
+				lines := h.logs[cs].under(h.t, qe.GetError().GetMetadata()["errorId"])
+				require.Len(h.t, lines, 1, "the refusal's reference names no one log line")
+				return 0, nil, fmt.Sprint(lines[0]["message"])
 			}
 			if qr := m.GetQueryResult(); qr != nil && qr.GetRequestId() == requestId && qr.GetDone() {
 				cs.mu.Unlock()

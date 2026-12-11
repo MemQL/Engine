@@ -34,6 +34,7 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // authSessionSummary is the minimal projection the session handlers read
@@ -459,14 +460,14 @@ type AuthSessionInsert struct {
 	ExpiresAt   time.Time
 }
 
-// sendAuthSessionError emits a QueryErrorMsg with an error ID stamped
-// into metadata and logs with context.
+// sendAuthSessionError answers a session operation the node could not finish:
+// it logs the stage and the error under a reference of its own, then sends the
+// QueryError through the seam with that reference (answerQueryError).
 func (s *streamSession) sendAuthSessionError(requestId, correlate string, code codes.Code, message string, err error) error {
-	eid := generateErrorId()
-	if s.logger != nil {
-		s.logger.Error(message, "error", err, "errorId", eid, "requestId", requestId)
-	}
-	return s.sendQueryErrorWithMetadata(requestId, correlate, code, message, map[string]string{"errorId": eid})
+	ref := publicerror.NewRef()
+	publicerror.Record(s.streamContext(), s.logger, ref, kindOf(code),
+		"request_id", requestId, "grpc_code", code.String(), "message", message, "error", fmt.Sprint(err))
+	return s.answerQueryError(requestId, correlate, code, ref, message, nil)
 }
 
 // handleRevokeSession revokes ONE named session belonging to the caller

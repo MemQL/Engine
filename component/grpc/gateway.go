@@ -13,6 +13,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/core/grpclimits"
 	"github.com/MemQL/Engine/core/id"
+	"github.com/MemQL/Engine/core/publicerror"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -151,11 +152,11 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 
 	req, err := decodeQueryRequest(r)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		g.writeError(w, r, http.StatusBadRequest, publicerror.Refusal, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.GetQuery()) == "" {
-		writeJSONError(w, http.StatusBadRequest, "query cannot be empty")
+		g.writeError(w, r, http.StatusBadRequest, publicerror.Refusal, "query cannot be empty")
 		return
 	}
 
@@ -165,13 +166,13 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 	ctx = g.attachMetadata(ctx, r.Header)
 	stream, err := g.client.Stream(ctx)
 	if err != nil {
-		writeGRPCError(w, err)
+		g.writeGRPCError(w, r, err)
 		return
 	}
 	defer stream.CloseSend()
 
 	if err := g.sendClientHello(stream); err != nil {
-		writeGRPCError(w, err)
+		g.writeGRPCError(w, r, err)
 		return
 	}
 
@@ -187,7 +188,7 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	if err := stream.Send(execMsg); err != nil {
-		writeGRPCError(w, err)
+		g.writeGRPCError(w, r, err)
 		return
 	}
 
@@ -198,7 +199,7 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if recvErr != nil {
-			writeGRPCError(w, recvErr)
+			g.writeGRPCError(w, r, recvErr)
 			return
 		}
 
@@ -209,22 +210,24 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 			}
 			response.Result = payload.QueryResult.GetResult()
 			if payload.QueryResult.GetDone() {
-				writeQueryResponse(w, http.StatusOK, response)
+				g.writeQueryResponse(w, r, http.StatusOK, response)
 				return
 			}
 		case *memqlv1.MemqlServerMessage_QueryError:
 			if payload.QueryError.GetRequestId() != requestId {
 				continue
 			}
+			// The server's answer, already public (sendQueryErrorWithMetadata):
+			// relayed as it was sent.
 			if payload.QueryError.GetError() != nil {
 				response.Errors = append(response.Errors, payload.QueryError.GetError())
 			}
-			writeQueryResponse(w, http.StatusOK, response)
+			g.writeQueryResponse(w, r, http.StatusOK, response)
 			return
 		}
 	}
 
-	writeQueryResponse(w, http.StatusOK, response)
+	g.writeQueryResponse(w, r, http.StatusOK, response)
 }
 
 func (g *Gateway) sendClientHello(stream memqlv1.MemqlService_StreamClient) error {
@@ -296,25 +299,41 @@ func writeMethodNotAllowed(w http.ResponseWriter) {
 	http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 }
 
-func writeJSONError(w http.ResponseWriter, statusCode int, message string) {
+// writeError answers a failure of the gateway's own: the status, and
+// {"error": <the fixed message>, "error_id": <reference>} where the reference is
+// the one diagnosis is logged under first. attrs are logged with it.
+func (g *Gateway) writeError(w http.ResponseWriter, r *http.Request, statusCode int, kind publicerror.Kind, diagnosis string, attrs ...any) {
+	ref := publicerror.RefFrom(r.Context())
+	if ref == "" {
+		ref = publicerror.NewRef()
+	}
+	line := append([]any{"path", r.URL.Path, "status", statusCode, "message", diagnosis}, attrs...)
+	publicerror.Record(r.Context(), g.logger, ref, kind, line...)
+	writePublicError(w, statusCode, ref)
+}
+
+// writePublicError writes the gateway's failure body under ref, which is
+// already on a log line: the gateway's, or the server's when it is relayed.
+func writePublicError(w http.ResponseWriter, statusCode int, ref string) {
 	if w == nil {
 		return
 	}
 	type errorPayload struct {
-		Error string `json:"error"`
+		Error   string `json:"error"`
+		ErrorId string `json:"error_id"`
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
-	_ = json.NewEncoder(w).Encode(errorPayload{Error: strings.TrimSpace(message)})
+	_ = json.NewEncoder(w).Encode(errorPayload{Error: publicerror.Message, ErrorId: ref})
 }
 
-func writeQueryResponse(w http.ResponseWriter, statusCode int, resp *queryResponse) {
+func (g *Gateway) writeQueryResponse(w http.ResponseWriter, r *http.Request, statusCode int, resp *queryResponse) {
 	if w == nil {
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
 	if resp == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statusCode)
 		_, _ = w.Write([]byte("{}"))
 		return
 	}
@@ -384,22 +403,36 @@ func writeQueryResponse(w http.ResponseWriter, statusCode int, resp *queryRespon
 	}
 	// If no errors, omit the errors field entirely
 
+	// Encoded before anything is written, so a failure to encode is answered
+	// with a status of its own and not after a 200 already sent.
 	data, err := json.Marshal(output)
 	if err != nil {
-		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+		g.writeError(w, r, http.StatusInternalServerError, publicerror.Failure, "could not encode the response", "error", err.Error())
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
 	_, _ = w.Write(data)
 }
 
-func writeGRPCError(w http.ResponseWriter, err error) {
+// writeGRPCError answers a stream that failed, with the status its code maps
+// to. A failure the server ended the stream with carries the server's
+// reference in its ErrorInfo (withPublicErrors): a trusted upstream reference,
+// relayed without a second one or a line of the gateway's. Any other -- the
+// server could not be reached, the connection broke -- is the gateway's own,
+// logged under a reference it mints.
+func (g *Gateway) writeGRPCError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == nil {
-		writeJSONError(w, http.StatusInternalServerError, "memql gateway error")
+		g.writeError(w, r, http.StatusInternalServerError, publicerror.Failure, "the stream failed without an error")
 		return
 	}
 	st := status.Convert(err)
 	code := mapGRPCCodeToHTTP(st.Code())
-	writeJSONError(w, code, st.Message())
+	if _, ref := statusReference(st); publicerror.IsRef(ref) {
+		writePublicError(w, code, ref)
+		return
+	}
+	g.writeError(w, r, code, kindOf(st.Code()), st.Message(), "grpc_code", st.Code().String())
 }
 
 func mapGRPCCodeToHTTP(code codes.Code) int {

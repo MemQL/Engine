@@ -43,15 +43,18 @@ func TestASessionThatHasNotSignedInKeepsTheSmallFrameLimit(t *testing.T) {
 		require.Len(t, queries[0], queryBytes, "the server must receive the request whole")
 	})
 
+	// The refusal says its code, the fixed message and a reference; the
+	// sentence and the sizes are on the log under the reference.
 	t.Run("not signed in, it is refused by itself", func(t *testing.T) {
 		svc := &stubMemqlService{}
-		conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{anonymous: true}))
+		log := &bridgeLog{}
+		conn := dialBridge(t, ctx, startBridgeWith(t, Options{}, svc, bridgeSetup{anonymous: true, log: log}))
 		messageID, requestID := uuid.NewString(), uuid.NewString()
 		size := writeStreamed(t, ctx, conn, queryRequest(messageID, requestID, queryBytes))
 		detail := requireRefused(t, ctx, conn, messageID, requestID)
-		require.Equal(t, "This request is too large to send: it is 6.1 MiB and one request can carry at most 5 MiB. Send less at once and try again.",
-			detail["message"])
-		require.Equal(t, map[string]any{"code": "REQUEST_TOO_LARGE", "sizeBytes": strconv.FormatInt(size, 10), "limitBytes": "5242880"}, detail["metadata"])
+		refusedWith(t, log, detail,
+			"This request is too large to send: it is 6.1 MiB and one request can carry at most 5 MiB. Send less at once and try again.",
+			map[string]any{"code": "REQUEST_TOO_LARGE", "sizeBytes": strconv.FormatInt(size, 10), "limitBytes": "5242880"})
 		require.Empty(t, receivedQueries(svc), "the server must never see a request the bridge refused")
 		requireTheSessionCarriesOn(t, ctx, conn)
 
@@ -66,11 +69,12 @@ func TestASessionThatHasNotSignedInKeepsTheSmallFrameLimit(t *testing.T) {
 
 	t.Run("not signed in, a smaller limit the operator set still holds", func(t *testing.T) {
 		svc := &stubMemqlService{}
-		conn := dialBridge(t, ctx, startBridgeWith(t, Options{MaxMessageBytes: 64 << 10}, svc, bridgeSetup{anonymous: true}))
+		log := &bridgeLog{}
+		conn := dialBridge(t, ctx, startBridgeWith(t, Options{MaxMessageBytes: 64 << 10}, svc, bridgeSetup{anonymous: true, log: log}))
 		messageID, requestID := uuid.NewString(), uuid.NewString()
 		writeStreamed(t, ctx, conn, queryRequest(messageID, requestID, 100<<10))
 		detail := requireRefused(t, ctx, conn, messageID, requestID)
-		require.Equal(t, "65536", detail["metadata"].(map[string]any)["limitBytes"])
+		require.Equal(t, "65536", refusalLine(t, log, detail)["metadata"].(map[string]any)["limitBytes"])
 		requireTheSessionCarriesOn(t, ctx, conn)
 	})
 }

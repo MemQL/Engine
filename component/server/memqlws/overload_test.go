@@ -114,7 +114,8 @@ func TestAnOverloadedBridgeAnswersTheRequestItRefused(t *testing.T) {
 	defer cancel()
 	hold := make(chan struct{})
 	svc := &stubMemqlService{hold: hold}
-	conn := dialBridge(t, ctx, startBridge(t, Options{MaxConcurrentRequests: 1}, svc))
+	log := &bridgeLog{}
+	conn := dialBridge(t, ctx, startBridgeWith(t, Options{MaxConcurrentRequests: 1}, svc, bridgeSetup{log: log}))
 	sdk := newSDKDispatcher(ctx, conn)
 
 	// One request in flight, one in the dispatcher's hand and defaultMaxPending
@@ -165,7 +166,8 @@ func TestAnOverloadedBridgeAnswersTheRequestItRefused(t *testing.T) {
 		require.Equal(t, request.requestID, refusal["requestId"])
 		detail := refusal["error"].(map[string]any)
 		require.Equal(t, "ResourceExhausted", detail["code"])
-		require.Equal(t, "too many concurrent MemQL queries", detail["message"])
+		// The sentence is on the log under the refusal's reference.
+		refusedWith(t, log, detail, "too many concurrent MemQL queries", nil)
 		require.Equal(t, request.messageID, frame["correlateTo"])
 	}
 	refusedWhileHeld := len(settled)

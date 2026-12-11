@@ -15,6 +15,7 @@ import (
 
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
 // session_standing_replicas_db_test.go -- a change made through ONE replica
@@ -168,24 +169,43 @@ func endsByItself(t *testing.T, stream memqlv1.MemqlService_StreamClient, within
 
 func mustBeRefused(t *testing.T, r *replica, token, why string) {
 	t.Helper()
-	if _, _, err := r.dial(t, token); status.Code(err) != codes.Unauthenticated || !strings.Contains(err.Error(), why) {
-		t.Errorf("a new stream on the other replica: err=%v, want Unauthenticated %q", err, why)
-	}
-	// Over HTTP the refusal says why by its code; the sentence is on the log
-	// line under the body's error_id.
+	// The stream and HTTP both say why by its code; the sentence is on the
+	// log line under the reference they carry.
 	code := refusalCodes[why]
+	if _, _, err := r.dial(t, token); !refusedAs(err, code) {
+		t.Errorf("a new stream on the other replica: err=%v, want Unauthenticated %q", err, code)
+	}
 	got, reached := r.get("/memql/query", token, nil)
 	if got.Code != http.StatusUnauthorized || reached || code == "" || !strings.Contains(got.Body.String(), `"code":"`+code+`"`) {
 		t.Errorf("an HTTP request on the other replica: status %d body %q, want 401 %q", got.Code, got.Body, code)
 	}
 }
 
-// refusalCodes is the code an HTTP refusal answers with, by the refusal's
-// sentence.
+// refusalCodes is the code a refusal answers with, by the refusal's sentence.
 var refusalCodes = map[string]string{
 	"session revoked":    "session_revoked",
 	"token revoked":      "token_revoked",
 	"account not active": "account_not_active",
+}
+
+// refusedAs reports whether a stream ended as a standing refusal with code,
+// as the server's outermost layer ends one: Unauthenticated,
+// the fixed message, and one ErrorInfo whose reason is the code and whose
+// metadata holds the reference of the line that holds the sentence.
+func refusedAs(err error, code string) bool {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.Unauthenticated || st.Message() != publicerror.Message {
+		return false
+	}
+	details := st.Details()
+	if len(details) != 1 {
+		return false
+	}
+	info, ok := details[0].(interface {
+		GetReason() string
+		GetMetadata() map[string]string
+	})
+	return ok && info.GetReason() == code && publicerror.IsRef(info.GetMetadata()["error_id"])
 }
 
 func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
@@ -222,8 +242,8 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 
 		// The client sends nothing more. The stream on B ends anyway.
 		err = endsByItself(t, stream, patient)
-		if status.Code(err) != codes.Unauthenticated || !strings.Contains(err.Error(), "session revoked") {
-			t.Errorf("the open stream on B ended with %v, want Unauthenticated session revoked", err)
+		if !refusedAs(err, "session_revoked") {
+			t.Errorf("the open stream on B ended with %v, want Unauthenticated session_revoked", err)
 		}
 		mustBeRefused(t, b, token, "session revoked")
 		mustBeRefused(t, b, session.first, "session revoked")
@@ -269,8 +289,8 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 		// B was told nothing. Its stream on the same session ends at its next
 		// check, and nothing of the session opens there again.
 		err = endsByItself(t, onB, patient)
-		if status.Code(err) != codes.Unauthenticated || !strings.Contains(err.Error(), "session revoked") {
-			t.Errorf("the open stream on B ended with %v, want Unauthenticated session revoked", err)
+		if !refusedAs(err, "session_revoked") {
+			t.Errorf("the open stream on B ended with %v, want Unauthenticated session_revoked", err)
 		}
 		mustBeRefused(t, b, tokenOnA, "session revoked")
 		mustBeRefused(t, b, session.first, "session revoked")
@@ -293,8 +313,8 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 
 		// The stream B opened as an admin does not stay an admin's stream.
 		err = endsByItself(t, stream, patient)
-		if status.Code(err) != codes.Unauthenticated || !strings.Contains(err.Error(), "token revoked") {
-			t.Errorf("the open stream on B ended with %v, want Unauthenticated token revoked", err)
+		if !refusedAs(err, "token_revoked") {
+			t.Errorf("the open stream on B ended with %v, want Unauthenticated token_revoked", err)
 		}
 		mustBeRefused(t, b, asAdmin, "token revoked")
 
@@ -320,8 +340,8 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 		a.deactivate(t, user)
 
 		err = endsByItself(t, stream, patient)
-		if status.Code(err) != codes.Unauthenticated || !strings.Contains(err.Error(), "account not active") {
-			t.Errorf("the open stream on B ended with %v, want Unauthenticated account not active", err)
+		if !refusedAs(err, "account_not_active") {
+			t.Errorf("the open stream on B ended with %v, want Unauthenticated account_not_active", err)
 		}
 		mustBeRefused(t, b, token, "account not active")
 	})

@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -48,6 +49,13 @@ func gateTestEngine(t *testing.T) *memqlengine.MemQLEngine {
 func gateTestSession(t *testing.T, eng *memqlengine.MemQLEngine, role auth.Role) (*streamSession, *captureStream) {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
+	return gateTestSessionLogging(t, eng, role, logger)
+}
+
+// gateTestSessionLogging is gateTestSession writing to logger: what a failed
+// request used to be told is on the log, under the reference it got.
+func gateTestSessionLogging(t *testing.T, eng *memqlengine.MemQLEngine, role auth.Role, logger *slog.Logger) (*streamSession, *captureStream) {
+	t.Helper()
 	svc := &service{engine: eng, logger: logger}
 	cs := newCaptureStream(t)
 	cs.ctx = auth.ContextWithToken(context.Background(), &auth.TokenInfo{Subject: "v1:identity:user:gate-3179"})
@@ -125,8 +133,12 @@ func TestExecuteQueryGate_ReaderRefusedMutation(t *testing.T) {
 		t.Fatal("precondition: writer must hold create-on-data")
 	}
 
+	// The engine's words are on the log under the reference each answer
+	// carries; "database" in them is what tells an admitted
+	// request, which reached the DB-less engine, from a refused one.
 	t.Run("reader refused", func(t *testing.T) {
-		s, cs := gateTestSession(t, eng, auth.RoleReader)
+		log := &logLines{}
+		s, cs := gateTestSessionLogging(t, eng, auth.RoleReader, log.logger())
 		driveGateQuery(t, s, "req-reader-write", gateMutationQuery)
 		qe := queryErrorFor(cs, "req-reader-write")
 		if qe == nil {
@@ -136,32 +148,38 @@ func TestExecuteQueryGate_ReaderRefusedMutation(t *testing.T) {
 			t.Fatalf("reader refusal code = %q, want %q (message: %s)",
 				qe.GetCode(), codes.PermissionDenied.String(), qe.GetMessage())
 		}
+		ref := publicQueryError(t, qe, codes.PermissionDenied, "")
+		loggedOnce(t, log, ref, "INFO", `role \"reader\"`)
 	})
 
 	t.Run("writer admitted", func(t *testing.T) {
-		s, cs := gateTestSession(t, eng, auth.RoleWriter)
+		log := &logLines{}
+		s, cs := gateTestSessionLogging(t, eng, auth.RoleWriter, log.logger())
 		driveGateQuery(t, s, "req-writer-write", gateMutationQuery)
 		qe := awaitQueryError(t, cs, "req-writer-write")
 		if qe.GetCode() == codes.PermissionDenied.String() {
 			t.Fatalf("writer refused a mutation: %s", qe.GetMessage())
 		}
 		// Positively confirm it reached EXECUTION, not just "wasn't denied".
-		if !strings.Contains(strings.ToLower(qe.GetMessage()), "database") {
-			t.Fatalf("writer's mutation did not reach the engine; outcome was %s: %s",
-				qe.GetCode(), qe.GetMessage())
+		line := loggedOnce(t, log, qe.GetMetadata()["errorId"], "ERROR")
+		if !strings.Contains(strings.ToLower(fmt.Sprint(line["message"])), "database") {
+			t.Fatalf("writer's mutation did not reach the engine; outcome was %s: %v",
+				qe.GetCode(), line["message"])
 		}
 	})
 
 	t.Run("reader still reads", func(t *testing.T) {
-		s, cs := gateTestSession(t, eng, auth.RoleReader)
+		log := &logLines{}
+		s, cs := gateTestSessionLogging(t, eng, auth.RoleReader, log.logger())
 		driveGateQuery(t, s, "req-reader-read", gateReadQuery)
 		qe := awaitQueryError(t, cs, "req-reader-read")
 		if qe.GetCode() == codes.PermissionDenied.String() {
 			t.Fatalf("reader refused a READ; the gate is coarse, not a lockout: %s", qe.GetMessage())
 		}
-		if !strings.Contains(strings.ToLower(qe.GetMessage()), "database") {
-			t.Fatalf("reader's query did not reach the engine; outcome was %s: %s",
-				qe.GetCode(), qe.GetMessage())
+		line := loggedOnce(t, log, qe.GetMetadata()["errorId"], "ERROR")
+		if !strings.Contains(strings.ToLower(fmt.Sprint(line["message"])), "database") {
+			t.Fatalf("reader's query did not reach the engine; outcome was %s: %v",
+				qe.GetCode(), line["message"])
 		}
 	})
 }
