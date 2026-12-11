@@ -30,6 +30,7 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/component/memql"
@@ -54,9 +55,9 @@ const nodesRedirectURI = "http://127.0.0.1:7421/callback"
 // Nothing is seeded, and each node reaches the other only as two programs
 // would: over the database they share and over HTTP.
 //
-// The owner is claimed on the sign-in node as the local installer claims one:
-// the bootstrap enrolment is begun on the store, where the setup page begins
-// it, and finished with a passkey through the node's HTTP server. The owner
+// The owner is claimed on the sign-in node from outside it, as a local
+// instance is claimed: the owner's enrolment is begun with POST /setup and
+// finished with a passkey, both through the node's HTTP server. The owner
 // then signs in there -- an auth code bound by PKCE, redeemed at the token
 // endpoint -- and opens a stream on the API node, whose verifier fetches the
 // sign-in node's key set over HTTP. The claim set up the owner's organization
@@ -132,8 +133,6 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.Empty(t, seeded["ownerUserId"], "the seed leaves the account ownerless")
 
 	// 3. THE CLAIM, on the sign-in node.
-	cfg, err := identity.LoadConfigFromEnv()
-	require.NoError(t, err)
 	store := &identity.Store{Engine: signIn.engine, Logger: signIn.Logger, DirectDB: func() *sql.DB {
 		if db := signIn.directDBGetter()(); db != nil {
 			return db.DB
@@ -144,19 +143,20 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NoError(t, err)
 	require.False(t, hasOwner, "a brand-new database has no owner")
 
-	release, err := store.AcquireBootstrapGate(ctx)
-	require.NoError(t, err)
-	enrolment, err := store.BeginBootstrapEnrollmentLocked(ctx, cfg, identity.ClusterSettingsRow{
-		ClusterDomain:      "test",
-		BrandName:          "Example Organization",
-		BootstrapEmail:     "owner@example.test",
-		BootstrapFirstName: "Ada",
-		BootstrapLastName:  "Owner",
-	}, nil, false)
-	release()
-	require.NoError(t, err)
+	claimDetails := identityhttp.SetupRequest{
+		Domain:         "test",
+		BrandName:      "Example Organization",
+		OwnerEmail:     "owner@example.test",
+		OwnerFirstName: "Ada",
+		OwnerLastName:  "Owner",
+	}
+	status, body := postToNode(t, signInHTTP, "/setup", "", claimDetails)
+	require.Equal(t, http.StatusOK, status, string(body))
+	var claim identityhttp.SetupResponse
+	require.NoError(t, json.Unmarshal(body, &claim))
+	enrolment := claim.BootstrapToken
 
-	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Bootstrap "+enrolment, map[string]string{})
+	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Bootstrap "+enrolment, map[string]string{})
 	require.Equal(t, http.StatusOK, status, string(body))
 	var creation identityhttp.WebAuthnRegisterBeginResponse
 	require.NoError(t, json.Unmarshal(body, &creation))
@@ -170,8 +170,8 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	// The claim's own writes start automations that write rows it goes on to
 	// write: renaming the seeded account starts refreshAccountGroup, which
 	// renames the account's group and adds the owner to it, as the claim does.
-	// A claim that loses that race answers bootstrap_incomplete, and the setup
-	// page retries the step, which resumes at the same rows with the passkey
+	// A claim that loses that race answers bootstrap_incomplete, and the client
+	// retries the step, which resumes at the same rows with the passkey
 	// already recorded.
 	for attempt := 1; ; attempt++ {
 		status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Bootstrap "+enrolment, identityhttp.WebAuthnRegisterFinishRequest{
@@ -188,6 +188,8 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	hasOwner, err = store.HasOwnerUser(ctx)
 	require.NoError(t, err)
 	require.True(t, hasOwner, "the claim made an owner")
+	status, body = postToNode(t, signInHTTP, "/setup", "", claimDetails)
+	require.Equal(t, http.StatusNotFound, status, "a claimed instance still answered setup: %s", body)
 
 	// The claim configured the account the seed wrote: the owner's
 	// organization, under the name the claim gave it.
@@ -197,58 +199,8 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	ownerID, _ := claimed["ownerUserId"].(string)
 	require.Equal(t, string(handle), memql.BareShortId(ownerID))
 
-	// 4. THE SIGN-IN, on the sign-in node: the passkey on its page, an auth
-	// code on the client's loopback callback, and the code redeemed with the
-	// PKCE verifier only the client holds.
-	secret := make([]byte, 32)
-	_, err = rand.Read(secret)
-	require.NoError(t, err)
-	codeVerifier := base64.RawURLEncoding.EncodeToString(secret)
-	codeChallenge := sha256.Sum256([]byte(codeVerifier))
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/login/begin", "", identityhttp.WebAuthnLoginBeginRequest{
-		ClientId:            "example-client",
-		RedirectURI:         nodesRedirectURI,
-		State:               "fresh-nodes",
-		CodeChallenge:       base64.RawURLEncoding.EncodeToString(codeChallenge[:]),
-		CodeChallengeMethod: "S256",
-	})
-	require.Equal(t, http.StatusOK, status, string(body))
-	var request identityhttp.WebAuthnLoginBeginResponse
-	require.NoError(t, json.Unmarshal(body, &request))
-
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/login/finish", "", identityhttp.WebAuthnLoginFinishRequest{
-		ChallengeId: request.ChallengeId,
-		Credential:  passkey.assert(t, request.RequestOptions.Response.Challenge.String(), string(handle)),
-	})
-	require.Equal(t, http.StatusOK, status, string(body))
-	var signedIn identityhttp.WebAuthnLoginFinishResponse
-	require.NoError(t, json.Unmarshal(body, &signedIn))
-	require.True(t, signedIn.Success, signedIn.Error)
-	callback, err := url.Parse(signedIn.RedirectTo)
-	require.NoError(t, err)
-	require.Equal(t, "fresh-nodes", callback.Query().Get("state"))
-
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {callback.Query().Get("code")},
-		"client_id":     {"example-client"},
-		"redirect_uri":  {nodesRedirectURI},
-		"code_verifier": {codeVerifier},
-	}
-	tokenRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+signInHTTP+"/oauth/token", strings.NewReader(form.Encode()))
-	require.NoError(t, err)
-	asBehindTheProxy(tokenRequest)
-	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	status, body = sendToNode(t, tokenRequest)
-	require.Equal(t, http.StatusOK, status, string(body))
-	var tokens struct {
-		AccessToken  string `json:"access_token"`
-		TokenType    string `json:"token_type"`
-		RefreshToken string `json:"refresh_token"`
-	}
-	require.NoError(t, json.Unmarshal(body, &tokens))
-	require.Equal(t, "Bearer", tokens.TokenType)
-	require.NotEmpty(t, tokens.AccessToken)
+	// 4. THE SIGN-IN, on the sign-in node (passkeySignIn).
+	tokens := passkeySignIn(t, ctx, signInHTTP, passkey, string(handle), "fresh-nodes")
 
 	// 5. THE NAMED QUERY, on the API node's stream, through the SDK.
 	conn, err := client.Connect(ctx, client.ConnectConfig{
@@ -282,7 +234,66 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.Len(t, members, 1, "the owner is the group's one member")
 	require.Equal(t, string(handle), members[0]["userId"])
 
-	// 7. THE STANDING READ, asked of the sign-in node through the SDK with
+	// 7. A DEVELOPER, BROUGHT IN BY THE OWNER WITH NO MAIL: the owner creates
+	// the person on the API node and issues an enrolment link there; the
+	// person enrols a passkey with it on the sign-in node, signs in as the
+	// owner did, and the API node answers them as a developer.
+	const developerID = "developer-one"
+	_, err = queries.CreateUser(ctx, client.CreateUserArgs{
+		UserId:       developerID,
+		DisplayName:  "Grace Developer",
+		PrimaryEmail: "developer@example.test",
+		Role:         "developer",
+	})
+	require.NoError(t, err)
+	reply, err := conn.Dispatcher().SendAndWait(ctx, &memqlv1.MemqlClientMessage{
+		Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: &memqlv1.IdentityAdminMsg{
+			RequestId: "enrol-the-developer",
+			Request: &memqlv1.IdentityAdminMsg_IssueEnrolmentLink{
+				IssueEnrolmentLink: &memqlv1.IssueEnrolmentLinkRequest{UserId: developerID},
+			},
+		}},
+	})
+	require.NoError(t, err)
+	issued := reply.GetIdentityAdminResult()
+	require.NotNil(t, issued, "the API node answered the enrolment link with %v", reply)
+	require.True(t, issued.GetOk(), issued.GetErrorMessage())
+	link, err := url.Parse(issued.GetEnrolmentUrl())
+	require.NoError(t, err)
+	enrolmentCode := link.Query().Get("code")
+	require.NotEmpty(t, enrolmentCode, "the link carries its code: %s", link.Redacted())
+
+	developerKey := newNodesPasskey(t)
+	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
+	require.Equal(t, http.StatusOK, status, string(body))
+	var developerCreation identityhttp.WebAuthnRegisterBeginResponse
+	require.NoError(t, json.Unmarshal(body, &developerCreation))
+	encodedDeveloper, ok := developerCreation.CreationOptions.Response.User.ID.(string)
+	require.True(t, ok, "the user handle is sent as base64url text")
+	developerHandle, err := base64.RawURLEncoding.DecodeString(encodedDeveloper)
+	require.NoError(t, err)
+	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Enrolment "+enrolmentCode, identityhttp.WebAuthnRegisterFinishRequest{
+		ChallengeId: developerCreation.ChallengeId,
+		Credential:  developerKey.create(t, developerCreation.CreationOptions.Response.Challenge.String()),
+	})
+	require.Equal(t, http.StatusOK, status, string(body))
+
+	developerTokens := passkeySignIn(t, ctx, signInHTTP, developerKey, string(developerHandle), "developer")
+	developerConn, err := client.Connect(ctx, client.ConnectConfig{
+		Endpoint: apiStream,
+		Token:    developerTokens.AccessToken,
+		Logger:   api.Logger,
+	})
+	require.NoError(t, err)
+	t.Cleanup(developerConn.Close)
+	result, err = client.NewQueryClient(developerConn.Dispatcher()).CurrentUser(ctx, client.CurrentUserArgs{})
+	require.NoError(t, err)
+	rows = result.Rows()
+	require.Len(t, rows, 1, "currentUser answers with the developer's own row")
+	require.Equal(t, developerID, rows[0]["id"])
+	require.Equal(t, "developer", rows[0]["role"])
+
+	// 8. THE STANDING READ, asked of the sign-in node through the SDK with
 	// the sign-in's own token, as a server holding the sign-in asks it: the
 	// sign-in stands, and a second read answers the same revision.
 	signInNode := "http://" + signInHTTP
@@ -294,13 +305,73 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, standing, again, "an unchanged sign-in read two answers")
 
-	// 8. THE SIGN-OUT, through the sign-in node's logout: the same token,
+	// 9. THE SIGN-OUT, through the sign-in node's logout: the same token,
 	// still within its life, now reads as a sign-in that has ended.
 	status, body = postToNode(t, signInHTTP, "/auth/logout", "", map[string]string{"refresh_token": tokens.RefreshToken})
 	require.Equal(t, http.StatusNoContent, status, string(body))
 	standing, err = client.ReadStanding(ctx, nil, signInNode, tokens.AccessToken)
 	require.NoError(t, err)
 	require.Equal(t, client.Standing{SignedOut: true}, standing)
+}
+
+// passkeySignIn signs a person in on the sign-in node as a client does: the
+// passkey on its page, an auth code on the client's loopback callback, and
+// the code redeemed with the PKCE verifier only the client holds.
+func passkeySignIn(t *testing.T, ctx context.Context, signInHTTP string, passkey *nodesPasskey, handle, state string) signedInTokens {
+	t.Helper()
+	secret := make([]byte, 32)
+	_, err := rand.Read(secret)
+	require.NoError(t, err)
+	codeVerifier := base64.RawURLEncoding.EncodeToString(secret)
+	codeChallenge := sha256.Sum256([]byte(codeVerifier))
+	status, body := postToNode(t, signInHTTP, "/auth/webauthn/login/begin", "", identityhttp.WebAuthnLoginBeginRequest{
+		ClientId:            "example-client",
+		RedirectURI:         nodesRedirectURI,
+		State:               state,
+		CodeChallenge:       base64.RawURLEncoding.EncodeToString(codeChallenge[:]),
+		CodeChallengeMethod: "S256",
+	})
+	require.Equal(t, http.StatusOK, status, string(body))
+	var request identityhttp.WebAuthnLoginBeginResponse
+	require.NoError(t, json.Unmarshal(body, &request))
+
+	status, body = postToNode(t, signInHTTP, "/auth/webauthn/login/finish", "", identityhttp.WebAuthnLoginFinishRequest{
+		ChallengeId: request.ChallengeId,
+		Credential:  passkey.assert(t, request.RequestOptions.Response.Challenge.String(), handle),
+	})
+	require.Equal(t, http.StatusOK, status, string(body))
+	var signedIn identityhttp.WebAuthnLoginFinishResponse
+	require.NoError(t, json.Unmarshal(body, &signedIn))
+	require.True(t, signedIn.Success, signedIn.Error)
+	callback, err := url.Parse(signedIn.RedirectTo)
+	require.NoError(t, err)
+	require.Equal(t, state, callback.Query().Get("state"))
+
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {callback.Query().Get("code")},
+		"client_id":     {"example-client"},
+		"redirect_uri":  {nodesRedirectURI},
+		"code_verifier": {codeVerifier},
+	}
+	tokenRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+signInHTTP+"/oauth/token", strings.NewReader(form.Encode()))
+	require.NoError(t, err)
+	asBehindTheProxy(tokenRequest)
+	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	status, body = sendToNode(t, tokenRequest)
+	require.Equal(t, http.StatusOK, status, string(body))
+	var tokens signedInTokens
+	require.NoError(t, json.Unmarshal(body, &tokens))
+	require.Equal(t, "Bearer", tokens.TokenType)
+	require.NotEmpty(t, tokens.AccessToken)
+	return tokens
+}
+
+// signedInTokens is the token endpoint's answer.
+type signedInTokens struct {
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	RefreshToken string `json:"refresh_token"`
 }
 
 // nodeEnv points the next node at its own addresses: its HTTP server, its

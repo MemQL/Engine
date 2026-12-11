@@ -397,6 +397,9 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// WebAuthn passkey registration (memql#3406). Both steps require an
 	// authenticated user-class bearer; the RP id comes from Cfg.BaseURL,
 	// never from the request Host. Login is memql#3407.
+	// A local instance is claimed from outside it: setup.go.
+	mux.HandleFunc("POST /setup", wrap(s.cors(s.handleSetup)))
+	mux.HandleFunc("OPTIONS /setup", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/register/begin", wrap(s.cors(s.handleWebAuthnRegisterBegin)))
 	mux.HandleFunc("OPTIONS /auth/webauthn/register/begin", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/register/finish", wrap(s.cors(s.handleWebAuthnRegisterFinish)))

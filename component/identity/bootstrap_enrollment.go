@@ -113,24 +113,33 @@ func (s *Store) BootstrapEnrollment(ctx context.Context, token string, cfg Confi
 	return row, nil
 }
 
-// BeginBootstrapEnrollmentLocked requires AcquireBootstrapGate. Hosted callers
-// arrive only from the verified magic-link finisher. A retry of the same email
-// rotates enrollment authority without replacing the reserved profile or proof.
-func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, settings ClusterSettingsRow, oauth map[string]string, verified bool) (string, error) {
+// ValidateOwnerSetup reports what is wrong with the details an owner's
+// enrolment begins with, or nil: the owner's address, exactly an address and
+// nothing around it, the owner's names, the instance's domain, an
+// organization name of at most 200 characters, and a known registration mode
+// with its lists.
+func ValidateOwnerSetup(settings ClusterSettingsRow) error {
 	email, emailErr := mail.ParseAddress(settings.BootstrapEmail)
 	if emailErr != nil || email.Address != settings.BootstrapEmail || strings.TrimSpace(settings.BrandName) == "" || utf8.RuneCountInString(settings.BrandName) > 200 || settings.ClusterDomain == "" || settings.BootstrapFirstName == "" || settings.BootstrapLastName == "" {
-		return "", errors.New("valid owner details, organization name and installation domain are required")
+		return errors.New("valid owner details, organization name and installation domain are required")
 	}
 	switch settings.RegistrationMode {
 	case "", "open", "invite_only", "waitlist":
 	case "domain_restricted":
 		if strings.TrimSpace(settings.RegistrationDomains) == "" {
-			return "", errors.New("approved email domains are required")
+			return errors.New("approved email domains are required")
 		}
 	default:
-		return "", errors.New("unknown registration mode")
+		return errors.New("unknown registration mode")
 	}
-	if err := ValidateRegistrationLists(settings.RegistrationMode, settings.RegistrationDomains, settings.InternalDomains, settings.AccessRequestNotifyEmails); err != nil {
+	return ValidateRegistrationLists(settings.RegistrationMode, settings.RegistrationDomains, settings.InternalDomains, settings.AccessRequestNotifyEmails)
+}
+
+// BeginBootstrapEnrollmentLocked requires AcquireBootstrapGate. Hosted callers
+// arrive only from the verified magic-link finisher. A retry of the same email
+// rotates enrollment authority without replacing the reserved profile or proof.
+func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, settings ClusterSettingsRow, oauth map[string]string, verified bool) (string, error) {
+	if err := ValidateOwnerSetup(settings); err != nil {
 		return "", err
 	}
 	if !cfg.LocalPasskeyOnly() && !verified {
