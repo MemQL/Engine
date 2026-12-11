@@ -141,6 +141,7 @@ func init() {
 		authRejectsTotal,
 		authActivityPruned,
 		subscriptionRowsDenied,
+		wsQueryRejected,
 	)
 	// Explicit zero so the series exists before the first keyset is
 	// observed; an alert on a missing series is harder to reason about
