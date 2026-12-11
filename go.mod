@@ -18,6 +18,7 @@ require (
 	github.com/MemQL/Engine/component/memql v0.0.0
 	github.com/MemQL/Engine/component/metrics v0.0.0
 	github.com/MemQL/Engine/component/node v0.0.0
+	github.com/MemQL/Engine/component/secret v0.0.0
 	github.com/MemQL/Engine/component/server v0.0.0
 	github.com/MemQL/Engine/core v0.0.0
 	github.com/MemQL/Engine/dsl v0.0.0
@@ -40,7 +41,6 @@ require (
 	github.com/MemQL/Engine/component/metadata v0.0.0 // indirect
 	github.com/MemQL/Engine/component/node/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/provenance v0.0.0 // indirect
-	github.com/MemQL/Engine/component/secret v0.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dgraph-io/ristretto v0.2.0 // indirect

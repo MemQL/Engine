@@ -11,6 +11,7 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/core/id"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
@@ -52,8 +53,9 @@ type GuardedWrite struct {
 	// write made with the guard's context.
 	Engine QueryRunner
 
-	row    map[string]any
-	locked map[string]struct{}
+	row       map[string]any
+	locked    map[string]struct{}
+	hostnames Hostnames
 }
 
 // Writer is who makes a guarded write.
@@ -210,20 +212,45 @@ func inWriteGuard(ctx context.Context) bool {
 func (e *MemQLEngine) runWriteGuard(ctx context.Context, guard WriteGuard, conceptMeta *memorynodes.Concept,
 	mutation MutationNode, actor string, prior, supplied, row map[string]any) error {
 	w := &GuardedWrite{
-		Concept:  conceptMeta.Name,
-		ID:       strings.TrimSpace(mutation.ID),
-		Mutation: mutation.Name,
-		Writer:   guardWriter(ctx, actor),
-		Prior:    prior,
-		Supplied: supplied,
-		Engine:   e,
-		row:      row,
-		locked:   engineOwnedFields(conceptMeta),
+		Concept:   conceptMeta.Name,
+		ID:        strings.TrimSpace(mutation.ID),
+		Mutation:  mutation.Name,
+		Writer:    guardWriter(ctx, actor),
+		Prior:     prior,
+		Supplied:  supplied,
+		Engine:    e,
+		row:       row,
+		locked:    engineOwnedFields(conceptMeta),
+		hostnames: e.Hostnames(),
 	}
 	if err := guard(context.WithValue(ctx, writeGuardRunKey{}, true), w); err != nil {
 		return fmt.Errorf("%s: write refused by the concept's guard: %w", conceptMeta.Name, err)
 	}
 	return nil
+}
+
+// ClaimHostname claims hostname in the instance's register (Hostnames.Claim)
+// for the row this write stores, for a guard that keeps a hostname to one row
+// across the instance: nil when the row holds it, a *HostnameTakenError when
+// another row does. The claim is the one change a guard makes, and it is not
+// a row: it stands even when the write fails after the guard, and the row's
+// next write claims it again. A write that names no id cannot claim, because
+// its row's id is not known until it is stored.
+func (w *GuardedWrite) ClaimHostname(ctx context.Context, hostname string) error {
+	if strings.TrimSpace(w.ID) == "" {
+		return fmt.Errorf("%s: a row claims a hostname under its id, and this write names none", w.Concept)
+	}
+	return w.hostnames.Claim(ctx, hostname, rowIDOf(w.Concept, w.ID))
+}
+
+// rowIDOf is a row's full id ("v1:<domain>:<name>:<id>"), from its id as a
+// write names it, bare or full.
+func rowIDOf(concept, rowID string) string {
+	rowID = strings.TrimSpace(rowID)
+	if strings.HasPrefix(rowID, concept+":") {
+		return rowID
+	}
+	return id.BuildNodeId(concept, rowID)
 }
 
 func guardWriter(ctx context.Context, actor string) Writer {
