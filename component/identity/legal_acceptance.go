@@ -67,7 +67,7 @@ type LegalDocumentVersion struct {
 //
 // SessionId names the v1:identity:authSession whose sign-in recorded the
 // entry. It is what lets the account overview answer "which versions did
-// THIS sign-in accept" exactly, so MemQL OS can show the person a notice
+// THIS sign-in accept" exactly, so a client can show the person a notice
 // after sign-in (the documents promise notice in the platform when a version
 // changes) without comparing clocks or re-deriving the decision. Empty on an
 // entry written before the field existed.

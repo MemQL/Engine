@@ -21,6 +21,44 @@ import (
 
 const namespace = "memql"
 
+// Auth-reject surface labels. The surface identifies WHICH interceptor
+// rejected the call, so an operator can tell a mesh-token storm
+// (surface="node") from a browser/user storm (surface="grpc").
+const (
+	SurfaceGRPC = "grpc" // user-facing MemqlService.Stream interceptor
+	SurfaceHTTP = "http" // verifier HTTP middleware
+	SurfaceNode = "node" // NodeService.Stream mesh interceptor
+)
+
+// Auth-reject reason labels. Keep these low-cardinality + stable so the
+// alert query can name them directly.
+const (
+	ReasonUnknownKID           = "unknown_kid"            // JWKS has no key for the token's kid (the #1523 symptom)
+	ReasonInvalidToken         = "invalid_token"          // signature / issuer / audience / expiry / parse failure
+	ReasonMissingToken         = "missing_token"          // no / malformed Authorization metadata
+	ReasonTokenRevoked         = "token_revoked"          // revocation-epoch advanced past the token claim
+	ReasonRevocationCheckError = "revocation_check_error" // the standing check could not be made (rows unreadable, or no checker wired)
+	ReasonSessionRevoked       = "session_revoked"        // the token's session row carries revokedAt
+	ReasonSessionUnknown       = "session_unknown"        // the token names no session, or no row has its sid
+	ReasonPersonInactive       = "person_inactive"        // no active person has the token's sub
+	ReasonWrongClass           = "wrong_class"            // valid token, wrong JWT class for this surface
+	ReasonMissingBinding       = "missing_binding"        // node-class token missing node_id / node_type
+)
+
+// gRPC status code labels (string form of the codes returned to the
+// caller). Kept as a label so the alert can separate authn
+// (Unauthenticated) from authz (PermissionDenied) storms.
+const (
+	CodeUnauthenticated  = "Unauthenticated"
+	CodePermissionDenied = "PermissionDenied"
+	// CodeUnavailable is a check that could not be made, which is the node's
+	// fault and not the credential's: a caller retries it rather than
+	// discarding its session (component/identity/verifier/standing.go).
+	CodeUnavailable = "Unavailable"
+	// CodeInternal is a node that was built without the check at all.
+	CodeInternal = "Internal"
+)
+
 var registry = prometheus.NewRegistry()
 
 // The keys a node signs sessions with (identity) or trusts (every verifier).
@@ -61,6 +99,26 @@ var (
 	})
 )
 
+// Sign-in's rejects and the activity retention job.
+var (
+	authRejectsTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: "auth",
+			Name:      "rejects_total",
+			Help:      "Total authentication/authorization rejects, labelled by surface (grpc/http/node), reason, and gRPC status code.",
+		},
+		[]string{"surface", "reason", "code"},
+	)
+
+	authActivityPruned = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace,
+		Subsystem: "auth",
+		Name:      "activity_pruned_total",
+		Help:      "IDENTITY NODES ONLY -- select app=\"identity\"; every other node type exports this at a constant 0 because only the identity node runs the sweep. Rows hard-deleted from v1:identity:authActivity by the daily retention job, past MEMQL_IDENTITY_AUTH_ACTIVITY_RETENTION_DAYS (default 30). Unlike v1:identity:auditEvent's observe-only sweep, this one really deletes, so the counter measures work done rather than work identified. A steady non-zero rate is NORMAL and is what the job existing looks like. Alert on a FLAT ZERO over more than a day on a cluster that authenticates anyone -- that means the sweep is not running, and the first thing to break is refresh-token REUSE DETECTION, which reaches back exactly as far as this window and degrades silently to \"stale cookie\" when the rows it keys on are neither pruned nor present.",
+	})
+)
+
 func init() {
 	registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -80,6 +138,8 @@ func init() {
 		identitySigningKeyCreatedTimestamp,
 		identitySigningKeyAgeKnown,
 		identitySigningKeyRotationSupported,
+		authRejectsTotal,
+		authActivityPruned,
 	)
 	// Explicit zero so the series exists before the first keyset is
 	// observed; an alert on a missing series is harder to reason about
@@ -191,4 +251,48 @@ func KeysetFingerprint(kids []string) float64 {
 	}
 	v &= (uint64(1) << 52) - 1 // keep float64-exact
 	return float64(v)
+}
+
+// AuthReject records one authentication/authorization reject. Safe to
+// call on every reject path; the label set is fixed and low-cardinality.
+// Use the Surface*, Reason*, and Code* constants for the arguments.
+func AuthReject(surface, reason, code string) {
+	authRejectsTotal.WithLabelValues(surface, reason, code).Inc()
+}
+
+// AuthRejectValue returns the current value of the auth-reject counter
+// for the given label set, or 0 when the series has no observations yet.
+// An introspection/testing aid -- prod code only ever calls AuthReject.
+func AuthRejectValue(surface, reason, code string) float64 {
+	c, err := authRejectsTotal.GetMetricWithLabelValues(surface, reason, code)
+	if err != nil {
+		return 0
+	}
+	var m dto.Metric
+	if err := c.Write(&m); err != nil {
+		return 0
+	}
+	return m.GetCounter().GetValue()
+}
+
+// AuthActivityPruned records rows hard-deleted from v1:identity:authActivity
+// by the retention job (memql#4330).
+//
+// Unlabelled, deliberately. The only dimension worth having would be the
+// concept, and there is exactly one; a per-run or per-batch label would be
+// unbounded cardinality bought for nothing.
+func AuthActivityPruned(n int64) {
+	if n <= 0 {
+		return
+	}
+	authActivityPruned.Add(float64(n))
+}
+
+// AuthActivityPrunedValue returns the current count, for tests.
+func AuthActivityPrunedValue() float64 {
+	var m dto.Metric
+	if err := authActivityPruned.Write(&m); err != nil {
+		return 0
+	}
+	return m.GetCounter().GetValue()
 }

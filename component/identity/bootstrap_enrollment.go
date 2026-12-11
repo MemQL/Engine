@@ -47,7 +47,7 @@ type BootstrapEnrollment struct {
 // configureSelfAccount refuses a blank one. That refusal came at the end of the
 // passkey ceremony, after the passkey and the owner were written, so the owner
 // of a fresh local cluster was locked out of it on every retry. A cluster one
-// person set up is honestly theirs; MemQL OS > Accounts renames it.
+// person set up is honestly theirs, and the account can be renamed later.
 func OrganizationNameFor(settings ClusterSettingsRow) string {
 	if name := strings.TrimSpace(settings.BrandName); name != "" {
 		return name

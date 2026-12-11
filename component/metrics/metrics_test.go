@@ -11,6 +11,7 @@ import (
 
 func TestHandlerExposesMetrics(t *testing.T) {
 	ResultCacheQueryRead("handlerProbe", true)
+	AuthReject(SurfaceHTTP, ReasonMissingToken, CodeUnauthenticated)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
@@ -24,6 +25,9 @@ func TestHandlerExposesMetrics(t *testing.T) {
 	for _, want := range []string{
 		"memql_result_cache_query_reads_total",
 		"go_goroutines",
+		"memql_auth_rejects_total",
+		"memql_jwks_keyset_keys",
+		"memql_jwks_keyset_fingerprint",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("/metrics output missing %q", want)
@@ -148,4 +152,26 @@ func TestSetIdentitySigningKey(t *testing.T) {
 			t.Fatalf("rotation_supported = %v, want 1", rotates)
 		}
 	})
+}
+
+func TestAuthRejectIncrements(t *testing.T) {
+	before := AuthRejectValue(SurfaceNode, ReasonUnknownKID, CodeUnauthenticated)
+
+	AuthReject(SurfaceNode, ReasonUnknownKID, CodeUnauthenticated)
+	AuthReject(SurfaceNode, ReasonUnknownKID, CodeUnauthenticated)
+
+	got := AuthRejectValue(SurfaceNode, ReasonUnknownKID, CodeUnauthenticated)
+	if got-before != 2 {
+		t.Fatalf("auth reject counter delta = %v, want 2", got-before)
+	}
+
+	// A different label set must be tracked independently.
+	other := AuthRejectValue(SurfaceGRPC, ReasonInvalidToken, CodeUnauthenticated)
+	AuthReject(SurfaceGRPC, ReasonInvalidToken, CodeUnauthenticated)
+	if AuthRejectValue(SurfaceGRPC, ReasonInvalidToken, CodeUnauthenticated)-other != 1 {
+		t.Fatalf("independent label set did not increment by 1")
+	}
+	if AuthRejectValue(SurfaceNode, ReasonUnknownKID, CodeUnauthenticated) != got {
+		t.Fatalf("incrementing one label set bled into another")
+	}
 }
