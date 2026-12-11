@@ -1,0 +1,189 @@
+package steps
+
+// logic_arg_datetime_roundtrip_test.go -- the memql#2543 end-to-end
+// regression: an automation statement passes a query's rows into a logic arg
+// (`rollup := logic dayRollup(rows: getRows)`); the FunctionExecutor
+// evaluates the argument to live Go values, renders them into query text,
+// and engine.Execute re-parses that text before dispatching the logic. A row's createdAt (a live time.Time) rendered in
+// Go's default format and the re-parse rejected it with `expected '}', got
+// "-07"` -- a runtime crash memqllint could not see.
+//
+// The test drives every production stage of that boundary in order:
+//
+//  1. SERIALIZE -- ResolveV1Map + renderV1CallArgs, exactly the two calls
+//     FunctionExecutor.Execute makes to build the query text.
+//  2. RE-PARSE -- MemQLEngine.Parse on the real engine (the same
+//     parseWithFunctions path engine.Execute runs), with the receiving
+//     logic registered so the call classifies as plan.LogicCall.
+//  3. RUN -- LogicRunner.RunLogicBody with the re-parsed args, with the
+//     receiving logic filtering ON the datetime field, proving the
+//     round-tripped value is evaluable data, not just parseable text.
+//
+// Only engine.Execute's DB dispatch is stubbed (the embedded test engine
+// has no database); parse and logic evaluation are the production code.
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MemQL/Engine/component/automations"
+	"github.com/MemQL/Engine/component/language/compiler"
+	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/component/memql"
+)
+
+// compiledLogicForSteps parses a logic source and compiles its statement
+// body as the function loader does (compiler.CompileBody): the steps
+// LogicRunner.RunLogicBody receives in production, from fn.LogicBody.
+func compiledLogicForSteps(t *testing.T, src string) []map[string]any {
+	t.Helper()
+	normalised, err := langparser.NormaliseAll(src)
+	if err != nil {
+		t.Fatalf("NormaliseAll: %v", err)
+	}
+	file, err := langparser.ParseFile(normalised)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for _, def := range file.Definitions {
+		fd, ok := def.(*langparser.FunctionDef)
+		if !ok || fd.Type != langparser.FunctionTypeLogic {
+			continue
+		}
+		auto, ok := fd.Body.(*langparser.AutomationDef)
+		if !ok || auto.Body == nil {
+			t.Fatalf("expected a statement body, got %T", fd.Body)
+		}
+		var args []string
+		if fd.ArgsSchema != nil {
+			for _, f := range fd.ArgsSchema.Fields {
+				args = append(args, f.Name)
+			}
+		}
+		steps, problems := compiler.CompileBody("logic", fd.Name, args, auto.Body)
+		if len(problems) > 0 {
+			t.Fatalf("compile: %v", problems)
+		}
+		return steps
+	}
+	t.Fatalf("no logic function found in source")
+	return nil
+}
+
+// nullStepRegistry satisfies the LogicRunner's registry dependency for
+// bodies whose statements all evaluate in process (collection chains, literal
+// returns), which never reach it. Any construct call that does succeeds with
+// an empty result.
+type nullStepRegistry struct{}
+
+func (r *nullStepRegistry) Execute(_ context.Context, step *automations.Step, _ *automations.StepContext) (*automations.StepResult, error) {
+	now := time.Now()
+	return &automations.StepResult{StepId: step.ID, Status: "success", StartedAt: now, CompletedAt: now}, nil
+}
+
+func TestLogicArgDatetimeRoundTrip_FullPath(t *testing.T) {
+	eng := bootEmbeddedEngine(t)
+
+	// The receiving logic: filters the arg-passed working set ON the
+	// datetime field. Before the fix this logic was unreachable -- the
+	// call text crashed at re-parse; a receiving side that then USES the
+	// field proves the round-trip delivers data.
+	logicSrc := `
+@description("memql#2543 regression probe")
+logic logicDayRollupProbe {
+  args {
+    rows []object @required
+    day string @required
+  }
+  matching := args.rows.where(r => r.createdAt == "2026-07-14T08:30:00Z")
+  return matching.count()
+}
+`
+	body := compiledLogicForSteps(t, logicSrc)
+	if err := eng.Functions().Upsert(&memql.Function{
+		Name:         "logicDayRollupProbe",
+		FunctionKind: "logic",
+		Enabled:      true,
+		LogicBody:    body,
+	}); err != nil {
+		t.Fatalf("register probe logic: %v", err)
+	}
+
+	// STAGE 1 -- serialize. Bind `getRows` in the sending automation's
+	// statement frame to rows that carry a live time.Time createdAt (the
+	// DB-model representation, memory-nodes/models.go), then evaluate +
+	// render the compiled `logic logicDayRollupProbe(rows: getRows, day: ...)`
+	// args exactly as FunctionExecutor.Execute does.
+	cet := time.FixedZone("CET", 3600)
+	evaluator := automations.NewEvaluator().ChildFrame()
+	evaluator.Bind("getRows", []map[string]any{
+		{"id": "v1:ship:scan:1", "createdAt": time.Date(2026, 7, 14, 9, 30, 0, 0, cet), "count": 3},
+		{"id": "v1:ship:scan:2", "createdAt": time.Date(2026, 7, 13, 9, 30, 0, 0, cet), "count": 30},
+	})
+	rowsRef, err := langparser.ParseV1Expression("getRows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiledArgs := map[string]any{
+		"rows": &automations.ExprLeaf{Src: "getRows", Node: rowsRef},
+		"day":  "2026-07-14",
+	}
+	resolved, err := evaluator.ResolveV1Map(context.Background(), compiledArgs)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	query := "logicDayRollupProbe(" + renderV1CallArgs(resolved) + ")"
+	for _, leak := range []string{" CET", " MST", "+0100", "seconds:"} {
+		if strings.Contains(query, leak) {
+			t.Fatalf("rendered query leaked Go-format datetime %q (the #2543 crash text):\n%s", leak, query)
+		}
+	}
+
+	// STAGE 2 -- re-parse through the real engine parse path. Before the
+	// fix this failed with `expected '}', got "-07"`.
+	plan, err := eng.Parse(query)
+	if err != nil {
+		t.Fatalf("engine re-parse of the rendered logic call failed (memql#2543):\n%v\nquery: %s", err, query)
+	}
+	if plan.LogicCall == nil {
+		t.Fatalf("expected the call to classify as plan.LogicCall; plan: %+v", plan)
+	}
+	rows, ok := plan.LogicCall.Args["rows"].([]any)
+	if !ok || len(rows) != 2 {
+		t.Fatalf("rows arg did not survive the round trip: %#v", plan.LogicCall.Args["rows"])
+	}
+	row0, _ := rows[0].(map[string]any)
+	if row0 == nil || row0["createdAt"] != "2026-07-14T08:30:00Z" {
+		t.Fatalf("createdAt did not round-trip as the RFC3339 UTC string: %#v", rows[0])
+	}
+
+	// STAGE 3 -- run the logic on the re-parsed args (the dispatch
+	// executeLogicFunctionCall performs). The where() filter reads the
+	// datetime field, so a wrong representation cannot sneak through as an
+	// ignored blob.
+	runner := automations.NewLogicRunner(eng, &nullStepRegistry{}, nil)
+	out, err := runner.RunLogicBody(context.Background(), "logicDayRollupProbe", body, plan.LogicCall.Args)
+	if err != nil {
+		t.Fatalf("RunLogicBody on round-tripped args: %v", err)
+	}
+	if !intEquals(out, 1) {
+		t.Errorf("logic filtered on the round-tripped createdAt: got %#v (%T), want 1 matching row", out, out)
+	}
+}
+
+// intEquals reports whether v is the integer n across the numeric types the
+// collection-count path can surface.
+func intEquals(v any, n int) bool {
+	switch x := v.(type) {
+	case int:
+		return x == n
+	case int64:
+		return x == int64(n)
+	case float64:
+		return x == float64(n)
+	default:
+		return false
+	}
+}

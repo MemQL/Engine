@@ -141,16 +141,14 @@ func groupBuiltinProbe(t *testing.T) (*MemQLEngine, *groupsHandlerProbe) {
 		t.Fatalf("LoadUnifiedBuiltins: %v", err)
 	}
 	e := &MemQLEngine{
-		initialized: true,
-		functions:   fns,
-		db:          unusedDatabase(t),
-	}
-	if err := e.initBuiltinExecutorHandlers(); err != nil {
-		t.Fatalf("initBuiltinExecutorHandlers: %v", err)
+		initialized:  true,
+		functions:    fns,
+		integrations: newIntegrationRegistry(),
+		db:           unusedDatabase(t),
 	}
 	probe := &groupsHandlerProbe{reached: map[string]int{}}
-	for _, c := range probe.Capabilities() {
-		e.builtinExecutorHandlers[qualifiedCapabilityName(probe.IntegrationName(), c.Name)] = c.Handler
+	if err := e.RegisterIntegration(probe); err != nil {
+		t.Fatalf("RegisterIntegration: %v", err)
 	}
 	return e, probe
 }

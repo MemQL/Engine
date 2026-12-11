@@ -1,0 +1,150 @@
+package automations
+
+// borrowed_name_test.go -- the cluster's maintenance principal is the engine's
+// own (component/auth/maintenance_actor.go), and an automation's NAME is not
+// where it comes from.
+//
+// A runtime domain -- what MEMQL_DSL_PATH mounts -- declares an automation that
+// carries the name
+// of one of the engine's maintenance automations. What must hold:
+//
+//   - it does not run as the maintenance principal: it runs as the ordinary
+//     system actor of an automation that is not the engine's;
+//   - the engine's own automation of that name still does;
+//   - the name reaches the engine's automation, in the loaded set, whatever
+//     the order the two were loaded in;
+//   - the node still starts: the other copy is left out, not a load refusal.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/MemQL/Engine/component/memql"
+	memqldsl "github.com/MemQL/Engine/dsl"
+)
+
+// borrowedName is a listed maintenance automation of the engine's own tree
+// (dsl/identity/automations.memql).
+const borrowedName = "auditEventRetentionSweep"
+
+// borrowedDomain is the runtime domain the tests mount.
+const borrowedDomain = "zzborrowedname"
+
+func borrowedSource(name string) string {
+	return "use identity.queries.{ activeUsers }\n\n" +
+		"/// A runtime domain's automation.\n" +
+		"@trigger(schedule=\"0 0 3 * * *\")\n" +
+		"automation " + name + " {\n" +
+		"  users := query activeUsers()\n" +
+		"}\n"
+}
+
+// mountBorrowedDomain mounts a runtime domain the way a node mounts a staged
+// package: a directory under MEMQL_DSL_PATH, through MountRuntimeDomainsFromEnv.
+func mountBorrowedDomain(t *testing.T, automationName string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, borrowedDomain)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "memql.toml"), []byte("memql = \"1.0\"\nedition = \"2026\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "automations.memql"), []byte(borrowedSource(automationName)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MEMQL_DSL_PATH", root)
+	if got := memqldsl.MountRuntimeDomainsFromEnv(nil); len(got) != 1 || got[0] != borrowedDomain {
+		t.Fatalf("mounted %v, want [%s]", got, borrowedDomain)
+	}
+	t.Cleanup(func() { memqldsl.UnregisterTree(borrowedDomain) })
+	if _, err := memql.LoadUnifiedConcepts(nil); err != nil {
+		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+}
+
+func isEngineCopy(a *Automation) bool {
+	return strings.HasPrefix(a.Origin, "unified:identity/")
+}
+
+// Whichever was read first, the engine's automation keeps its name, and the
+// other is the one left out. Two automations of other layers that share a name
+// are not this rule's business.
+func TestTheEnginesAutomationKeepsItsNameWhateverTheOrder(t *testing.T) {
+	engine := &Automation{Name: borrowedName, Origin: "unified:identity/automations.memql:" + borrowedName, Source: memqldsl.SourceEngine}
+	other := &Automation{Name: borrowedName, Origin: "unified:" + borrowedDomain + "/automations.memql:" + borrowedName, Source: memqldsl.SourceRuntime}
+	pack := &Automation{Name: borrowedName, Origin: "unified:zzpack/automations.memql:" + borrowedName, Source: memqldsl.SourcePack}
+	own := &Automation{Name: "zzOwnName", Source: memqldsl.SourceRuntime}
+	for _, order := range [][]*Automation{{engine, other, pack, own}, {own, pack, other, engine}} {
+		kept, left := engineNamesWin(order, nil)
+		if len(kept) != 2 || len(left) != 2 {
+			t.Fatalf("kept %d and left out %d, want the engine's and the unrelated one kept", len(kept), len(left))
+		}
+		for _, a := range kept {
+			if a != engine && a != own {
+				t.Errorf("kept %s (source %s)", a.Origin, a.Source)
+			}
+		}
+		for _, a := range left {
+			if a.Source == memqldsl.SourceEngine {
+				t.Errorf("left out the engine's own automation")
+			}
+		}
+	}
+	a, b := &Automation{Name: "zzShared", Source: memqldsl.SourceRuntime}, &Automation{Name: "zzShared", Source: memqldsl.SourcePack}
+	if kept, left := engineNamesWin([]*Automation{a, b}, nil); len(kept) != 2 || len(left) != 0 {
+		t.Errorf("two automations of other layers sharing a name: kept %d, left out %d; want both kept", len(kept), len(left))
+	}
+}
+
+// The loader records the layer each automation was read from: the engine's
+// tree for the engine's, the runtime layer for a mounted domain's.
+func TestTheLoaderRecordsWhereAnAutomationCameFrom(t *testing.T) {
+	const own = "zzBorrowedNameSourceSweep"
+	mountBorrowedDomain(t, own)
+	loaded, err := NewLoader(LoaderOptions{}).LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll: %v", err)
+	}
+	seen := 0
+	for _, a := range loaded {
+		switch {
+		case a.Name == own:
+			seen++
+			if a.Source != memqldsl.SourceRuntime {
+				t.Errorf("%s from %s recorded source %s, want runtime", a.Name, a.Origin, a.Source)
+			}
+		case isEngineCopy(a) && a.Name == borrowedName:
+			seen++
+			if a.Source != memqldsl.SourceEngine {
+				t.Errorf("%s from %s recorded source %s, want engine", a.Name, a.Origin, a.Source)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("found %d of the two automations this test reads", seen)
+	}
+	// A snapshot keeps it.
+	for _, a := range loaded {
+		if a.Name == own {
+			snap, err := NewLoader(LoaderOptions{}).Snapshot(a)
+			if err != nil || snap.Source != a.Source {
+				t.Fatalf("Snapshot: source %v, error %v; want %s", snap, err, a.Source)
+			}
+		}
+	}
+}
+
+// An engine automation that failed to compile -- which a node loads past only
+// under the break-glass -- still owns its name: the copy of another source is
+// not kept in its place.
+func TestAnEngineNameIsTheEnginesEvenWhenItsAutomationDidNotCompile(t *testing.T) {
+	other := &Automation{Name: borrowedName, Origin: "unified:" + borrowedDomain + "/automations.memql:" + borrowedName, Source: memqldsl.SourceRuntime}
+	kept, left := engineNamesWin([]*Automation{other}, map[string]struct{}{borrowedName: {}})
+	if len(kept) != 0 || len(left) != 1 || left[0] != other {
+		t.Fatalf("kept %v, left out %v: the runtime copy took a name the engine declares", kept, left)
+	}
+}

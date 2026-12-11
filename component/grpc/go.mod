@@ -20,6 +20,9 @@ require (
 	github.com/MemQL/Engine/component/secret v0.0.0
 	github.com/MemQL/Engine/component/server v0.0.0
 	github.com/MemQL/Engine/core v0.0.0
+	github.com/MemQL/Engine/integrations/groups v0.0.0
+	github.com/MemQL/Engine/sdk/go v0.0.0
+	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
 	github.com/uptrace/bun/dialect/pgdialect v1.3.0
@@ -29,6 +32,17 @@ require (
 )
 
 require (
+	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
+	github.com/go-webauthn/webauthn v0.18.2 // indirect
+	github.com/go-webauthn/x v0.3.1 // indirect
+	github.com/google/go-tpm v0.9.8 // indirect
+	github.com/philhofer/fwd v1.2.0 // indirect
+	github.com/tinylib/msgp v1.6.4 // indirect
+	github.com/x448/float16 v0.8.4 // indirect
+)
+
+require (
+	github.com/MemQL/Engine/component/automations v0.0.0 // indirect
 	github.com/MemQL/Engine/component/bus v0.0.0 // indirect
 	github.com/MemQL/Engine/component/bus/gen v0.0.0 // indirect
 	github.com/MemQL/Engine/component/config v0.0.0 // indirect
@@ -70,6 +84,7 @@ require (
 
 replace (
 	github.com/MemQL/Engine/component/auth => ../auth
+	github.com/MemQL/Engine/component/automations => ../automations
 	github.com/MemQL/Engine/component/bus => ../bus
 	github.com/MemQL/Engine/component/bus/gen => ../bus/gen
 	github.com/MemQL/Engine/component/config => ../config
@@ -92,4 +107,6 @@ replace (
 	github.com/MemQL/Engine/component/server => ../server
 	github.com/MemQL/Engine/core => ../../core
 	github.com/MemQL/Engine/dsl => ../../dsl
+	github.com/MemQL/Engine/integrations/groups => ../../integrations/groups
+	github.com/MemQL/Engine/sdk/go => ../../sdk/go
 )
