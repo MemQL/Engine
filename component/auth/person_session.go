@@ -217,10 +217,8 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 // WHY THE FIRST IS NOT ENOUGH. RequirePersonSession proves that the call
 // carries a sign-in whose subject is the actor's id. Server code builds actors
 // for the request's own caller over that sign-in, and each passes it with a
-// role that is not theirs. The durable authoring writes put a writer on the
-// caller's stream context (component/memql authoring_promote_durable.go and
-// its siblings, reached from component/grpc authoring_handlers.go), and a
-// procedure replay replaces ContextWithUserActor's stand-in with an actor
+// role that is not theirs. A server-side write may put a writer on the
+// caller's stream context, and a procedure replay replaces ContextWithUserActor's stand-in with an actor
 // holding no role (app/procedure_dispatch.go). The sign-in's mark tells them
 // apart. A literal cannot carry it, and a copy whose UserId or Role changed
 // no longer matches it, so a constructor written the same way later is

@@ -45,7 +45,7 @@ type AccessContext struct {
 	// RoleIsOwnSession knows that the Role on this actor is the person's own.
 	// RequirePersonSession proves only that the call carries a sign-in naming
 	// the actor's id, and server code builds actors for the request's own
-	// caller over that sign-in: the durable authoring writes put
+	// caller over that sign-in: a server-side write may put
 	// `&AccessContext{UserId: owner, Role: RoleWriter}` on the caller's stream
 	// context.
 	//
@@ -262,8 +262,7 @@ func ContextWithAccess(ctx context.Context, ac *AccessContext) context.Context {
 // error. component/server/server.go records the same trap for
 // contextWithSystemActor.
 //
-// Role is RoleWriter, matching the other synthetic-actor helpers in the tree
-// (component/memql/authoring_session.go, authoring_promote_durable.go): these
+// Role is RoleWriter, matching the other synthetic-actor helpers: these
 // contexts exist to WRITE on the user's behalf and nothing more.
 //
 // A blank userId returns ctx UNCHANGED, so a caller that cannot resolve an

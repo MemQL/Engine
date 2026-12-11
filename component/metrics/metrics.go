@@ -8,7 +8,10 @@
 package metrics
 
 import (
+	"crypto/sha256"
 	"net/http"
+	"sort"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -19,6 +22,44 @@ import (
 const namespace = "memql"
 
 var registry = prometheus.NewRegistry()
+
+// The keys a node signs sessions with (identity) or trusts (every verifier).
+var (
+	jwksKeysetKeys = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: "jwks",
+		Name:      "keyset_keys",
+		Help:      "Number of signing keys in the JWKS this process currently serves (identity) or trusts (verifier).",
+	})
+
+	jwksKeysetFingerprint = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: "jwks",
+		Name:      "keyset_fingerprint",
+		Help:      "Stable numeric fingerprint (top 52 bits of sha256 over the sorted kid set) of the JWKS this process serves/trusts. Cross-replica disagreement (max != min over identity replicas) signals JWKS incoherence.",
+	})
+
+	identitySigningKeyCreatedTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: "identity",
+		Name:      "signing_key_created_timestamp_seconds",
+		Help:      "IDENTITY NODES ONLY -- select app=\"identity\"; every other node type exports this series at a constant 0 because it holds no signing key. Unix timestamp at which the ACTIVE Ed25519 signing key was created. Key age is time() minus this. Meaningful only while memql_identity_signing_key_age_known is 1; it is 0 otherwise.",
+	})
+
+	identitySigningKeyAgeKnown = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: "identity",
+		Name:      "signing_key_age_known",
+		Help:      "IDENTITY NODES ONLY -- select app=\"identity\"; every other node type exports this series at a constant 0 because it holds no signing key, so an unqualified alert fires forever on most of the mesh and buries the one case this measures. 1 when this replica knows when its active signing key was really created, 0 when it does not. An env-provided seed (MEMQL_IDENTITY_SIGNING_KEY_B64) carries no creation date, so without MEMQL_IDENTITY_SIGNING_KEY_CREATED_AT the only date available is process start -- which measures pod uptime, not key age. Alert on 0 WHERE app=\"identity\": key age is UNOBSERVABLE, not zero.",
+	})
+
+	identitySigningKeyRotationSupported = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Subsystem: "identity",
+		Name:      "signing_key_rotation_supported",
+		Help:      "IDENTITY NODES ONLY -- select app=\"identity\"; every other node type exports this series at a constant 0 because it holds no signing key. 1 when this replica can rotate its own signing key (on-disk MEMQL_IDENTITY_KEY_DIR mode, dev), 0 when it cannot (env-seed mode -- staging/prod). At 0 the in-process 90-day rotation scheduler is INERT and rotation is the manual re-seal-and-roll runbook (memql#3381).",
+	})
+)
 
 func init() {
 	registry.MustRegister(
@@ -34,7 +75,66 @@ func init() {
 		dslBelongsToUndeclared,
 		accountAssignmentRows,
 		accountFollowTasks,
+		jwksKeysetKeys,
+		jwksKeysetFingerprint,
+		identitySigningKeyCreatedTimestamp,
+		identitySigningKeyAgeKnown,
+		identitySigningKeyRotationSupported,
 	)
+	// Explicit zero so the series exists before the first keyset is
+	// observed; an alert on a missing series is harder to reason about
+	// than one on a stable 0.
+	jwksKeysetFingerprint.Set(0)
+	jwksKeysetKeys.Set(0)
+	// The signing-key series are written ONLY by the identity binary
+	// (identity.EmitKeysetMetric). Every other node exports them at these
+	// zeros, which is honest -- it holds no signing key -- so every alert
+	// over them must select app="identity". The Help strings say so too,
+	// because an operator writing a rule reads the scrape, not this file;
+	// TestSigningKeyHelpNamesTheIdentityScope fails if a Help string loses
+	// the scope.
+	identitySigningKeyCreatedTimestamp.Set(0)
+	identitySigningKeyAgeKnown.Set(0)
+	identitySigningKeyRotationSupported.Set(0)
+}
+
+// SetIdentitySigningKey publishes the age surface for the ACTIVE Ed25519
+// signing key (memql#3381). Called by the identity service at startup, on
+// every JWKS serve, and after a rotation.
+//
+// createdAtKnown is the load-bearing argument. In env-seed mode
+// (MEMQL_IDENTITY_SIGNING_KEY_B64) the seed is 32 bytes and nothing else --
+// it carries no creation date, and the KeyManager fills CreatedAt with
+// time.Now() at construction. Publishing THAT as the key's creation date
+// would make a five-year-old key report an age of "since the last pod
+// restart": a metric that always looks healthy in exactly the environments
+// where rotation never happens, which is the same false-signal shape as the
+// dormant scheduler this metric exists to compensate for. So when the
+// operator has not stamped MEMQL_IDENTITY_SIGNING_KEY_CREATED_AT, age is
+// reported as UNKNOWN (age_known=0, timestamp=0) rather than as zero.
+func SetIdentitySigningKey(createdAt time.Time, createdAtKnown, rotationSupported bool) {
+	if createdAtKnown && !createdAt.IsZero() {
+		identitySigningKeyCreatedTimestamp.Set(float64(createdAt.Unix()))
+		identitySigningKeyAgeKnown.Set(1)
+	} else {
+		identitySigningKeyCreatedTimestamp.Set(0)
+		identitySigningKeyAgeKnown.Set(0)
+	}
+	if rotationSupported {
+		identitySigningKeyRotationSupported.Set(1)
+	} else {
+		identitySigningKeyRotationSupported.Set(0)
+	}
+}
+
+// IdentitySigningKeyValues returns the current
+// (createdTimestampSeconds, ageKnown, rotationSupported) gauge values.
+// An introspection/testing aid; production code only ever calls
+// SetIdentitySigningKey.
+func IdentitySigningKeyValues() (createdTimestamp, ageKnown, rotationSupported float64) {
+	return gaugeValue(identitySigningKeyCreatedTimestamp),
+		gaugeValue(identitySigningKeyAgeKnown),
+		gaugeValue(identitySigningKeyRotationSupported)
 }
 
 func gaugeValue(g prometheus.Gauge) float64 {
@@ -53,4 +153,42 @@ func Registry() *prometheus.Registry { return registry }
 // format. Mounted at GET /metrics by the app bootstrap.
 func Handler() http.Handler {
 	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
+}
+
+// SetJWKSKeyset records the JWKS this process currently serves (identity
+// service) or trusts (per-node verifier): the key count plus a stable
+// numeric fingerprint over the sorted set of key ids. Idempotent -- call
+// it whenever the keyset is (re)loaded, rotated, or refreshed.
+func SetJWKSKeyset(kids []string) {
+	jwksKeysetKeys.Set(float64(len(kids)))
+	jwksKeysetFingerprint.Set(KeysetFingerprint(kids))
+}
+
+// KeysetFingerprint computes the stable numeric fingerprint used by the
+// jwks keyset_fingerprint gauge. Exported so tests (and any future
+// cross-replica coherence check) can compute the same value. The result
+// is the top 52 bits of sha256 over the NUL-delimited sorted kid set,
+// which is exactly representable as a float64 (Prometheus gauges carry
+// float64). The empty set maps to 0.
+func KeysetFingerprint(kids []string) float64 {
+	if len(kids) == 0 {
+		return 0
+	}
+	sorted := make([]string, len(kids))
+	copy(sorted, kids)
+	sort.Strings(sorted)
+
+	h := sha256.New()
+	for _, k := range sorted {
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{0}) // delimiter so {"ab","c"} != {"a","bc"}
+	}
+	sum := h.Sum(nil)
+
+	var v uint64
+	for i := 0; i < 8; i++ {
+		v = (v << 8) | uint64(sum[i])
+	}
+	v &= (uint64(1) << 52) - 1 // keep float64-exact
+	return float64(v)
 }

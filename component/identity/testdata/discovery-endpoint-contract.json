@@ -1,0 +1,89 @@
+{
+  "$comment": [
+    "WHAT THE DISCOVERY DOCUMENT MAY ADVERTISE AS ITS DIAL ADDRESS.",
+    "",
+    "The identity service advertises a dial address in GET /.well-known/memql-config.json",
+    "(discovery.go). A client reads that field and turns it into a connection, so for",
+    "a while the cluster advertised a 'https://bff.<domain>' URL (memql#3399): a form a",
+    "client refuses outright, at a host with no ingress.",
+    "",
+    "'advertised' is what the identity handler must emit for the given configuration.",
+    "'rejected' lists spellings the document must NEVER publish.",
+    "",
+    "Read by discovery_endpoint_contract_test.go."
+  ],
+  "cases": [
+    {
+      "name": "a dev-wildcard api front door with an explicit 443",
+      "configured": "api.local.example.com:443",
+      "identityUrl": "https://identity.local.example.com",
+      "advertised": "api.local.example.com:443"
+    },
+    {
+      "name": "the deployed cloud value: base's placeholder front door, patched per overlay",
+      "configured": "api.example.com:443",
+      "identityUrl": "https://identity.example.com",
+      "advertised": "api.example.com:443"
+    },
+    {
+      "name": "memql#3399 regression: a scheme-ful operator value is normalized, never republished as a URL",
+      "configured": "https://bff.local.example.com",
+      "identityUrl": "https://identity.local.example.com",
+      "advertised": "bff.local.example.com:443"
+    },
+    {
+      "name": "scheme plus an explicit non-default port keeps the port",
+      "configured": "https://api.example.com:8443",
+      "identityUrl": "https://identity.example.com",
+      "advertised": "api.example.com:8443"
+    },
+    {
+      "name": "a plaintext scheme survives as a plaintext dial address",
+      "configured": "http://localhost:50050",
+      "identityUrl": "http://localhost:8081",
+      "advertised": "localhost:50050"
+    },
+    {
+      "name": "a trailing path is not part of a dial address",
+      "configured": "https://api.example.com/",
+      "identityUrl": "https://identity.example.com",
+      "advertised": "api.example.com:443"
+    },
+    {
+      "name": "a bare host gets the front door's port",
+      "configured": "api.example.com",
+      "identityUrl": "https://identity.example.com",
+      "advertised": "api.example.com:443"
+    },
+    {
+      "name": "a bare loopback host gets the plaintext dev port",
+      "configured": "localhost",
+      "identityUrl": "http://localhost:8081",
+      "advertised": "localhost:50050"
+    },
+    {
+      "name": "no override, TLS identity origin: the identity host at 443",
+      "configured": "",
+      "identityUrl": "https://identity.acme.com",
+      "advertised": "identity.acme.com:443"
+    },
+    {
+      "name": "no override, loopback dev origin: the HTTP port is NOT the gRPC port",
+      "configured": "",
+      "identityUrl": "http://localhost:8081",
+      "advertised": "localhost:50050"
+    },
+    {
+      "name": "an unusable override falls back to the derived default rather than publishing garbage",
+      "configured": "://",
+      "identityUrl": "https://identity.acme.com",
+      "advertised": "identity.acme.com:443"
+    }
+  ],
+  "rejected": [
+    "https://bff.local.example.com",
+    "https://api.local.example.com:443",
+    "http://localhost:8081",
+    "grpc://api.example.com:443"
+  ]
+}

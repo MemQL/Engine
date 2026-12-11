@@ -17,7 +17,9 @@ use (
 	./component/config
 	./component/database
 	./component/events
+	./component/frontdoor
 	./component/grpc/gen
+	./component/identity
 	./component/language
 	./component/language/annotations
 	./component/language/ast

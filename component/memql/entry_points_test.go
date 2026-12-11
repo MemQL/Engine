@@ -66,12 +66,6 @@ func buildSpecCtx(ctx context.Context, engine *MemQLEngine) map[string]any {
 
 func CursorFromContext(ctx context.Context) string { return cursorFromContext(ctx) }
 
-func NewResultWithOutput(payload any) *ExecuteResult {
-	r := newExecuteResult(nil)
-	r.setOutput(payload)
-	return r
-}
-
 func recordDeprecatedUses(report *LoadReport, files []baseloader.RawFile, logger *slog.Logger, release string) {
 	recordDeprecatedUsesWithMetrics(report, files, logger, release, true)
 }

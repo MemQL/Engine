@@ -505,3 +505,64 @@ func TestAFailedReadStartsNoSession(t *testing.T) {
 	require.Error(t, err)
 	require.Empty(t, storedSessionAccountRows(t, e, "unread"), "a default chosen on a failed read was written")
 }
+
+// Accepting an invitation that places the person makes its account
+// their last account, so their first sign-in afterwards starts there; a lapse
+// that places nobody writes none, and the write never decides whether the
+// acceptance happens.
+func TestAcceptingAnInvitationMakesItsAccountTheLastAccount(t *testing.T) {
+	e := boundaryCast(t)
+	ctx := context.Background()
+	seedGroup(t, e, "acct-self", "Primary", "account", "self")
+
+	// When the last account cannot be written (its table is out of reach
+	// here), the acceptance still places the person.
+	_, err := e.database().ExecContext(ctx, `ALTER TABLE account_last_used RENAME TO account_last_used_away`)
+	require.NoError(t, err)
+	seedPrincipal(t, e, "early-invitee", clientOwnerRole)
+	seedAcceptedInvitation(t, e, "early-invite", "client", auth.AccountMember, "client-owner", "early-invitee", nil)
+	require.NoError(t, e.AcceptAccountInvitation(ctx, "early-invite", "early-invitee"))
+	require.Equal(t, auth.AccountMember, inAccountOf(t, e, "client", "early-invitee"))
+
+	_, err = e.database().ExecContext(ctx, `ALTER TABLE account_last_used_away RENAME TO account_last_used`)
+	require.NoError(t, err)
+	require.Equal(t, "", lastAccountOf(t, e, "early-invitee"))
+
+	// A place, over an older last account.
+	seedPrincipal(t, e, "invited-admin", clientOwnerRole)
+	_, err = e.database().ExecContext(ctx, upsertLastAccountSQL, "invited-admin", "third")
+	require.NoError(t, err)
+	seedAcceptedInvitation(t, e, "admin-invite", "client", auth.AccountAdmin, "client-owner", "invited-admin", nil)
+	require.NoError(t, e.AcceptAccountInvitation(ctx, "admin-invite", "invited-admin"))
+	require.Equal(t, auth.AccountAdmin, inAccountOf(t, e, "client", "invited-admin"))
+	require.Equal(t, "client", lastAccountOf(t, e, "invited-admin"))
+	require.Equal(t, sessionIn("client", auth.SessionAccountDefault), startSession(t, e, "after-invite", "invited-admin", ""))
+
+	// The primary owner's invitation of a new owner places them too.
+	seedPrincipal(t, e, "new-owner", clientOwnerRole)
+	seedAcceptedInvitation(t, e, "owner-invite", "client", auth.AccountOwner, "primary-owner", "new-owner", nil)
+	require.NoError(t, e.AcceptAccountInvitation(ctx, "owner-invite", "new-owner"))
+	require.Equal(t, auth.AccountOwner, inAccountOf(t, e, "client", "new-owner"))
+	require.Equal(t, "client", lastAccountOf(t, e, "new-owner"))
+
+	// An invitation into the primary account.
+	seedPrincipal(t, e, "invited-member", auth.Role("user"))
+	seedAcceptedInvitation(t, e, "member-invite", "self", auth.AccountMember, "primary-owner", "invited-member",
+		map[string]any{"groupIds": []string{}, "inviteeRole": "user"})
+	require.NoError(t, e.AcceptAccountInvitation(ctx, "member-invite", "invited-member"))
+	require.Equal(t, "self", lastAccountOf(t, e, "invited-member"))
+
+	// A lapse places nobody and writes no last account.
+	seedPrincipal(t, e, "invited-by-dev", clientOwnerRole)
+	seedAcceptedInvitation(t, e, "dev-invite", "client", auth.AccountViewer, "dev", "invited-by-dev", nil)
+	require.NoError(t, e.AcceptAccountInvitation(ctx, "dev-invite", "invited-by-dev"))
+	require.Nil(t, membershipRow(t, e, "acct-client", "invited-by-dev"))
+	require.Equal(t, "", lastAccountOf(t, e, "invited-by-dev"))
+
+	// A second call of a settled invitation writes nothing, so a later choice
+	// stands.
+	_, err = e.database().ExecContext(ctx, upsertLastAccountSQL, "invited-admin", "other")
+	require.NoError(t, err)
+	require.NoError(t, e.AcceptAccountInvitation(ctx, "admin-invite", "invited-admin"))
+	require.Equal(t, "other", lastAccountOf(t, e, "invited-admin"))
+}

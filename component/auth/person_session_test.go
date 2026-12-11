@@ -352,9 +352,7 @@ func TestRoleIsOwnSessionAdmitsOnlyTheActorItsSignInResolved(t *testing.T) {
 	}
 	claims := map[string]any{"sub": sessionPerson, "role": "developer"}
 	notTheirs := map[string]context.Context{
-		// The durable authoring writes (component/memql
-		// authoring_promote_durable.go and its siblings, reached from
-		// component/grpc authoring_handlers.go with the caller as the owner).
+		// A server-side write, with the caller as the owner.
 		"a writer the server built over the person's own sign-in": ContextWithAccess(own, &AccessContext{UserId: sessionPerson, Role: RoleWriter}),
 		// The execute path puts the stream's own assertion on the context too
 		// (component/grpc work_authority.go). Its role is not compared.

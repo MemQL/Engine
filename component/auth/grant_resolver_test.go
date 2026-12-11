@@ -779,10 +779,9 @@ var _ GroupBindingSource = (*roleBindingGrantSource)(nil)
 
 // TestTheGrantMemoKeepsTheRoleAndTheStandInApart: which groups bind a subject
 // in a decision about the cluster depends on its role and on whether it is a
-// stand-in, so the request memo keys on both (Review R3, the lead deferred
-// from Task B13). The authoring case: one request decides for a primary
-// person's own session and then for the writer the durable authoring writes
-// build for the same person. The client's deny on g-client does not bind the
+// stand-in, so the request memo keys on both. The writer case: one request
+// decides for a primary person's own session and then for a writer the server
+// builds for the same person. The client's deny on g-client does not bind the
 // session and binds the writer, whichever is asked first. A stand-in of the
 // same person reads grants of its own too: the resolver reads none for one
 // (DecideFor answers from the role), so it is asked through grantsFor, where

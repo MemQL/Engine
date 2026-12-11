@@ -622,3 +622,39 @@ func (e *MemQLEngine) LastAccount(ctx context.Context, userID string) (string, e
 	}
 	return accounts[0], nil
 }
+
+// rememberInvitedAccount makes the account an accepted invitation just placed a
+// person in their last account, inside the acceptance's own transaction, so
+// the first sign-in afterwards preselects the account they were invited into
+// rather than one an older choice or the call's rule names. In the same
+// transaction, so the last account is written exactly when the place commits.
+//
+// THE ACCEPTANCE MUST NOT DEPEND ON IT. A failed statement aborts a Postgres
+// transaction, and this one also holds the person's place and the spent
+// invitation's account change, so the write runs under a savepoint: a failure
+// (the table not there yet on a database the migration has not reached, a
+// constraint) is rolled back to the savepoint and logged, and the place
+// commits without it. The person then starts in whichever account the other
+// starting rules choose (defaultSessionAccount). Only a transaction that can
+// no longer commit (the savepoint, or the rollback to it, failing) is an
+// error, so the acceptance fails as a whole instead of a commit of an aborted
+// transaction quietly writing nothing.
+func (e *MemQLEngine) rememberInvitedAccount(ctx context.Context, tx bun.Tx, userID, accountID string) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT invitation_last_account`); err != nil {
+		return fmt.Errorf("account_invitation: recording the last account: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, upsertLastAccountSQL, BareShortId(userID), BareShortId(accountID)); err != nil {
+		if _, rbErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT invitation_last_account`); rbErr != nil {
+			return fmt.Errorf("account_invitation: recording the last account: %w (and the rollback to the savepoint failed: %v)", err, rbErr)
+		}
+		if e.Component != nil && e.Logger != nil && ctx.Err() == nil {
+			e.Logger.Warn("invitation accepted, but its account could not be recorded as the person's last account; their next sign-in starts by the other rules",
+				"component", ComponentName, "user", BareShortId(userID), "account", BareShortId(accountID), "error", err)
+		}
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT invitation_last_account`); err != nil {
+		return fmt.Errorf("account_invitation: recording the last account: %w", err)
+	}
+	return nil
+}
