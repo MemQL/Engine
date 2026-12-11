@@ -1,0 +1,596 @@
+package memql
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+)
+
+// The client boundary's own functions (client_boundary.go), each measured
+// directly and without a database: which kinds it covers, whom it judges, the
+// one predicate the SQL filter and the row gate share, and what goes into a
+// cache key.
+
+// ownSessionContext is a person's own signed-in session the way the stream
+// builds one. It puts the verified sign-in's claims and TokenInfo on ctx, and the actor
+// auth.IdentityResolver.LoadFromClaims resolves from them, here from a stub
+// user row holding role. user may be bare or canonical. A sign-in's subject is
+// always canonical, so the actor's id is.
+//
+// A BARE AccessContext IS NOT AN OWN SESSION. Only LoadFromClaims
+// records the role a sign-in resolved (auth.RoleIsOwnSession). The boundary
+// therefore judges an actor built any other way by the person's STORED role:
+// a literal through auth.ContextWithAccess, rankActorCtx, FallbackFromClaims.
+// It counts the role the actor carries only when that role is an operator's
+// and no stand-in. A test that builds such an actor must seed the stored role
+// (seedPrincipal), or expect the read to fail with no database, which answers
+// judged with no account at all.
+func ownSessionContext(t testing.TB, ctx context.Context, user string, role auth.Role) context.Context {
+	t.Helper()
+	claims := map[string]any{"sub": conceptIdentityUser + ":" + BareShortId(user)}
+	resolver := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+		return map[string]any{"role": string(role)}, nil
+	}), nil)
+	ac, err := resolver.LoadFromClaims(ctx, claims)
+	require.NoError(t, err)
+	ctx = auth.ContextWithClaims(ctx, claims)
+	ctx = auth.ContextWithToken(ctx, auth.BuildTokenInfo(claims))
+	return auth.ContextWithAccess(ctx, ac)
+}
+
+// boundaryTestRequest is a request context with no actor, whose memo already
+// holds which client accounts each named person is in. That lets the allowed
+// set be measured without a database. The memo's engine has no database
+// either, so a stored role cannot be read through it: the "read that failed"
+// case. Put a person's own session on it with ownSessionContext, or any other
+// actor with auth.ContextWithAccess.
+func boundaryTestRequest(in map[string]map[string]auth.AccountRole) context.Context {
+	memo := &accountScopeMemo{engine: &MemQLEngine{}}
+	for user, roles := range in {
+		entry := memo.clientRolesEntry(user)
+		entry.once.Do(func() { entry.roles = roles })
+	}
+	return context.WithValue(context.Background(), accountScopeMemoKey{}, memo)
+}
+
+// boundaryTestSession is user's own session at role on a boundaryTestRequest.
+func boundaryTestSession(t testing.TB, user string, role auth.Role, in map[string]map[string]auth.AccountRole) context.Context {
+	t.Helper()
+	return ownSessionContext(t, boundaryTestRequest(in), user, role)
+}
+
+// withStoredRole makes the request memo on ctx answer user's STORED role as
+// role, as if contentIdentityRole had already read it. It is how a
+// no-database test states who a person is.
+func withStoredRole(t testing.TB, ctx context.Context, user string, role auth.Role) {
+	t.Helper()
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	require.NotNil(t, memo, "withStoredRole needs a request memo")
+	entry := &contentIdentityEntry{}
+	entry.once.Do(func() { entry.role, entry.found = role, true })
+	memo.access.Store(contentIdentityKey(BareShortId(user)), entry)
+}
+
+// withNoUserRow makes the request memo on ctx answer that user has no user
+// row at all, as a read that succeeded and found nothing would: the first
+// sign-in racing the verifier's insert.
+func withNoUserRow(t testing.TB, ctx context.Context, user string) {
+	t.Helper()
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	require.NotNil(t, memo, "withNoUserRow needs a request memo")
+	entry := &contentIdentityEntry{}
+	entry.once.Do(func() {})
+	memo.access.Store(contentIdentityKey(BareShortId(user)), entry)
+}
+
+// storedRoleAsked reports whether anything asked the request memo on ctx for
+// user's stored role. contentIdentityRole creates the entry when it is first
+// asked, read or not.
+func storedRoleAsked(ctx context.Context, user string) bool {
+	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
+	if memo == nil {
+		return false
+	}
+	_, asked := memo.access.Load(contentIdentityKey(BareShortId(user)))
+	return asked
+}
+
+func TestWhoTheBoundaryJudges(t *testing.T) {
+	previous := auth.InstalledCapabilityCatalog()
+	auth.SetCapabilityCatalog(staffCatalog{})
+	t.Cleanup(func() { auth.SetCapabilityCatalog(previous) })
+
+	// A person's own session is the one context whose role the boundary takes
+	// as the person's own (ownSessionContext). Every other actor is built bare,
+	// as the server builds them, and is decided by steps 1 and 2 or by a
+	// stored role.
+	own := func(id string, role auth.Role) context.Context {
+		return ownSessionContext(t, context.Background(), id, role)
+	}
+	actor := func(id string, role auth.Role) context.Context {
+		return auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: id, Role: role})
+	}
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		judged bool
+	}{
+		{"an owner's own session", own("u", auth.RoleOwner), true},
+		{"a developer's own session", own("u", auth.RoleDeveloper), true},
+		{"an admin's own session", own("u", auth.RoleAdmin), true},
+		{"a member of the primary account", own("u", auth.Role("user")), false},
+		{"a viewer", own("u", auth.Role("viewer")), false},
+		{"a role scoped to one client, whatever its rank", own("u", auth.Role("client-lead-350")), false},
+		{"a role the cluster does not know", own("u", auth.Role("grand-vizier")), false},
+		{"the cluster acting", auth.ContextWithSystemActor(context.Background(), "x"), false},
+		{"a server actor that carries the owner role and no flag", actor("system:edge-publish", auth.RoleOwner), false},
+		{"the operator credential", actor("cluster:operator", auth.RoleOwner), false},
+		{"the local development shim", actor("local-dev", auth.RoleOwner), false},
+		{"nobody signed in", auth.ContextWithAccess(context.Background(), auth.AnonymousActor()), false},
+		{"a connector", auth.ContextWithAccess(context.Background(), auth.ConnectorActor("acme")), false},
+		{"an actor with no id", actor("", auth.RoleOwner), false},
+		{"no actor", context.Background(), false},
+		// Borrowed authority carries a stand-in role, so the stored role
+		// decides, and with no engine it cannot be read: judged, so that a
+		// failed read never lets a primary person through unjudged.
+		{"a borrowed person whose role cannot be read", auth.ContextWithUserActor(context.Background(), "u"), true},
+		// An actor that is not a session's is judged by the person's stored
+		// role, and here that cannot be read: judged, whatever role the actor
+		// holds. The one holding owner would be judged by that role as well,
+		// because it is no stand-in.
+		{"a bare actor holding the owner role, whose stored role cannot be read", actor("u", auth.RoleOwner), true},
+		{"a bare actor holding the viewer role, whose stored role cannot be read", actor("u", auth.Role("viewer")), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var none *MemQLEngine
+			require.Equal(t, tc.judged, none.humanContentOperator(tc.ctx), "with no engine")
+			// The request memo answers the same, and answers it again.
+			memoised := contextWithAccountScopeMemo(tc.ctx, &MemQLEngine{})
+			require.Equal(t, tc.judged, (&MemQLEngine{}).humanContentOperator(memoised), "with the request memo")
+			require.Equal(t, tc.judged, (&MemQLEngine{}).humanContentOperator(memoised), "from the request memo")
+		})
+	}
+
+	// Either spelling of a person's id is one person. An own session's id is
+	// always canonical, so both spellings go on actors that are not sessions.
+	// Their stored role, stubbed under the bare id the engine keys it by,
+	// decides.
+	for _, id := range []string{"u", "v1:identity:user:u"} {
+		for stored, judged := range map[auth.Role]bool{auth.RoleOwner: true, auth.Role("viewer"): false} {
+			ctx := auth.ContextWithAccess(boundaryTestRequest(nil), &auth.AccessContext{UserId: id, Role: auth.RoleWriter})
+			withStoredRole(t, ctx, "u", stored)
+			require.Equal(t, judged, contentEngine(ctx).humanContentOperator(ctx), "%s stored as %s", id, stored)
+		}
+	}
+}
+
+// A nested call under borrowed authority shares the request's memo with the
+// caller that made it. The judged answer is kept per actor, so the inner
+// actor is judged for itself and never inherits the outer one's answer.
+func TestTheBoundaryJudgesANestedActorForItself(t *testing.T) {
+	e := &MemQLEngine{}
+	viewer := contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), "v", auth.Role("viewer")), e)
+	require.False(t, e.humanContentOperator(viewer))
+	require.True(t, e.humanContentOperator(auth.ContextWithUserActor(viewer, "u")), "a borrow inside a viewer's request took the viewer's answer")
+	// A plain actor put on the viewer's context is not a session of its own,
+	// so its stored role decides, and with no database that read fails:
+	// judged, not the viewer's answer.
+	require.True(t, e.humanContentOperator(auth.ContextWithAccess(viewer, &auth.AccessContext{UserId: "o", Role: auth.RoleOwner})))
+	// Another person's own session on the same request is judged by its role.
+	require.True(t, e.humanContentOperator(ownSessionContext(t, viewer, "o", auth.RoleOwner)))
+	require.False(t, e.humanContentOperator(viewer), "the outer actor's answer changed")
+}
+
+// The empty list is no account, and so is a blank string: a lowered account
+// node that admits untied rows admits both, in the row gate and in the SQL it
+// compiles to. A node that does not admit untied rows still matches nothing
+// for them.
+func TestAnAccountScopeMatchTakesAnEmptyListForNoAccount(t *testing.T) {
+	row := func(payload string) memorynodes.MemoryNode {
+		return memorynodes.MemoryNode{ID: "row-1", Payload: json.RawMessage(payload)}
+	}
+	orNone := &accountScopeMatch{field: "accountIds", accounts: []string{"acme"}, allowUntied: true}
+	for payload, want := range map[string]bool{
+		`{}`:                              true,
+		`{"accountIds":null}`:             true,
+		`{"accountIds":""}`:               true,
+		`{"accountIds":" \t\n"}`:          true,
+		`{"accountIds":[]}`:               true,
+		`{"accountIds":["acme"]}`:         true,
+		`{"accountIds":["other"]}`:        false,
+		`{"accountIds":[""]}`:             false,
+		`{"accountIds":"other"}`:          false,
+		`{"accountIds":["other","acme"]}`: true,
+	} {
+		require.Equal(t, want, accountScopeMatchesNode(row(payload), orNone, map[string]map[string]any{}), "%s", payload)
+	}
+	// The programmatic form of the same value.
+	require.True(t, emptyAccountList([]string{}))
+	require.True(t, emptyAccountList([]any{}))
+	require.False(t, emptyAccountList([]string{"acme"}))
+	require.False(t, emptyAccountList(""))
+	require.False(t, emptyAccountList(nil))
+
+	// Without allowUntied an empty list is tied to nothing and matches
+	// nothing.
+	strict := &accountScopeMatch{field: "accountIds", accounts: []string{"acme"}}
+	require.False(t, accountScopeMatchesNode(row(`{"accountIds":[]}`), strict, map[string]map[string]any{}))
+
+	// The SQL arm states the same four untied forms, the blank string trimmed
+	// of the runes strings.TrimSpace removes.
+	compiled, ok := (&MemQLEngine{}).tryCompileCombinedFilter(context.Background(), orNone, "v1:catalog:item")
+	require.True(t, ok)
+	for _, form := range []string{"IS NULL", "'null'::jsonb", "btrim(", "'[]'::jsonb", "jsonb_exists_any"} {
+		require.Contains(t, compiled.sql, form)
+	}
+	require.Contains(t, compiled.args, accountBlankRunes, "the blank form trims exactly the runes strings.TrimSpace removes")
+}
+
+func TestTheBoundaryNodeIsNotAnAccountNode(t *testing.T) {
+	account := &AccountScopeExpression{Field: "accountId"}
+	boundary := &AccountScopeExpression{ContentConcept: "v1:catalog:item"}
+	plain := &ComparisonExpression{Field: FieldReference{Raw: "payload.title", Parts: []string{"payload", "title"}}, Operator: OpEq, Value: "t"}
+	and := func(l, r ExpressionNode) ExpressionNode { return &LogicalExpression{Op: LogicalAnd, Left: l, Right: r} }
+
+	for _, tc := range []struct {
+		name              string
+		tree              ExpressionNode
+		account, boundary bool
+	}{
+		{"a plain comparison", plain, false, false},
+		{"an account node", account, true, false},
+		{"a boundary node", boundary, false, true},
+		{"a boundary node beside a comparison", and(plain, boundary), false, true},
+		{"both", and(account, and(plain, boundary)), true, true},
+		{"a boundary node under a negation", &NotExpression{Target: and(plain, boundary)}, false, true},
+		{"an account node under a negation", &NotExpression{Target: account}, true, false},
+		{"nothing", nil, false, false},
+	} {
+		require.Equal(t, tc.account, treeHasAccountScope(tc.tree), "treeHasAccountScope: %s", tc.name)
+		require.Equal(t, tc.boundary, treeHasClientBoundary(tc.tree), "treeHasClientBoundary: %s", tc.name)
+	}
+}
+
+// Who may put a row in an account: the allowed set for a judged person, and
+// for everybody else exactly what the account stamp asks
+// (callerMayWriteAccount).
+func TestAccessToAnAccountsContentFollowsTheAllowedSet(t *testing.T) {
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountViewer}}
+	judged := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
+	e := contentEngine(judged)
+	for account, want := range map[string]bool{
+		"self": true, "v1:accounts:account:self": true,
+		"acme": true, "v1:accounts:account:acme": true, "  acme  ": true,
+		"other": false, "v1:accounts:account:other": false,
+		"": false, "   ": false,
+	} {
+		require.Equal(t, want, e.MayAccessAccountContent(judged, account), "a judged person and %q", account)
+	}
+
+	// The cluster acting, the operator credential and a server actor with the
+	// owner role are organization operators the boundary does not judge.
+	for name, ctx := range map[string]context.Context{
+		"the cluster acting":      auth.ContextWithSystemActor(boundaryTestRequest(in), "sweep"),
+		"the operator credential": auth.ContextWithAccess(boundaryTestRequest(in), &auth.AccessContext{UserId: "cluster:operator", Role: auth.RoleOwner}),
+		"a server owner actor":    auth.ContextWithAccess(boundaryTestRequest(in), &auth.AccessContext{UserId: "system:edge-publish", Role: auth.RoleOwner}),
+	} {
+		require.True(t, e.MayAccessAccountContent(ctx, "other"), "%s", name)
+		require.False(t, e.MayAccessAccountContent(ctx, ""), "%s and no account", name)
+	}
+
+	// Anybody else is answered by their account scope. Here the memo's engine
+	// has no database, so the scope is empty and nothing is admitted.
+	member := boundaryTestSession(t, "m", auth.Role("viewer"), in)
+	require.False(t, e.MayAccessAccountContent(member, "acme"))
+	require.False(t, e.MayAccessAccountContent(boundaryTestRequest(in), "acme"), "no actor")
+	var none *MemQLEngine
+	require.False(t, none.MayAccessAccountContent(member, "acme"), "no engine")
+	require.True(t, none.MayAccessAccountContent(ownSessionContext(t, context.Background(), "u", auth.RoleOwner), "self"), "a judged person's primary account needs no engine")
+}
+
+func TestTheBoundaryFingerprintFollowsTheAccountsAndTheRoles(t *testing.T) {
+	fingerprint := func(ctx context.Context) string {
+		return contentEngine(ctx).clientBoundaryFingerprint(ctx)
+	}
+	// owner is a cluster owner's own session, in the accounts in names, whose
+	// stored role is the owner's (stubbed): whether a person acts in the owner
+	// role by their stored role is part of the key (primaryOwnerActs), and in
+	// their own session it is read only for the owner role.
+	owner := func(id string, in map[string]map[string]auth.AccountRole) string {
+		ctx := boundaryTestSession(t, id, auth.RoleOwner, in)
+		withStoredRole(t, ctx, id, auth.RoleOwner)
+		return fingerprint(ctx)
+	}
+	as := func(role auth.AccountRole) map[string]map[string]auth.AccountRole {
+		return map[string]map[string]auth.AccountRole{"u": {"acme": role}, "w": {"acme": role}}
+	}
+
+	// Nobody the boundary does not judge gets a term, so their cache keys
+	// carry nothing of it.
+	require.Empty(t, fingerprint(boundaryTestSession(t, "u", auth.Role("viewer"), as(auth.AccountDeveloper))))
+	require.Empty(t, fingerprint(boundaryTestRequest(as(auth.AccountDeveloper))))
+	system := auth.ContextWithSystemActor(boundaryTestRequest(nil), "sweep")
+	require.Empty(t, contentEngine(system).clientBoundaryFingerprint(system))
+
+	viewer := owner("u", as(auth.AccountViewer))
+	developer := owner("u", as(auth.AccountDeveloper))
+	require.NotEmpty(t, viewer)
+	require.NotEqual(t, viewer, developer, "a changed role in one account must move the key")
+	require.Equal(t, developer, owner("u", as(auth.AccountDeveloper)), "one answer, one key")
+	// Either spelling of the person is one person. An own session's id is
+	// always canonical, so the bare spelling comes from an actor that is not a
+	// session, judged by its stored role (stubbed).
+	bare := auth.ContextWithAccess(boundaryTestRequest(as(auth.AccountDeveloper)), &auth.AccessContext{UserId: "u", Role: auth.RoleWriter})
+	withStoredRole(t, bare, "u", auth.RoleOwner)
+	require.Equal(t, developer, fingerprint(bare), "either spelling of the person is one person")
+	require.NotEqual(t, developer, owner("w", as(auth.AccountDeveloper)), "two people with one set must not share a key")
+
+	inNothing := owner("u", nil)
+	require.NotEmpty(t, inNothing)
+	require.NotEqual(t, inNothing, viewer, "being added to an account must move the key")
+	require.NotEqual(t, developer, owner("u", map[string]map[string]auth.AccountRole{"u": {"beta": auth.AccountDeveloper}}), "another account must move the key")
+
+	// Demoted while the session still says owner: the same person, the same
+	// places and the same role on the context, and the operator records of a
+	// client account are no longer theirs (client_boundary_cluster_owner.go),
+	// so the key must move. A primary developer's own session asks no stored
+	// role for it and gets no owner answer.
+	demoted := boundaryTestSession(t, "u", auth.RoleOwner, as(auth.AccountDeveloper))
+	withStoredRole(t, demoted, "u", auth.RoleAdmin)
+	require.NotEqual(t, developer, fingerprint(demoted), "the owner role's stored answer must move the key")
+	asDeveloper := boundaryTestSession(t, "u", auth.RoleDeveloper, as(auth.AccountDeveloper))
+	require.NotEmpty(t, fingerprint(asDeveloper))
+	require.False(t, storedRoleAsked(asDeveloper, "u"), "a developer's own session asked for the stored role")
+	require.Equal(t, fingerprint(demoted), fingerprint(asDeveloper), "neither acts in the owner role, and both hold the same places")
+
+	// The mark is part of the answer, so it is part of the key: marked for an
+	// account the person is not in, marked for one they are in, and unmarked
+	// are three keys.
+	plain := boundaryTestSession(t, "u", auth.RoleOwner, as(auth.AccountDeveloper))
+	e := contentEngine(plain)
+	marked := e.clientBoundaryFingerprint(auth.ContextWithUnattendedAccount(plain, "beta"))
+	require.NotEqual(t, developer, marked)
+	require.NotEqual(t, marked, e.clientBoundaryFingerprint(auth.ContextWithUnattendedAccount(plain, "acme")))
+	require.NotEqual(t, developer, e.clientBoundaryFingerprint(auth.ContextWithUnattendedAccount(plain, "acme")))
+
+	// A person judged because their role could not be read has neither the
+	// primary account nor a client account, and a key of their own.
+	unread := auth.ContextWithUserActor(boundaryTestRequest(as(auth.AccountDeveloper)), "u")
+	require.NotEmpty(t, e.clientBoundaryFingerprint(unread))
+	require.NotEqual(t, developer, e.clientBoundaryFingerprint(unread))
+	require.NotEqual(t, inNothing, e.clientBoundaryFingerprint(unread))
+}
+
+// The role on a context decides whom the boundary judges only in the person's
+// own session, on the actor their sign-in resolved (auth.RoleIsOwnSession).
+// Every other context the server builds for a person is judged by that
+// person's STORED role, stubbed here on the request memo. Its own role counts
+// too, but only when it is an operator's and no stand-in. None of the shapes
+// below holds one; TestAStaleOperatorRoleOnTheContextIsStillJudged covers
+// those that do. Each shape carries the same roles for both people below.
+// Only the stored role differs, and it alone decides. A person's own session
+// is judged by its role, and nothing asks for the stored role.
+func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
+	// The compiled role ladder, so that the forwarded assertion and the
+	// persisted owner accept every role used below, whatever catalog an
+	// earlier test left installed.
+	previous := auth.InstalledCapabilityCatalog()
+	auth.SetCapabilityCatalog(nil)
+	t.Cleanup(func() { auth.SetCapabilityCatalog(previous) })
+
+	const id = conceptIdentityUser + ":u"
+	resolver := func(role auth.Role) *auth.IdentityResolver {
+		return auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+			return map[string]any{"role": string(role)}, nil
+		}), nil)
+	}
+	// signedIn is a sign-in the stream resolved (LoadFromClaims) whose extra
+	// claims make it something other than the person's own session.
+	signedIn := func(ctx context.Context, role auth.Role, extra map[string]any) context.Context {
+		claims := map[string]any{"sub": id}
+		for k, v := range extra {
+			claims[k] = v
+		}
+		ac, err := resolver(role).LoadFromClaims(ctx, claims)
+		require.NoError(t, err)
+		return auth.ContextWithAccess(auth.ContextWithClaims(ctx, claims), ac)
+	}
+	assertion := func(role auth.Role) auth.ForwardedAuthority {
+		a, err := auth.ForwardedAuthorityForUser(&auth.AccessContext{UserId: id, Role: role}, auth.ForwardedClassUser, "", time.Time{}, time.Now())
+		require.NoError(t, err)
+		return a
+	}
+	shapes := map[string]func(base context.Context) context.Context{
+		"a writer the server built to write as an author": func(base context.Context) context.Context {
+			return auth.ContextWithAccess(base, &auth.AccessContext{UserId: id, Role: auth.RoleWriter})
+		},
+		"an actor holding no role": func(base context.Context) context.Context {
+			return auth.ContextWithAccess(base, &auth.AccessContext{UserId: id})
+		},
+		// An app session's back-channel acts as its owner with the role its
+		// configuration names.
+		"an app session acting as its owner": func(base context.Context) context.Context {
+			claims := map[string]any{"sub": id, "class": auth.ForwardedClassAppSession}
+			return auth.ContextWithAccess(auth.ContextWithClaims(base, claims), &auth.AccessContext{UserId: id, Role: auth.Role("system")})
+		},
+		"a role test": func(base context.Context) context.Context {
+			return signedIn(base, auth.RoleReader, map[string]any{"class": auth.RoleTestClass, "role_test_session": "session"})
+		},
+		// auth.ContextWithPersistedOwner with a recorded grant: the owner's role
+		// cut to the recorded ceiling, no stand-in, the restored-work mark.
+		"work restored under a recorded ceiling": func(base context.Context) context.Context {
+			grant := map[string]any{"roleCeiling": string(auth.RoleWriter), "credentialClass": auth.ForwardedClassUser}
+			ctx, err := auth.ContextWithPersistedOwner(base, id, grant, resolver(auth.RoleDeveloper))
+			require.NoError(t, err)
+			ac, _ := auth.AccessFromContext(ctx)
+			require.Equal(t, auth.RoleWriter, ac.Role)
+			require.False(t, ac.RoleStandIn)
+			return ctx
+		},
+		// A durable write reached from the wire puts the writer over the
+		// author's own sign-in, which says developer.
+		"a writer the server built over the person's own sign-in": func(base context.Context) context.Context {
+			return auth.ContextWithAccess(ownSessionContext(t, base, id, auth.RoleDeveloper), &auth.AccessContext{UserId: id, Role: auth.RoleWriter})
+		},
+		"the same with the stream's user assertion on it": func(base context.Context) context.Context {
+			own := auth.ContextWithForwardedAuthority(ownSessionContext(t, base, id, auth.RoleDeveloper), assertion(auth.RoleDeveloper))
+			return auth.ContextWithAccess(own, &auth.AccessContext{UserId: id, Role: auth.RoleWriter})
+		},
+		// A replay replaces ContextWithUserActor's stand-in with an actor
+		// holding no role.
+		"a replay": func(base context.Context) context.Context {
+			return auth.ContextWithAccess(auth.ContextWithUserActor(base, id), &auth.AccessContext{UserId: id})
+		},
+		// An authenticated HTTP route, or the first sign-in racing the user row.
+		"an actor built from the token's claims": func(base context.Context) context.Context {
+			claims := map[string]any{"sub": id, "role": string(auth.RoleWriter)}
+			return auth.ContextWithAccess(auth.ContextWithClaims(base, claims), auth.FallbackFromClaims(claims))
+		},
+		"a mesh receiver's actor": func(base context.Context) context.Context {
+			a := assertion(auth.RoleWriter)
+			verified, err := auth.VerifyForwardedAuthority(a, time.Now())
+			require.NoError(t, err)
+			return auth.BindForwardedContext(base, a.Principal().Claims, verified, a)
+		},
+	}
+	for _, person := range []struct {
+		stored auth.Role
+		judged bool
+	}{{auth.RoleDeveloper, true}, {auth.Role("viewer"), false}} {
+		for name, shape := range shapes {
+			base := boundaryTestRequest(nil)
+			withStoredRole(t, base, "u", person.stored)
+			ctx := shape(base)
+			require.False(t, auth.RoleIsOwnSession(ctx), "%s is not the person's own session", name)
+			require.Equal(t, person.judged, contentEngine(ctx).humanContentOperator(ctx), "%s, for a person stored as %s", name, person.stored)
+		}
+		// A personal access token's sign-in read the person's row too
+		// (LoadFromClaims), so its actor holds the person's own role as of the
+		// sign-in, on a call that is not their session. Here it read the row
+		// the request reads.
+		base := boundaryTestRequest(nil)
+		withStoredRole(t, base, "u", person.stored)
+		pat := signedIn(base, person.stored, map[string]any{"pat_id": "v1:identity:identity:pat"})
+		require.False(t, auth.RoleIsOwnSession(pat), "a personal access token is not the person's own session")
+		require.Equal(t, person.judged, contentEngine(pat).humanContentOperator(pat), "a personal access token, for a person stored as %s", person.stored)
+	}
+	// The same token, whose sign-in read a writer's role before the person was
+	// promoted. The role is still the one their own sign-in resolved and is not
+	// an operator's, so it is answered from that role and costs no read
+	// (boundaryMayJudge): until a sign-in resolves them again they read what
+	// that role read before the promotion, and no more.
+	promoted := boundaryTestRequest(nil)
+	withStoredRole(t, promoted, "u", auth.RoleDeveloper)
+	stale := signedIn(promoted, auth.RoleWriter, map[string]any{"pat_id": "v1:identity:identity:pat"})
+	require.False(t, contentEngine(stale).humanContentOperator(stale), "a sign-in that read a writer's role")
+
+	// A person's own session is judged by the role its sign-in resolved.
+	// Nothing asks for the stored role, judged or not, for the judged test or
+	// for the allowed set.
+	for role, judged := range map[auth.Role]bool{auth.RoleDeveloper: true, auth.Role("viewer"): false} {
+		ctx := boundaryTestSession(t, "u", role, nil)
+		e := contentEngine(ctx)
+		require.True(t, auth.RoleIsOwnSession(ctx))
+		require.Equal(t, judged, e.humanContentOperator(ctx), "an own session at %s", role)
+		e.approvedOperatorAccounts(ctx)
+		require.False(t, storedRoleAsked(ctx, "u"), "an own session at %s asked for the stored role", role)
+	}
+}
+
+// A blank target names nobody, so a judged caller is refused rather than told
+// the target is in no client account and therefore manageable.
+func TestABlankPersonIsNotManagedByAJudgedCaller(t *testing.T) {
+	var none *MemQLEngine
+	judged := ownSessionContext(t, context.Background(), "u", auth.RoleDeveloper)
+	for _, target := range []string{"", "   "} {
+		ok, err := none.MayManageClientPerson(judged, target)
+		require.NoError(t, err)
+		require.False(t, ok, "%q with no engine", target)
+		memoised := contextWithAccountScopeMemo(judged, &MemQLEngine{})
+		ok, err = (&MemQLEngine{}).MayManageClientPerson(memoised, target)
+		require.NoError(t, err)
+		require.False(t, ok, "%q with the request memo", target)
+	}
+	// A caller the boundary does not judge is answered as for any target: the
+	// rules that already bind them decide.
+	ok, err := none.MayManageClientPerson(ownSessionContext(t, context.Background(), "u", auth.Role("viewer")), "")
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
+// A role that outlived its row still judges. Take a context that is not the
+// person's own session. It is judged when the stored role is an operator's,
+// OR when the role on the context is one and is no stand-in. So a person
+// demoted while holding a live token that still says operator is held by the
+// boundary, as the engine's other gates still treat them as an operator. A
+// stand-in's role is not counted, and a person's own session still reads
+// nothing.
+func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
+	// The compiled role ladder, as in the test above.
+	previous := auth.InstalledCapabilityCatalog()
+	auth.SetCapabilityCatalog(nil)
+	t.Cleanup(func() { auth.SetCapabilityCatalog(previous) })
+
+	const id = conceptIdentityUser + ":u"
+	// An authenticated HTTP route's actor, built from the token's claims.
+	tokenActor := func(base context.Context, claimed auth.Role) context.Context {
+		claims := map[string]any{"sub": id, "role": string(claimed)}
+		return auth.ContextWithAccess(auth.ContextWithClaims(base, claims), auth.FallbackFromClaims(claims))
+	}
+	// A hop forwarded from a stream whose cached actor holds asserted.
+	forwarded := func(base context.Context, asserted auth.Role) context.Context {
+		a, err := auth.ForwardedAuthorityForUser(&auth.AccessContext{UserId: id, Role: asserted}, auth.ForwardedClassUser, "", time.Time{}, time.Now())
+		require.NoError(t, err)
+		verified, err := auth.VerifyForwardedAuthority(a, time.Now())
+		require.NoError(t, err)
+		return auth.BindForwardedContext(base, a.Principal().Claims, verified, a)
+	}
+	// demoted: the row now says viewer. unwritten: there is no row yet.
+	demoted := func() context.Context {
+		base := boundaryTestRequest(nil)
+		withStoredRole(t, base, "u", auth.Role("viewer"))
+		return base
+	}
+	unwritten := func() context.Context {
+		base := boundaryTestRequest(nil)
+		withNoUserRow(t, base, "u")
+		return base
+	}
+	judged := func(ctx context.Context) bool { return contentEngine(ctx).humanContentOperator(ctx) }
+
+	for name, ctx := range map[string]context.Context{
+		"an HTTP route's actor from a token minted before a demotion": tokenActor(demoted(), auth.RoleDeveloper),
+		"a hop forwarded from a stream that resolved them before it":  forwarded(demoted(), auth.RoleDeveloper),
+		"a first sign-in whose token says owner and has no user row":  tokenActor(unwritten(), auth.RoleOwner),
+		"a session whose role is pinned to an operator's":             auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
+		"the same for a person with no user row":                      auth.ContextWithAccess(unwritten(), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin}),
+	} {
+		require.True(t, judged(ctx), "%s", name)
+	}
+	// The same shapes holding no operator's role answer from the row alone.
+	require.False(t, judged(tokenActor(demoted(), auth.RoleWriter)))
+	require.False(t, judged(forwarded(demoted(), auth.RoleWriter)))
+	require.False(t, judged(tokenActor(unwritten(), auth.RoleWriter)))
+
+	// A stand-in's role says nothing about the person and is not counted:
+	// a client's person borrowed (writer, stand-in) is not judged, and nor is
+	// a stand-in or an unranked actor holding an operator's role.
+	for name, ctx := range map[string]context.Context{
+		"a client's person borrowed":               auth.ContextWithUserActor(demoted(), id),
+		"a stand-in holding the owner role":        auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleOwner, RoleStandIn: true}),
+		"an unranked actor holding the owner role": auth.ContextWithAccess(demoted(), &auth.AccessContext{UserId: id, Role: auth.RoleOwner, Unranked: true}),
+	} {
+		require.False(t, judged(ctx), "%s", name)
+	}
+
+	// A client person's own session is not judged and still reads nothing.
+	own := boundaryTestSession(t, "u", auth.Role("viewer"), nil)
+	require.False(t, judged(own))
+	require.False(t, storedRoleAsked(own, "u"))
+}

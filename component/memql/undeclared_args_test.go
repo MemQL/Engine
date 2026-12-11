@@ -1,0 +1,240 @@
+package memql
+
+import (
+	"strings"
+	"testing"
+
+	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+)
+
+// undeclared_args_test.go -- a body READING an `args.X` that the args block
+// never declared is refused at load, as is an args field declared but never
+// referenced (declared_usage_validator.go). Loading it clean would cover two
+// different failures with the same silence:
+//
+//   - the author typo (`args.userld`), whose field is simply ABSENT from the
+//     written payload;
+//   - the caller-supplied undeclared name, which is BOUND AND WRITTEN while
+//     bypassing @required / type / @enum / @pattern, because
+//     validateFunctionArgs iterates DECLARED fields.
+
+func undeclaredArgsRegistry() memoryNodes.Registry {
+	return newMemoryRegistry(map[string]*memoryNodes.Concept{
+		"v1:identity:user": {Name: "v1:identity:user"},
+	})
+}
+
+// One declared arg, one that is not.
+func TestUndeclaredArgsReferenceIsRefusedAtLoad(t *testing.T) {
+	src := `use identity.concepts.{ user }
+
+@description("probe")
+mutation user zzargProbeUndecl {
+  args {
+    userId string!
+  }
+  insert {
+    id: args.userId
+    name: args.neverDeclared
+    active: true
+  }
+}`
+	_, err := tryParseNewFunctionSyntax("zzargProbeUndecl", "mutation", src, "identity.mutations.memql", undeclaredArgsRegistry())
+	if err == nil {
+		t.Fatal("the mutation loaded clean. Called with {userId}, `name` is silently absent; " +
+			"called with an extra `neverDeclared`, the value is BOUND AND WRITTEN having " +
+			"passed no declared-schema check at all.")
+	}
+	if !strings.Contains(err.Error(), "neverDeclared") {
+		t.Errorf("the error must name the undeclared reference; got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "userId") {
+		t.Errorf("the error should list what IS declared, so a typo is visible side by side; got: %v", err)
+	}
+}
+
+// The author-typo route to the same outcome, which is what makes this worth
+// refusing rather than merely warning.
+func TestTypodArgsReferenceIsRefusedAtLoad(t *testing.T) {
+	src := `use identity.concepts.{ user }
+
+@description("probe")
+mutation user zzargProbeTypo {
+  args {
+    userId string!
+  }
+  insert {
+    id: args.userId
+    name: args.userld
+    active: true
+  }
+}`
+	_, err := tryParseNewFunctionSyntax("zzargProbeTypo", "mutation", src, "identity.mutations.memql", undeclaredArgsRegistry())
+	if err == nil {
+		t.Fatal("`args.userld` (lowercase L for I) loaded clean and writes nothing")
+	}
+	if !strings.Contains(err.Error(), "userld") {
+		t.Errorf("got: %v", err)
+	}
+}
+
+// A construct with NO args block at all reading `args.X` is the same defect
+// with a different starting point, and gets its own message because the fix is
+// different (add a block, not a field).
+func TestArgsReferenceWithNoArgsBlockIsRefused(t *testing.T) {
+	src := `use identity.concepts.{ user }
+
+@description("probe")
+mutation user zzargProbeNoBlock {
+  insert {
+    id: args.userId
+    active: true
+  }
+}`
+	_, err := tryParseNewFunctionSyntax("zzargProbeNoBlock", "mutation", src, "identity.mutations.memql", undeclaredArgsRegistry())
+	if err == nil {
+		t.Fatal("a body reading args.userId with no args block loaded clean")
+	}
+	if !strings.Contains(err.Error(), "declares no args block") {
+		t.Errorf("the error must say the block is missing entirely; got: %v", err)
+	}
+}
+
+// The direction that keeps the rule honest: a fully-declared construct still
+// loads, and the reverse rule (declared-but-unused) still fires, so the two
+// checks together describe a contract rather than one of them swallowing the
+// other.
+func TestFullyDeclaredArgsStillLoad(t *testing.T) {
+	src := `use identity.concepts.{ user }
+
+@description("probe")
+mutation user zzargProbeOk {
+  args {
+    userId string!
+    name   string
+  }
+  insert {
+    id: args.userId
+    name: args.name
+    active: true
+  }
+}`
+	if _, err := tryParseNewFunctionSyntax("zzargProbeOk", "mutation", src, "identity.mutations.memql", undeclaredArgsRegistry()); err != nil {
+		t.Fatalf("a fully-declared mutation must still load: %v", err)
+	}
+}
+
+func TestDeclaredButUnusedArgIsStillRefused(t *testing.T) {
+	src := `use identity.concepts.{ user }
+
+@description("probe")
+mutation user zzargProbeUnused {
+  args {
+    userId string!
+    unused string
+  }
+  insert {
+    id: args.userId
+    active: true
+  }
+}`
+	_, err := tryParseNewFunctionSyntax("zzargProbeUnused", "mutation", src, "identity.mutations.memql", undeclaredArgsRegistry())
+	if err == nil {
+		t.Fatal("the declared-but-unused rule must still fire -- the undeclared-read rule " +
+			"is additive, not a replacement")
+	}
+	if !strings.Contains(err.Error(), "declared but never referenced") {
+		t.Errorf("got: %v", err)
+	}
+}
+
+// Prose is not a reference. Comments and string literals are blanked before
+// the scan, so a doc comment discussing an argument cannot fail a load -- the
+// cheapest way for a used-requires-declared rule to become a nuisance.
+func TestCommentAndStringMentionsAreNotReferences(t *testing.T) {
+	src := `use identity.concepts.{ user }
+
+@description("probe")
+mutation user zzargProbeProse {
+  args {
+    userId string!
+  }
+  insert {
+    // args.otherName is mentioned here only in prose
+    id: args.userId
+    name: "see args.somethingElse in the runbook"
+    active: true
+  }
+}`
+	if _, err := tryParseNewFunctionSyntax("zzargProbeProse", "mutation", src, "identity.mutations.memql", undeclaredArgsRegistry()); err != nil {
+		t.Fatalf("an args.X mentioned only in a comment or a string literal is not a reference: %v", err)
+	}
+}
+
+// A Logic reading an undeclared `event` keeps its OWN diagnosis
+// (validateLogicEventBinding), which names the runner-threading reason and the
+// exact line to add. Pinned so the generic rule cannot quietly
+// take that case over and make the message worse.
+func TestLogicUndeclaredEventKeepsItsOwnDiagnosis(t *testing.T) {
+	src := `@description("reads the event but never declares it")
+logic zzargProbeLogicEvent {
+  return builtin probeSomething(userId: args.event.payload.id)
+}`
+	_, err := tryParseNewFunctionSyntax("zzargProbeLogicEvent", "logic", src, "test.memql", undeclaredArgsRegistry())
+	if err == nil {
+		t.Fatal("a logic reading an undeclared event must still be refused")
+	}
+	if !strings.Contains(err.Error(), "does not declare an `event` input") {
+		t.Errorf("the event-binding message is the better one for this case and must survive; got: %v", err)
+	}
+}
+
+// TestALambdaParameterNamedArgsIsNotAnArgsRead: a bare name resolves to a
+// lambda parameter in scope before a reserved root, so `args.active` inside
+// `args => ...` in a statement reads the element, not an argument of the
+// construct, as the automation compiler reads it. A read of the construct's
+// own undeclared argument beside the lambda is still refused. In a query
+// filter, where a lambda parameter may not hide a reserved name at all, the
+// refusal is the lowering's, which names the parameter -- not an undeclared
+// argument the author never wrote.
+func TestALambdaParameterNamedArgsIsNotAnArgsRead(t *testing.T) {
+	for _, tc := range []struct{ name, kind, src, refused, code string }{
+		{name: "zzShadowLogic", kind: "logic", src: `logic zzShadowLogic {
+  args {
+    items  []object
+  }
+  return args.items.where(args => args.active == true)
+}`},
+		{name: "zzShadowLogicTwoParams", kind: "logic", src: `logic zzShadowLogicTwoParams {
+  args {
+    items  []object
+  }
+  return args.items.reduce(0, (acc, args) => acc + args.count)
+}`},
+		{name: "zzShadowLogicOutside", kind: "logic", refused: "args.missing", code: "args_undeclared", src: `logic zzShadowLogicOutside {
+  args {
+    items  []object
+  }
+  return args.items.where(args => args.active == true).count() + args.missing
+}`},
+		{name: "zzShadowQuery", kind: "query", refused: "`args` is a reserved name", code: "lower_refused", src: `use identity.concepts.{ user }
+
+query user zzShadowQuery {
+  filter args => args.active == true
+  paginate 10
+}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tryParseNewFunctionSyntax(tc.name, tc.kind, tc.src, "identity."+tc.kind+"s.memql", undeclaredArgsRegistry())
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatalf("a read of the lambda's own parameter was refused: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refused) || !strings.HasSuffix(err.Error(), "["+tc.code+"]") {
+				t.Fatalf("err = %v, want %s saying %q", err, tc.code, tc.refused)
+			}
+		})
+	}
+}

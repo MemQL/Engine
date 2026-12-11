@@ -1,0 +1,87 @@
+package memql
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/stretchr/testify/require"
+)
+
+// An authored `createdAt: now` / `updatedAt: now` must render to a valid
+// RFC3339 timestamp, not the literal string "now" that date-time
+// concept validation rejects.
+func TestMutationTemplate_BareNowRendersTimestamp(t *testing.T) {
+	registry := newMemoryRegistry(map[string]*memoryNodes.Concept{
+		"v1:catalog:item": {Name: "v1:catalog:item"},
+	})
+	src := `mutation item mutationCreateItemProbe {
+  args {
+    itemId  string  @required
+    body    string  @required
+  }
+  insert {
+    id: args.itemId
+    args.body
+    updatedAt: now
+    createdAt: now
+  }
+}`
+	fn, err := tryParseNewFunctionSyntax("mutationCreateItemProbe", "mutation", src, "test.memql", registry)
+	require.NoError(t, err)
+	require.NotNil(t, fn.MutationTemplate)
+
+	engine := &MemQLEngine{}
+	mutation, err := engine.renderMutationTemplate(context.Background(), fn.MutationTemplate, map[string]any{
+		"itemId": "item-1",
+		"body":   "hello",
+	})
+	require.NoError(t, err)
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(mutation.PayloadRaw), &payload))
+
+	updatedAt, ok := payload["updatedAt"].(string)
+	require.True(t, ok, "updatedAt should be a string, got %T", payload["updatedAt"])
+	require.NotEqual(t, "now", updatedAt, "bare `now` must not survive as the literal string")
+	_, perr := time.Parse(time.RFC3339Nano, updatedAt)
+	require.NoError(t, perr, "updatedAt %q must be a valid RFC3339 timestamp", updatedAt)
+
+	// `createdAt: now` is lifted out of the payload onto the node's
+	// intrinsic CreatedAt; it must resolve to a real time, not fail
+	// parsing the literal "now".
+	require.NotNil(t, mutation.CreatedAt, "createdAt: now must resolve to a real timestamp on the node")
+	require.False(t, mutation.CreatedAt.IsZero())
+}
+
+// A QUOTED "now" string literal must be preserved as the literal string
+// -- only the bare keyword resolves to a timestamp.
+func TestMutationTemplate_QuotedNowStaysLiteral(t *testing.T) {
+	registry := newMemoryRegistry(map[string]*memoryNodes.Concept{
+		"v1:catalog:item": {Name: "v1:catalog:item"},
+	})
+	src := `mutation item mutationQuotedNowProbe {
+  args {
+    itemId  string  @required
+  }
+  insert {
+    id: args.itemId
+    label: "now"
+  }
+}`
+	fn, err := tryParseNewFunctionSyntax("mutationQuotedNowProbe", "mutation", src, "test.memql", registry)
+	require.NoError(t, err)
+	require.NotNil(t, fn.MutationTemplate)
+
+	engine := &MemQLEngine{}
+	mutation, err := engine.renderMutationTemplate(context.Background(), fn.MutationTemplate, map[string]any{
+		"itemId": "item-2",
+	})
+	require.NoError(t, err)
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(mutation.PayloadRaw), &payload))
+	require.Equal(t, "now", payload["label"], "a quoted \"now\" must stay the literal string")
+}

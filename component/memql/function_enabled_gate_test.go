@@ -1,0 +1,118 @@
+package memql
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// @disabled must gate query EXECUTION, not just discovery. Mutations and
+// logic hard-fail on a disabled function (engine.go), and query expansion
+// consults fn.Enabled the same way: otherwise a @disabled query, hidden from
+// functions(), would still expand and execute when called directly.
+func TestExpandFunctionCall_DisabledQueryRejected(t *testing.T) {
+	reg := newFunctionRegistry()
+	require.NoError(t, reg.add(&Function{
+		Name:         "retiredReport",
+		FunctionKind: "query",
+		Enabled:      false,
+		Expr: &ComparisonExpression{
+			Field:    FieldReference{Raw: "concept", Parts: []string{"concept"}},
+			Operator: OpEq,
+			Value:    "v1:catalog:item",
+		},
+	}))
+
+	plan := &QueryPlan{
+		Root: &FunctionCallExpression{Name: "retiredReport", Args: map[string]any{}},
+	}
+	err := resolvePlanFunctions(plan, reg, nil)
+	require.Error(t, err, "a @disabled query must not expand")
+	require.Contains(t, err.Error(), `function "retiredReport" is disabled`,
+		"gate wording must match the mutation/logic gates in engine.go")
+}
+
+// The gate must also hold when the disabled query is reached through the
+// body of an enabled one (nested expansion), not only at the plan root.
+func TestExpandFunctionCall_DisabledQueryRejectedNested(t *testing.T) {
+	reg := newFunctionRegistry()
+	require.NoError(t, reg.add(&Function{
+		Name:         "retiredInner",
+		FunctionKind: "query",
+		Enabled:      false,
+		Expr: &ComparisonExpression{
+			Field:    FieldReference{Raw: "concept", Parts: []string{"concept"}},
+			Operator: OpEq,
+			Value:    "v1:catalog:item",
+		},
+	}))
+	require.NoError(t, reg.add(&Function{
+		Name:         "outerCaller",
+		FunctionKind: "query",
+		Enabled:      true,
+		Expr:         &FunctionCallExpression{Name: "retiredInner", Args: map[string]any{}},
+	}))
+
+	plan := &QueryPlan{
+		Root: &FunctionCallExpression{Name: "outerCaller", Args: map[string]any{}},
+	}
+	err := resolvePlanFunctions(plan, reg, nil)
+	require.Error(t, err, "a disabled query reached via nested expansion must not expand")
+	require.Contains(t, err.Error(), `function "retiredInner" is disabled`)
+}
+
+// Builtins carry no gate exemption: a @disabled builtin rejects at expansion
+// exactly like a disabled query, and an enabled one reaches the dispatch
+// branch.
+func TestExpandFunctionCall_BuiltinLifecycleGated(t *testing.T) {
+	reg := newFunctionRegistry()
+	require.NoError(t, reg.add(&Function{
+		Name:     "retiredHelper",
+		Type:     FunctionTypeBuiltin,
+		Enabled:  false, // @disabled
+		Executor: "integration.meta.retired",
+	}))
+	require.NoError(t, reg.add(&Function{
+		Name:     "help",
+		Type:     FunctionTypeBuiltin,
+		Enabled:  true,
+		Executor: "integration.meta.help",
+	}))
+
+	plan := &QueryPlan{
+		Root: &FunctionCallExpression{Name: "retiredHelper", Args: map[string]any{}},
+	}
+	err := resolvePlanFunctions(plan, reg, nil)
+	require.Error(t, err, "a @disabled builtin must not expand")
+	require.Contains(t, err.Error(), `function "retiredHelper" is disabled`)
+
+	plan = &QueryPlan{
+		Root: &FunctionCallExpression{Name: "help", Args: map[string]any{}},
+	}
+	require.NoError(t, resolvePlanFunctions(plan, reg, nil))
+	_, ok := plan.Root.(*BuiltinFunctionExpression)
+	require.True(t, ok, "expected the builtin dispatch branch, got %T", plan.Root)
+}
+
+// Parity guard: the gate leaves an enabled query's expansion untouched.
+func TestExpandFunctionCall_EnabledQueryUnaffected(t *testing.T) {
+	reg := newFunctionRegistry()
+	require.NoError(t, reg.add(&Function{
+		Name:         "activeReport",
+		FunctionKind: "query",
+		Enabled:      true,
+		Expr: &ComparisonExpression{
+			Field:    FieldReference{Raw: "concept", Parts: []string{"concept"}},
+			Operator: OpEq,
+			Value:    "v1:catalog:item",
+		},
+	}))
+
+	plan := &QueryPlan{
+		Root: &FunctionCallExpression{Name: "activeReport", Args: map[string]any{}},
+	}
+	require.NoError(t, resolvePlanFunctions(plan, reg, nil))
+	cmp, ok := plan.Root.(*ComparisonExpression)
+	require.True(t, ok, "expected ComparisonExpression after expansion, got %T", plan.Root)
+	require.Equal(t, "v1:catalog:item", cmp.Value)
+}

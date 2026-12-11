@@ -185,11 +185,14 @@ func TestANewInstanceDatabaseGetsTheEngineTablesOnItsFirstStart(t *testing.T) {
 
 	tables := queryStrings(t, db, `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`)
 	slices.Sort(tables)
-	if want := []string{"MemoryNodes", "SecretMemoryNodes", "bun_migration_locks", "bun_migrations", "memory_node_schemas"}; !slices.Equal(tables, want) {
+	if want := []string{"MemoryNodes", "SecretMemoryNodes",
+		"account_assignment_conflict", "account_assignment_progress", "account_follow_tasks", "account_last_used",
+		"account_notice", "account_required_list", "account_required_state", "account_row_moves",
+		"bun_migration_locks", "bun_migrations", "memory_node_schemas", "session_account"}; !slices.Equal(tables, want) {
 		t.Errorf("the first start made the tables %v, want %v", tables, want)
 	}
-	if applied := queryStrings(t, db, `SELECT name FROM bun_migrations ORDER BY name`); !slices.Equal(applied, []string{"20261210000000"}) {
-		t.Errorf("the first start applied the migrations %v, want only the engine's initial set", applied)
+	if applied := queryStrings(t, db, `SELECT name FROM bun_migrations ORDER BY name`); !slices.Equal(applied, []string{"20261210000000", "20261210100000"}) {
+		t.Errorf("the first start applied the migrations %v, want the engine's two", applied)
 	}
 
 	for table, want := range map[string]bool{"MemoryNodes": true, "SecretMemoryNodes": false} {
@@ -241,6 +244,7 @@ func TestTheEngineTablesHaveTheirReviewedShape(t *testing.T) {
 	wantIndexes := map[string][]string{
 		"MemoryNodes": {
 			`MemoryNodes_pkey btree (id, "createdAt")`,
+			`idx_memorynodes_account btree (((payload ->> 'accountId'::text)), concept) WHERE (((payload ->> 'accountId'::text) IS NOT NULL) AND ((payload ->> 'accountId'::text) <> ''::text))`,
 			`memory_nodes_concept_id_created_at_desc_idx btree (concept, id, "createdAt" DESC)`,
 			`memory_nodes_concept_idx btree (concept)`,
 			`memory_nodes_id_created_at_desc_idx btree (id, "createdAt" DESC)`,

@@ -89,7 +89,10 @@ func TestEnsureSchemaGivesTheProcessABrandNewDatabase(t *testing.T) {
 	if !regexp.MustCompile(`^test_[a-z0-9_]+_[0-9a-f]{8}$`).MatchString(name) {
 		t.Errorf("the new database is named %q, want test_<binary>_<8 hex>", name)
 	}
-	if got, want := publicTables(t, newDB), []string{"MemoryNodes", "SecretMemoryNodes", "bun_migration_locks", "bun_migrations", "memory_node_schemas"}; !slices.Equal(got, want) {
+	if got, want := publicTables(t, newDB), []string{"MemoryNodes", "SecretMemoryNodes",
+		"account_assignment_conflict", "account_assignment_progress", "account_follow_tasks", "account_last_used",
+		"account_notice", "account_required_list", "account_required_state", "account_row_moves",
+		"bun_migration_locks", "bun_migrations", "memory_node_schemas", "session_account"}; !slices.Equal(got, want) {
 		t.Errorf("the new database holds %v, want the engine's tables %v", got, want)
 	}
 	if after := publicTables(t, serverDB); !slices.Equal(after, before) {

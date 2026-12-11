@@ -1,0 +1,11 @@
+DROP FUNCTION IF EXISTS memql_latest_node(text, timestamptz);
+DROP TABLE IF EXISTS account_last_used;
+DROP TABLE IF EXISTS session_account;
+DROP TABLE IF EXISTS account_required_list;
+DROP TABLE IF EXISTS account_required_state;
+DROP TABLE IF EXISTS account_notice;
+DROP TABLE IF EXISTS account_follow_tasks;
+DROP TABLE IF EXISTS account_row_moves;
+DROP TABLE IF EXISTS account_assignment_conflict;
+DROP TABLE IF EXISTS account_assignment_progress;
+DROP INDEX IF EXISTS idx_memorynodes_account;

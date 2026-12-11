@@ -1,0 +1,418 @@
+package memql
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/language/ast"
+	languageParser "github.com/MemQL/Engine/component/language/parser"
+
+	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+)
+
+// TestCanonicalizeRelationshipComparisons exercises the engine's
+// query-time auto-canon pre-walk. Symmetric to
+// canonicalizeRelationshipFields (insert side); without this pass, a
+// query with `payload.partitionId == "bare-slug"` would miss canonical-
+// stored rows.
+func TestCanonicalizeRelationshipComparisons(t *testing.T) {
+	engine := newTestEngineWithConcepts(t, map[string]*memoryNodes.Concept{
+		"v1:identity:user": {Name: "v1:identity:user"},
+		"v1:catalog:item":  {Name: "v1:catalog:item"},
+		"v1:catalog:entry": {
+			Name: "v1:catalog:entry",
+			Relationships: []memoryNodes.RelationshipDefinition{
+				{Type: "parent", Field: "partitionId", TargetConcept: "v1:catalog:item", Direction: "outgoing"},
+				{Type: "parent", Field: "userId", TargetConcept: "v1:identity:user", Direction: "outgoing"},
+			},
+		},
+	})
+	ctx := context.Background()
+
+	t.Run("rewrites payload.partitionId with bare slug to canonical", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+			Operator: OpEq,
+			Value:    "item-9dc3b323",
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "v1:catalog:entry")
+		got, ok := out.(*ComparisonExpression)
+		require.Truef(t, ok, "expected *ComparisonExpression, got %T", out)
+		require.Equal(t, "v1:catalog:item:item-9dc3b323", got.Value)
+		// Original is left alone (caching invariant).
+		require.Equal(t, "item-9dc3b323", expr.Value)
+	})
+
+	t.Run("rewrites payload.userId for global concept to _system prefix", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "userId"}, Raw: "payload.userId"},
+			Operator: OpEq,
+			Value:    "user-abc",
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "v1:catalog:entry")
+		got := out.(*ComparisonExpression)
+		require.Equal(t, "v1:identity:user:user-abc", got.Value)
+	})
+
+	t.Run("already-canonical RHS is unchanged (no AST clone)", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+			Operator: OpEq,
+			Value:    "v1:catalog:item:item-abc",
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "v1:catalog:entry")
+		require.Same(t, expr, out, "no rewrite should return the original node")
+	})
+
+	t.Run("non-relationship payload field passes through", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "displayName"}, Raw: "payload.displayName"},
+			Operator: OpEq,
+			Value:    "Sample",
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "v1:catalog:entry")
+		require.Same(t, expr, out)
+	})
+
+	t.Run("intrinsic id field (not payload.X) passes through", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"id"}, Raw: "id"},
+			Operator: OpEq,
+			Value:    "anything",
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "v1:catalog:entry")
+		require.Same(t, expr, out)
+	})
+
+	t.Run("logical AND propagates rewrites into both arms", func(t *testing.T) {
+		expr := &LogicalExpression{
+			Op: LogicalAnd,
+			Left: &ComparisonExpression{
+				Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+				Operator: OpEq,
+				Value:    "item-abc",
+			},
+			Right: &ComparisonExpression{
+				Field:    FieldReference{Parts: []string{"payload", "userId"}, Raw: "payload.userId"},
+				Operator: OpEq,
+				Value:    "user-xyz",
+			},
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "v1:catalog:entry")
+		got := out.(*LogicalExpression)
+		require.Equal(t, "v1:catalog:item:item-abc", got.Left.(*ComparisonExpression).Value)
+		require.Equal(t, "v1:identity:user:user-xyz", got.Right.(*ComparisonExpression).Value)
+	})
+
+	t.Run("no concept context skips rewrites", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+			Operator: OpEq,
+			Value:    "item-abc",
+		}
+		out := engine.canonicalizeRelationshipComparisons(ctx, expr, "")
+		require.Same(t, expr, out)
+	})
+}
+
+// TestCanonicalIdExpr_ParsesAsTypedNode guards the lower-cased dispatch
+// trap: canonicalId() landing in the generic FunctionCallExpr fallback
+// would make every mutation using it fail at evaluate-id time with
+// "unsupported expression: *ast.FunctionCallExpr". Direct round-trip
+// from source through the parser to verify the AST type is the typed
+// CanonicalIdExpr.
+func TestCanonicalIdExpr_ParsesAsTypedNode(t *testing.T) {
+	src := `canonicalId(args.userId, "v1:identity:user")`
+	lex := languageParser.NewLexer(src)
+	tokens, err := lex.Tokenize()
+	require.NoError(t, err)
+	p := languageParser.NewParser(tokens)
+	node, err := p.Parse()
+	require.NoError(t, err)
+	cid, ok := node.(*ast.CanonicalIdExpr)
+	require.Truef(t, ok, "expected *ast.CanonicalIdExpr, got %T", node)
+	require.Equal(t, "v1:identity:user", cid.Concept)
+}
+
+// TestResolveCanonicalIdComparisons: an inlined canonicalId(...) on a
+// comparison RHS must be resolved to its canonical string in the filter
+// pre-walk. Unresolved, the typed *ast.CanonicalIdExpr survives to the
+// literal evaluator and fails the query with "unsupported literal type
+// *ast.CanonicalIdExpr".
+func TestResolveCanonicalIdComparisons(t *testing.T) {
+	engine := newTestEngineWithConcepts(t, map[string]*memoryNodes.Concept{
+		"v1:identity:user": {Name: "v1:identity:user"},
+		"v1:catalog:item":  {Name: "v1:catalog:item"},
+	})
+	ctx := context.Background()
+
+	t.Run("bare slug literal RHS resolves to canonical id", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+			Operator: OpEq,
+			Value:    &ast.CanonicalIdExpr{Value: &ast.LiteralExpr{Value: "item-abc"}, Concept: "v1:catalog:item"},
+		}
+		out := engine.resolveCanonicalIdComparisons(ctx, expr)
+		got, ok := out.(*ComparisonExpression)
+		require.Truef(t, ok, "expected *ComparisonExpression, got %T", out)
+		require.Equal(t, "v1:catalog:item:item-abc", got.Value)
+		// Original is left untouched (cached-plan invariant).
+		_, stillExpr := expr.Value.(*ast.CanonicalIdExpr)
+		require.True(t, stillExpr, "original comparison value must not be mutated")
+	})
+
+	t.Run("already-canonical literal RHS resolves to itself", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+			Operator: OpEq,
+			Value:    &ast.CanonicalIdExpr{Value: &ast.LiteralExpr{Value: "v1:catalog:item:item-abc"}, Concept: "v1:catalog:item"},
+		}
+		out := engine.resolveCanonicalIdComparisons(ctx, expr).(*ComparisonExpression)
+		require.Equal(t, "v1:catalog:item:item-abc", out.Value)
+	})
+
+	t.Run("intrinsic id field with canonicalId RHS resolves to canonical", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"id"}, Raw: "id"},
+			Operator: OpEq,
+			Value:    &ast.CanonicalIdExpr{Value: &ast.LiteralExpr{Value: "user-abc"}, Concept: "v1:identity:user"},
+		}
+		out := engine.resolveCanonicalIdComparisons(ctx, expr).(*ComparisonExpression)
+		require.Equal(t, "v1:identity:user:user-abc", out.Value)
+	})
+
+	t.Run("canonicalId RHS resolves inside a logical AND alongside a bool comparison", func(t *testing.T) {
+		// A canonicalId RHS in one arm and a bool comparison in the
+		// other. Unresolved, this tree would reach normalizeScalarValue
+		// with the typed node.
+		expr := &LogicalExpression{
+			Op: LogicalAnd,
+			Left: &ComparisonExpression{
+				Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+				Operator: OpEq,
+				Value:    &ast.CanonicalIdExpr{Value: &ast.LiteralExpr{Value: "item-abc"}, Concept: "v1:catalog:item"},
+			},
+			Right: &ComparisonExpression{
+				Field:    FieldReference{Parts: []string{"payload", "active"}, Raw: "payload.active"},
+				Operator: OpEq,
+				Value:    true,
+			},
+		}
+		out := engine.resolveCanonicalIdComparisons(ctx, expr).(*LogicalExpression)
+		require.Equal(t, "v1:catalog:item:item-abc", out.Left.(*ComparisonExpression).Value)
+		require.Equal(t, true, out.Right.(*ComparisonExpression).Value)
+	})
+
+	t.Run("non-canonicalId comparison passes through untouched", func(t *testing.T) {
+		expr := &ComparisonExpression{
+			Field:    FieldReference{Parts: []string{"payload", "partitionId"}, Raw: "payload.partitionId"},
+			Operator: OpEq,
+			Value:    "plain-string",
+		}
+		out := engine.resolveCanonicalIdComparisons(ctx, expr)
+		require.Same(t, expr, out)
+	})
+}
+
+// newTestEngineWithConcepts builds a minimal engine seeded with the
+// given concept definitions. Used by canonicalId + auto-canon tests
+// that need the engine to resolve scope + relationship metadata.
+func newTestEngineWithConcepts(t *testing.T, defs map[string]*memoryNodes.Concept) *MemQLEngine {
+	t.Helper()
+	reg := newMemoryRegistry(defs)
+	return &MemQLEngine{
+		concepts: reg,
+	}
+}
+
+// newMemoryRegistry builds an in-memory concept registry from the
+// supplied map. Avoids polluting memoryNodes.DefaultRegistry across
+// parallel test runs.
+func newMemoryRegistry(defs map[string]*memoryNodes.Concept) memoryNodes.Registry {
+	r := &testRegistry{concepts: defs}
+	return r
+}
+
+type testRegistry struct {
+	concepts map[string]*memoryNodes.Concept
+}
+
+func (r *testRegistry) Get(name string) (*memoryNodes.Concept, error) {
+	if c, ok := r.concepts[name]; ok {
+		return c, nil
+	}
+	return nil, errNotFound{name: name}
+}
+
+func (r *testRegistry) List() []*memoryNodes.Concept {
+	out := make([]*memoryNodes.Concept, 0, len(r.concepts))
+	for _, c := range r.concepts {
+		out = append(out, c)
+	}
+	return out
+}
+
+type errNotFound struct{ name string }
+
+func (e errNotFound) Error() string { return "concept not found: " + e.name }
+
+func TestCanonicalizeIdValue(t *testing.T) {
+	engine := newTestEngineWithConcepts(t, map[string]*memoryNodes.Concept{
+		"v1:identity:user": {Name: "v1:identity:user"},
+		"v1:catalog:item":  {Name: "v1:catalog:item"}, // partition-scoped
+		"v1:probe:row":     {Name: "v1:probe:row"},    // partition-scoped
+	})
+	ctx := context.Background()
+
+	cases := []struct {
+		name        string
+		value       string
+		conceptType string
+		want        string
+		wantErr     bool
+	}{
+		{
+			name:        "empty value returns empty (optional fk)",
+			value:       "",
+			conceptType: "v1:identity:user",
+			want:        "",
+		},
+		{
+			name:        "bare slug for any concept gets concept prefix",
+			value:       "user-abc",
+			conceptType: "v1:identity:user",
+			want:        "v1:identity:user:user-abc",
+		},
+		{
+			name:        "bare slug for partition-domain concept also gets concept prefix",
+			value:       "row-xyz",
+			conceptType: "v1:probe:row",
+			want:        "v1:probe:row:row-xyz",
+		},
+		{
+			name:        "already-canonical value is returned as-is",
+			value:       "v1:identity:user:user-abc",
+			conceptType: "v1:identity:user",
+			want:        "v1:identity:user:user-abc",
+		},
+		{
+			name:        "canonical for wrong concept errors (caller passed wrong type tag)",
+			value:       "v1:identity:user:user-abc",
+			conceptType: "v1:catalog:item",
+			wantErr:     true,
+		},
+		{
+			name:        "unknown concept errors",
+			value:       "anything",
+			conceptType: "v1:does:not:exist",
+			wantErr:     true,
+		},
+		{
+			name:        "missing concept errors with empty value still passes",
+			value:       "",
+			conceptType: "v1:does:not:exist",
+			want:        "", // empty value short-circuits before concept lookup
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := engine.canonicalizeIdValue(ctx, tc.value, tc.conceptType)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestCanonicalizeRelationshipFields(t *testing.T) {
+	engine := newTestEngineWithConcepts(t, map[string]*memoryNodes.Concept{
+		"v1:identity:user": {Name: "v1:identity:user"},
+		"v1:catalog:item":  {Name: "v1:catalog:item"},
+		"v1:catalog:entry": {
+			Name: "v1:catalog:entry",
+			Relationships: []memoryNodes.RelationshipDefinition{
+				{Type: "parent", Field: "partitionId", TargetConcept: "v1:catalog:item", Direction: "outgoing"},
+				{Type: "parent", Field: "userId", TargetConcept: "v1:identity:user", Direction: "outgoing"},
+				// Reverse relationship -- engine should NOT rewrite it.
+				{Type: "child", Field: "deliveredTo", TargetConcept: "v1:catalog:record", Direction: "incoming"},
+			},
+		},
+	})
+	ctx := context.Background()
+
+	t.Run("outgoing fields canonicalize, incoming and untagged fields untouched", func(t *testing.T) {
+		payload := map[string]any{
+			"partitionId": "item-def", // bare -> v1:catalog:item:item-def
+			"userId":      "user-abc", // bare -> v1:identity:user:user-abc
+			"deliveredTo": "rec-bare", // incoming -> NOT rewritten
+			"displayName": "Sample",   // not a relationship field
+		}
+		err := engine.canonicalizeRelationshipFields(ctx, "v1:catalog:entry", payload)
+		require.NoError(t, err)
+		require.Equal(t, "v1:catalog:item:item-def", payload["partitionId"])
+		require.Equal(t, "v1:identity:user:user-abc", payload["userId"])
+		require.Equal(t, "rec-bare", payload["deliveredTo"])
+		require.Equal(t, "Sample", payload["displayName"])
+	})
+
+	t.Run("already-canonical values pass through unchanged", func(t *testing.T) {
+		payload := map[string]any{
+			"partitionId": "v1:catalog:item:abc",
+			"userId":      "v1:identity:user:user-xyz",
+		}
+		err := engine.canonicalizeRelationshipFields(ctx, "v1:catalog:entry", payload)
+		require.NoError(t, err)
+		require.Equal(t, "v1:catalog:item:abc", payload["partitionId"])
+		require.Equal(t, "v1:identity:user:user-xyz", payload["userId"])
+	})
+
+	t.Run("missing fields are skipped (relationships optional unless @required)", func(t *testing.T) {
+		payload := map[string]any{
+			"displayName": "Sample",
+		}
+		err := engine.canonicalizeRelationshipFields(ctx, "v1:catalog:entry", payload)
+		require.NoError(t, err)
+		_, hasSpace := payload["partitionId"]
+		require.False(t, hasSpace)
+	})
+
+	t.Run("empty-string field skipped (optional null-equivalent)", func(t *testing.T) {
+		payload := map[string]any{
+			"partitionId": "",
+			"userId":      "user-abc",
+		}
+		err := engine.canonicalizeRelationshipFields(ctx, "v1:catalog:entry", payload)
+		require.NoError(t, err)
+		require.Equal(t, "", payload["partitionId"])
+		require.Equal(t, "v1:identity:user:user-abc", payload["userId"])
+	})
+
+	t.Run("array-of-foreign-keys field canonicalizes each entry", func(t *testing.T) {
+		// For concepts that store relationship arrays (e.g. groupIds).
+		// Reuses a synthetic concept to exercise the slice path.
+		eng := newTestEngineWithConcepts(t, map[string]*memoryNodes.Concept{
+			"v1:identity:user": {Name: "v1:identity:user"},
+			"v1:identity:group": {
+				Name: "v1:identity:group",
+				Relationships: []memoryNodes.RelationshipDefinition{
+					{Type: "members", Field: "memberIds", TargetConcept: "v1:identity:user", Direction: "outgoing"},
+				},
+			},
+		})
+		payload := map[string]any{
+			"memberIds": []any{"user-a", "v1:identity:user:user-b", "user-c"},
+		}
+		err := eng.canonicalizeRelationshipFields(ctx, "v1:identity:group", payload)
+		require.NoError(t, err)
+		got := payload["memberIds"].([]any)
+		require.Equal(t, "v1:identity:user:user-a", got[0])
+		require.Equal(t, "v1:identity:user:user-b", got[1])
+		require.Equal(t, "v1:identity:user:user-c", got[2])
+	})
+}

@@ -1,0 +1,79 @@
+package memql
+
+import (
+	"strings"
+	"testing"
+)
+
+// date_builtins_test.go covers the shared date/duration builtin
+// dispatch (EvaluateDateBuiltin) and its wiring into the in-memory expression
+// evaluator (evalCollScalar) that backs logic terminal returns at the
+// engine's plan root and collection-lambda comparison values.
+
+func TestEvaluateDateBuiltin_Values(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   string
+		args []any
+		want any
+	}{
+		{"addDuration_day", "addDuration", []any{"2026-01-01T00:00:00Z", "P1D"}, "2026-01-02T00:00:00Z"},
+		{"addDuration_date_only", "addDuration", []any{"2026-03-10", "P1D"}, "2026-03-11T00:00:00Z"},
+		// A leading sign negates the whole duration -- the form the
+		// subtractTimestamps refusal points to.
+		{"addDuration_negative_day", "addDuration", []any{"2026-01-02T00:00:00Z", "-P1D"}, "2026-01-01T00:00:00Z"},
+		{"addDuration_negative_hours", "addDuration", []any{"2026-07-14T09:00:00Z", "-PT2H"}, "2026-07-14T07:00:00Z"},
+		{"daysBetween", "daysBetween", []any{"2026-01-01", "2026-01-11"}, 10},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EvaluateDateBuiltin(tc.fn, tc.args)
+			if err != nil {
+				t.Fatalf("EvaluateDateBuiltin(%s, %v): %v", tc.fn, tc.args, err)
+			}
+			if got != tc.want {
+				t.Errorf("EvaluateDateBuiltin(%s, %v) = %#v, want %#v", tc.fn, tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEvaluateDateBuiltin_Errors(t *testing.T) {
+	if _, err := EvaluateDateBuiltin("addDuration", []any{"not-a-date", "P1D"}); err == nil || !strings.Contains(err.Error(), "invalid timestamp") {
+		t.Errorf("addDuration(not-a-date) err = %v, want invalid-timestamp", err)
+	}
+	if _, err := EvaluateDateBuiltin("daysBetween", []any{"2026-01-01"}); err == nil || !strings.Contains(err.Error(), "expects 2 args") {
+		t.Errorf("daysBetween arity err = %v, want expects-2-args", err)
+	}
+	if _, err := EvaluateDateBuiltin("daysBetween", []any{nil, "2026-01-01"}); err == nil || !strings.Contains(err.Error(), "resolved to nil") {
+		t.Errorf("daysBetween(nil) err = %v, want resolved-to-nil", err)
+	}
+	if _, err := EvaluateDateBuiltin("notADateFn", []any{"x"}); err == nil {
+		t.Errorf("unknown builtin accepted; want error")
+	}
+	// The seven retired date builtins are not in the dispatch.
+	for _, retired := range []string{"subtractTimestamps", "year", "quarter", "month", "dayOfMonth", "isAnniversary", "isFirstDayOfQuarter"} {
+		if _, err := EvaluateDateBuiltin(retired, []any{"2026-07-14"}); err == nil || !strings.Contains(err.Error(), "not a date/duration builtin") {
+			t.Errorf("%s must be rejected by the dispatch (retired), err = %v", retired, err)
+		}
+	}
+}
+
+func TestIsDateBuiltin(t *testing.T) {
+	for _, name := range []string{"addDuration", "daysBetween"} {
+		if !IsDateBuiltin(name) {
+			t.Errorf("IsDateBuiltin(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{
+		"coalesce", "concat", "cond", "timestamp", "",
+		// Retired:
+		"subtractTimestamps", "year", "quarter", "month",
+		"dayOfMonth", "isAnniversary", "isFirstDayOfQuarter",
+	} {
+		if IsDateBuiltin(name) {
+			t.Errorf("IsDateBuiltin(%q) = true, want false", name)
+		}
+	}
+}
