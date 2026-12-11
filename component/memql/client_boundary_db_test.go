@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/database/dbtest"
+	langparser "github.com/MemQL/Engine/component/language/parser"
+
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/stretchr/testify/require"
@@ -916,4 +919,53 @@ func TestAStaleOperatorRoleIsJudgedAgainstTheRealRow(t *testing.T) {
 	require.False(t, e.humanContentOperator(tokenActor("member", clientOwnerRole)), "a viewer whose token says viewer")
 	require.False(t, e.humanContentOperator(tokenActor("newcomer", auth.RoleWriter)), "a first sign-in whose token says writer")
 	require.False(t, e.humanContentOperator(borrowedRequest(e, "member")), "a client's person borrowed")
+}
+
+func TestSeedClientAccountPlacesItsOwner(t *testing.T) {
+	e := hierarchyTestEngine(t)
+	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	account := uniqueSuffix("acme")
+	dbtest.SeedClientAccount(t, e.database().DB, account, "Acme", "dev", "app:first")
+
+	roles := e.clientAccountRoles(context.Background(), "dev")
+	require.Equal(t, auth.AccountOwner, roles[account], "the fixture's owner is in the account as its Owner")
+	require.Equal(t, auth.AccountOwner, inAccountOf(t, e, account, "dev"))
+	// The owner's membership of the account's own group is there too, which is
+	// what the account scope and the grant resolver read.
+	member := membershipRow(t, e, "acct-"+account, "dev")
+	require.Equal(t, "active", member["status"])
+	require.Equal(t, "added", member["origin"])
+	group, found, err := authorityRow(context.Background(), e.database(), conceptIdentityGroup, "acct-"+account)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "account", accountRowPayload(group)["kind"])
+	stored, found, err := authorityRow(context.Background(), e.database(), conceptAccount, account)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, []any{"app:first"}, accountRowPayload(stored)["allowedApps"])
+	// The user row is the test's own to seed.
+	_, found, err = authorityRow(context.Background(), e.database(), conceptIdentityUser, "somebody-the-fixture-never-wrote")
+	require.NoError(t, err)
+	require.False(t, found)
+
+	// The row carries only fields the concept declares: an engine update
+	// read-merges and validates the stored payload, so an undeclared key would
+	// refuse this rename.
+	_, err = e.Execute(rankActorCtx("dev", auth.RoleDeveloper), `mutation updateClientAccount(accountId: `+langparser.QuoteString(account)+`, name: "Acme Renamed")`)
+	require.NoError(t, err)
+	renamed, found, err := authorityRow(context.Background(), e.database(), conceptAccount, account)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "Acme Renamed", accountRowPayload(renamed)["name"])
+	require.Equal(t, auth.AccountOwner, e.clientAccountRoles(context.Background(), "dev")[account])
+
+	// With no apps the list is stored empty, never absent: an absent list
+	// means "whatever the group's old grants say".
+	bare := uniqueSuffix("bare")
+	dbtest.SeedClientAccount(t, e.database().DB, "v1:accounts:account:"+bare, "Bare", "v1:identity:user:dev")
+	stored, found, err = authorityRow(context.Background(), e.database(), conceptAccount, bare)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, []any{}, accountRowPayload(stored)["allowedApps"])
+	require.Equal(t, auth.AccountOwner, e.clientAccountRoles(context.Background(), "dev")[bare])
 }
