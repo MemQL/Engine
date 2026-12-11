@@ -80,7 +80,7 @@ func TestBothWaysOfNamingThePrimaryOwnerAgree(t *testing.T) {
 		want string
 	}{
 		{"the primary account names an active owner", []memorynodes.MemoryNode{self("po", "active"), person("po", auth.RoleOwner, true), person("dev", auth.RoleDeveloper, true)}, "po"},
-		{"it names him by his canonical id", []memorynodes.MemoryNode{self(conceptIdentityUser+":po", "active"), person("po", auth.RoleOwner, true)}, "po"},
+		{"it names them by their canonical id", []memorynodes.MemoryNode{self(conceptIdentityUser+":po", "active"), person("po", auth.RoleOwner, true)}, "po"},
 		{"it names nobody and one active person holds the owner role", []memorynodes.MemoryNode{self("", "active"), person("po", auth.RoleOwner, true), person("dev", auth.RoleDeveloper, true), person("gone", auth.RoleOwner, false)}, "po"},
 		{"it names nobody and two people hold the owner role", []memorynodes.MemoryNode{self("", "active"), person("po", auth.RoleOwner, true), person("po2", auth.RoleOwner, true)}, ""},
 		{"it names nobody and nobody active holds the owner role", []memorynodes.MemoryNode{self("", "active"), person("gone", auth.RoleOwner, false)}, ""},
@@ -223,8 +223,6 @@ func unplacedReplicas(t *testing.T) (*MemQLEngine, *MemQLEngine) {
 	t.Helper()
 	mountUnplacedKinds(t)
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	return a, b
 }
 

@@ -141,14 +141,14 @@ type GrantSource interface {
 //
 // WHY THE QUESTION EXISTS. A group grant replaces the role's answer for every
 // member of the group. That is right for a group whose members are its own
-// people, and wrong OUTSIDE THE ACCOUNT for a CLIENT ACCOUNT'S group that
-// holds somebody from the primary side: placing the cluster owner or a primary
+// people, and wrong OUTSIDE THE ACCOUNT for a CLIENT ACCOUNT'S group that holds
+// somebody from the primary side: placing the cluster owner or a primary
 // developer in a client's account (the account admits them, the primary owner
 // stands in for it, a one-time pass records who already works there) must not
 // change what they may do anywhere else. Without this a client's `deny` on its
 // own group bars the cluster owner from an app on the whole cluster the moment
-// he is placed in it, and its `allow` hands a primary admin an app their role
-// does not hold. The grant writer's rank rule cannot prevent either: it is
+// they are placed in it, and its `allow` hands a primary admin an app their
+// role does not hold. The grant writer's rank rule cannot prevent either: it is
 // asked when the grant is written, and the membership can come afterwards.
 //
 // WHY ONLY FOR THE CLUSTER. Inside its account the group is the client's own

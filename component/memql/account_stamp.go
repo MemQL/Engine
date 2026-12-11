@@ -374,11 +374,11 @@ func (e *MemQLEngine) callerIsAPerson(ctx context.Context) bool {
 // allowed set whatever the origin.
 //
 // ON AN OPERATOR RECORD THE OWNER ROLE NAMES ANY ACCOUNT
-// (ownerKeepsOperatorRecord in client_boundary_cluster_owner.go): a kind of
-// the pure cluster-owner tier stays with a person who acts in the owner role
-// by their stored role, and placement does not hold such a row of his, so the
-// stamp's own check, asked first, gives the answer placement gives. Every
-// other kind, and everybody else, is asked the membership boundary.
+// (ownerKeepsOperatorRecord in client_boundary_cluster_owner.go): a kind of the
+// pure cluster-owner tier stays with a person who acts in the owner role by
+// their stored role, and placement does not hold such a row of theirs, so the
+// stamp's own check, asked first, gives the answer placement gives. Every other
+// kind, and everybody else, is asked the membership boundary.
 func (e *MemQLEngine) callerMayWriteAccount(ctx context.Context, concept, account string) bool {
 	return e.ownerKeepsOperatorRecord(ctx, concept) || e.MayAccessAccountContent(ctx, account)
 }

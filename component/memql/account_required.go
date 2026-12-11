@@ -446,14 +446,28 @@ func accountRequiredListRecorded(ctx context.Context, db bun.IDB) (bool, error) 
 // pass waits for it: a person whose role names their account would be shown
 // as somebody to place.
 func (e *MemQLEngine) AccountlessPeople(ctx context.Context) ([]AccountlessPerson, error) {
+	return e.accountlessPeopleAfter(ctx, nil)
+}
+
+// accountlessPeopleAfter is AccountlessPeople with check, when there is one,
+// asked first in the same read-only snapshot. A refusal from check, or from
+// the missing role catalog, is returned as it is, and nothing is read.
+func (e *MemQLEngine) accountlessPeopleAfter(ctx context.Context, check func(context.Context, bun.Tx) error) ([]AccountlessPerson, error) {
 	if e == nil || e.database() == nil {
 		return nil, errors.New("required_accounts_unavailable: no database")
 	}
-	if auth.InstalledCapabilityCatalog() == nil {
-		return nil, errors.New("required_accounts_unavailable: the cluster's roles are not loaded yet")
-	}
 	people := []AccountlessPerson{}
+	var refused error
 	err := e.database().RunInTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
+		if check != nil {
+			if refused = check(ctx, tx); refused != nil {
+				return refused
+			}
+		}
+		if auth.InstalledCapabilityCatalog() == nil {
+			refused = errors.New("required_accounts_unavailable: the cluster's roles are not loaded yet")
+			return refused
+		}
 		dir, err := loadAccountDirectory(ctx, tx)
 		if err != nil {
 			return err
@@ -480,6 +494,9 @@ func (e *MemQLEngine) AccountlessPeople(ctx context.Context) ([]AccountlessPerso
 		}
 		return nil
 	})
+	if refused != nil {
+		return nil, refused
+	}
 	if err != nil {
 		return nil, fmt.Errorf("required_accounts: reading the people in no account: %w", err)
 	}

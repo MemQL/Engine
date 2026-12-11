@@ -271,10 +271,10 @@ func TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster(t *testing
 	require.True(t, unplacedRowAdmits(t, e, auth.ContextWithUserActor(context.Background(), "member"), catalogBin, "bin-leftover"),
 		"work borrowed in the owner's name is the owner's")
 
-	// The primary owner, by every read, and work borrowed in his name.
+	// The primary owner, by every read, and work borrowed in their name.
 	require.Equal(t, readByAll, readEveryWay(t, e, primaryOwner(t, e), catalogBin, "Leftover", "bin-leftover"), "the primary owner")
 	require.True(t, unplacedRowAdmits(t, e, auth.ContextWithUserActor(context.Background(), "primary-owner"), catalogBin, "bin-leftover"),
-		"work borrowed in the primary owner's name is his")
+		"work borrowed in the primary owner's name is theirs")
 
 	// The cluster acting for itself.
 	for name, ctx := range theCluster() {

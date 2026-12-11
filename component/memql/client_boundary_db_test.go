@@ -331,8 +331,6 @@ func TestABorrowedPrimaryPersonIsJudgedByTheirStoredRole(t *testing.T) {
 	// Two engines over one Postgres: the role is written through one and the
 	// other must answer from the row, on its next request, with no restart.
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedPrincipal(t, a, "dev", auth.RoleDeveloper)
 	seedPrincipal(t, a, "adm", auth.RoleAdmin)
@@ -386,8 +384,6 @@ func TestABorrowedPrimaryPersonIsJudgedByTheirStoredRole(t *testing.T) {
 
 func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedPrincipal(t, a, "dev", auth.RoleDeveloper)
 
@@ -410,8 +406,8 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 	// The request that asked before keeps the answer it was given.
 	require.Equal(t, []string{"self"}, b.approvedOperatorAccounts(before))
 
-	// The primary owner is in the account he was transferred out of and in the
-	// one he owns, with no membership row for the second.
+	// The primary owner is in the account they were transferred out of and in
+	// the one they own, with no membership row for the second.
 	require.Equal(t, []string{"client", "other", "self"}, b.approvedOperatorAccounts(ownSession(t, b, "primary-owner", auth.RoleOwner)))
 
 	// Removed through account access management on one replica, gone on the

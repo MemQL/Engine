@@ -24,7 +24,8 @@ import (
 // them, reached through two connection pools. Nothing another test writes is
 // in it, so a test may count every row or name the whole set of people; each
 // engine keeps its own caches, so what one replica changes the other has to
-// read from the rows.
+// read from the rows. Both engines are quiet (newQuietEngineOn), and their
+// caches close when the test ends.
 func twoReplicaEngines(t *testing.T) (*MemQLEngine, *MemQLEngine, *bun.DB, *bun.DB, context.Context) {
 	t.Helper()
 	_, admin, ctx := sharedReadMergeEngine(t)
@@ -56,8 +57,7 @@ func twoReplicaEngines(t *testing.T) (*MemQLEngine, *MemQLEngine, *bun.DB, *bun.
 		require.NoError(t, err)
 	}
 	engine := func(db *bun.DB) *MemQLEngine {
-		e, err := New(db)
-		require.NoError(t, err)
+		e := newQuietEngineOn(t, db)
 		require.NoError(t, bootPrivateEngine(e, memorynodes.DefaultRegistry()))
 		return e
 	}
@@ -84,8 +84,6 @@ func seedSelfAccount(t *testing.T, e *MemQLEngine, owner string) {
 func hierarchyOnTwoEngines(t *testing.T) (*MemQLEngine, *MemQLEngine, string) {
 	t.Helper()
 	e, other, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(e.cache.close)
-	t.Cleanup(other.cache.close)
 	_, revision := seedHierarchy(t, e)
 	return e, other, revision
 }

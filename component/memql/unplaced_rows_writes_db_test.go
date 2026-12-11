@@ -19,7 +19,7 @@ import (
 // and by the cluster acting for itself.
 //
 // THE CAST (unplacedWritesCast). hierarchyFixture's people: primary-owner, the
-// cluster owner, whom the primary account "self" names, so he is the primary
+// cluster owner, whom the primary account "self" names, so they are the primary
 // owner; and the client's member, among others. Beside them own2, a second
 // owner-role person in no account, whom the bin tier's cluster-owner arm
 // admits to every bin, and dev, a developer in no account. The job has
@@ -142,7 +142,7 @@ func TestALeftoverIsChangedOnlyByItsOwnerThePrimaryOwnerOrTheCluster(t *testing.
 	unplacedWriteBin(t, e, "bin-taken", old)
 	before := unplacedWriteNewest(t, e, catalogBin, "bin-taken")
 	require.ErrorIs(t, writeOn(e, own2(), rawInsertOf(t, catalogBin, "bin-taken", map[string]any{"ownerUserId": "own2", "name": "Mine now"})),
-		ErrUnplacedRowRefused, "own2 took a leftover by naming himself its owner")
+		ErrUnplacedRowRefused, "own2 took a leftover by naming themselves its owner")
 	require.ErrorIs(t, writeOn(e, own2(), rawInsertOf(t, catalogBin, "bin-taken", map[string]any{"accountId": "self", "name": "Placed"})),
 		ErrUnplacedRowRefused, "own2 placed a leftover by naming an account")
 	requireUnplacedWriteLeftNoVersion(t, e, before, "a leftover own2 tried to take or place")
@@ -154,7 +154,7 @@ func TestALeftoverIsChangedOnlyByItsOwnerThePrimaryOwnerOrTheCluster(t *testing.
 	}{
 		{"member, its owner, in her own session", func() context.Context { return ownSession(t, e, "member", auth.Role("viewer")) }},
 		{"server work in member's name, stamped internal origin", func() context.Context { return auth.ContextWithInternalOrigin(borrowedRequest(e, "member")) }},
-		{"primary-owner, the primary owner, in his own session", func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }},
+		{"primary-owner, the primary owner, in their own session", func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }},
 		{"server work in the primary owner's name, stamped internal origin", func() context.Context {
 			return auth.ContextWithInternalOrigin(borrowedRequest(e, "primary-owner"))
 		}},

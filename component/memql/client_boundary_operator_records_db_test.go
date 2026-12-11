@@ -16,15 +16,15 @@ import (
 // (client_boundary_cluster_owner.go). The kinds that declare
 // @rowAuthz(clusterOwner), with or without a read floor (here the catalog's
 // supplier and offer, and its dispatch), stay with the owner ROLE acting as
-// himself, inside and outside client accounts, whether or not a client placed
-// him and at whatever role: for him they are exempt from the client boundary's
-// read and write halves and from the hold that keeps a judged person inside a
-// client account to the role it gave them. "The owner role" is read from the
-// person's STORED role, so a demoted owner whose session still says owner gets
-// nothing. Everything else is as built: a client member's private row (the
-// owned tier with the cluster-owner second arm) keeps the boundary and the
-// hold, a primary developer's read floor stays under the boundary, and a
-// client's own people gain nothing.
+// themselves, inside and outside client accounts, whether or not a client
+// placed them and at whatever role: for that person those kinds are exempt from
+// the client boundary's read and write halves and from the hold that keeps a
+// judged person inside a client account to the role it gave them. "The owner
+// role" is read from the person's STORED role, so a demoted owner whose session
+// still says owner gets nothing. Everything else is as built: a client member's
+// private row (the owned tier with the cluster-owner second arm) keeps the
+// boundary and the hold, a primary developer's read floor stays under the
+// boundary, and a client's own people gain nothing.
 //
 // THE CAST is boundaryCast's: primary-owner (the cluster owner, a Developer of
 // "client" after the transfer, the owner of "other"), own2 (a second
@@ -146,7 +146,7 @@ func TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace(t *testin
 	require.True(t, rootsVisibleTo(t, e, owner(), byIdRead(catalogDispatch, "dispatch-third"))["dispatch-third"], "the dispatch, by id")
 	require.True(t, rootsVisibleTo(t, e, owner(), rawRead(catalogOffer))["offer-third"], "the unbound browse of the offers")
 
-	// He changes the supplier and the dispatch, the escape the tier gives the
+	// They change the supplier and the dispatch, the escape the tier gives the
 	// cluster owner applying.
 	changesOperatorRecords(t, e, owner, "the primary owner, not placed", "third", "Renamed by the primary owner", "sent")
 
@@ -172,7 +172,7 @@ func TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem(t *testing.T) {
 	require.Equal(t, allOf(rows), readsOf(t, e, owner, "the primary owner, a Viewer", rows))
 	require.True(t, rootsVisibleTo(t, e, owner(), byIdRead(catalogSupplier, "supplier-client"))["supplier-client"])
 	// A Viewer changes none of the account's data, and placement holds a new
-	// row to accounts the writer is in at Member or above: neither binds him
+	// row to accounts the writer is in at Member or above: neither binds them
 	// on these kinds, nor does the hold of the tier's escape.
 	changesOperatorRecords(t, e, owner, "the primary owner, a Viewer", "client", "Renamed by a Viewer", "sent")
 	changesOperatorRecords(t, e, func() context.Context { return auth.ContextWithInternalOrigin(owner()) }, "a Viewer's server code", "client", "Renamed by a Viewer's server code", "queued")
@@ -182,7 +182,7 @@ func TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem(t *testing.T) {
 	require.Equal(t, "client", bareAccount(storedVersionOf(t, e, catalogSupplier, "supplier-viewer")["accountId"]))
 }
 
-// Placement, for a new operator record of an account he is not in. The stamp
+// Placement, for a new operator record of an account they are not in. The stamp
 // leaves an account that server code names to the code's author, so a write
 // under internal origin is decided by the placement rule; the stamp's own check
 // is TestTheStampLetsTheOwnerRoleNameAClientAccountOnAnOperatorRecord's.
@@ -195,11 +195,11 @@ func TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace(t *testi
 	placed := func() context.Context { return auth.ContextWithInternalOrigin(owner()) }
 	require.NoError(t, writeOn(e, placed(), supplier("supplier-owner", "third")))
 	require.Equal(t, "third", bareAccount(storedVersionOf(t, e, catalogSupplier, "supplier-owner")["accountId"]))
-	require.NoError(t, writeOn(e, owner(), supplier("supplier-own-session", "third")), "and in his own session, the stamp asked first")
+	require.NoError(t, writeOn(e, owner(), supplier("supplier-own-session", "third")), "and in their own session, the stamp asked first")
 	require.Equal(t, "third", bareAccount(storedVersionOf(t, e, catalogSupplier, "supplier-own-session")["accountId"]))
 
 	// Only operator records: a board is the account's data, and the owner
-	// files none in an account that has not added him.
+	// files none in an account that has not added them.
 	board := rawInsertOf(t, catalogBoard, "board-owner-third", map[string]any{
 		"ownerUserId": "primary-owner", "title": "board-owner-third", "status": "draft", "accountId": "third",
 	})
@@ -207,7 +207,7 @@ func TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace(t *testi
 	require.Nil(t, storedVersionOf(t, e, catalogBoard, "board-owner-third"))
 
 	// Demoted, with a session that still says owner: placement, decided by the
-	// stored role, holds the row to the accounts he is in, and in his own
+	// stored role, holds the row to the accounts they are in, and in their own
 	// session the stamp refuses it first.
 	time.Sleep(2 * time.Millisecond)
 	seedPrincipal(t, e, "primary-owner", auth.RoleAdmin)
@@ -218,8 +218,8 @@ func TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace(t *testi
 	require.Nil(t, storedVersionOf(t, e, catalogSupplier, "supplier-demoted-own"))
 }
 
-// Placed at any role, he holds that role and nothing more on a client member's
-// private row; the operator records stay his at every role.
+// Placed at any role, they hold that role and nothing more on a client member's
+// private row; the operator records stay theirs at every role.
 func TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow(t *testing.T) {
 	e := catalogCast(t)
 	rows := operatorRecords(t, e, "client")
@@ -239,7 +239,7 @@ func TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow(t *testing.T) 
 	} {
 		_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": string(place.role)})
 		require.NoError(t, err)
-		require.Equal(t, place.role, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made him %s", place.role)
+		require.Equal(t, place.role, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made them %s", place.role)
 
 		require.Empty(t, readsOf(t, e, owner, "the primary owner, "+string(place.role)+", a member's bin", bin))
 		require.ErrorIs(t, writeOn(e, owner(), renameBinCall(t, "bin-member", "Renamed")), place.err, "the bin, as %s", place.role)
@@ -293,9 +293,9 @@ func TestAClientsOwnOwnerReachesNoOperatorRecord(t *testing.T) {
 }
 
 // "The owner role" is the person's stored role, read once per request as the
-// boundary reads it, in his own session and in a borrow of him alike: a person
-// demoted from owner whose session still says owner gets nothing, and a read
-// cached while he was the owner is not served to him after.
+// boundary reads it, in their own session and in a borrow of them alike: a
+// person demoted from owner whose session still says owner gets nothing, and a
+// read cached while they were the owner is not served to them after.
 func TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing(t *testing.T) {
 	e := catalogCast(t)
 	rows := operatorRecords(t, e, "third")
@@ -306,7 +306,7 @@ func TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing(t *testing.T) {
 	hits := func() float64 { return metrics.ResultCacheQueryReadValue(metrics.AdhocQueryLabel, true) }
 
 	// The owner: read twice, the second answered from the cache. A borrow of
-	// him, under internal origin, changes the dispatch.
+	// them, under internal origin, changes the dispatch.
 	require.True(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"])
 	start := hits()
 	require.True(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"])
@@ -314,18 +314,18 @@ func TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing(t *testing.T) {
 	require.NoError(t, writeOn(e, borrowedServer(), rawInsertOf(t, catalogDispatch, "dispatch-third", map[string]any{"status": "sent"})), "a borrow of the owner")
 	keyAsOwner := e.planCacheSignature(owner(), mustPlan(t, e, call))
 
-	// Demoted to admin; his session still carries the owner role.
+	// Demoted to admin; their session still carries the owner role.
 	time.Sleep(2 * time.Millisecond)
 	seedPrincipal(t, e, "primary-owner", auth.RoleAdmin)
 	require.NotEqual(t, keyAsOwner, e.planCacheSignature(owner(), mustPlan(t, e, call)), "the key moved with the stored role")
 	start = hits()
-	require.False(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"], "demoted, he reads no client supplier, and the entry cached before was not served")
+	require.False(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"], "demoted, they read no client supplier, and the entry cached before was not served")
 	require.Equal(t, start, hits(), "the demoted read was not answered from the cache")
 	require.Empty(t, readsOf(t, e, owner, "the demoted owner", rows))
 	refusedOperatorRecords(t, e, owner, "the demoted owner", "third")
 	require.Error(t, writeOn(e, borrowedServer(), rawInsertOf(t, catalogDispatch, "dispatch-third", map[string]any{"status": "queued"})), "a borrow of the demoted owner")
 	require.Equal(t, "sent", storedVersionOf(t, e, catalogDispatch, "dispatch-third")["status"])
-	// Where he is placed (a Developer of client) he holds that role: no
+	// Where they are placed (a Developer of client) they hold that role: no
 	// dispatch of the account, the tier being the cluster owner's alone.
 	require.False(t, readsOf(t, e, owner, "the demoted owner in client", map[string][]string{catalogDispatch: clientRows[catalogDispatch]})["dispatch-client"])
 
@@ -368,8 +368,6 @@ func TestTheClusterAndTheOperatorCredentialStillReachEveryOperatorRecord(t *test
 func TestTwoReplicasAgreeOnTheOwnerRolesOperatorRecords(t *testing.T) {
 	mountCatalogKinds(t)
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedBoundaryCast(t, a)
 	operatorRecords(t, a, "third")

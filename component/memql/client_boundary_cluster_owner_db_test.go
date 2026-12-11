@@ -130,36 +130,36 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 	// tier's account arm.
 	wantClient := map[string]bool{"item-client-shared": true}
 	// The offer is an OPERATOR RECORD (the pure cluster-owner tier), which
-	// stays with the owner role at whatever role the account gave him and
+	// stays with the owner role at whatever role the account gave them and
 	// with no place at all (client_boundary_operator_records_db_test.go). So
-	// the primary owner reads of the client's rows what its own member at his
+	// the primary owner reads of the client's rows what its own member at their
 	// role reads, and the account's offer besides.
 	wantOwnerRole := map[string]bool{"item-client-shared": true, "offer-client": true}
 	// The primary account's rows and rows that record no account: the
-	// cluster-owner arm applies to him. A client's own person is no cluster
+	// cluster-owner arm applies to them. A client's own person is no cluster
 	// owner and reads none of them.
 	wantPrimary := map[string]bool{"bin-self": true, "bin-none": true, "offer-self": true, "offer-none": true, "item-self": true, "item-none": true}
 
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner", "developer-b"}, "role": "member"})
 	require.NoError(t, err)
-	require.Equal(t, auth.AccountMember, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made him a Member")
+	require.Equal(t, auth.AccountMember, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made them a Member")
 	require.Equal(t, auth.AccountMember, inAccountOf(t, e, "client", "developer-b"), "fixture: and its own developer-b")
 	clientMember := readsOf(t, e, func() context.Context { return ownSession(t, e, "developer-b", clientOwnerRole) }, "a client's own Member", rows)
 	require.Equal(t, wantClient, clientMember, "precondition: what a client's own Member reads")
 	asMember := readsOf(t, e, owner, "the primary owner, a Member", rows)
-	require.Equal(t, wantOwnerRole, clientRecorded(asMember), "placed as a Member, he reads of the client's rows what its own Member reads, and the account's offer")
+	require.Equal(t, wantOwnerRole, clientRecorded(asMember), "placed as a Member, they read of the client's rows what its own Member reads, and the account's offer")
 	for id := range wantPrimary {
 		require.True(t, asMember[id], "the primary owner reads %s, a row of the primary account or of none", id)
 	}
 
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "viewer"})
 	require.NoError(t, err)
-	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made him a Viewer")
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made them a Viewer")
 	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "developer-a"), "fixture: developer-a is its own Viewer")
 	clientViewer := readsOf(t, e, func() context.Context { return ownSession(t, e, "developer-a", clientOwnerRole) }, "a client's own Viewer", rows)
 	require.Equal(t, wantClient, clientViewer, "precondition: what a client's own Viewer reads")
 	asViewer := readsOf(t, e, owner, "the primary owner, a Viewer", rows)
-	require.Equal(t, wantOwnerRole, clientRecorded(asViewer), "placed as a Viewer, he reads of the client's rows what its own Viewer reads, and the account's offer")
+	require.Equal(t, wantOwnerRole, clientRecorded(asViewer), "placed as a Viewer, they read of the client's rows what its own Viewer reads, and the account's offer")
 	for id := range wantPrimary {
 		require.True(t, asViewer[id], "a Viewer of a client account still reads %s", id)
 	}
@@ -182,7 +182,7 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 
 	// An owner-role person in no client account: the boundary refuses the
 	// client's people's rows, and the arm still opens the primary account's.
-	// The account's offer is the owner role's, his too.
+	// The account's offer is the owner role's, theirs too.
 	own2 := readsOf(t, e, func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }, "own2", rows)
 	require.Equal(t, map[string]bool{"offer-client": true}, clientRecorded(own2))
 	for id := range wantPrimary {
@@ -211,7 +211,7 @@ func TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges(t 
 	require.NoError(t, err)
 
 	// A row of the client's that is not theirs: refused to both, by the tier,
-	// as a client's own Member is refused it. He is told the cluster-owner
+	// as a client's own Member is refused it. They are told the cluster-owner
 	// escape does not apply in the account; nothing is written.
 	require.Error(t, rename(clientMember(), "bin-client", "By a client's own Member"), "precondition: a client's own Member does not rename another member's bin")
 	require.ErrorIs(t, rename(owner(), "bin-client", "By the primary owner, a Member"), ErrClientAccountRoleBinds)
@@ -219,18 +219,18 @@ func TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges(t 
 	require.Error(t, writeOn(e, clientMember(), rawInsertOf(t, catalogOffer, "offer-client", map[string]any{"status": "sent"})), "precondition: nor an offer of the account")
 	require.Equal(t, "draft", storedVersionOf(t, e, catalogOffer, "offer-client")["status"])
 	// The offer is an operator record (the pure cluster-owner tier), which
-	// stays with the owner role at whatever role the account gave him
+	// stays with the owner role at whatever role the account gave them
 	// (client_boundary_operator_records_db_test.go): the escape applies to it,
 	// as on the primary account's rows.
 	require.NoError(t, writeOn(e, owner(), rawInsertOf(t, catalogOffer, "offer-client", map[string]any{"status": "sent"})))
 	require.Equal(t, "sent", storedVersionOf(t, e, catalogOffer, "offer-client")["status"])
 	// A sheet is on the owner-only tier, which has no read arm: the escape
-	// would let him change it blind, by its id.
+	// would let them change it blind, by its id.
 	require.Error(t, writeOn(e, clientMember(), rawInsertOf(t, catalogSheet, "sheet-client", map[string]any{"title": "Changed"})), "precondition: nor another member's sheet")
 	require.ErrorIs(t, writeOn(e, owner(), rawInsertOf(t, catalogSheet, "sheet-client", map[string]any{"title": "Changed"})), ErrClientAccountRoleBinds)
 	require.Equal(t, "Member's sheet", storedVersionOf(t, e, catalogSheet, "sheet-client")["title"])
 
-	// His own row in the account stays his to change, as a client's own
+	// Their own row in the account stays theirs to change, as a client's own
 	// Member's does.
 	require.NoError(t, rename(owner(), "bin-own-client", "Mine, renamed"))
 	require.Equal(t, "Mine, renamed", nameOf("bin-own-client"))
@@ -246,13 +246,13 @@ func TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges(t 
 	// credential and the server's own owner-role actor rename the client's
 	// bin, and so does trusted Go stamping internal origin for one write of
 	// the placed Member (the guard keeps that escape; the boundary and the
-	// role still bind him, a Member may change the account's data).
+	// role still bind them, a Member may change the account's data).
 	require.NoError(t, rename(operatorCredential(), "bin-client-operator", "By the operator credential"))
 	require.NoError(t, rename(edgePublishContext(), "bin-client-edge", "By the edge publisher"))
-	require.NoError(t, rename(auth.ContextWithInternalOrigin(owner()), "bin-client-server", "By his server code"))
+	require.NoError(t, rename(auth.ContextWithInternalOrigin(owner()), "bin-client-server", "By their server code"))
 
 	// As a Viewer the role refuses first, in the Viewer's words, internal
-	// origin included, and his own row is still his.
+	// origin included, and their own row is still theirs.
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "viewer"})
 	require.NoError(t, err)
 	require.ErrorIs(t, rename(owner(), "bin-client-viewer", "By a Viewer"), ErrClientAccountViewer)

@@ -58,9 +58,9 @@ func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
 	const offer, bin = catalogOffer, catalogBin
 	allowed := "acme self v1:accounts:account:acme v1:accounts:account:self v1:identity:account:acme v1:identity:account:self"
 
-	// The owner's own session, his row saying owner: an operator record is not
-	// cut and the cluster-owner arm is not held on it; a client member's bin
-	// is still cut and held.
+	// The owner's own session, their row saying owner: an operator record is
+	// not cut and the cluster-owner arm is not held on it; a client member's
+	// bin is still cut and held.
 	owner := boundaryTestSession(t, "u", auth.RoleOwner, in)
 	withStoredRole(t, owner, "u", auth.RoleOwner)
 	e := contentEngine(owner)
@@ -78,8 +78,8 @@ func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
 	require.Equal(t, "accountId in ["+allowed+"] orNone", boundaryShape(e.contentPredicate(demoted, offer)))
 	require.NotEqual(t, "const(true)", boundaryShape(e.clusterOwnerArmPredicate(demoted, offer)))
 
-	// A borrow of him (a writer's stand-in): his row decides, as in his own
-	// session. The tier then reads the writer's role, which has no arm.
+	// A borrow of them (a writer's stand-in): their row decides, as in their
+	// own session. The tier then reads the writer's role, which has no arm.
 	borrowed := auth.ContextWithUserActor(boundaryTestRequest(in), "u")
 	withStoredRole(t, borrowed, "u", auth.RoleOwner)
 	require.True(t, e.primaryOwnerActs(borrowed))
@@ -106,11 +106,12 @@ func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
 	require.False(t, e.primaryOwnerActs(system))
 }
 
-// In the owner's own session the judged test reads nothing, and his allowed set
-// must not come to depend on the read the owner role's question makes: asked
-// first, a read that fails withholds the exemption and nothing else. (With a
-// read the judged test needed, off his session, the existing rule holds: a
-// failed read gives the marked account alone, TestAFailedRoleReadOpensNothing.)
+// In the owner's own session the judged test reads nothing, and their allowed
+// set must not come to depend on the read the owner role's question makes:
+// asked first, a read that fails withholds the exemption and nothing else.
+// (With a read the judged test needed, off their session, the existing rule
+// holds: a failed read gives the marked account alone,
+// TestAFailedRoleReadOpensNothing.)
 func TestAFailedOwnerRoleReadInTheOwnSessionNarrowsNothing(t *testing.T) {
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}

@@ -138,8 +138,8 @@ func storedBoardTitle(t *testing.T, e *MemQLEngine, id string) string {
 }
 
 // The cluster owner, removed by the account's owner and added back as a
-// Viewer, is a Viewer there: his cluster role adds nothing inside the
-// account, so he holds no verb but read. An app is what his cluster role
+// Viewer, is a Viewer there: their cluster role adds nothing inside the
+// account, so they hold no verb but read. An app is what their cluster role
 // holds, whatever the account's list says (app:fourth is not on client's
 // list), with no verb but read.
 func TestThePrimaryOwnerAddedAsAViewerCannotWriteInThatAccount(t *testing.T) {
@@ -243,9 +243,9 @@ func TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople(t *testing.T) {
 // The primary owner outside a client account still sees its people and still
 // changes its owner (the person the primary account names, never another
 // owner-role person, whose refusal TestOnlyThePrimaryOwnerReplacesFromOutside
-// holds); he is in none of its roles and places nobody. The account's owner
-// first removes the Developer place the fixture's handover left him, so he is
-// outside it.
+// holds); they are in none of its roles and places nobody. The account's owner
+// first removes the Developer place the fixture's handover left them, so they
+// are outside it.
 func TestThePrimaryOwnerStillSeesAClientAccountsPeople(t *testing.T) {
 	e := roleCast(t)
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
@@ -401,8 +401,6 @@ func TestUnattendedWorkIsDecidedByTheBorrowedOwnersRoleAlone(t *testing.T) {
 // the other: nothing either node keeps answers for it.
 func TestARoleGivenOnOneReplicaDecidesOnTheOther(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedBoundaryCast(t, a)
 	installAppsCatalog(t)

@@ -180,8 +180,6 @@ func TestClaimingTakesEachNoticeOnceAndWaitsAfterAFailure(t *testing.T) {
 
 func TestTwoReplicasClaimDisjointNotices(t *testing.T) {
 	eng, other, _, otherDB, _ := twoReplicaEngines(t)
-	t.Cleanup(eng.cache.close)
-	t.Cleanup(other.cache.close)
 	people := []string{"dana", "erin", "finn", "gale"}
 	for _, person := range people {
 		seedPrincipal(t, eng, person, auth.Role("viewer"))

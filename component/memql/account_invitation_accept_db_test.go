@@ -568,8 +568,6 @@ func TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitationFromTheRoster(t *testing.T
 // of the primary owner made on one replica lapses it on the other.
 func TestAnAcceptedOwnerInvitationIsSeenOnAnotherReplica(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedBoundaryCast(t, a)
 	ctx := context.Background()

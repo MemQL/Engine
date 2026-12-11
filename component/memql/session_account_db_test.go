@@ -23,8 +23,6 @@ func sessionAccountCast(t *testing.T) *MemQLEngine {
 func sessionAccountOnTwoEngines(t *testing.T) (*MemQLEngine, *MemQLEngine) {
 	t.Helper()
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedBoundaryCast(t, a)
 	return a, b

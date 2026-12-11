@@ -166,7 +166,7 @@ func TestTheRosterOffersPrimaryStaffToTheAccountsOwner(t *testing.T) {
 	require.False(t, candidates["stranger"])
 }
 
-// The cluster owner, once the account's owner removed him, adds nobody: a
+// The cluster owner, once the account's owner removed them, adds nobody: a
 // members change from outside the account is refused before it is written.
 func TestAMembershipGivenFromOutsideTheAccountDoesNotCount(t *testing.T) {
 	e := approvalFixture(t)
@@ -178,9 +178,9 @@ func TestAMembershipGivenFromOutsideTheAccountDoesNotCount(t *testing.T) {
 	require.Equal(t, auth.AccountRole(""), inAccountOf(t, e, "client", "dev"))
 }
 
-// Inside the account the cluster owner holds the role it gave him, here the
+// Inside the account the cluster owner holds the role it gave them, here the
 // previous owner's Developer place, and gives only roles below it: a
-// Developer place is refused and nothing is written, an Admin place is his
+// Developer place is refused and nothing is written, an Admin place is their
 // approval.
 func TestAStandingRoleDoesNotApproveAboveTheRoleTheAccountGave(t *testing.T) {
 	e := approvalFixture(t)
@@ -287,8 +287,6 @@ func TestTheResolverAgreesWithTheAccountState(t *testing.T) {
 
 func TestAPlaceGivenOnOneReplicaIsSeenByTheOther(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedApprovalPeople(t, a)
 	require.NotContains(t, b.clientAccountRoles(contextWithAccountScopeMemo(context.Background(), b), "dev"), "client")
@@ -364,7 +362,7 @@ func TestAnOutsideEditKeepsThePreviousOwnersPlace(t *testing.T) {
 		return rollback
 	})
 	require.ErrorIs(t, err, rollback)
-	// The account's owner lowering him is an approving write: it becomes the
+	// The account's owner lowering them is an approving write: it becomes the
 	// account's own decision.
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "viewer"})
 	require.NoError(t, err)

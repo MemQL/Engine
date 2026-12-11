@@ -322,10 +322,10 @@ func TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope(t *testing.T)
 
 // The cluster-owner arm of the owned tier opens no client's rows: not in an
 // account the cluster owner is not in, which the boundary cuts, and not in one
-// that placed him, where he holds the role it gave
+// that placed them, where they hold the role it gave
 // (client_boundary_cluster_owner.go). A member's private bin is such a row.
 // The pure cluster-owner tier is the one exception, for the owner role alone:
-// its kinds are operator records, which stay with him in every account
+// its kinds are operator records, which stay with them in every account
 // (client_boundary_operator_records_db_test.go).
 func TestTheClusterOwnerEscapeDoesNotOpenAClientsRows(t *testing.T) {
 	mountCatalogKinds(t)
@@ -339,16 +339,16 @@ func TestTheClusterOwnerEscapeDoesNotOpenAClientsRows(t *testing.T) {
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
 	read := rootsVisibleTo(t, e, owner(), rawRead(bin))
 	require.False(t, read["b-third"], "the cluster-owner arm does not open a member's bin in an account the cluster owner is not in")
-	// Nor in one they are in: the account made him a Developer, and a
+	// Nor in one they are in: the account made them a Developer, and a
 	// client's own Developer reads no member's private bin.
-	require.False(t, read["b-client"], "the cluster-owner arm does not open a member's bin in an account that placed him either")
+	require.False(t, read["b-client"], "the cluster-owner arm does not open a member's bin in an account that placed them either")
 	require.True(t, read["b-self"], "the primary account's bin is read through the arm")
 	require.False(t, gateAdmitsStored(t, e, owner(), bin, "b-client"))
 	require.False(t, gateAdmitsStored(t, e, owner(), bin, "b-third"))
 	require.True(t, gateAdmitsStored(t, e, owner(), bin, "b-self"))
 
 	// An offer is an operator record: the owner role reads it in an account
-	// that has not added him.
+	// that has not added them.
 	seedRowIn(t, e, catalogOffer, "o-third", "", "", "third", map[string]any{"status": "draft"})
 	require.True(t, rootsVisibleTo(t, e, owner(), rawRead(catalogOffer))["o-third"])
 
@@ -652,8 +652,6 @@ func TestAPageOfAnUndeclaredKindWithAClientsRowsComesBackFull(t *testing.T) {
 func TestBeingAddedOpensTheClientsRowsOnAnotherReplica(t *testing.T) {
 	mountBoundaryReads(t)
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedBoundaryCast(t, a)
 	seedBoardFor(t, a, "board-client", "client-owner", "client")
@@ -701,8 +699,6 @@ func TestBeingAddedOpensTheClientsRowsOnAnotherReplica(t *testing.T) {
 func TestAClientsDenyOnItsOwnGroupBindsAPlacedPrimaryPersonsReads(t *testing.T) {
 	mountBoundaryReads(t)
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
 	b.InstallGrantResolution()

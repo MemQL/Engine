@@ -195,7 +195,7 @@ func TestThePrimaryOwnerReplacesAClientAccountsOwnerWithAMember(t *testing.T) {
 	facts := storedNoticeFacts(t, told)
 	require.True(t, facts.KeptAsDeveloper)
 	require.Equal(t, "Client", facts.AccountName)
-	require.Equal(t, castPerson("primary-owner", auth.AccountDeveloper), *facts.By, "the primary owner keeps the Developer place the fixture gave him")
+	require.Equal(t, castPerson("primary-owner", auth.AccountDeveloper), *facts.By, "the primary owner keeps the Developer place the fixture gave them")
 	require.Equal(t, castPerson("member", auth.AccountOwner), *facts.New)
 	require.Equal(t, castPerson("client-owner", auth.AccountDeveloper), *facts.Previous)
 
@@ -270,7 +270,7 @@ func TestTheReplacementIsOneTransaction(t *testing.T) {
 }
 
 // Nobody from the primary side becomes a client account's owner, by any
-// hand. The primary owner naming himself, the primary owner naming primary
+// hand. The primary owner naming themselves, the primary owner naming primary
 // staff the account placed, and the account's own owner naming them are each
 // refused with nothing written.
 func TestNobodyFromThePrimarySideBecomesAClientAccountsOwner(t *testing.T) {
@@ -369,7 +369,7 @@ func TestAnOwnerChangeIsCheckedWhereItIsWritten(t *testing.T) {
 	require.Equal(t, "client-owner", storedAccountOwner(t, e, "client"))
 }
 
-// Replacing from outside is the primary owner's, and only his: a second
+// Replacing from outside is the primary owner's, and only theirs: a second
 // owner-role person whom the primary account does not name, and a primary
 // developer, replace nobody from outside, and a manager of the account who is
 // not its owner hands it to nobody. A client's own owner still hands the
@@ -487,10 +487,10 @@ func TestAMemberWhoseRoleBelongsToAnotherAccountCannotOwnThisOne(t *testing.T) {
 	require.Equal(t, "member", storedAccountOwner(t, e, "client"))
 }
 
-// Handing over an account the primary owner stands in for is the same
-// action. He stays as its Developer, is told nothing (he made the change), and
-// the new owner's list names him.
-func TestThePrimaryOwnerHandsOverAnAccountHeStandsIn(t *testing.T) {
+// Handing over an account the primary owner stands in for is the same action.
+// They stay as its Developer, are told nothing (they made the change), and the
+// new owner's list names them.
+func TestThePrimaryOwnerHandsOverAnAccountTheyStandIn(t *testing.T) {
 	e := boundaryCast(t)
 	since := time.Now().UTC()
 	_, err := accessChange(t, e, "primary-owner", auth.RoleOwner, "other", map[string]any{"operation": "members", "userIds": []string{"member"}, "role": "viewer"})
@@ -505,7 +505,7 @@ func TestThePrimaryOwnerHandsOverAnAccountHeStandsIn(t *testing.T) {
 	require.Equal(t, auth.AccountDeveloper, inAccountOf(t, e, "other", "primary-owner"))
 
 	notices := noticesOf(t, e)
-	require.NotContains(t, notices, AccountNoticeOwnerReplacedPrevious, "the primary owner was told of a change he made")
+	require.NotContains(t, notices, AccountNoticeOwnerReplacedPrevious, "the primary owner was told of a change they made")
 	require.Len(t, notices, 1)
 	told := notices[AccountNoticeOwnerReplacedNew]
 	require.Equal(t, "member", told.Recipient)
@@ -549,8 +549,6 @@ func TestADepartedPreviousOwnerCanBeDeactivated(t *testing.T) {
 // per-request answer every gate asks.
 func TestTheNewOwnerIsTheOwnerOnAnotherReplica(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedBoundaryCast(t, a)
 

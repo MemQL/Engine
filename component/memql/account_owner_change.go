@@ -17,7 +17,7 @@ package memql
 // account whose owner is primary staff below the owner must not exist,
 // whoever writes it (the stand-in, account_stand_in.go), because its Owner is
 // the one who admits primary staff to it, and the primary owner naming
-// himself would make the replacement a way for the cluster to take any
+// themselves would make the replacement a way for the cluster to take any
 // client's account. What protects the client from an owner the cluster
 // controls is not this rule but the record and the emails: whoever runs the
 // cluster could still appoint a person they control.
@@ -132,8 +132,8 @@ func primaryOwnerInTx(ctx context.Context, db bun.IDB, s *accountAccessState) (s
 //     primary account's transfer, which this rule is not, keeps rowRole.
 //  3. The new owner is not primary staff (operator: stored role unscoped at
 //     admin rank or above). This is what keeps the primary owner from naming
-//     himself or another primary person, and it binds the account's own owner
-//     too (see the file header).
+//     themselves or another primary person, and it binds the account's own
+//     owner too (see the file header).
 //  4. The new owner's stored role is not scoped to another account: that role
 //     bounds them to that account, so as this one's owner they could not reach
 //     its rows. A role scoped to this account is fine.
@@ -227,8 +227,8 @@ func (s *accountAccessState) planOwnerChange(primary string, c ownerChange, at t
 	}
 	action := auditAccountOwnerTransferred
 	if c.by == primary {
-		// The primary owner's change: the previous owner is told, unless
-		// he is the one who made it (an account he stood in for), and the new
+		// The primary owner's change: the previous owner is told, unless they
+		// are the one who made it (an account they stood in for), and the new
 		// owner is told who is in the account.
 		action = auditAccountOwnerReplaced
 		if plan.kept && c.previous != c.by {

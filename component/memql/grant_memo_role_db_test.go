@@ -16,7 +16,7 @@ import (
 // client account's group out for primary staff and keeps it for a writer), so
 // each must read grants of its own: the client's deny on its group does not
 // bar the cluster owner's session, and binds the writer the server built for
-// him, in either order, on one request's memos. Keyed on the person, the
+// them, in either order, on one request's memos. Keyed on the person, the
 // account and the groups alone, the memo would hand the first answer to both.
 func TestOneRequestKeepsAPersonsSessionAndTheirWriterApart(t *testing.T) {
 	a, b := clientGroupWorld(t)
@@ -32,7 +32,7 @@ func TestOneRequestKeepsAPersonsSessionAndTheirWriterApart(t *testing.T) {
 	}
 	for _, sessionFirst := range []bool{true, false} {
 		session := requestOn(b, "primary-owner", auth.RoleOwner)
-		// A writer the server builds for him: the same person, the writer
+		// A writer the server builds for them: the same person, the writer
 		// role, no stand-in flag, on the same request's context and memos.
 		writer := auth.ContextWithAccess(session, &auth.AccessContext{UserId: "primary-owner", Role: auth.RoleWriter})
 		var sessionHeld, writerHeld bool

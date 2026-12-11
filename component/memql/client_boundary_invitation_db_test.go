@@ -82,8 +82,6 @@ func TestAnOldInvitationFromOutsideTheAccountPlacesNobody(t *testing.T) {
 // anybody, and the people their invitations already placed stay.
 func TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedPrincipal(t, a, "accepted", auth.Role("viewer"))
 	client := conceptAccount + ":client"

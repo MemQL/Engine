@@ -195,8 +195,6 @@ func TestTwoAdminsDoNotShareAnAccountsPlan(t *testing.T) {
 // test does not deliver.
 func TestAPlaceGivenAfterAReadIsSeenAtOnce(t *testing.T) {
 	writer, reader, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(writer.cache.close)
-	t.Cleanup(reader.cache.close)
 	seedPrincipal(t, writer, "primary-owner", auth.RoleOwner)
 	seedPrincipal(t, writer, "adm", auth.RoleAdmin)
 	seedAccountOwnedBy(t, writer, "primary-owner", auth.RoleOwner, "self", "Primary")

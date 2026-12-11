@@ -177,8 +177,6 @@ func TestAJudgedPrimaryDeveloperIsRefusedAnAccountTheyAreNotIn(t *testing.T) {
 // request to another, with nothing to invalidate.
 func TestARemovalOnOneReplicaEndsBulkAccessOnTheOther(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	account, _ := seedHierarchy(t, a)
 	seedPrincipal(t, a, "dev", auth.RoleDeveloper)
 	placeStaff(t, a, account, "dev", auth.AccountDeveloper)

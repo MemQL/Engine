@@ -70,8 +70,6 @@ func TestTheStreamMemosChildLastsOneWindow(t *testing.T) {
 func streamReplicas(t *testing.T) (a, b *MemQLEngine) {
 	t.Helper()
 	a, b, _, _, _ = twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	return a, b
 }

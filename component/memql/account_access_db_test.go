@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/metrics"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,9 +47,7 @@ func hierarchyCall(t *testing.T, e *MemQLEngine, user string, role auth.Role, ac
 // the shared test database. This schema contains only this test's records.
 func hierarchyTestEngine(t *testing.T) *MemQLEngine {
 	t.Helper()
-	eng, other, _, _, _ := twoReplicaEngines(t)
-	t.Cleanup(eng.cache.close)
-	t.Cleanup(other.cache.close)
+	eng, _, _, _, _ := twoReplicaEngines(t)
 	return eng
 }
 
@@ -322,17 +321,29 @@ func TestAccountHierarchyFirstOwnerRace(t *testing.T) {
 
 func TestAccountHierarchyPrivacyRefreshAndAccountOwnership(t *testing.T) {
 	mountCatalogKinds(t)
-	e, account, revision := hierarchyFixture(t)
+	e, reader, _, _, _ := twoReplicaEngines(t)
+	account, revision := seedHierarchy(t, e)
 	state, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"developer-a", "developer-b"}, "role": "member", "apps": []string{"app:first"}})
 	require.NoError(t, err)
 	revision = fmt.Sprint(state["revision"])
 	seedBoardFor(t, e, "peer-work", "developer-b", account)
-	require.True(t, boardsVisibleTo(t, e, "developer-a", auth.Role("viewer"))["peer-work"])
+
+	// On the other replica a member reads a peer member's board, and the same
+	// read again is answered from that replica's cache.
+	hits := func() float64 { return metrics.ResultCacheQueryReadValue("", true) }
+	require.True(t, boardsVisibleTo(t, reader, "developer-a", auth.Role("viewer"))["peer-work"])
+	before := hits()
+	require.True(t, boardsVisibleTo(t, reader, "developer-a", auth.Role("viewer"))["peer-work"])
+	require.Equal(t, before+1, hits(), "precondition: the second read is answered from the reader's cache")
+
+	// The peer becomes a developer through the first replica. Executed again
+	// on the reader, neither its cached plan nor its cached rows can preserve
+	// access after it.
 	_, err = hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, map[string]any{"revision": revision, "operation": "members", "userIds": []string{"developer-a", "developer-b"}, "role": "developer"})
 	require.NoError(t, err)
-	// Execute the same query again: neither its cached plan nor its cached
-	// rows can preserve access after a peer becomes a developer.
-	require.False(t, boardsVisibleTo(t, e, "developer-a", auth.Role("viewer"))["peer-work"])
+	before = hits()
+	require.False(t, boardsVisibleTo(t, reader, "developer-a", auth.Role("viewer"))["peer-work"])
+	require.Equal(t, before, hits(), "the read cached before the change answered after it")
 	seedAccountOwnedBy(t, e, "developer-a", auth.Role("viewer"), "owned-client", "Owned client")
 	seedGroup(t, e, "acct-owned-client", "Owned client", "account", "owned-client")
 	seedMembership(t, e, "acct-owned-client", "developer-a", "active")

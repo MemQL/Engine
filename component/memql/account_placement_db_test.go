@@ -259,11 +259,11 @@ func TestTheOwnerPlacesAPersonInAClientAccountAndItsOwnerIsTold(t *testing.T) {
 	require.Equal(t, "w2@example.test", audits[1]["targetEmail"])
 }
 
-// In an account he owns the primary owner gives Developer, and nobody is told:
-// the account is his. An account a primary developer owns takes Admin and
+// In an account they own the primary owner gives Developer, and nobody is told:
+// the account is theirs. An account a primary developer owns takes Admin and
 // tells nobody, because the primary side needs no notice of its own act, and
 // refuses Developer, because the primary owner is not its owner.
-func TestTheOwnerMakesADeveloperOfAnAccountHeOwns(t *testing.T) {
+func TestTheOwnerMakesADeveloperOfAnAccountTheyOwn(t *testing.T) {
 	e, _ := placementFixture(t)
 	seedPrincipal(t, e, "w2", auth.RoleWriter)
 	seedAccountOwnedBy(t, e, "dev", auth.RoleDeveloper, "devs", "Devs")
@@ -300,9 +300,9 @@ func TestAnOwnerPlacedInTheirOwnAccountIsNotToldAboutThemselves(t *testing.T) {
 	require.Empty(t, storedNotices(t, e))
 }
 
-// Only the primary owner, and only in his own session. A developer, a second
+// Only the primary owner, and only in their own session. A developer, a second
 // owner-role person and a client's owner are refused, and so is the primary
-// owner when the context only names him: borrowed authority, a bare actor, the
+// owner when the context only names them: borrowed authority, a bare actor, the
 // operator credential. The list is refused to the same people. Once the
 // primary account names nobody while two people hold the owner role, nobody is
 // the primary owner. Every refusal writes nothing.
@@ -410,9 +410,48 @@ func TestAPlacementReadsThePrimaryOwnerUnderTheLock(t *testing.T) {
 	require.Equal(t, auth.AccountMember, inAccountOf(t, e, "other", "w"))
 }
 
+// The list of the people in no account is read in the owner check's snapshot:
+// a change another writer commits between the check and the read does not
+// change the answer. Read apart, the person the primary account named when
+// they asked could be shown somebody who arrived after another person became
+// the owner. The placement itself decides and writes in one transaction
+// (TestAPlacementIsOneTransaction).
+func TestTheListToPlaceIsReadInTheOwnerChecksSnapshot(t *testing.T) {
+	e, _ := placementFixture(t)
+	seedPrincipal(t, e, "own2", auth.RoleOwner)
+	installAccountRequiredCatalog(t, nil)
+	owner := primaryOwnerSession(t, e)
+	before := accountlessPeople(t, e)
+	require.NotContains(t, accountlessIDs(before), "late")
+
+	ran := false
+	accountlessReadAfterOwnerCheck = func() {
+		ran = true
+		// Committed by another writer once the owner check has passed: the
+		// primary account names own2, and a writer arrives in no account.
+		self, found, err := authorityRow(context.Background(), e.database(), conceptAccount, "self")
+		require.NoError(t, err)
+		require.True(t, found, "fixture: the primary account")
+		payload := accountRowPayload(self)
+		payload["ownerUserId"] = "own2"
+		seedAuthorityFixture(t, e, conceptAccount, "self", payload)
+		seedPrincipal(t, e, "late", auth.RoleWriter)
+	}
+	t.Cleanup(func() { accountlessReadAfterOwnerCheck = nil })
+
+	people, err := e.AccountlessPeopleToPlace(owner)
+	require.NoError(t, err)
+	require.True(t, ran, "the seam never ran")
+	require.Equal(t, before, people, "a change committed after the owner check changed the list it answered")
+	require.Contains(t, accountlessIDs(accountlessPeople(t, e)), "late", "fixture: the late writer is in no account once committed")
+	_, err = e.AccountlessPeopleToPlace(owner)
+	require.Error(t, err, "the previous owner read the list once the primary account named somebody else")
+	require.Contains(t, err.Error(), "account_placement_refused: only the cluster's owner")
+}
+
 // The person must still be in no account when the placement is written: one
 // placed a moment ago, one in an account already, primary staff, the primary
-// owner himself, somebody inactive, a role test's persona and nobody at all
+// owner themselves, somebody inactive, a role test's persona and nobody at all
 // are refused, and nothing is written.
 func TestAPersonAlreadyPlacedIsNotPlacedAgain(t *testing.T) {
 	e, _ := placementFixture(t)

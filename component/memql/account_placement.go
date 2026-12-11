@@ -11,11 +11,11 @@ package memql
 //
 // # Who
 //
-// The primary owner (primaryOwnerOf), in his own signed-in session
+// The primary owner (primaryOwnerOf), in their own signed-in session
 // (auth.RequirePersonSession), and nobody else: account_placement_refused. The
 // part the builtins declare (app:accounts/placement) is a grant a cluster can
 // give a role it authored, and a context's role or id says nothing about who
-// is at the keyboard: a borrowed context names the owner without being him. So
+// is at the keyboard: a borrowed context names the owner without being them. So
 // the engine asks both itself, whoever calls. The primary owner is read inside
 // the placement's locked transaction, so a change of who the primary account
 // names cannot slip between the check and the writes.
@@ -26,7 +26,7 @@ package memql
 // an account's people is: the store's invariants hold for these writes as for
 // any other. In it the person must still be in no account (accountlessFrom over
 // the state just loaded), because the list the owner chose from was read
-// before: a person placed since, by him on another replica or by an account
+// before: a person placed since, by them on another replica or by an account
 // they joined, is not placed twice.
 //
 // # Where, and at which role
@@ -41,7 +41,7 @@ package memql
 //     Admin, Member or Viewer, and Developer only in an account the primary
 //     owner owns, because only an account's owner makes somebody a Developer of
 //     it. The membership is written by the primary owner (origin "added",
-//     addedBy him). He places from outside the account, so its owner is told:
+//     addedBy them). They place from outside the account, so its owner is told:
 //     one person-placed notice, written in this transaction
 //     (writeAccountNotice), to the account's owner when that owner is not
 //     primary staff. The primary side needs no notice of its own
@@ -124,9 +124,19 @@ var (
 // placementAuditAction is the audit row's action.
 const placementAuditAction = "account_person_placed"
 
+// accountlessReadAfterOwnerCheck, when set, runs between
+// AccountlessPeopleToPlace's owner check and its read of the people in no
+// account. A seam for the test of a change another writer commits meanwhile;
+// nothing else sets it.
+var accountlessReadAfterOwnerCheck func()
+
 // AccountlessPeopleToPlace is AccountlessPeople for the one person who places
-// them: the primary owner in his own session (the file header, "Who"). Anybody
-// else is refused before the list is read.
+// them: the primary owner in their own session (the file header, "Who").
+// Anybody else is refused before the list is read.
+//
+// The owner check and the read are one read-only snapshot, as the placement's
+// check and write are one transaction: a change of owner that commits between
+// the two cannot show the previous owner people who arrived after it.
 func (e *MemQLEngine) AccountlessPeopleToPlace(ctx context.Context) ([]AccountlessPerson, error) {
 	actor, err := placementActor(ctx)
 	if err != nil {
@@ -135,15 +145,20 @@ func (e *MemQLEngine) AccountlessPeopleToPlace(ctx context.Context) ([]Accountle
 	if e == nil || e.database() == nil {
 		return nil, errPlacementUnavailable
 	}
-	if err := refuseAnyoneButThePrimaryOwner(ctx, e.database(), actor); err != nil {
-		return nil, err
-	}
-	return e.AccountlessPeople(ctx)
+	return e.accountlessPeopleAfter(ctx, func(ctx context.Context, tx bun.Tx) error {
+		if err := refuseAnyoneButThePrimaryOwner(ctx, tx, actor); err != nil {
+			return err
+		}
+		if accountlessReadAfterOwnerCheck != nil {
+			accountlessReadAfterOwnerCheck()
+		}
+		return nil
+	})
 }
 
 // PlaceAccountlessPerson places one person who is in no account in accountID
 // (the primary account, "self", or a client account) at role, for the primary
-// owner in his own session, in one transaction (the file header). A refusal
+// owner in their own session, in one transaction (the file header). A refusal
 // writes nothing.
 func (e *MemQLEngine) PlaceAccountlessPerson(ctx context.Context, userID, accountID string, role auth.AccountRole) error {
 	actor, err := placementActor(ctx)
@@ -279,7 +294,7 @@ func placementActor(ctx context.Context) (string, error) {
 
 // refuseAnyoneButThePrimaryOwner refuses actor unless db's rows name them the
 // primary owner. A read that failed is said as that, never as "not the owner":
-// the cluster's owner must not read that he is not the owner because the
+// the cluster's owner must not read that they are not the owner because the
 // database blinked.
 func refuseAnyoneButThePrimaryOwner(ctx context.Context, db bun.IDB, actor string) error {
 	primary, err := primaryOwnerOf(ctx, db)

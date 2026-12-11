@@ -18,7 +18,7 @@ import (
 // Putting a primary person in a client account's group must not change what
 // they may do anywhere else. A group grant replaces the role's answer for
 // every member, so without the rule a client's `deny` on its own group bars
-// the cluster owner from an app on the whole cluster the moment he is placed
+// the cluster owner from an app on the whole cluster the moment they are placed
 // in it, and an `allow` hands a primary admin an app their role does not hold.
 // Inside the account nothing changes: the group binds them there as it binds
 // the client's own people, which is how a client keeps somebody out of its
@@ -53,8 +53,6 @@ const (
 func clientGroupWorld(t *testing.T) (a, b *MemQLEngine) {
 	t.Helper()
 	a, b, _, _, _ = twoReplicaEngines(t)
-	t.Cleanup(a.cache.close)
-	t.Cleanup(b.cache.close)
 	seedHierarchy(t, a)
 	seedApprovalPeople(t, a)
 
@@ -189,7 +187,7 @@ func bareIds(ids []string) []string {
 func TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse(t *testing.T) {
 	a, b := clientGroupWorld(t)
 	// The account's owner places the cluster owner in the client's own group,
-	// through A. (The hierarchy fixture had already left him the previous
+	// through A. (The hierarchy fixture had already left them the previous
 	// owner's place there; this is the account's own decision on top of it.)
 	// The client's own member is in the same group.
 	admit(t, a, "primary-owner")
@@ -209,15 +207,16 @@ func TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse(t *tes
 	writeGrant(t, a, auth.SubjectKindGroup, "acct-client", auth.VerbExecute, grantTestResource, auth.GrantDeny)
 
 	t.Run("for the cluster the owner is not barred", func(t *testing.T) {
-		// On B the answer is still his role's, at the resolver and at the two
+		// On B the answer is still their role's, at the resolver and at the two
 		// real gates.
 		d := decideOn(t, b, "primary-owner", auth.RoleOwner, auth.VerbRead, clientGroupApp)
 		require.True(t, d.Held, "a client group's deny barred the cluster owner from the app on the cluster")
 		require.Equal(t, auth.SourceRole, d.Source)
 		require.Equal(t, grantOutcome{true, true}, gateOutcomes(t, b, rankActorCtx("primary-owner", auth.RoleOwner)),
 			"a client group's deny refused the cluster owner at a gate")
-		// Only his grants are narrowed. The membership itself is still
-		// answered, so what the client shares with its group still reaches him.
+		// Only their grants are narrowed. The membership itself is still
+		// answered, so what the client shares with its group still reaches
+		// them.
 		shared := false
 		for _, g := range auth.InstalledMembershipSource().ActiveGroupIdsForUser(requestOn(b, "primary-owner", auth.RoleOwner), "primary-owner") {
 			shared = shared || BareShortId(g) == "acct-client"
@@ -225,7 +224,7 @@ func TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse(t *tes
 		require.True(t, shared, "the cluster owner's membership of the client's group stopped being answered")
 	})
 
-	t.Run("about that organization he is refused as its own member is", func(t *testing.T) {
+	t.Run("about that organization they are refused as its own member is", func(t *testing.T) {
 		for _, person := range []struct {
 			id   string
 			role auth.Role
@@ -248,7 +247,7 @@ func TestAClientGroupsDenyBindsThePrimaryOwnerInThatAccountAndNowhereElse(t *tes
 
 func TestAClientGroupsAllowReachesAPrimaryAdminInThatAccountAndNowhereElse(t *testing.T) {
 	a, b := clientGroupWorld(t)
-	// The account's owner admits the admin, so he is in the account by the
+	// The account's owner admits the admin, so they are in the account by the
 	// account's own decision: the rule is about grants, not about who counts.
 	admit(t, a, "adm")
 	require.Equal(t, auth.AccountDeveloper, inAccountOf(t, a, "client", "adm"))
@@ -259,7 +258,7 @@ func TestAClientGroupsAllowReachesAPrimaryAdminInThatAccountAndNowhereElse(t *te
 	seedMembership(t, a, "client-reviewers", "adm", "active")
 	seedMembership(t, a, "client-reviewers", "developer-b", "active")
 	// What the client's groups allow and an admin's role lacks: an app, a part
-	// of the app his role does open, and a part allowed through the custom
+	// of the app their role does open, and a part allowed through the custom
 	// group. Each names the client's own member who holds it from that group.
 	allowed := []struct{ verb, resource, group, member string }{
 		{auth.VerbRead, clientGroupOtherApp, "acct-client", "developer-a"},
@@ -272,15 +271,15 @@ func TestAClientGroupsAllowReachesAPrimaryAdminInThatAccountAndNowhereElse(t *te
 		writeGrant(t, a, auth.SubjectKindGroup, q.group, q.verb, q.resource, auth.GrantAllow)
 	}
 
-	t.Run("for the cluster it gives him nothing his role lacks", func(t *testing.T) {
+	t.Run("for the cluster it gives them nothing their role lacks", func(t *testing.T) {
 		for _, q := range allowed {
 			d := decideOn(t, b, "adm", auth.RoleAdmin, q.verb, q.resource)
-			require.False(t, d.Held, "the allow on %s gave a primary admin %s %s on the cluster, which his role lacks", q.group, q.verb, q.resource)
+			require.False(t, d.Held, "the allow on %s gave a primary admin %s %s on the cluster, which their role lacks", q.group, q.verb, q.resource)
 			require.Equal(t, auth.SourceRole, d.Source, q.resource)
 		}
 	})
 
-	t.Run("about that organization it applies to him", func(t *testing.T) {
+	t.Run("about that organization it applies to them", func(t *testing.T) {
 		for _, q := range allowed {
 			d := decideAbout(t, b, "adm", auth.RoleAdmin, "client", q.verb, q.resource)
 			require.True(t, d.Held, "the allow on %s no longer reaches a primary admin inside that organization (%s %s)", q.group, q.verb, q.resource)
@@ -302,11 +301,11 @@ func TestAClientGroupsAllowReachesAPrimaryAdminInThatAccountAndNowhereElse(t *te
 	})
 }
 
-// A decision about ANOTHER client account is not touched by the first
-// account's group, for a deny as for an allow, and the three kinds of question
-// (the cluster, this account, another account) keep their own answers inside
-// one request, whichever is asked first. The admin's group set is the same for
-// the cluster and for the client (he is in that one group), so a request memo
+// A decision about ANOTHER client account is not touched by the first account's
+// group, for a deny as for an allow, and the three kinds of question (the
+// cluster, this account, another account) keep their own answers inside one
+// request, whichever is asked first. The admin's group set is the same for the
+// cluster and for the client (they are in that one group), so a request memo
 // that forgot which account a decision is about would hand one question the
 // other's answer.
 func TestADecisionAboutAnotherAccountIsNotTouchedByTheFirstAccountsGroup(t *testing.T) {
@@ -419,9 +418,9 @@ func TestBorrowedAuthorityOfAPrimaryPersonIsDecidedAsTheirOwnSession(t *testing.
 	groups := []string{"acct-client", "ops"}
 	ctx := context.Background()
 	require.Equal(t, []string{"ops"}, binder.GroupsBinding(ctx, auth.Subject{UserId: "primary-owner", Role: auth.RoleOwner, GroupIds: groups}),
-		"his own session: a client account's group is left out for the cluster")
+		"their own session: a client account's group is left out for the cluster")
 	require.Equal(t, []string{"ops"}, binder.GroupsBinding(ctx, auth.Subject{UserId: "primary-owner", Role: auth.RoleWriter, Unranked: true, GroupIds: groups}),
-		"borrowed: the stand-in role was taken for his own, so the client's group bound him")
+		"borrowed: the stand-in role was taken for their own, so the client's group bound them")
 	require.Equal(t, groups, binder.GroupsBinding(ctx, auth.Subject{UserId: "member", Role: auth.Role("viewer"), GroupIds: groups}))
 	require.Equal(t, groups, binder.GroupsBinding(ctx, auth.Subject{UserId: "member", Role: auth.RoleWriter, Unranked: true, GroupIds: groups}),
 		"borrowed work of a client's own person lost a group")
@@ -485,7 +484,7 @@ func TestAFailedReadLeavesEveryGroupBinding(t *testing.T) {
 	own := auth.Subject{UserId: "primary-owner", Role: auth.RoleOwner, GroupIds: groups}
 	borrowed := auth.Subject{UserId: "primary-owner", Role: auth.RoleWriter, Unranked: true, GroupIds: groups}
 	require.Empty(t, binder.GroupsBinding(context.Background(), own), "healthy: the client's group is left out for the cluster owner")
-	require.Empty(t, binder.GroupsBinding(context.Background(), borrowed), "healthy: and for work borrowing his authority")
+	require.Empty(t, binder.GroupsBinding(context.Background(), borrowed), "healthy: and for work borrowing their authority")
 
 	// The groups' accounts cannot be read: nothing says a group is a client's.
 	cancelled, cancel := context.WithCancel(context.Background())

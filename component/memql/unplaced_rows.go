@@ -161,7 +161,7 @@ type unplacedRowState struct {
 // then no kind has been judged, so the rule is in force for none. Any other
 // failure keeps the previous snapshot and is answered, because a snapshot half
 // read (the progress without the primary owner) would bind the primary owner
-// as if he were anybody else. No database to ask (a node still connecting)
+// as if they were anybody else. No database to ask (a node still connecting)
 // keeps the snapshot too, and is no failure.
 //
 // A new snapshot is stored BEFORE the kinds whose cut moved are evicted from
@@ -456,11 +456,11 @@ func unplacedOwnerField(concept string) string {
 //   - the local development shim and the operator credential's own owner
 //     (auth.ServerMadeClusterOwner).
 //
-// THE PRIMARY OWNER IS EXEMPT IN ANY CONTEXT, his own session, a bare actor or
-// borrowed work in his name alike: the rule says "the primary owner", and work
-// borrowed in his name is his. Who he is comes from the request's snapshot, so
-// a primary account that names somebody else takes effect at the node's next
-// refresh.
+// THE PRIMARY OWNER IS EXEMPT IN ANY CONTEXT, their own session, a bare actor
+// or borrowed work in their name alike: the rule says "the primary owner", and
+// work borrowed in their name is theirs. Who they are comes from the request's
+// snapshot, so a primary account that names somebody else takes effect at the
+// node's next refresh.
 //
 // THE ANONYMOUS ACTOR IS BOUND, and is asked first because its id is one
 // auth.ActsForNoPerson answers for. It reads public kinds only, which the rule

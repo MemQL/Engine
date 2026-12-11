@@ -231,7 +231,7 @@ func TestWhoTheRuleBinds(t *testing.T) {
 		"an actor with no id":                       bareActorCtx(&auth.AccessContext{Role: auth.RoleOwner}),
 		"the primary owner's own session":           ownSessionContext(t, background, "po", auth.RoleOwner),
 		"work borrowed in the primary owner's name": auth.ContextWithUserActor(background, "po"),
-		"the primary owner by his canonical id":     bareActorCtx(&auth.AccessContext{UserId: conceptIdentityUser + ":po", Role: auth.RoleWriter}),
+		"the primary owner by their canonical id":   bareActorCtx(&auth.AccessContext{UserId: conceptIdentityUser + ":po", Role: auth.RoleWriter}),
 	} {
 		require.True(t, e.unplacedReaderExempt(ctx), "%s is the cluster acting for itself or the primary owner, and the rule binds them", name)
 	}
@@ -256,7 +256,7 @@ func TestWhoTheRuleBinds(t *testing.T) {
 		"a snapshot naming no primary owner": unplacedTestEngine(t, &unplacedRowState{}),
 		"no snapshot":                        unplacedTestEngine(t, nil),
 	} {
-		require.False(t, engine.unplacedReaderExempt(ownSessionContext(t, background, "po", auth.RoleOwner)), "%s: po is exempt although nothing names him the primary owner", name)
+		require.False(t, engine.unplacedReaderExempt(ownSessionContext(t, background, "po", auth.RoleOwner)), "%s: po is exempt although nothing names them the primary owner", name)
 		require.True(t, engine.unplacedReaderExempt(auth.ContextWithSystemActor(background, "x")), "%s: the cluster acting is bound", name)
 	}
 }

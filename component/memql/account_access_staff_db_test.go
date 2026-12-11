@@ -151,7 +151,7 @@ func TestInsideAClientAccountThePrimaryRankAddsNothing(t *testing.T) {
 				require.NoError(t, change("staff-dev", auth.RoleDeveloper, "developer-a"))
 
 				// The cluster owner, a Developer of the account: a client's own
-				// Developer is his peer there, whatever his cluster role.
+				// Developer is their peer there, whatever their cluster role.
 				require.ErrorContains(t, change("primary-owner", auth.RoleOwner, "developer-b"), "account_member_refused")
 				require.NoError(t, change("primary-owner", auth.RoleOwner, "member"))
 			})

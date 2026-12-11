@@ -98,14 +98,14 @@ func edgePublishContext() context.Context {
 }
 
 // demoteToViewer is the client's owner removing primary-owner from "client"
-// and adding him back as a Viewer, through account access management.
+// and adding them back as a Viewer, through account access management.
 func demoteToViewer(t *testing.T, e *MemQLEngine) {
 	t.Helper()
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "remove": true})
 	require.NoError(t, err)
 	_, err = accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"primary-owner"}, "role": "viewer"})
 	require.NoError(t, err)
-	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made him a Viewer")
+	require.Equal(t, auth.AccountViewer, inAccountOf(t, e, "client", "primary-owner"), "fixture: the account made them a Viewer")
 }
 
 func TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn(t *testing.T) {
@@ -179,7 +179,7 @@ func TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape(t *test
 	require.ErrorIs(t, writeOn(e, auth.ContextWithInternalOrigin(own2()), renameBinCall(t, "bin-client", "Renamed by own2's server")), ErrOrganizationRowForbidden)
 	require.Equal(t, "Client bin", storedVersionOf(t, e, catalogBin, "bin-client")["name"])
 
-	// primary-owner is a Developer of "client", and inside it he holds that
+	// primary-owner is a Developer of "client", and inside it they hold that
 	// role and nothing more: the cluster-owner escape does not apply to a row
 	// recorded under a client account (client_boundary_cluster_owner.go), and
 	// the bin is member's private row, which a client's own Developer does not
@@ -198,7 +198,7 @@ func TestAViewerOfAClientAccountCannotChangeAnyOfItsRows(t *testing.T) {
 		return rawInsertOf(t, catalogBoard, "board-client", map[string]any{"title": title})
 	}
 
-	// As a Developer of "client" he changes the account's board, as its own
+	// As a Developer of "client" they change the account's board, as its own
 	// Developer does. A member's private bin is no row of a Developer's, and
 	// the cluster-owner escape does not apply inside the account
 	// (client_boundary_cluster_owner.go).
