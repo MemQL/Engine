@@ -294,13 +294,33 @@ func (d *Dispatcher) Run() {
 		// the memql#3414 omission itself, and until now BOTH were silent.
 		d.noteUnrouted(msg, reqId)
 
+		d.queueEvent(msg)
+	}
+}
+
+// queueEvent puts an uncorrelated message on the event channel without
+// blocking. The last slot is kept for a gap marker -- a notification for no
+// subscription in particular, with gap_before set, as the server sends after a
+// drop of its own: a message that would take that slot is dropped and the
+// marker goes in its place, and while the channel is full what arrives is
+// dropped behind it. Whoever drains the channel so reaches a marker after every
+// message that was lost, also when the lost one was the last to arrive.
+//
+// Run is the only sender, so the length can only shrink under it.
+func (d *Dispatcher) queueEvent(msg *memqlv1.MemqlServerMessage) {
+	if len(d.eventCh) < cap(d.eventCh)-1 {
 		select {
 		case d.eventCh <- msg:
+			return
 		default:
-			if d.logger != nil {
-				d.logger.Warn("event channel full, dropping message")
-			}
 		}
+	}
+	if d.logger != nil {
+		d.logger.Warn("event channel full, dropping message")
+	}
+	select {
+	case d.eventCh <- &memqlv1.MemqlServerMessage{Payload: &memqlv1.MemqlServerMessage_Event{Event: &memqlv1.EventNotification{GapBefore: true}}}:
+	default:
 	}
 }
 

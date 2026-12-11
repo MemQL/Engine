@@ -189,8 +189,20 @@ type Event struct {
 	//
 	// The correct response is to RE-SEED: re-run the read that produced the
 	// current state. There is no replay to ask for.
+	//
+	// The SDK sets it too, on the RESYNC markers it delivers itself
+	// (EventKindResync): when its own queues dropped deliveries, and on every
+	// other subscription when the server's gap arrived on this one.
 	GapBefore bool
 }
+
+// EventKindResync is the Kind of a marker the SDK delivers itself; no row
+// changed. Deliveries for the subscription were dropped -- its queue or the
+// connection's was full, an event could not be decoded, or the server dropped
+// one on this stream -- so the marker's GapBefore is true and the consumer
+// re-seeds. It is queued after every delivery that was made, and it arrives
+// even when the dropped delivery was the last.
+const EventKindResync = "RESYNC"
 
 // eventFromProto translates memqlv1.EventNotification -> Event.
 // Returns a zero-value Event + error if the proto's payload struct

@@ -42,8 +42,10 @@ func NewSubscriptionManager(dispatcher *Dispatcher) *SubscriptionManager {
 
 // Subscribe sends a SubscribeMsg for a NON-graph subscription kind and
 // returns a channel for receiving SDK-owned Event values. The caller
-// drains the channel until it is closed (by Unsubscribe or Stop). `kind`
-// is the SDK-owned SubscriptionKind; the proto enum stays inside the SDK.
+// drains the channel until it is closed (by Unsubscribe or Stop). An
+// event of Kind EventKindResync on it means deliveries were dropped:
+// re-seed. `kind` is the SDK-owned SubscriptionKind; the proto enum
+// stays inside the SDK.
 //
 // Graph subscriptions are STRUCTURED (memql#2460): the server composes the
 // bus topic from a concept + actions, so a free-text filter is no longer
@@ -92,8 +94,13 @@ func (sm *SubscriptionManager) SubscribeGraph(ctx context.Context, opts GraphSub
 	})
 }
 
-// subscribe stamps a fresh subscription id, sends the SubscribeMsg, and
-// registers the demux channel. Shared by Subscribe + SubscribeGraph.
+// subscribe stamps a fresh subscription id, registers the demux channel,
+// and sends the SubscribeMsg. Shared by Subscribe + SubscribeGraph.
+//
+// The channel is registered BEFORE the subscribe goes out: the server answers
+// with an acknowledgement on the subscription, and that answer can be routed
+// before Send returns. A channel registered afterwards misses it, and any
+// event that follows it as quickly.
 func (sm *SubscriptionManager) subscribe(ctx context.Context, sub *memqlv1.SubscribeMsg) (string, <-chan Event, error) {
 	_ = ctx
 	subId := id.NewShortId()
@@ -103,19 +110,32 @@ func (sm *SubscriptionManager) subscribe(ctx context.Context, sub *memqlv1.Subsc
 		Payload: &memqlv1.MemqlClientMessage_Subscribe{Subscribe: sub},
 	}
 
-	_, err := sm.dispatcher.Send(msg)
-	if err != nil {
-		return "", nil, fmt.Errorf("send subscribe: %w", err)
-	}
-
 	ch := make(chan Event, 64)
 	sm.mu.Lock()
+	select {
+	case <-sm.done:
+		// Stop has closed every channel, and nothing would close this one.
+		sm.mu.Unlock()
+		return "", nil, fmt.Errorf("subscribe: the subscription manager is stopped")
+	default:
+	}
 	sm.subs[subId] = ch
 	// Clone: the caller's message is not ours to retain, and a replay must
 	// send what was originally asked for rather than whatever the caller
 	// mutated afterwards.
 	sm.specs[subId] = proto.Clone(sub).(*memqlv1.SubscribeMsg)
 	sm.mu.Unlock()
+
+	if _, err := sm.dispatcher.Send(msg); err != nil {
+		sm.mu.Lock()
+		if registered, ok := sm.subs[subId]; ok && registered == ch {
+			delete(sm.subs, subId)
+			delete(sm.specs, subId)
+			close(ch)
+		}
+		sm.mu.Unlock()
+		return "", nil, fmt.Errorf("send subscribe: %w", err)
+	}
 
 	return subId, ch, nil
 }
@@ -131,7 +151,11 @@ func (sm *SubscriptionManager) subscribe(ctx context.Context, sub *memqlv1.Subsc
 // delivery channel valid -- fresh ids would orphan the channel map and leave
 // the caller reading a channel nothing writes to.
 //
-// Returns how many were replayed.
+// Returns how many subscribe messages were SENT -- written to the stream --
+// not how many the server has accepted. Replay waits for no answer: the server
+// acknowledges each on the subscription's own channel, with an event whose
+// payload eventType is "subscription-created", or refuses it there with
+// "subscription-error".
 func (sm *SubscriptionManager) Replay() int {
 	select {
 	case <-sm.done:
@@ -206,9 +230,6 @@ func (sm *SubscriptionManager) Stop() {
 // demux reads from the dispatcher's event channel and routes
 // EventNotifications to the appropriate subscription channel,
 // converting them to the SDK-owned Event shape at the boundary.
-// Events that fail payload decoding are silently dropped -- a
-// malformed payload is a wire-level fault the subscriber can't act
-// on anyway.
 func (sm *SubscriptionManager) demux() {
 	for {
 		select {
@@ -222,22 +243,68 @@ func (sm *SubscriptionManager) demux() {
 			if ev == nil {
 				continue // Not an event notification (heartbeat, etc.)
 			}
-			subId := ev.GetSubscriptionId()
-			sm.mu.Lock()
-			ch, exists := sm.subs[subId]
-			sm.mu.Unlock()
-			if !exists {
-				continue
-			}
-			wrapped, err := eventFromProto(ev)
-			if err != nil {
-				continue
-			}
-			select {
-			case ch <- wrapped:
-			default:
-				// Drop if channel is full — subscriber should drain.
+			sm.route(ev)
+		}
+	}
+}
+
+// route delivers one notification. It holds sm.mu throughout: Unsubscribe and
+// Stop close channels under the same lock, so a delivery never meets a closed
+// channel, and every send is non-blocking, so holding it costs nothing.
+//
+// A gap belongs to the connection, not to one subscription: the server's event
+// queue is per stream, and the notification that carries gap_before is simply
+// the next one it wrote, while the delivery it dropped may have been for any
+// subscription. So every OTHER subscription gets a RESYNC marker too. A
+// notification for no subscription in particular reaches only the markers --
+// the dispatcher's own gap marker is one.
+func (sm *SubscriptionManager) route(ev *memqlv1.EventNotification) {
+	subId := ev.GetSubscriptionId()
+	wrapped, err := eventFromProto(ev)
+
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if ch, ok := sm.subs[subId]; ok {
+		if err != nil {
+			// A payload that cannot be decoded cannot be delivered: that is a
+			// dropped delivery like any other.
+			wrapped = resyncEvent(subId)
+		}
+		deliver(ch, wrapped)
+	}
+	if ev.GetGapBefore() {
+		for other, ch := range sm.subs {
+			if other != subId {
+				deliver(ch, resyncEvent(other))
 			}
 		}
 	}
+}
+
+// deliver queues ev on a subscription's channel without blocking. The last slot
+// is kept for a RESYNC marker: an event that would take it is dropped and the
+// marker goes in its place, and while the channel is full what arrives is
+// dropped behind the marker already there. A consumer draining the channel in
+// order so reaches a marker after every delivery it lost -- also when the lost
+// one was the last to arrive and nothing follows it.
+//
+// demux is the only sender, and it holds sm.mu, so the length can only shrink
+// under it.
+func deliver(ch chan Event, ev Event) {
+	if len(ch) < cap(ch)-1 {
+		select {
+		case ch <- ev:
+			return
+		default:
+		}
+	}
+	select {
+	case ch <- resyncEvent(ev.SubscriptionId):
+	default:
+	}
+}
+
+// resyncEvent is the marker for a subscription whose deliveries were dropped.
+func resyncEvent(subId string) Event {
+	return Event{SubscriptionId: subId, Kind: EventKindResync, GapBefore: true}
 }
