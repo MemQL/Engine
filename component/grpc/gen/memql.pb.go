@@ -259,12 +259,15 @@ type MemqlClientMessage struct {
 	//	*MemqlClientMessage_Subscribe
 	//	*MemqlClientMessage_Unsubscribe
 	//	*MemqlClientMessage_Ack
+	//	*MemqlClientMessage_ConceptsList
+	//	*MemqlClientMessage_ConceptsSubscribe
 	//	*MemqlClientMessage_MyAccess
 	//	*MemqlClientMessage_RevokeCurrentSession
 	//	*MemqlClientMessage_RevokeAllSessions
 	//	*MemqlClientMessage_RevokeSession
 	//	*MemqlClientMessage_SetSignInPolicy
 	//	*MemqlClientMessage_RotateAuth
+	//	*MemqlClientMessage_DslSpec
 	//	*MemqlClientMessage_CreateBadge
 	//	*MemqlClientMessage_RevokeBadge
 	//	*MemqlClientMessage_CreateAccountToken
@@ -394,6 +397,24 @@ func (x *MemqlClientMessage) GetAck() *AckMsg {
 	return nil
 }
 
+func (x *MemqlClientMessage) GetConceptsList() *ConceptsListMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_ConceptsList); ok {
+			return x.ConceptsList
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetConceptsSubscribe() *ConceptsSubscribeMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_ConceptsSubscribe); ok {
+			return x.ConceptsSubscribe
+		}
+	}
+	return nil
+}
+
 func (x *MemqlClientMessage) GetMyAccess() *MyAccessMsg {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlClientMessage_MyAccess); ok {
@@ -443,6 +464,15 @@ func (x *MemqlClientMessage) GetRotateAuth() *RotateAuthMsg {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlClientMessage_RotateAuth); ok {
 			return x.RotateAuth
+		}
+	}
+	return nil
+}
+
+func (x *MemqlClientMessage) GetDslSpec() *DslSpecMsg {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlClientMessage_DslSpec); ok {
+			return x.DslSpec
 		}
 	}
 	return nil
@@ -521,6 +551,15 @@ type MemqlClientMessage_Ack struct {
 	Ack *AckMsg `protobuf:"bytes,15,opt,name=ack,proto3,oneof"`
 }
 
+type MemqlClientMessage_ConceptsList struct {
+	// Concepts -- schema metadata
+	ConceptsList *ConceptsListMsg `protobuf:"bytes,38,opt,name=concepts_list,json=conceptsList,proto3,oneof"`
+}
+
+type MemqlClientMessage_ConceptsSubscribe struct {
+	ConceptsSubscribe *ConceptsSubscribeMsg `protobuf:"bytes,39,opt,name=concepts_subscribe,json=conceptsSubscribe,proto3,oneof"`
+}
+
 type MemqlClientMessage_MyAccess struct {
 	// Access / authorization
 	MyAccess *MyAccessMsg `protobuf:"bytes,40,opt,name=my_access,json=myAccess,proto3,oneof"`
@@ -566,6 +605,13 @@ type MemqlClientMessage_RotateAuth struct {
 	// server re-verifies the presented token, reloads the caller's
 	// access, and swaps the session's identity and access atomically.
 	RotateAuth *RotateAuthMsg `protobuf:"bytes,71,opt,name=rotate_auth,json=rotateAuth,proto3,oneof"`
+}
+
+type MemqlClientMessage_DslSpec struct {
+	// DSL spec export -- the portable, versioned JSON form of the DSL
+	// (component/language/dslspec), so a client's language intelligence is
+	// derived from the same source of truth as the engine's. Read-only.
+	DslSpec *DslSpecMsg `protobuf:"bytes,80,opt,name=dsl_spec,json=dslSpec,proto3,oneof"`
 }
 
 type MemqlClientMessage_CreateBadge struct {
@@ -616,6 +662,10 @@ func (*MemqlClientMessage_Unsubscribe) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_Ack) isMemqlClientMessage_Payload() {}
 
+func (*MemqlClientMessage_ConceptsList) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_ConceptsSubscribe) isMemqlClientMessage_Payload() {}
+
 func (*MemqlClientMessage_MyAccess) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_RevokeCurrentSession) isMemqlClientMessage_Payload() {}
@@ -627,6 +677,8 @@ func (*MemqlClientMessage_RevokeSession) isMemqlClientMessage_Payload() {}
 func (*MemqlClientMessage_SetSignInPolicy) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_RotateAuth) isMemqlClientMessage_Payload() {}
+
+func (*MemqlClientMessage_DslSpec) isMemqlClientMessage_Payload() {}
 
 func (*MemqlClientMessage_CreateBadge) isMemqlClientMessage_Payload() {}
 
@@ -652,12 +704,16 @@ type MemqlServerMessage struct {
 	//	*MemqlServerMessage_QueryError
 	//	*MemqlServerMessage_Event
 	//	*MemqlServerMessage_Heartbeat
+	//	*MemqlServerMessage_ConceptsListResult
+	//	*MemqlServerMessage_ConceptsSubscribeResult
+	//	*MemqlServerMessage_ConceptsRegistryDelta
 	//	*MemqlServerMessage_MyAccessResult
 	//	*MemqlServerMessage_RevokeCurrentSessionResult
 	//	*MemqlServerMessage_RevokeAllSessionsResult
 	//	*MemqlServerMessage_RevokeSessionResult
 	//	*MemqlServerMessage_SetSignInPolicyResult
 	//	*MemqlServerMessage_RotateAuthResult
+	//	*MemqlServerMessage_DslSpecResult
 	//	*MemqlServerMessage_CreateBadgeResult
 	//	*MemqlServerMessage_RevokeBadgeResult
 	//	*MemqlServerMessage_CreateAccountTokenResult
@@ -771,6 +827,33 @@ func (x *MemqlServerMessage) GetHeartbeat() *HeartbeatMsg {
 	return nil
 }
 
+func (x *MemqlServerMessage) GetConceptsListResult() *ConceptsListResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_ConceptsListResult); ok {
+			return x.ConceptsListResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetConceptsSubscribeResult() *ConceptsSubscribeResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_ConceptsSubscribeResult); ok {
+			return x.ConceptsSubscribeResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetConceptsRegistryDelta() *ConceptsRegistryDelta {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_ConceptsRegistryDelta); ok {
+			return x.ConceptsRegistryDelta
+		}
+	}
+	return nil
+}
+
 func (x *MemqlServerMessage) GetMyAccessResult() *MyAccessResult {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlServerMessage_MyAccessResult); ok {
@@ -820,6 +903,15 @@ func (x *MemqlServerMessage) GetRotateAuthResult() *RotateAuthResult {
 	if x != nil {
 		if x, ok := x.Payload.(*MemqlServerMessage_RotateAuthResult); ok {
 			return x.RotateAuthResult
+		}
+	}
+	return nil
+}
+
+func (x *MemqlServerMessage) GetDslSpecResult() *DslSpecResult {
+	if x != nil {
+		if x, ok := x.Payload.(*MemqlServerMessage_DslSpecResult); ok {
+			return x.DslSpecResult
 		}
 	}
 	return nil
@@ -894,6 +986,23 @@ type MemqlServerMessage_Heartbeat struct {
 	Heartbeat *HeartbeatMsg `protobuf:"bytes,40,opt,name=heartbeat,proto3,oneof"`
 }
 
+type MemqlServerMessage_ConceptsListResult struct {
+	// Concepts results
+	ConceptsListResult *ConceptsListResult `protobuf:"bytes,78,opt,name=concepts_list_result,json=conceptsListResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_ConceptsSubscribeResult struct {
+	ConceptsSubscribeResult *ConceptsSubscribeResult `protobuf:"bytes,79,opt,name=concepts_subscribe_result,json=conceptsSubscribeResult,proto3,oneof"`
+}
+
+type MemqlServerMessage_ConceptsRegistryDelta struct {
+	// Registry-change delta stream. Emitted only on a follow-mode
+	// ConceptsSubscribeMsg (follow=true): the first is the snapshot, then one
+	// per registry change, so a client's concept registry stays live without a
+	// reconnect.
+	ConceptsRegistryDelta *ConceptsRegistryDelta `protobuf:"bytes,134,opt,name=concepts_registry_delta,json=conceptsRegistryDelta,proto3,oneof"`
+}
+
 type MemqlServerMessage_MyAccessResult struct {
 	// Access / authorization
 	MyAccessResult *MyAccessResult `protobuf:"bytes,80,opt,name=my_access_result,json=myAccessResult,proto3,oneof"`
@@ -930,6 +1039,11 @@ type MemqlServerMessage_RotateAuthResult struct {
 	RotateAuthResult *RotateAuthResult `protobuf:"bytes,111,opt,name=rotate_auth_result,json=rotateAuthResult,proto3,oneof"`
 }
 
+type MemqlServerMessage_DslSpecResult struct {
+	// DSL spec export reply (see DslSpecMsg).
+	DslSpecResult *DslSpecResult `protobuf:"bytes,117,opt,name=dsl_spec_result,json=dslSpecResult,proto3,oneof"`
+}
+
 type MemqlServerMessage_CreateBadgeResult struct {
 	// Badge registration lifecycle results.
 	CreateBadgeResult *CreateBadgeResult `protobuf:"bytes,120,opt,name=create_badge_result,json=createBadgeResult,proto3,oneof"`
@@ -964,6 +1078,12 @@ func (*MemqlServerMessage_Event) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_Heartbeat) isMemqlServerMessage_Payload() {}
 
+func (*MemqlServerMessage_ConceptsListResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_ConceptsSubscribeResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_ConceptsRegistryDelta) isMemqlServerMessage_Payload() {}
+
 func (*MemqlServerMessage_MyAccessResult) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_RevokeCurrentSessionResult) isMemqlServerMessage_Payload() {}
@@ -975,6 +1095,8 @@ func (*MemqlServerMessage_RevokeSessionResult) isMemqlServerMessage_Payload() {}
 func (*MemqlServerMessage_SetSignInPolicyResult) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_RotateAuthResult) isMemqlServerMessage_Payload() {}
+
+func (*MemqlServerMessage_DslSpecResult) isMemqlServerMessage_Payload() {}
 
 func (*MemqlServerMessage_CreateBadgeResult) isMemqlServerMessage_Payload() {}
 
@@ -5703,11 +5825,1043 @@ func (x *SetOAuthClientCorsOriginsRequest) GetOrigins() []string {
 	return nil
 }
 
+// DslSpecMsg requests the serialized DSL spec. The body is intentionally empty
+// -- the spec is whole and node-agnostic; a future negotiated version field can
+// be added without breaking the wire (the reply already carries the version).
+type DslSpecMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DslSpecMsg) Reset() {
+	*x = DslSpecMsg{}
+	mi := &file_memql_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DslSpecMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DslSpecMsg) ProtoMessage() {}
+
+func (x *DslSpecMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DslSpecMsg.ProtoReflect.Descriptor instead.
+func (*DslSpecMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *DslSpecMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+// DslSpecResult carries the spec as a JSON document plus its schema version.
+//
+// `spec_json` is the indented JSON produced by dslspec.(*Spec).JSON() -- the
+// portable form an editor's grammar is generated from. Its top-level
+// shape is { version, edition, grammarVersion, constructs[], annotations[],
+// keywords[], operators[], fieldTypes[], nextRules[], builtins[] } (see
+// component/language/dslspec/spec.go for the per-element schemas). `edition`
+// and `grammarVersion` name the language the document describes, the same two
+// facts ServerHello carries, so a client can compare its own grammar with the
+// cluster's from this export.
+// `version` mirrors the embedded spec.version (dslspec.SpecVersion) at the
+// envelope level so a consumer can check the contract version WITHOUT parsing
+// the document.
+type DslSpecResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	SpecJson      string                 `protobuf:"bytes,2,opt,name=spec_json,json=specJson,proto3" json:"spec_json,omitempty"` // dslspec.(*Spec).JSON() -- indented JSON document
+	Version       string                 `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`                   // schema version (dslspec.SpecVersion), echoed for cheap checks
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DslSpecResult) Reset() {
+	*x = DslSpecResult{}
+	mi := &file_memql_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DslSpecResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DslSpecResult) ProtoMessage() {}
+
+func (x *DslSpecResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DslSpecResult.ProtoReflect.Descriptor instead.
+func (*DslSpecResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *DslSpecResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *DslSpecResult) GetSpecJson() string {
+	if x != nil {
+		return x.SpecJson
+	}
+	return ""
+}
+
+func (x *DslSpecResult) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+// ConceptsListMsg requests the full concept registry with event topics.
+type ConceptsListMsg struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptsListMsg) Reset() {
+	*x = ConceptsListMsg{}
+	mi := &file_memql_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptsListMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptsListMsg) ProtoMessage() {}
+
+func (x *ConceptsListMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptsListMsg.ProtoReflect.Descriptor instead.
+func (*ConceptsListMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *ConceptsListMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type ConceptsListResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Concepts      []*ConceptInfo         `protobuf:"bytes,2,rep,name=concepts,proto3" json:"concepts,omitempty"`
+	BaseTopics    []string               `protobuf:"bytes,3,rep,name=base_topics,json=baseTopics,proto3" json:"base_topics,omitempty"`
+	SystemTopics  []string               `protobuf:"bytes,4,rep,name=system_topics,json=systemTopics,proto3" json:"system_topics,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptsListResult) Reset() {
+	*x = ConceptsListResult{}
+	mi := &file_memql_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptsListResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptsListResult) ProtoMessage() {}
+
+func (x *ConceptsListResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptsListResult.ProtoReflect.Descriptor instead.
+func (*ConceptsListResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *ConceptsListResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ConceptsListResult) GetConcepts() []*ConceptInfo {
+	if x != nil {
+		return x.Concepts
+	}
+	return nil
+}
+
+func (x *ConceptsListResult) GetBaseTopics() []string {
+	if x != nil {
+		return x.BaseTopics
+	}
+	return nil
+}
+
+func (x *ConceptsListResult) GetSystemTopics() []string {
+	if x != nil {
+		return x.SystemTopics
+	}
+	return nil
+}
+
+type ConceptInfo struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Id          string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Version     string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Domain      string                 `protobuf:"bytes,3,opt,name=domain,proto3" json:"domain,omitempty"`
+	Entity      string                 `protobuf:"bytes,4,opt,name=entity,proto3" json:"entity,omitempty"`
+	Description string                 `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
+	Type        string                 `protobuf:"bytes,6,opt,name=type,proto3" json:"type,omitempty"`
+	// DisplayCard carries the per-concept rendering hints declared
+	// via the `@displayCard(...)` DSL annotation. Concept-agnostic
+	// clients project rows through these slot names instead of
+	// carrying per-concept rendering code. Absent when the concept
+	// didn't declare the annotation -- clients should fall back to a
+	// generic id+intrinsics rendering.
+	DisplayCard *DisplayCard `protobuf:"bytes,7,opt,name=display_card,json=displayCard,proto3" json:"display_card,omitempty"`
+	// The data-origins declaration: what MemQL's
+	// relationship is to this concept's data. Three states, no fourth.
+	//
+	//	data_state = "mirror"  -- an external system owns it; MemQL holds
+	//	                          a faithful copy and REFUSES every write
+	//	                          that does not come from that system's
+	//	                          connector. A client rendering an editor
+	//	                          over such a concept is offering an
+	//	                          action the server will refuse.
+	//	data_state = "origin"  -- MemQL owns it and pushes changes out to
+	//	                          the connectors in mirrored_to.
+	//	data_state = "native"  -- MemQL owns it and nobody else has a copy.
+	//
+	// data_origin is never empty: a concept that declared nothing reports
+	// "memql", so a client renders a badge without re-deriving the
+	// default. data_mirrored_to is empty unless data_state is "origin".
+	//
+	// The `data_` prefix is deliberate and is not stylistic: a construct's
+	// `origin` elsewhere says WHERE ITS SOURCE FILE LIVES, which is something
+	// else entirely. Naming them apart is what stops one being rendered for
+	// the other.
+	DataState      string   `protobuf:"bytes,8,opt,name=data_state,json=dataState,proto3" json:"data_state,omitempty"`
+	DataOrigin     string   `protobuf:"bytes,9,opt,name=data_origin,json=dataOrigin,proto3" json:"data_origin,omitempty"`
+	DataMirroredTo []string `protobuf:"bytes,10,rep,name=data_mirrored_to,json=dataMirroredTo,proto3" json:"data_mirrored_to,omitempty"`
+	// The concept's DECLARED SHAPE.
+	//
+	// Without it, a client that needs the shape derives it from a SAMPLE
+	// OF ROWS, which answers a subtly different question: a field no
+	// loaded row happens to carry does not exist, an optional enum looks
+	// like free text until two values show up, and a relationship is
+	// invisible entirely because a foreign key is just another string.
+	//
+	// `fields` is projected from the stored `Schemas` JSON of the
+	// concept's CURRENT version, and `relationships` from its
+	// `@relationship` declarations -- BOTH AXES, since the engine `type`
+	// and the domain `as` mean different things and a
+	// client rendering a lookup label wants the second one.
+	//
+	// ADDITIVE, and additive is load-bearing rather than polite: an
+	// older client ignores unknown fields, and a newer client reading an
+	// older server sees empty lists. Empty is honest -- it says "this
+	// server does not publish a shape", which is exactly the state that
+	// preceded these fields -- so a client falls back to row sampling
+	// rather than rendering a concept as having no fields.
+	Fields        []*ConceptField        `protobuf:"bytes,11,rep,name=fields,proto3" json:"fields,omitempty"`
+	Relationships []*ConceptRelationship `protobuf:"bytes,12,rep,name=relationships,proto3" json:"relationships,omitempty"`
+	// The concept's `@composable(...)` mark: its rows are worth
+	// composing a file FROM. Absent when the concept declared none.
+	//
+	// AN UNMARKED CONCEPT IS UNMARKED, NOT FORBIDDEN. The mark ranks and
+	// hints and never gates: the concepts most worth composing from are
+	// often the ones that arrive at MEMQL_DSL_PATH rather than in the
+	// engine tree, and a bundle that forgot the annotation must not hide
+	// its own data.
+	//
+	// It sits beside display_card for the reason display_card exists: a
+	// concept-agnostic client should not carry per-concept knowledge.
+	//
+	// ADDITIVE. An older client ignores it; a newer client reading an
+	// older server sees it absent, which reads as "no concept here is
+	// marked" -- honest, and the state that preceded this field.
+	Composable    *Composable `protobuf:"bytes,13,opt,name=composable,proto3" json:"composable,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptInfo) Reset() {
+	*x = ConceptInfo{}
+	mi := &file_memql_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptInfo) ProtoMessage() {}
+
+func (x *ConceptInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptInfo.ProtoReflect.Descriptor instead.
+func (*ConceptInfo) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *ConceptInfo) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetEntity() string {
+	if x != nil {
+		return x.Entity
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetDisplayCard() *DisplayCard {
+	if x != nil {
+		return x.DisplayCard
+	}
+	return nil
+}
+
+func (x *ConceptInfo) GetDataState() string {
+	if x != nil {
+		return x.DataState
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetDataOrigin() string {
+	if x != nil {
+		return x.DataOrigin
+	}
+	return ""
+}
+
+func (x *ConceptInfo) GetDataMirroredTo() []string {
+	if x != nil {
+		return x.DataMirroredTo
+	}
+	return nil
+}
+
+func (x *ConceptInfo) GetFields() []*ConceptField {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
+func (x *ConceptInfo) GetRelationships() []*ConceptRelationship {
+	if x != nil {
+		return x.Relationships
+	}
+	return nil
+}
+
+func (x *ConceptInfo) GetComposable() *Composable {
+	if x != nil {
+		return x.Composable
+	}
+	return nil
+}
+
+// Composable is a concept's `@composable` mark.
+// Every field is OPTIONAL, and a bare `@composable` carrying neither
+// is a complete declaration meaning "yes, and take the defaults" --
+// which is what keeps the mark cheap enough that a product applies it.
+type Composable struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// What a person calls this concept when its id is not that word
+	// ("invoice" for v1:example:invoiceRecord). Empty means the
+	// concept's own entity name.
+	As string `protobuf:"bytes,1,opt,name=as,proto3" json:"as,omitempty"`
+	// The projection worth composing FROM, in declaration order. Empty
+	// means the concept's own shape decides.
+	Fields []string `protobuf:"bytes,2,rep,name=fields,proto3" json:"fields,omitempty"`
+	// list names the query returning the caller's rows of this concept.
+	//
+	// IT IS HERE BECAUSE MemQL HAS NO GENERIC ROW READ, which is a
+	// feature rather than a gap: every read goes through a declared
+	// construct, and that is what makes row authz enforceable. A mark
+	// saying only "this concept is composable" would name something a
+	// client then has nothing to run against.
+	//
+	// There is deliberately no second by-id field: a MemQL query takes
+	// NAMED arguments, so calling one by id means knowing the name it
+	// declares, and a mark that guessed would compose a call the engine
+	// refuses with a message about an undeclared argument -- which reads
+	// as the row being gone. A single row is selected out of THIS
+	// query's answer instead.
+	//
+	// Optional. A concept marked without it is composable but not
+	// directly pickable.
+	List          string `protobuf:"bytes,3,opt,name=list,proto3" json:"list,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Composable) Reset() {
+	*x = Composable{}
+	mi := &file_memql_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Composable) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Composable) ProtoMessage() {}
+
+func (x *Composable) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Composable.ProtoReflect.Descriptor instead.
+func (*Composable) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *Composable) GetAs() string {
+	if x != nil {
+		return x.As
+	}
+	return ""
+}
+
+func (x *Composable) GetFields() []string {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
+func (x *Composable) GetList() string {
+	if x != nil {
+		return x.List
+	}
+	return ""
+}
+
+// ConceptField is one declared field of a concept, as the DSL declared
+// it rather than as a Go type. `kind` is the authoring vocabulary --
+// string / boolean / integer / number / datetime / enum / array /
+// object -- because that is the word a client needs to pick a cell
+// renderer, and mapping it back from "the JSON Schema said type:string
+// with format:date-time" is a derivation every client would otherwise
+// repeat.
+type ConceptField struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Name     string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Kind     string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
+	Required bool                   `protobuf:"varint,3,opt,name=required,proto3" json:"required,omitempty"`
+	// The declared members, for kind == "enum". Empty otherwise.
+	EnumValues []string `protobuf:"bytes,4,rep,name=enum_values,json=enumValues,proto3" json:"enum_values,omitempty"`
+	// The field's own `///` doc comment, verbatim. Empty when it has none.
+	Description   string `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptField) Reset() {
+	*x = ConceptField{}
+	mi := &file_memql_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptField) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptField) ProtoMessage() {}
+
+func (x *ConceptField) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptField.ProtoReflect.Descriptor instead.
+func (*ConceptField) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *ConceptField) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *ConceptField) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *ConceptField) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *ConceptField) GetEnumValues() []string {
+	if x != nil {
+		return x.EnumValues
+	}
+	return nil
+}
+
+func (x *ConceptField) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+// ConceptRelationship is one declared edge. The two axes are carried
+// SEPARATELY and neither is derived from the other:
+// `type` is the closed engine set (parent / owns / references / ...)
+// and drives traversal; `as` is the open domain label (respondsAs,
+// assignedTo) and is what a person reads. `as` is empty on every
+// declaration that predates the split, which is why a client labelling
+// an edge falls back to `field` rather than to `type`.
+type ConceptRelationship struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Type  string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	As    string                 `protobuf:"bytes,2,opt,name=as,proto3" json:"as,omitempty"`
+	// The field holding the pointer. May be a dotted path when the
+	// pointer sits inside a nested block ("lineage.originatingPlanId").
+	Field         string `protobuf:"bytes,3,opt,name=field,proto3" json:"field,omitempty"`
+	Target        string `protobuf:"bytes,4,opt,name=target,proto3" json:"target,omitempty"`
+	Direction     string `protobuf:"bytes,5,opt,name=direction,proto3" json:"direction,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptRelationship) Reset() {
+	*x = ConceptRelationship{}
+	mi := &file_memql_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptRelationship) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptRelationship) ProtoMessage() {}
+
+func (x *ConceptRelationship) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptRelationship.ProtoReflect.Descriptor instead.
+func (*ConceptRelationship) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *ConceptRelationship) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *ConceptRelationship) GetAs() string {
+	if x != nil {
+		return x.As
+	}
+	return ""
+}
+
+func (x *ConceptRelationship) GetField() string {
+	if x != nil {
+		return x.Field
+	}
+	return ""
+}
+
+func (x *ConceptRelationship) GetTarget() string {
+	if x != nil {
+		return x.Target
+	}
+	return ""
+}
+
+func (x *ConceptRelationship) GetDirection() string {
+	if x != nil {
+		return x.Direction
+	}
+	return ""
+}
+
+type DisplayCard struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Primary       string                 `protobuf:"bytes,1,opt,name=primary,proto3" json:"primary,omitempty"`
+	Secondary     string                 `protobuf:"bytes,2,opt,name=secondary,proto3" json:"secondary,omitempty"`
+	Tertiary      string                 `protobuf:"bytes,3,opt,name=tertiary,proto3" json:"tertiary,omitempty"`
+	Status        string                 `protobuf:"bytes,4,opt,name=status,proto3" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DisplayCard) Reset() {
+	*x = DisplayCard{}
+	mi := &file_memql_proto_msgTypes[66]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DisplayCard) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DisplayCard) ProtoMessage() {}
+
+func (x *DisplayCard) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[66]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DisplayCard.ProtoReflect.Descriptor instead.
+func (*DisplayCard) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{66}
+}
+
+func (x *DisplayCard) GetPrimary() string {
+	if x != nil {
+		return x.Primary
+	}
+	return ""
+}
+
+func (x *DisplayCard) GetSecondary() string {
+	if x != nil {
+		return x.Secondary
+	}
+	return ""
+}
+
+func (x *DisplayCard) GetTertiary() string {
+	if x != nil {
+		return x.Tertiary
+	}
+	return ""
+}
+
+func (x *DisplayCard) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+// ConceptsSubscribeMsg requests CDC subscription filters grouped by domain.
+type ConceptsSubscribeMsg struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Domains   []string               `protobuf:"bytes,2,rep,name=domains,proto3" json:"domains,omitempty"` // Optional: filter to specific domains
+	// follow turns this into a registry-DELTA subscription. With
+	// follow=false (the default, and every existing caller) the reply is the
+	// one-shot ConceptsSubscribeResult catalog above, unchanged. With follow=true
+	// the session answers with a ConceptsRegistryDelta snapshot (reset=true,
+	// carrying the whole concept set at the current generation) and then a
+	// ConceptsRegistryDelta for each change to the registry -- none on an engine
+	// whose registry is fixed at load -- until the stream closes or the client
+	// sends an UnsubscribeMsg for the subscription_id the snapshot carried. `domains` is not applied in follow mode (the registry
+	// set is small; a client filters client-side).
+	Follow        bool `protobuf:"varint,3,opt,name=follow,proto3" json:"follow,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptsSubscribeMsg) Reset() {
+	*x = ConceptsSubscribeMsg{}
+	mi := &file_memql_proto_msgTypes[67]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptsSubscribeMsg) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptsSubscribeMsg) ProtoMessage() {}
+
+func (x *ConceptsSubscribeMsg) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[67]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptsSubscribeMsg.ProtoReflect.Descriptor instead.
+func (*ConceptsSubscribeMsg) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{67}
+}
+
+func (x *ConceptsSubscribeMsg) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ConceptsSubscribeMsg) GetDomains() []string {
+	if x != nil {
+		return x.Domains
+	}
+	return nil
+}
+
+func (x *ConceptsSubscribeMsg) GetFollow() bool {
+	if x != nil {
+		return x.Follow
+	}
+	return false
+}
+
+type ConceptsSubscribeResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Domains       []*DomainSubscription  `protobuf:"bytes,2,rep,name=domains,proto3" json:"domains,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConceptsSubscribeResult) Reset() {
+	*x = ConceptsSubscribeResult{}
+	mi := &file_memql_proto_msgTypes[68]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptsSubscribeResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptsSubscribeResult) ProtoMessage() {}
+
+func (x *ConceptsSubscribeResult) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[68]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptsSubscribeResult.ProtoReflect.Descriptor instead.
+func (*ConceptsSubscribeResult) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{68}
+}
+
+func (x *ConceptsSubscribeResult) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ConceptsSubscribeResult) GetDomains() []*DomainSubscription {
+	if x != nil {
+		return x.Domains
+	}
+	return nil
+}
+
+type DomainSubscription struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Domain        string                 `protobuf:"bytes,1,opt,name=domain,proto3" json:"domain,omitempty"`
+	Filters       []string               `protobuf:"bytes,2,rep,name=filters,proto3" json:"filters,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DomainSubscription) Reset() {
+	*x = DomainSubscription{}
+	mi := &file_memql_proto_msgTypes[69]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DomainSubscription) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DomainSubscription) ProtoMessage() {}
+
+func (x *DomainSubscription) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[69]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DomainSubscription.ProtoReflect.Descriptor instead.
+func (*DomainSubscription) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{69}
+}
+
+func (x *DomainSubscription) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *DomainSubscription) GetFilters() []string {
+	if x != nil {
+		return x.Filters
+	}
+	return nil
+}
+
+// ConceptsRegistryDelta is one registry-change notification on the follow-mode
+// ConceptsSubscribeMsg stream. The first message on a follow
+// subscription is a snapshot (reset=true, the whole set in `added`); every
+// subsequent message is incremental.
+type ConceptsRegistryDelta struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	// generation is the monotonically increasing registry version AFTER this
+	// delta. A client that receives a generation that is not exactly one past the
+	// last it saw has missed a delta and must re-snapshot (re-send follow=true).
+	Generation uint64 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// added carries whole concept descriptors -- the same shape ConceptsListMsg
+	// returns. A client upserts by id. On the snapshot message it is the full
+	// set.
+	Added []*ConceptInfo `protobuf:"bytes,3,rep,name=added,proto3" json:"added,omitempty"`
+	// removed carries the ids of concepts that left the registry.
+	Removed []string `protobuf:"bytes,4,rep,name=removed,proto3" json:"removed,omitempty"`
+	// reset marks the initial snapshot: the client replaces its whole registry
+	// with `added` (removed is empty). False on every incremental delta.
+	Reset_ bool `protobuf:"varint,5,opt,name=reset,proto3" json:"reset,omitempty"`
+	// subscription_id names this follow subscription; the client passes it to
+	// UnsubscribeMsg to stop delivery before the stream closes.
+	SubscriptionId string `protobuf:"bytes,6,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ConceptsRegistryDelta) Reset() {
+	*x = ConceptsRegistryDelta{}
+	mi := &file_memql_proto_msgTypes[70]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConceptsRegistryDelta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConceptsRegistryDelta) ProtoMessage() {}
+
+func (x *ConceptsRegistryDelta) ProtoReflect() protoreflect.Message {
+	mi := &file_memql_proto_msgTypes[70]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConceptsRegistryDelta.ProtoReflect.Descriptor instead.
+func (*ConceptsRegistryDelta) Descriptor() ([]byte, []int) {
+	return file_memql_proto_rawDescGZIP(), []int{70}
+}
+
+func (x *ConceptsRegistryDelta) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ConceptsRegistryDelta) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *ConceptsRegistryDelta) GetAdded() []*ConceptInfo {
+	if x != nil {
+		return x.Added
+	}
+	return nil
+}
+
+func (x *ConceptsRegistryDelta) GetRemoved() []string {
+	if x != nil {
+		return x.Removed
+	}
+	return nil
+}
+
+func (x *ConceptsRegistryDelta) GetReset_() bool {
+	if x != nil {
+		return x.Reset_
+	}
+	return false
+}
+
+func (x *ConceptsRegistryDelta) GetSubscriptionId() string {
+	if x != nil {
+		return x.SubscriptionId
+	}
+	return ""
+}
+
 var File_memql_proto protoreflect.FileDescriptor
 
 const file_memql_proto_rawDesc = "" +
 	"\n" +
-	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x99\v\n" +
+	"\vmemql.proto\x12\bmemql.v1\x1a\x1cgoogle/protobuf/struct.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xdf\f\n" +
 	"\x12MemqlClientMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
@@ -5722,14 +6876,17 @@ const file_memql_proto_rawDesc = "" +
 	"\x0ecancel_request\x18\f \x01(\v2\x1a.memql.v1.CancelRequestMsgH\x00R\rcancelRequest\x126\n" +
 	"\tsubscribe\x18\r \x01(\v2\x16.memql.v1.SubscribeMsgH\x00R\tsubscribe\x12<\n" +
 	"\vunsubscribe\x18\x0e \x01(\v2\x18.memql.v1.UnsubscribeMsgH\x00R\vunsubscribe\x12$\n" +
-	"\x03ack\x18\x0f \x01(\v2\x10.memql.v1.AckMsgH\x00R\x03ack\x124\n" +
+	"\x03ack\x18\x0f \x01(\v2\x10.memql.v1.AckMsgH\x00R\x03ack\x12@\n" +
+	"\rconcepts_list\x18& \x01(\v2\x19.memql.v1.ConceptsListMsgH\x00R\fconceptsList\x12O\n" +
+	"\x12concepts_subscribe\x18' \x01(\v2\x1e.memql.v1.ConceptsSubscribeMsgH\x00R\x11conceptsSubscribe\x124\n" +
 	"\tmy_access\x18( \x01(\v2\x15.memql.v1.MyAccessMsgH\x00R\bmyAccess\x12Y\n" +
 	"\x16revoke_current_session\x183 \x01(\v2!.memql.v1.RevokeCurrentSessionMsgH\x00R\x14revokeCurrentSession\x12P\n" +
 	"\x13revoke_all_sessions\x184 \x01(\v2\x1e.memql.v1.RevokeAllSessionsMsgH\x00R\x11revokeAllSessions\x12C\n" +
 	"\x0erevoke_session\x18p \x01(\v2\x1a.memql.v1.RevokeSessionMsgH\x00R\rrevokeSession\x12K\n" +
 	"\x12set_sign_in_policy\x18q \x01(\v2\x1c.memql.v1.SetSignInPolicyMsgH\x00R\x0fsetSignInPolicy\x12:\n" +
 	"\vrotate_auth\x18G \x01(\v2\x17.memql.v1.RotateAuthMsgH\x00R\n" +
-	"rotateAuth\x12=\n" +
+	"rotateAuth\x121\n" +
+	"\bdsl_spec\x18P \x01(\v2\x14.memql.v1.DslSpecMsgH\x00R\adslSpec\x12=\n" +
 	"\fcreate_badge\x18S \x01(\v2\x18.memql.v1.CreateBadgeMsgH\x00R\vcreateBadge\x12=\n" +
 	"\frevoke_badge\x18T \x01(\v2\x18.memql.v1.RevokeBadgeMsgH\x00R\vrevokeBadge\x12S\n" +
 	"\x14create_account_token\x18g \x01(\v2\x1f.memql.v1.CreateAccountTokenMsgH\x00R\x12createAccountToken\x12S\n" +
@@ -5738,7 +6895,7 @@ const file_memql_proto_rawDesc = "" +
 	"\rMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\t\n" +
-	"\apayload\"\xdc\v\n" +
+	"\apayload\"\xae\x0e\n" +
 	"\x12MemqlServerMessage\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12!\n" +
@@ -5750,13 +6907,17 @@ const file_memql_proto_rawDesc = "" +
 	"\vquery_error\x18\f \x01(\v2\x17.memql.v1.QueryErrorMsgH\x00R\n" +
 	"queryError\x123\n" +
 	"\x05event\x18\x14 \x01(\v2\x1b.memql.v1.EventNotificationH\x00R\x05event\x126\n" +
-	"\theartbeat\x18( \x01(\v2\x16.memql.v1.HeartbeatMsgH\x00R\theartbeat\x12D\n" +
+	"\theartbeat\x18( \x01(\v2\x16.memql.v1.HeartbeatMsgH\x00R\theartbeat\x12P\n" +
+	"\x14concepts_list_result\x18N \x01(\v2\x1c.memql.v1.ConceptsListResultH\x00R\x12conceptsListResult\x12_\n" +
+	"\x19concepts_subscribe_result\x18O \x01(\v2!.memql.v1.ConceptsSubscribeResultH\x00R\x17conceptsSubscribeResult\x12Z\n" +
+	"\x17concepts_registry_delta\x18\x86\x01 \x01(\v2\x1f.memql.v1.ConceptsRegistryDeltaH\x00R\x15conceptsRegistryDelta\x12D\n" +
 	"\x10my_access_result\x18P \x01(\v2\x18.memql.v1.MyAccessResultH\x00R\x0emyAccessResult\x12i\n" +
 	"\x1drevoke_current_session_result\x18[ \x01(\v2$.memql.v1.RevokeCurrentSessionResultH\x00R\x1arevokeCurrentSessionResult\x12`\n" +
 	"\x1arevoke_all_sessions_result\x18\\ \x01(\v2!.memql.v1.RevokeAllSessionsResultH\x00R\x17revokeAllSessionsResult\x12T\n" +
 	"\x15revoke_session_result\x18\x87\x01 \x01(\v2\x1d.memql.v1.RevokeSessionResultH\x00R\x13revokeSessionResult\x12\\\n" +
 	"\x19set_sign_in_policy_result\x18\x88\x01 \x01(\v2\x1f.memql.v1.SetSignInPolicyResultH\x00R\x15setSignInPolicyResult\x12J\n" +
-	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x12M\n" +
+	"\x12rotate_auth_result\x18o \x01(\v2\x1a.memql.v1.RotateAuthResultH\x00R\x10rotateAuthResult\x12A\n" +
+	"\x0fdsl_spec_result\x18u \x01(\v2\x17.memql.v1.DslSpecResultH\x00R\rdslSpecResult\x12M\n" +
 	"\x13create_badge_result\x18x \x01(\v2\x1b.memql.v1.CreateBadgeResultH\x00R\x11createBadgeResult\x12M\n" +
 	"\x13revoke_badge_result\x18y \x01(\v2\x1b.memql.v1.RevokeBadgeResultH\x00R\x11revokeBadgeResult\x12c\n" +
 	"\x1bcreate_account_token_result\x18} \x01(\v2\".memql.v1.CreateAccountTokenResultH\x00R\x18createAccountTokenResult\x12c\n" +
@@ -6138,7 +7299,90 @@ const file_memql_proto_rawDesc = "" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\"Y\n" +
 	" SetOAuthClientCorsOriginsRequest\x12\x1b\n" +
 	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12\x18\n" +
-	"\aorigins\x18\x02 \x03(\tR\aorigins*\xaa\x02\n" +
+	"\aorigins\x18\x02 \x03(\tR\aorigins\"+\n" +
+	"\n" +
+	"DslSpecMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"e\n" +
+	"\rDslSpecResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1b\n" +
+	"\tspec_json\x18\x02 \x01(\tR\bspecJson\x12\x18\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"0\n" +
+	"\x0fConceptsListMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\"\xac\x01\n" +
+	"\x12ConceptsListResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x121\n" +
+	"\bconcepts\x18\x02 \x03(\v2\x15.memql.v1.ConceptInfoR\bconcepts\x12\x1f\n" +
+	"\vbase_topics\x18\x03 \x03(\tR\n" +
+	"baseTopics\x12#\n" +
+	"\rsystem_topics\x18\x04 \x03(\tR\fsystemTopics\"\xec\x03\n" +
+	"\vConceptInfo\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\tR\aversion\x12\x16\n" +
+	"\x06domain\x18\x03 \x01(\tR\x06domain\x12\x16\n" +
+	"\x06entity\x18\x04 \x01(\tR\x06entity\x12 \n" +
+	"\vdescription\x18\x05 \x01(\tR\vdescription\x12\x12\n" +
+	"\x04type\x18\x06 \x01(\tR\x04type\x128\n" +
+	"\fdisplay_card\x18\a \x01(\v2\x15.memql.v1.DisplayCardR\vdisplayCard\x12\x1d\n" +
+	"\n" +
+	"data_state\x18\b \x01(\tR\tdataState\x12\x1f\n" +
+	"\vdata_origin\x18\t \x01(\tR\n" +
+	"dataOrigin\x12(\n" +
+	"\x10data_mirrored_to\x18\n" +
+	" \x03(\tR\x0edataMirroredTo\x12.\n" +
+	"\x06fields\x18\v \x03(\v2\x16.memql.v1.ConceptFieldR\x06fields\x12C\n" +
+	"\rrelationships\x18\f \x03(\v2\x1d.memql.v1.ConceptRelationshipR\rrelationships\x124\n" +
+	"\n" +
+	"composable\x18\r \x01(\v2\x14.memql.v1.ComposableR\n" +
+	"composable\"H\n" +
+	"\n" +
+	"Composable\x12\x0e\n" +
+	"\x02as\x18\x01 \x01(\tR\x02as\x12\x16\n" +
+	"\x06fields\x18\x02 \x03(\tR\x06fields\x12\x12\n" +
+	"\x04list\x18\x03 \x01(\tR\x04list\"\x95\x01\n" +
+	"\fConceptField\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1a\n" +
+	"\brequired\x18\x03 \x01(\bR\brequired\x12\x1f\n" +
+	"\venum_values\x18\x04 \x03(\tR\n" +
+	"enumValues\x12 \n" +
+	"\vdescription\x18\x05 \x01(\tR\vdescription\"\x85\x01\n" +
+	"\x13ConceptRelationship\x12\x12\n" +
+	"\x04type\x18\x01 \x01(\tR\x04type\x12\x0e\n" +
+	"\x02as\x18\x02 \x01(\tR\x02as\x12\x14\n" +
+	"\x05field\x18\x03 \x01(\tR\x05field\x12\x16\n" +
+	"\x06target\x18\x04 \x01(\tR\x06target\x12\x1c\n" +
+	"\tdirection\x18\x05 \x01(\tR\tdirection\"y\n" +
+	"\vDisplayCard\x12\x18\n" +
+	"\aprimary\x18\x01 \x01(\tR\aprimary\x12\x1c\n" +
+	"\tsecondary\x18\x02 \x01(\tR\tsecondary\x12\x1a\n" +
+	"\btertiary\x18\x03 \x01(\tR\btertiary\x12\x16\n" +
+	"\x06status\x18\x04 \x01(\tR\x06status\"g\n" +
+	"\x14ConceptsSubscribeMsg\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x18\n" +
+	"\adomains\x18\x02 \x03(\tR\adomains\x12\x16\n" +
+	"\x06follow\x18\x03 \x01(\bR\x06follow\"p\n" +
+	"\x17ConceptsSubscribeResult\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x126\n" +
+	"\adomains\x18\x02 \x03(\v2\x1c.memql.v1.DomainSubscriptionR\adomains\"F\n" +
+	"\x12DomainSubscription\x12\x16\n" +
+	"\x06domain\x18\x01 \x01(\tR\x06domain\x12\x18\n" +
+	"\afilters\x18\x02 \x03(\tR\afilters\"\xdc\x01\n" +
+	"\x15ConceptsRegistryDelta\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12+\n" +
+	"\x05added\x18\x03 \x03(\v2\x15.memql.v1.ConceptInfoR\x05added\x12\x18\n" +
+	"\aremoved\x18\x04 \x03(\tR\aremoved\x12\x14\n" +
+	"\x05reset\x18\x05 \x01(\bR\x05reset\x12'\n" +
+	"\x0fsubscription_id\x18\x06 \x01(\tR\x0esubscriptionId*\xaa\x02\n" +
 	"\x10SubscriptionKind\x12!\n" +
 	"\x1dSUBSCRIPTION_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bSUBSCRIPTION_KIND_TELEMETRY\x10d\x12\x1e\n" +
@@ -6186,7 +7430,7 @@ func file_memql_proto_rawDescGZIP() []byte {
 }
 
 var file_memql_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
+var file_memql_proto_msgTypes = make([]protoimpl.MessageInfo, 74)
 var file_memql_proto_goTypes = []any{
 	(SubscriptionKind)(0),                    // 0: memql.v1.SubscriptionKind
 	(GraphNodeAction)(0),                     // 1: memql.v1.GraphNodeAction
@@ -6249,15 +7493,28 @@ var file_memql_proto_goTypes = []any{
 	(*RevokeEnrolmentLinkRequest)(nil),       // 58: memql.v1.RevokeEnrolmentLinkRequest
 	(*RotateRecoveryKeyRequest)(nil),         // 59: memql.v1.RotateRecoveryKeyRequest
 	(*SetOAuthClientCorsOriginsRequest)(nil), // 60: memql.v1.SetOAuthClientCorsOriginsRequest
-	nil,                                      // 61: memql.v1.MemqlClientMessage.MetadataEntry
-	nil,                                      // 62: memql.v1.MemqlServerMessage.MetadataEntry
-	nil,                                      // 63: memql.v1.QueryError.MetadataEntry
-	(*timestamppb.Timestamp)(nil),            // 64: google.protobuf.Timestamp
-	(*structpb.Struct)(nil),                  // 65: google.protobuf.Struct
-	(*structpb.Value)(nil),                   // 66: google.protobuf.Value
+	(*DslSpecMsg)(nil),                       // 61: memql.v1.DslSpecMsg
+	(*DslSpecResult)(nil),                    // 62: memql.v1.DslSpecResult
+	(*ConceptsListMsg)(nil),                  // 63: memql.v1.ConceptsListMsg
+	(*ConceptsListResult)(nil),               // 64: memql.v1.ConceptsListResult
+	(*ConceptInfo)(nil),                      // 65: memql.v1.ConceptInfo
+	(*Composable)(nil),                       // 66: memql.v1.Composable
+	(*ConceptField)(nil),                     // 67: memql.v1.ConceptField
+	(*ConceptRelationship)(nil),              // 68: memql.v1.ConceptRelationship
+	(*DisplayCard)(nil),                      // 69: memql.v1.DisplayCard
+	(*ConceptsSubscribeMsg)(nil),             // 70: memql.v1.ConceptsSubscribeMsg
+	(*ConceptsSubscribeResult)(nil),          // 71: memql.v1.ConceptsSubscribeResult
+	(*DomainSubscription)(nil),               // 72: memql.v1.DomainSubscription
+	(*ConceptsRegistryDelta)(nil),            // 73: memql.v1.ConceptsRegistryDelta
+	nil,                                      // 74: memql.v1.MemqlClientMessage.MetadataEntry
+	nil,                                      // 75: memql.v1.MemqlServerMessage.MetadataEntry
+	nil,                                      // 76: memql.v1.QueryError.MetadataEntry
+	(*timestamppb.Timestamp)(nil),            // 77: google.protobuf.Timestamp
+	(*structpb.Struct)(nil),                  // 78: google.protobuf.Struct
+	(*structpb.Value)(nil),                   // 79: google.protobuf.Value
 }
 var file_memql_proto_depIdxs = []int32{
-	61, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
+	74, // 0: memql.v1.MemqlClientMessage.metadata:type_name -> memql.v1.MemqlClientMessage.MetadataEntry
 	5,  // 1: memql.v1.MemqlClientMessage.provenance:type_name -> memql.v1.Provenance
 	9,  // 2: memql.v1.MemqlClientMessage.client_hello:type_name -> memql.v1.ClientHello
 	13, // 3: memql.v1.MemqlClientMessage.execute_query:type_name -> memql.v1.ExecuteQueryMsg
@@ -6265,78 +7522,92 @@ var file_memql_proto_depIdxs = []int32{
 	17, // 5: memql.v1.MemqlClientMessage.subscribe:type_name -> memql.v1.SubscribeMsg
 	18, // 6: memql.v1.MemqlClientMessage.unsubscribe:type_name -> memql.v1.UnsubscribeMsg
 	12, // 7: memql.v1.MemqlClientMessage.ack:type_name -> memql.v1.AckMsg
-	25, // 8: memql.v1.MemqlClientMessage.my_access:type_name -> memql.v1.MyAccessMsg
-	28, // 9: memql.v1.MemqlClientMessage.revoke_current_session:type_name -> memql.v1.RevokeCurrentSessionMsg
-	30, // 10: memql.v1.MemqlClientMessage.revoke_all_sessions:type_name -> memql.v1.RevokeAllSessionsMsg
-	32, // 11: memql.v1.MemqlClientMessage.revoke_session:type_name -> memql.v1.RevokeSessionMsg
-	34, // 12: memql.v1.MemqlClientMessage.set_sign_in_policy:type_name -> memql.v1.SetSignInPolicyMsg
-	23, // 13: memql.v1.MemqlClientMessage.rotate_auth:type_name -> memql.v1.RotateAuthMsg
-	36, // 14: memql.v1.MemqlClientMessage.create_badge:type_name -> memql.v1.CreateBadgeMsg
-	38, // 15: memql.v1.MemqlClientMessage.revoke_badge:type_name -> memql.v1.RevokeBadgeMsg
-	40, // 16: memql.v1.MemqlClientMessage.create_account_token:type_name -> memql.v1.CreateAccountTokenMsg
-	42, // 17: memql.v1.MemqlClientMessage.revoke_account_token:type_name -> memql.v1.RevokeAccountTokenMsg
-	44, // 18: memql.v1.MemqlClientMessage.identity_admin:type_name -> memql.v1.IdentityAdminMsg
-	62, // 19: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
-	10, // 20: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
-	15, // 21: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
-	16, // 22: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
-	19, // 23: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
-	11, // 24: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
-	26, // 25: memql.v1.MemqlServerMessage.my_access_result:type_name -> memql.v1.MyAccessResult
-	29, // 26: memql.v1.MemqlServerMessage.revoke_current_session_result:type_name -> memql.v1.RevokeCurrentSessionResult
-	31, // 27: memql.v1.MemqlServerMessage.revoke_all_sessions_result:type_name -> memql.v1.RevokeAllSessionsResult
-	33, // 28: memql.v1.MemqlServerMessage.revoke_session_result:type_name -> memql.v1.RevokeSessionResult
-	35, // 29: memql.v1.MemqlServerMessage.set_sign_in_policy_result:type_name -> memql.v1.SetSignInPolicyResult
-	24, // 30: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
-	37, // 31: memql.v1.MemqlServerMessage.create_badge_result:type_name -> memql.v1.CreateBadgeResult
-	39, // 32: memql.v1.MemqlServerMessage.revoke_badge_result:type_name -> memql.v1.RevokeBadgeResult
-	41, // 33: memql.v1.MemqlServerMessage.create_account_token_result:type_name -> memql.v1.CreateAccountTokenResult
-	43, // 34: memql.v1.MemqlServerMessage.revoke_account_token_result:type_name -> memql.v1.RevokeAccountTokenResult
-	46, // 35: memql.v1.MemqlServerMessage.identity_admin_result:type_name -> memql.v1.IdentityAdminResult
-	7,  // 36: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
-	8,  // 37: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
-	64, // 38: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
-	65, // 39: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
-	65, // 40: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
-	65, // 41: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
-	5,  // 42: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
-	64, // 43: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
-	65, // 44: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
-	20, // 45: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
-	22, // 46: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
-	0,  // 47: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
-	65, // 48: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
-	1,  // 49: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
-	2,  // 50: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
-	64, // 51: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
-	65, // 52: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
-	6,  // 53: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
-	66, // 54: memql.v1.Result.data:type_name -> google.protobuf.Value
-	21, // 55: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
-	63, // 56: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
-	27, // 57: memql.v1.MyAccessResult.groups:type_name -> memql.v1.MyAccessGroup
-	49, // 58: memql.v1.IdentityAdminMsg.update_user_profile:type_name -> memql.v1.UpdateUserProfileRequest
-	50, // 59: memql.v1.IdentityAdminMsg.set_user_role:type_name -> memql.v1.SetUserRoleRequest
-	51, // 60: memql.v1.IdentityAdminMsg.set_user_suspended:type_name -> memql.v1.SetUserSuspendedRequest
-	54, // 61: memql.v1.IdentityAdminMsg.revoke_user_token:type_name -> memql.v1.RevokeUserTokenRequest
-	55, // 62: memql.v1.IdentityAdminMsg.revoke_node_token:type_name -> memql.v1.RevokeNodeTokenRequest
-	56, // 63: memql.v1.IdentityAdminMsg.update_cluster_settings:type_name -> memql.v1.UpdateClusterSettingsRequest
-	57, // 64: memql.v1.IdentityAdminMsg.issue_enrolment_link:type_name -> memql.v1.IssueEnrolmentLinkRequest
-	58, // 65: memql.v1.IdentityAdminMsg.revoke_enrolment_link:type_name -> memql.v1.RevokeEnrolmentLinkRequest
-	60, // 66: memql.v1.IdentityAdminMsg.set_oauth_client_cors_origins:type_name -> memql.v1.SetOAuthClientCorsOriginsRequest
-	59, // 67: memql.v1.IdentityAdminMsg.rotate_recovery_key:type_name -> memql.v1.RotateRecoveryKeyRequest
-	47, // 68: memql.v1.IdentityAdminMsg.issue_user_invitation:type_name -> memql.v1.IssueUserInvitationRequest
-	48, // 69: memql.v1.IdentityAdminMsg.revoke_user_invitation:type_name -> memql.v1.RevokeUserInvitationRequest
-	52, // 70: memql.v1.IdentityAdminMsg.reset_sign_in_policy:type_name -> memql.v1.ResetSignInPolicyRequest
-	53, // 71: memql.v1.IdentityAdminMsg.set_user_shared_mailbox:type_name -> memql.v1.SetUserSharedMailboxRequest
-	45, // 72: memql.v1.IdentityAdminMsg.review_access_request:type_name -> memql.v1.ReviewAccessRequestRequest
-	3,  // 73: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
-	4,  // 74: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
-	74, // [74:75] is the sub-list for method output_type
-	73, // [73:74] is the sub-list for method input_type
-	73, // [73:73] is the sub-list for extension type_name
-	73, // [73:73] is the sub-list for extension extendee
-	0,  // [0:73] is the sub-list for field type_name
+	63, // 8: memql.v1.MemqlClientMessage.concepts_list:type_name -> memql.v1.ConceptsListMsg
+	70, // 9: memql.v1.MemqlClientMessage.concepts_subscribe:type_name -> memql.v1.ConceptsSubscribeMsg
+	25, // 10: memql.v1.MemqlClientMessage.my_access:type_name -> memql.v1.MyAccessMsg
+	28, // 11: memql.v1.MemqlClientMessage.revoke_current_session:type_name -> memql.v1.RevokeCurrentSessionMsg
+	30, // 12: memql.v1.MemqlClientMessage.revoke_all_sessions:type_name -> memql.v1.RevokeAllSessionsMsg
+	32, // 13: memql.v1.MemqlClientMessage.revoke_session:type_name -> memql.v1.RevokeSessionMsg
+	34, // 14: memql.v1.MemqlClientMessage.set_sign_in_policy:type_name -> memql.v1.SetSignInPolicyMsg
+	23, // 15: memql.v1.MemqlClientMessage.rotate_auth:type_name -> memql.v1.RotateAuthMsg
+	61, // 16: memql.v1.MemqlClientMessage.dsl_spec:type_name -> memql.v1.DslSpecMsg
+	36, // 17: memql.v1.MemqlClientMessage.create_badge:type_name -> memql.v1.CreateBadgeMsg
+	38, // 18: memql.v1.MemqlClientMessage.revoke_badge:type_name -> memql.v1.RevokeBadgeMsg
+	40, // 19: memql.v1.MemqlClientMessage.create_account_token:type_name -> memql.v1.CreateAccountTokenMsg
+	42, // 20: memql.v1.MemqlClientMessage.revoke_account_token:type_name -> memql.v1.RevokeAccountTokenMsg
+	44, // 21: memql.v1.MemqlClientMessage.identity_admin:type_name -> memql.v1.IdentityAdminMsg
+	75, // 22: memql.v1.MemqlServerMessage.metadata:type_name -> memql.v1.MemqlServerMessage.MetadataEntry
+	10, // 23: memql.v1.MemqlServerMessage.server_hello:type_name -> memql.v1.ServerHello
+	15, // 24: memql.v1.MemqlServerMessage.query_result:type_name -> memql.v1.QueryResultChunk
+	16, // 25: memql.v1.MemqlServerMessage.query_error:type_name -> memql.v1.QueryErrorMsg
+	19, // 26: memql.v1.MemqlServerMessage.event:type_name -> memql.v1.EventNotification
+	11, // 27: memql.v1.MemqlServerMessage.heartbeat:type_name -> memql.v1.HeartbeatMsg
+	64, // 28: memql.v1.MemqlServerMessage.concepts_list_result:type_name -> memql.v1.ConceptsListResult
+	71, // 29: memql.v1.MemqlServerMessage.concepts_subscribe_result:type_name -> memql.v1.ConceptsSubscribeResult
+	73, // 30: memql.v1.MemqlServerMessage.concepts_registry_delta:type_name -> memql.v1.ConceptsRegistryDelta
+	26, // 31: memql.v1.MemqlServerMessage.my_access_result:type_name -> memql.v1.MyAccessResult
+	29, // 32: memql.v1.MemqlServerMessage.revoke_current_session_result:type_name -> memql.v1.RevokeCurrentSessionResult
+	31, // 33: memql.v1.MemqlServerMessage.revoke_all_sessions_result:type_name -> memql.v1.RevokeAllSessionsResult
+	33, // 34: memql.v1.MemqlServerMessage.revoke_session_result:type_name -> memql.v1.RevokeSessionResult
+	35, // 35: memql.v1.MemqlServerMessage.set_sign_in_policy_result:type_name -> memql.v1.SetSignInPolicyResult
+	24, // 36: memql.v1.MemqlServerMessage.rotate_auth_result:type_name -> memql.v1.RotateAuthResult
+	62, // 37: memql.v1.MemqlServerMessage.dsl_spec_result:type_name -> memql.v1.DslSpecResult
+	37, // 38: memql.v1.MemqlServerMessage.create_badge_result:type_name -> memql.v1.CreateBadgeResult
+	39, // 39: memql.v1.MemqlServerMessage.revoke_badge_result:type_name -> memql.v1.RevokeBadgeResult
+	41, // 40: memql.v1.MemqlServerMessage.create_account_token_result:type_name -> memql.v1.CreateAccountTokenResult
+	43, // 41: memql.v1.MemqlServerMessage.revoke_account_token_result:type_name -> memql.v1.RevokeAccountTokenResult
+	46, // 42: memql.v1.MemqlServerMessage.identity_admin_result:type_name -> memql.v1.IdentityAdminResult
+	7,  // 43: memql.v1.GraphBundle.nodes:type_name -> memql.v1.MemoryNode
+	8,  // 44: memql.v1.GraphBundle.edges:type_name -> memql.v1.GraphEdge
+	77, // 45: memql.v1.MemoryNode.created_at:type_name -> google.protobuf.Timestamp
+	78, // 46: memql.v1.MemoryNode.payload:type_name -> google.protobuf.Struct
+	78, // 47: memql.v1.MemoryNode.schema:type_name -> google.protobuf.Struct
+	78, // 48: memql.v1.MemoryNode.metadata:type_name -> google.protobuf.Struct
+	5,  // 49: memql.v1.MemoryNode.provenance:type_name -> memql.v1.Provenance
+	77, // 50: memql.v1.HeartbeatMsg.ts:type_name -> google.protobuf.Timestamp
+	78, // 51: memql.v1.ExecuteQueryMsg.variables:type_name -> google.protobuf.Struct
+	20, // 52: memql.v1.QueryResultChunk.result:type_name -> memql.v1.Result
+	22, // 53: memql.v1.QueryErrorMsg.error:type_name -> memql.v1.QueryError
+	0,  // 54: memql.v1.SubscribeMsg.kind:type_name -> memql.v1.SubscriptionKind
+	78, // 55: memql.v1.SubscribeMsg.config:type_name -> google.protobuf.Struct
+	1,  // 56: memql.v1.SubscribeMsg.actions:type_name -> memql.v1.GraphNodeAction
+	2,  // 57: memql.v1.EventNotification.kind:type_name -> memql.v1.EventKind
+	77, // 58: memql.v1.EventNotification.ts:type_name -> google.protobuf.Timestamp
+	78, // 59: memql.v1.EventNotification.payload:type_name -> google.protobuf.Struct
+	6,  // 60: memql.v1.Result.bundle:type_name -> memql.v1.GraphBundle
+	79, // 61: memql.v1.Result.data:type_name -> google.protobuf.Value
+	21, // 62: memql.v1.Result.meta:type_name -> memql.v1.ResultMeta
+	76, // 63: memql.v1.QueryError.metadata:type_name -> memql.v1.QueryError.MetadataEntry
+	27, // 64: memql.v1.MyAccessResult.groups:type_name -> memql.v1.MyAccessGroup
+	49, // 65: memql.v1.IdentityAdminMsg.update_user_profile:type_name -> memql.v1.UpdateUserProfileRequest
+	50, // 66: memql.v1.IdentityAdminMsg.set_user_role:type_name -> memql.v1.SetUserRoleRequest
+	51, // 67: memql.v1.IdentityAdminMsg.set_user_suspended:type_name -> memql.v1.SetUserSuspendedRequest
+	54, // 68: memql.v1.IdentityAdminMsg.revoke_user_token:type_name -> memql.v1.RevokeUserTokenRequest
+	55, // 69: memql.v1.IdentityAdminMsg.revoke_node_token:type_name -> memql.v1.RevokeNodeTokenRequest
+	56, // 70: memql.v1.IdentityAdminMsg.update_cluster_settings:type_name -> memql.v1.UpdateClusterSettingsRequest
+	57, // 71: memql.v1.IdentityAdminMsg.issue_enrolment_link:type_name -> memql.v1.IssueEnrolmentLinkRequest
+	58, // 72: memql.v1.IdentityAdminMsg.revoke_enrolment_link:type_name -> memql.v1.RevokeEnrolmentLinkRequest
+	60, // 73: memql.v1.IdentityAdminMsg.set_oauth_client_cors_origins:type_name -> memql.v1.SetOAuthClientCorsOriginsRequest
+	59, // 74: memql.v1.IdentityAdminMsg.rotate_recovery_key:type_name -> memql.v1.RotateRecoveryKeyRequest
+	47, // 75: memql.v1.IdentityAdminMsg.issue_user_invitation:type_name -> memql.v1.IssueUserInvitationRequest
+	48, // 76: memql.v1.IdentityAdminMsg.revoke_user_invitation:type_name -> memql.v1.RevokeUserInvitationRequest
+	52, // 77: memql.v1.IdentityAdminMsg.reset_sign_in_policy:type_name -> memql.v1.ResetSignInPolicyRequest
+	53, // 78: memql.v1.IdentityAdminMsg.set_user_shared_mailbox:type_name -> memql.v1.SetUserSharedMailboxRequest
+	45, // 79: memql.v1.IdentityAdminMsg.review_access_request:type_name -> memql.v1.ReviewAccessRequestRequest
+	65, // 80: memql.v1.ConceptsListResult.concepts:type_name -> memql.v1.ConceptInfo
+	69, // 81: memql.v1.ConceptInfo.display_card:type_name -> memql.v1.DisplayCard
+	67, // 82: memql.v1.ConceptInfo.fields:type_name -> memql.v1.ConceptField
+	68, // 83: memql.v1.ConceptInfo.relationships:type_name -> memql.v1.ConceptRelationship
+	66, // 84: memql.v1.ConceptInfo.composable:type_name -> memql.v1.Composable
+	72, // 85: memql.v1.ConceptsSubscribeResult.domains:type_name -> memql.v1.DomainSubscription
+	65, // 86: memql.v1.ConceptsRegistryDelta.added:type_name -> memql.v1.ConceptInfo
+	3,  // 87: memql.v1.MemqlService.Stream:input_type -> memql.v1.MemqlClientMessage
+	4,  // 88: memql.v1.MemqlService.Stream:output_type -> memql.v1.MemqlServerMessage
+	88, // [88:89] is the sub-list for method output_type
+	87, // [87:88] is the sub-list for method input_type
+	87, // [87:87] is the sub-list for extension type_name
+	87, // [87:87] is the sub-list for extension extendee
+	0,  // [0:87] is the sub-list for field type_name
 }
 
 func init() { file_memql_proto_init() }
@@ -6351,12 +7622,15 @@ func file_memql_proto_init() {
 		(*MemqlClientMessage_Subscribe)(nil),
 		(*MemqlClientMessage_Unsubscribe)(nil),
 		(*MemqlClientMessage_Ack)(nil),
+		(*MemqlClientMessage_ConceptsList)(nil),
+		(*MemqlClientMessage_ConceptsSubscribe)(nil),
 		(*MemqlClientMessage_MyAccess)(nil),
 		(*MemqlClientMessage_RevokeCurrentSession)(nil),
 		(*MemqlClientMessage_RevokeAllSessions)(nil),
 		(*MemqlClientMessage_RevokeSession)(nil),
 		(*MemqlClientMessage_SetSignInPolicy)(nil),
 		(*MemqlClientMessage_RotateAuth)(nil),
+		(*MemqlClientMessage_DslSpec)(nil),
 		(*MemqlClientMessage_CreateBadge)(nil),
 		(*MemqlClientMessage_RevokeBadge)(nil),
 		(*MemqlClientMessage_CreateAccountToken)(nil),
@@ -6369,12 +7643,16 @@ func file_memql_proto_init() {
 		(*MemqlServerMessage_QueryError)(nil),
 		(*MemqlServerMessage_Event)(nil),
 		(*MemqlServerMessage_Heartbeat)(nil),
+		(*MemqlServerMessage_ConceptsListResult)(nil),
+		(*MemqlServerMessage_ConceptsSubscribeResult)(nil),
+		(*MemqlServerMessage_ConceptsRegistryDelta)(nil),
 		(*MemqlServerMessage_MyAccessResult)(nil),
 		(*MemqlServerMessage_RevokeCurrentSessionResult)(nil),
 		(*MemqlServerMessage_RevokeAllSessionsResult)(nil),
 		(*MemqlServerMessage_RevokeSessionResult)(nil),
 		(*MemqlServerMessage_SetSignInPolicyResult)(nil),
 		(*MemqlServerMessage_RotateAuthResult)(nil),
+		(*MemqlServerMessage_DslSpecResult)(nil),
 		(*MemqlServerMessage_CreateBadgeResult)(nil),
 		(*MemqlServerMessage_RevokeBadgeResult)(nil),
 		(*MemqlServerMessage_CreateAccountTokenResult)(nil),
@@ -6405,7 +7683,7 @@ func file_memql_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_memql_proto_rawDesc), len(file_memql_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   61,
+			NumMessages:   74,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

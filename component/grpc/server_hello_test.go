@@ -12,8 +12,8 @@ import (
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
-// newSpecSession builds a minimal streamSession; the handshake needs no
-// access context or DB.
+// newSpecSession builds a minimal streamSession; the handshake and the DSL
+// spec export need no access context or DB.
 func newSpecSession(t *testing.T) (*streamSession, *captureStream) {
 	t.Helper()
 	cs := newCaptureStream(t)

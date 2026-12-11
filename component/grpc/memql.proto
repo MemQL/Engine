@@ -33,6 +33,9 @@ message MemqlClientMessage {
     SubscribeMsg subscribe = 13;
     UnsubscribeMsg unsubscribe = 14;
     AckMsg ack = 15;
+    // Concepts -- schema metadata
+    ConceptsListMsg concepts_list = 38;
+    ConceptsSubscribeMsg concepts_subscribe = 39;
     // Access / authorization
     MyAccessMsg my_access = 40;
     // Per-device sign-out. Marks the v1:identity:authSession row tied
@@ -62,6 +65,11 @@ message MemqlClientMessage {
     // server re-verifies the presented token, reloads the caller's
     // access, and swaps the session's identity and access atomically.
     RotateAuthMsg rotate_auth = 71;
+
+    // DSL spec export -- the portable, versioned JSON form of the DSL
+    // (component/language/dslspec), so a client's language intelligence is
+    // derived from the same source of truth as the engine's. Read-only.
+    DslSpecMsg dsl_spec = 80;
 
     // Badge registration lifecycle: register / revoke a shared-terminal
     // operator badge (identityType="badge" on v1:identity:identity). The
@@ -102,6 +110,14 @@ message MemqlServerMessage {
     QueryErrorMsg query_error = 12;
     EventNotification event = 20;
     HeartbeatMsg heartbeat = 40;
+    // Concepts results
+    ConceptsListResult concepts_list_result = 78;
+    ConceptsSubscribeResult concepts_subscribe_result = 79;
+    // Registry-change delta stream. Emitted only on a follow-mode
+    // ConceptsSubscribeMsg (follow=true): the first is the snapshot, then one
+    // per registry change, so a client's concept registry stays live without a
+    // reconnect.
+    ConceptsRegistryDelta concepts_registry_delta = 134;
     // Access / authorization
     MyAccessResult my_access_result = 80;
     // Session-revocation replies (see RevokeCurrentSessionMsg / RevokeAllSessionsMsg).
@@ -120,6 +136,9 @@ message MemqlServerMessage {
     // The stream remains open in either case -- a rejected rotation
     // does NOT tear down the existing session.
     RotateAuthResult rotate_auth_result = 111;
+
+    // DSL spec export reply (see DslSpecMsg).
+    DslSpecResult dsl_spec_result = 117;
 
     // Badge registration lifecycle results.
     CreateBadgeResult create_badge_result = 120;
@@ -1262,4 +1281,248 @@ message SetOAuthClientCorsOriginsRequest {
   // http://127.0.0.1 and hand every local process on somebody's machine
   // cookie-bearing read access to identity.
   repeated string origins = 2;
+}
+
+// DslSpecMsg requests the serialized DSL spec. The body is intentionally empty
+// -- the spec is whole and node-agnostic; a future negotiated version field can
+// be added without breaking the wire (the reply already carries the version).
+message DslSpecMsg {
+  string request_id = 1;
+}
+
+// DslSpecResult carries the spec as a JSON document plus its schema version.
+//
+// `spec_json` is the indented JSON produced by dslspec.(*Spec).JSON() -- the
+// portable form an editor's grammar is generated from. Its top-level
+// shape is { version, edition, grammarVersion, constructs[], annotations[],
+// keywords[], operators[], fieldTypes[], nextRules[], builtins[] } (see
+// component/language/dslspec/spec.go for the per-element schemas). `edition`
+// and `grammarVersion` name the language the document describes, the same two
+// facts ServerHello carries, so a client can compare its own grammar with the
+// cluster's from this export.
+// `version` mirrors the embedded spec.version (dslspec.SpecVersion) at the
+// envelope level so a consumer can check the contract version WITHOUT parsing
+// the document.
+message DslSpecResult {
+  string request_id = 1;
+  string spec_json = 2;  // dslspec.(*Spec).JSON() -- indented JSON document
+  string version = 3;    // schema version (dslspec.SpecVersion), echoed for cheap checks
+}
+
+// ConceptsListMsg requests the full concept registry with event topics.
+message ConceptsListMsg {
+  string request_id = 1;
+}
+
+message ConceptsListResult {
+  string request_id = 1;
+  repeated ConceptInfo concepts = 2;
+  repeated string base_topics = 3;
+  repeated string system_topics = 4;
+}
+
+message ConceptInfo {
+  string id = 1;
+  string version = 2;
+  string domain = 3;
+  string entity = 4;
+  string description = 5;
+  string type = 6;
+
+  // DisplayCard carries the per-concept rendering hints declared
+  // via the `@displayCard(...)` DSL annotation. Concept-agnostic
+  // clients project rows through these slot names instead of
+  // carrying per-concept rendering code. Absent when the concept
+  // didn't declare the annotation -- clients should fall back to a
+  // generic id+intrinsics rendering.
+  DisplayCard display_card = 7;
+
+  // The data-origins declaration: what MemQL's
+  // relationship is to this concept's data. Three states, no fourth.
+  //
+  //   data_state = "mirror"  -- an external system owns it; MemQL holds
+  //                             a faithful copy and REFUSES every write
+  //                             that does not come from that system's
+  //                             connector. A client rendering an editor
+  //                             over such a concept is offering an
+  //                             action the server will refuse.
+  //   data_state = "origin"  -- MemQL owns it and pushes changes out to
+  //                             the connectors in mirrored_to.
+  //   data_state = "native"  -- MemQL owns it and nobody else has a copy.
+  //
+  // data_origin is never empty: a concept that declared nothing reports
+  // "memql", so a client renders a badge without re-deriving the
+  // default. data_mirrored_to is empty unless data_state is "origin".
+  //
+  // The `data_` prefix is deliberate and is not stylistic: a construct's
+  // `origin` elsewhere says WHERE ITS SOURCE FILE LIVES, which is something
+  // else entirely. Naming them apart is what stops one being rendered for
+  // the other.
+  string data_state = 8;
+  string data_origin = 9;
+  repeated string data_mirrored_to = 10;
+
+  // The concept's DECLARED SHAPE.
+  //
+  // Without it, a client that needs the shape derives it from a SAMPLE
+  // OF ROWS, which answers a subtly different question: a field no
+  // loaded row happens to carry does not exist, an optional enum looks
+  // like free text until two values show up, and a relationship is
+  // invisible entirely because a foreign key is just another string.
+  //
+  // `fields` is projected from the stored `Schemas` JSON of the
+  // concept's CURRENT version, and `relationships` from its
+  // `@relationship` declarations -- BOTH AXES, since the engine `type`
+  // and the domain `as` mean different things and a
+  // client rendering a lookup label wants the second one.
+  //
+  // ADDITIVE, and additive is load-bearing rather than polite: an
+  // older client ignores unknown fields, and a newer client reading an
+  // older server sees empty lists. Empty is honest -- it says "this
+  // server does not publish a shape", which is exactly the state that
+  // preceded these fields -- so a client falls back to row sampling
+  // rather than rendering a concept as having no fields.
+  repeated ConceptField fields = 11;
+  repeated ConceptRelationship relationships = 12;
+
+  // The concept's `@composable(...)` mark: its rows are worth
+  // composing a file FROM. Absent when the concept declared none.
+  //
+  // AN UNMARKED CONCEPT IS UNMARKED, NOT FORBIDDEN. The mark ranks and
+  // hints and never gates: the concepts most worth composing from are
+  // often the ones that arrive at MEMQL_DSL_PATH rather than in the
+  // engine tree, and a bundle that forgot the annotation must not hide
+  // its own data.
+  //
+  // It sits beside display_card for the reason display_card exists: a
+  // concept-agnostic client should not carry per-concept knowledge.
+  //
+  // ADDITIVE. An older client ignores it; a newer client reading an
+  // older server sees it absent, which reads as "no concept here is
+  // marked" -- honest, and the state that preceded this field.
+  Composable composable = 13;
+}
+
+// Composable is a concept's `@composable` mark.
+// Every field is OPTIONAL, and a bare `@composable` carrying neither
+// is a complete declaration meaning "yes, and take the defaults" --
+// which is what keeps the mark cheap enough that a product applies it.
+message Composable {
+  // What a person calls this concept when its id is not that word
+  // ("invoice" for v1:example:invoiceRecord). Empty means the
+  // concept's own entity name.
+  string as = 1;
+  // The projection worth composing FROM, in declaration order. Empty
+  // means the concept's own shape decides.
+  repeated string fields = 2;
+  // list names the query returning the caller's rows of this concept.
+  //
+  // IT IS HERE BECAUSE MemQL HAS NO GENERIC ROW READ, which is a
+  // feature rather than a gap: every read goes through a declared
+  // construct, and that is what makes row authz enforceable. A mark
+  // saying only "this concept is composable" would name something a
+  // client then has nothing to run against.
+  //
+  // There is deliberately no second by-id field: a MemQL query takes
+  // NAMED arguments, so calling one by id means knowing the name it
+  // declares, and a mark that guessed would compose a call the engine
+  // refuses with a message about an undeclared argument -- which reads
+  // as the row being gone. A single row is selected out of THIS
+  // query's answer instead.
+  //
+  // Optional. A concept marked without it is composable but not
+  // directly pickable.
+  string list = 3;
+}
+
+// ConceptField is one declared field of a concept, as the DSL declared
+// it rather than as a Go type. `kind` is the authoring vocabulary --
+// string / boolean / integer / number / datetime / enum / array /
+// object -- because that is the word a client needs to pick a cell
+// renderer, and mapping it back from "the JSON Schema said type:string
+// with format:date-time" is a derivation every client would otherwise
+// repeat.
+message ConceptField {
+  string name = 1;
+  string kind = 2;
+  bool required = 3;
+  // The declared members, for kind == "enum". Empty otherwise.
+  repeated string enum_values = 4;
+  // The field's own `///` doc comment, verbatim. Empty when it has none.
+  string description = 5;
+}
+
+// ConceptRelationship is one declared edge. The two axes are carried
+// SEPARATELY and neither is derived from the other:
+// `type` is the closed engine set (parent / owns / references / ...)
+// and drives traversal; `as` is the open domain label (respondsAs,
+// assignedTo) and is what a person reads. `as` is empty on every
+// declaration that predates the split, which is why a client labelling
+// an edge falls back to `field` rather than to `type`.
+message ConceptRelationship {
+  string type = 1;
+  string as = 2;
+  // The field holding the pointer. May be a dotted path when the
+  // pointer sits inside a nested block ("lineage.originatingPlanId").
+  string field = 3;
+  string target = 4;
+  string direction = 5;
+}
+
+message DisplayCard {
+  string primary = 1;
+  string secondary = 2;
+  string tertiary = 3;
+  string status = 4;
+}
+
+// ConceptsSubscribeMsg requests CDC subscription filters grouped by domain.
+message ConceptsSubscribeMsg {
+  string request_id = 1;
+  repeated string domains = 2;  // Optional: filter to specific domains
+
+  // follow turns this into a registry-DELTA subscription. With
+  // follow=false (the default, and every existing caller) the reply is the
+  // one-shot ConceptsSubscribeResult catalog above, unchanged. With follow=true
+  // the session answers with a ConceptsRegistryDelta snapshot (reset=true,
+  // carrying the whole concept set at the current generation) and then a
+  // ConceptsRegistryDelta for each change to the registry -- none on an engine
+  // whose registry is fixed at load -- until the stream closes or the client
+  // sends an UnsubscribeMsg for the subscription_id the snapshot carried. `domains` is not applied in follow mode (the registry
+  // set is small; a client filters client-side).
+  bool follow = 3;
+}
+
+message ConceptsSubscribeResult {
+  string request_id = 1;
+  repeated DomainSubscription domains = 2;
+}
+
+message DomainSubscription {
+  string domain = 1;
+  repeated string filters = 2;
+}
+
+// ConceptsRegistryDelta is one registry-change notification on the follow-mode
+// ConceptsSubscribeMsg stream. The first message on a follow
+// subscription is a snapshot (reset=true, the whole set in `added`); every
+// subsequent message is incremental.
+message ConceptsRegistryDelta {
+  string request_id = 1;
+  // generation is the monotonically increasing registry version AFTER this
+  // delta. A client that receives a generation that is not exactly one past the
+  // last it saw has missed a delta and must re-snapshot (re-send follow=true).
+  uint64 generation = 2;
+  // added carries whole concept descriptors -- the same shape ConceptsListMsg
+  // returns. A client upserts by id. On the snapshot message it is the full
+  // set.
+  repeated ConceptInfo added = 3;
+  // removed carries the ids of concepts that left the registry.
+  repeated string removed = 4;
+  // reset marks the initial snapshot: the client replaces its whole registry
+  // with `added` (removed is empty). False on every incremental delta.
+  bool reset = 5;
+  // subscription_id names this follow subscription; the client passes it to
+  // UnsubscribeMsg to stop delivery before the stream closes.
+  string subscription_id = 6;
 }

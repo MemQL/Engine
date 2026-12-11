@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/MemQL/Engine/component/auth"
+	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	identitycomp "github.com/MemQL/Engine/component/identity"
@@ -121,6 +122,10 @@ type Server struct {
 	// the writes are ordinary engine mutations and the gate is Go. Nil
 	// elsewhere; the handler answers Unimplemented.
 	identityAdminHandler *adminops.Service
+	// conceptRegistry answers the concept metadata reads (ConceptsListMsg,
+	// ConceptsSubscribeMsg). Set by SetConceptRegistry; nil answers
+	// Unavailable.
+	conceptRegistry memoryNodes.Registry
 }
 
 // serviceRef holds the service instance constructed during Run() so
@@ -271,6 +276,7 @@ func (s *Server) prepareForRun(ctx context.Context) (context.Context, context.Ca
 		verifier:             s.tokenVerifier,
 		standingInterval:     s.standingInterval,
 		identityAdminHandler: s.identityAdminHandler,
+		conceptRegistry:      s.conceptRegistry,
 	}
 	memqlv1.RegisterMemqlServiceServer(s.grpcServer, svc)
 	// A switch announced anywhere closes the session's streams held here.
@@ -395,6 +401,14 @@ func (s *Server) SetVerifier(v *verifier.Verifier) {
 		return
 	}
 	s.tokenVerifier = v
+}
+
+// SetConceptRegistry sets the concept registry for metadata queries.
+func (s *Server) SetConceptRegistry(reg memoryNodes.Registry) {
+	if s == nil {
+		return
+	}
+	s.conceptRegistry = reg
 }
 
 // SetStandingRecheckInterval overrides how often an open stream re-checks its
@@ -523,6 +537,9 @@ type service struct {
 	// app bootstrap wired an engine + audit sink; nil elsewhere, where the
 	// handler answers Unimplemented.
 	identityAdminHandler *adminops.Service
+
+	// conceptRegistry: see the Server field of the same name.
+	conceptRegistry memoryNodes.Registry
 }
 
 // engineQueryRunner adapts *memqlengine.MemQLEngine to
@@ -1772,6 +1789,14 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 		return s.handleUnsubscribe(envelope, payload.Unsubscribe)
 	case *memqlv1.MemqlClientMessage_Ack:
 		return nil
+	// Concepts -- schema metadata
+	case *memqlv1.MemqlClientMessage_ConceptsList:
+		return s.handleConceptsList(envelope, payload.ConceptsList)
+	case *memqlv1.MemqlClientMessage_ConceptsSubscribe:
+		return s.handleConceptsSubscribe(envelope, payload.ConceptsSubscribe)
+	// DSL spec export -- the language's portable description
+	case *memqlv1.MemqlClientMessage_DslSpec:
+		return s.handleDslSpec(envelope, payload.DslSpec)
 	case *memqlv1.MemqlClientMessage_MyAccess:
 		return s.handleMyAccess(envelope, payload.MyAccess)
 	// In-stream bearer rotation -- swap the session's identity

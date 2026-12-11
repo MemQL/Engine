@@ -139,6 +139,8 @@ func isServiceAccountPayload(payload any) bool {
 	// Read / query surface -- the synthetic health check's actual work.
 	case *memqlv1.MemqlClientMessage_ExecuteQuery,
 		*memqlv1.MemqlClientMessage_Subscribe,
+		*memqlv1.MemqlClientMessage_ConceptsList,
+		*memqlv1.MemqlClientMessage_ConceptsSubscribe,
 		*memqlv1.MemqlClientMessage_MyAccess:
 		return true
 	}

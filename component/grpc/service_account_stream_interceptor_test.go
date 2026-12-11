@@ -20,6 +20,8 @@ func TestIsServiceAccountPayload_Allowlist(t *testing.T) {
 		&memqlv1.MemqlClientMessage_CancelRequest{},
 		&memqlv1.MemqlClientMessage_ExecuteQuery{},
 		&memqlv1.MemqlClientMessage_Subscribe{},
+		&memqlv1.MemqlClientMessage_ConceptsList{},
+		&memqlv1.MemqlClientMessage_ConceptsSubscribe{},
 		&memqlv1.MemqlClientMessage_MyAccess{},
 	}
 	for _, p := range allowed {
