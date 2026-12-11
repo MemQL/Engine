@@ -8,7 +8,7 @@ ALL_PKGS := $(MODULE)/...
 GO       ?= go
 DB_IMAGE ?= memql-db:16-dev
 
-.PHONY: build test db-image proto-gen proto-gen-check
+.PHONY: build test db-image proto-gen proto-gen-check sdk-gen sdk-gen-check
 
 ## Build every package of every module.
 build:
@@ -31,3 +31,11 @@ proto-gen:
 ## Regenerate, compare with the committed bindings, and fail on drift.
 proto-gen-check:
 	@bash scripts/proto-gen.sh --check
+
+## Regenerate the Go SDK's typed client from the engine's DSL.
+sdk-gen:
+	$(GO) run ./scripts/sdk-gen --dsl=dsl --out=sdk/go/client
+
+## Regenerate, compare with the committed client, and fail on drift.
+sdk-gen-check:
+	$(GO) run ./scripts/sdk-gen --check --dsl=dsl --out=sdk/go/client
