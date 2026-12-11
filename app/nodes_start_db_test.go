@@ -199,8 +199,9 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	status, body = sendToNode(t, tokenRequest)
 	require.Equal(t, http.StatusOK, status, string(body))
 	var tokens struct {
-		AccessToken string `json:"access_token"`
-		TokenType   string `json:"token_type"`
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		RefreshToken string `json:"refresh_token"`
 	}
 	require.NoError(t, json.Unmarshal(body, &tokens))
 	require.Equal(t, "Bearer", tokens.TokenType)
@@ -237,6 +238,26 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	members := result.Rows()
 	require.Len(t, members, 1, "the owner is the group's one member")
 	require.Equal(t, string(handle), members[0]["userId"])
+
+	// 7. THE STANDING READ, asked of the sign-in node through the SDK with
+	// the sign-in's own token, as a server holding the sign-in asks it: the
+	// sign-in stands, and a second read answers the same revision.
+	signInNode := "http://" + signInHTTP
+	standing, err := client.ReadStanding(ctx, nil, signInNode, tokens.AccessToken)
+	require.NoError(t, err)
+	require.False(t, standing.SignedOut)
+	require.Len(t, standing.Revision, 64)
+	again, err := client.ReadStanding(ctx, nil, signInNode, tokens.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, standing, again, "an unchanged sign-in read two answers")
+
+	// 8. THE SIGN-OUT, through the sign-in node's logout: the same token,
+	// still within its life, now reads as a sign-in that has ended.
+	status, body = postToNode(t, signInHTTP, "/auth/logout", "", map[string]string{"refresh_token": tokens.RefreshToken})
+	require.Equal(t, http.StatusNoContent, status, string(body))
+	standing, err = client.ReadStanding(ctx, nil, signInNode, tokens.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, client.Standing{SignedOut: true}, standing)
 }
 
 // nodeEnv points the next node at its own addresses: its HTTP server, its

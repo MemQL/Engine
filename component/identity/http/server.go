@@ -86,6 +86,12 @@ type Server struct {
 	// never fail a claim that has succeeded.
 	OnOwnerClaimed func(ctx context.Context)
 
+	// Access resolves the revision of a person's access that the standing
+	// read answers for a sign-in that stands (standing_read.go). The node
+	// wires its engine. Nil answers every such read as one that could not be
+	// made: never as a sign-out, never with a revision.
+	Access AccessResolver
+
 	// SignInNotifier delivers the new-sign-in email (memql#4305), fired
 	// from createSessionRow -- the one place a v1:identity:authSession row
 	// is created, so every factor is covered by one hook. Nil disables the
@@ -358,6 +364,11 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("OPTIONS /auth/refresh", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/logout", wrap(s.cors(s.handleLogout)))
 	mux.HandleFunc("OPTIONS /auth/logout", wrap(s.cors(s.handleOptions)))
+
+	// Whether a sign-in still stands, and its person's access revision while
+	// it does: asked by a server holding the sign-in's token, never by a
+	// page, so it has no CORS (standing_read.go).
+	mux.HandleFunc("GET "+StandingPath, wrap(s.handleStandingRead))
 
 	// Shared-terminal operator grant exchange (memql#2513): an
 	// authenticated terminal bearer + a registered badge id mint a

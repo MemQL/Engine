@@ -210,6 +210,9 @@ func (a *App) integrationsIdentity() {
 		// The owner exists from this moment, so the recovery-key invariant is
 		// evaluated now rather than at the next start.
 		OnOwnerClaimed: func(ctx context.Context) { a.ensureOwnerRecoveryKey(ctx, store) },
+		// The standing read's access revision, resolved by this node's engine,
+		// which puts grant resolution in place when it starts.
+		Access: a.engine,
 	}
 	// UPSTREAM FEDERATION. Wired unconditionally: both hooks are inert unless
 	// MEMQL_IDENTITY_OIDC_ENABLED is set, and the routes answer 404 without a

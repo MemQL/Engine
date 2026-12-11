@@ -268,5 +268,5 @@ func TestEveryBearerRouteAsksWhetherTheSessionStands(t *testing.T) {
 		"an access token is verified in one place in this package, so that there is one place to ask what follows")
 	// The routes as they stand. A new caller of requireBearer lands here; say
 	// what it is in the comment above the handler, then add it.
-	require.Equal(t, []string{"handleBadgeGrant", "requirePasskeyEnroller", "requireStandingBearer"}, askers)
+	require.Equal(t, []string{"handleBadgeGrant", "handleStandingRead", "requirePasskeyEnroller", "requireStandingBearer"}, askers)
 }
