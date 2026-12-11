@@ -64,6 +64,7 @@ func (a *App) databaseAndConcepts() {
 
 	a.registry = memoryNodesDatabase.DefaultRegistry()
 	a.checkWriteGuards()
+	a.checkOwnersStampedAtBirth()
 
 	server.RegisterConceptsEndpoint(a.mux, a.registry)
 
@@ -79,6 +80,24 @@ func (a *App) databaseAndConcepts() {
 		}
 		return a.db.AssertCriticalSchema(ctx)
 	})
+}
+
+// checkOwnersStampedAtBirth refuses the start when an app registered a
+// concept as keeping its rows' owner and this node did not load it: the
+// registration keeps nothing, and a transfer would move the rows it was
+// written to keep. Under the break-glass that boots despite skipped concepts
+// it logs instead, as checkWriteGuards does.
+func (a *App) checkOwnersStampedAtBirth() {
+	err := memql.CheckOwnersStampedAtBirth(a.registry)
+	if err == nil {
+		return
+	}
+	if memql.DSLAllowSkips() {
+		a.Logger.Error(memql.AllowSkipsEnvVar+" set: booting with a concept that keeps its rows' owner not loaded (operator break-glass)",
+			"error", err)
+		return
+	}
+	a.fatal("an app registered a concept that keeps its rows' owner, and this node did not load it", "error", err)
 }
 
 // checkWriteGuards refuses the start when an app's write guard names a

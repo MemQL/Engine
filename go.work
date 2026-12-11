@@ -37,6 +37,11 @@ use (
 	./component/server
 	./core
 	./dsl
+	./integrations/auth
+	./integrations/database
 	./integrations/groups
+	./integrations/identity
+	./integrations/rbac
+	./integrations/timeutil
 	./sdk/go
 )

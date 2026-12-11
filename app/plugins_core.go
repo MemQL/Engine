@@ -7,9 +7,21 @@ package app
 // A MemQL app outside the engine registers its plug-in the same way, from its
 // own package, and its program blank-imports that package beside this one.
 import (
+	// Auth: the caller's identity, and a check of their role.
+	_ "github.com/MemQL/Engine/integrations/auth"
+	// Database: the health of the node's database, and its pool's counters.
+	_ "github.com/MemQL/Engine/integrations/database"
 	// Groups. On every node type: the caller-facing verbs are reached from
 	// whichever node serves a client's connection, and gating by build tag
 	// would make a verb's availability depend on which replica a stream
 	// landed on.
 	_ "github.com/MemQL/Engine/integrations/groups"
+	// Identity: a user's display name, and the handover of the rows one
+	// principal owns to another.
+	_ "github.com/MemQL/Engine/integrations/identity"
+	// RBAC: governance between people, custom roles, grants, and what a
+	// person can open.
+	_ "github.com/MemQL/Engine/integrations/rbac"
+	// Timeutil: the date in a timezone.
+	_ "github.com/MemQL/Engine/integrations/timeutil"
 )

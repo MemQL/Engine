@@ -34,14 +34,14 @@
 /// DECISIONS log -- not once per row moved: the decision was taken once, by
 /// one person, about one pair of principals. The rows it left are listed there
 /// beside the rows it moved.
-@description("Reassign every row one principal owns to another, except a person's API keys and the rows that keep the owner they were stamped with. Cluster-owner only; audited.")
+@description("Reassign every row one principal owns to another, except the rows that keep the owner they were stamped with. Cluster-owner only; audited.")
 @executor("integration.identity.transferRowOwnership")
 builtin transferRowOwnership {
   /// The principal whose rows are being handed over.
   fromUserId  string!
   /// The principal receiving them. Must exist and be active.
   toUserId    string!
-  /// Narrow the transfer to a single concept. Absent transfers every concept declaring an owned tier, except a person's API keys with the engine's record of them and the concepts whose rows keep the owner they were stamped with. Naming any of those moves nothing.
+  /// Narrow the transfer to a single concept. Absent transfers every concept declaring an owned tier, except the concepts whose rows keep the owner they were stamped with. Naming any of those moves nothing.
   concept     string
   /// Narrow the transfer to a single row. Offboarding is per-user; a single stuck row is not.
   rowId       string

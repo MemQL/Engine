@@ -6,7 +6,9 @@ package app
 // An app's Go package registers, from its init():
 //
 //   - its DSL tree (dsl.RegisterTree) and its plug-in (memql.RegisterPlugin);
-//   - the guards of its concepts (memql.RegisterWriteGuard);
+//   - the guards of its concepts (memql.RegisterWriteGuard), and the concepts
+//     whose rows keep the owner they were created with through a transfer
+//     (memql.RegisterOwnerStampedAtBirth);
 //   - the changes of its concepts the mesh carries (WatchChanges);
 //   - its own node program's type, if it has one (RegisterNodeType);
 //   - its start-up wiring (RegisterWiring): what the node builds for it once
