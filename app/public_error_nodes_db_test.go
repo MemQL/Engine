@@ -6,10 +6,12 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -17,29 +19,21 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
+	langparser "github.com/MemQL/Engine/component/language/parser"
+	"github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/core/dslfs"
 	"github.com/MemQL/Engine/core/id"
 	"github.com/MemQL/Engine/core/publicerror"
+	memqldsl "github.com/MemQL/Engine/dsl"
 	"github.com/MemQL/Engine/sdk/go/client"
 )
 
-// A REFUSED WRITE THROUGH STARTED NODES IS ANSWERED WITH A CODE, THE FIXED
-// MESSAGE AND A REFERENCE, AND THE API NODE'S LOG HOLDS WHAT WENT WRONG ON ONE
-// LINE UNDER THAT REFERENCE.
-//
-// The sign-in node and the API node start from the engine alone on a brand-new
-// database, as in TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase.
-// A person whose role is reader, signed in with a session of the sign-in node's
-// and a token its key signed, asks the API node through the SDK to create an
-// account. The data plane refuses the write: the caller learns it was
-// PermissionDenied, and the reference a person quotes to whoever runs the node,
-// and nothing about roles or capabilities. The account is not there afterwards.
-// On the API node's log, the reference names exactly one line, and that line
-// says why.
-func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) {
+func startPublicWriteTest(t *testing.T, role string) (context.Context, *App, *lockedBuffer, *client.QueryClient, string) {
+	t.Helper()
 	keepProcessState(t)
-	dsn := dbtest.EmptyDatabase(t, "a refused write through started nodes")
+	dsn := dbtest.EmptyDatabase(t, "a guarded write through started nodes")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	seed := make([]byte, 32)
 	_, err := rand.Read(seed)
@@ -71,7 +65,7 @@ func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) 
 		require.NoError(t, node.engine.ReloadCapabilityCatalog(ctx))
 	}
 
-	// A reader, and a session of theirs with a token the sign-in node signed,
+	// A caller, and a session of theirs with a token the sign-in node signed,
 	// as identity writes and mints them.
 	store := &identity.Store{Engine: signIn.engine, Logger: signIn.Logger, DirectDB: func() *sql.DB {
 		if db := signIn.directDBGetter()(); db != nil {
@@ -81,11 +75,11 @@ func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) 
 	}}
 	writer := auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(context.Background()))
 	user := "v1:identity:user:" + id.NewShortId()
-	require.NoError(t, store.CreateUserOnFirstLogin(writer, user, "Reader", "reader-"+id.NewShortId()+"@example.test", "reader", false, identity.UserProfileSeed{}))
+	require.NoError(t, store.CreateUserOnFirstLogin(writer, user, role, role+"-"+id.NewShortId()+"@example.test", role, false, identity.UserProfileSeed{}))
 	row, err := store.LookupUserById(ctx, user)
 	require.NoError(t, err)
 	require.NotNil(t, row)
-	require.Equal(t, "reader", row.Role)
+	require.Equal(t, role, row.Role)
 	sid, err := identity.NewRandomId("")
 	require.NoError(t, err)
 	token, _, err := signIn.identityService.Issuer().IssueAccessToken(identity.IssueInput{
@@ -102,6 +96,25 @@ func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) 
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	queries := client.NewQueryClient(conn.Dispatcher())
+
+	return ctx, api, apiLog, queries, user
+}
+
+// A REFUSED WRITE THROUGH STARTED NODES IS ANSWERED WITH A CODE, THE FIXED
+// MESSAGE AND A REFERENCE, AND THE API NODE'S LOG HOLDS WHAT WENT WRONG ON ONE
+// LINE UNDER THAT REFERENCE.
+//
+// The sign-in node and the API node start from the engine alone on a brand-new
+// database, as in TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase.
+// A person whose role is reader, signed in with a session of the sign-in node's
+// and a token its key signed, asks the API node through the SDK to create an
+// account. The data plane refuses the write: the caller learns it was
+// PermissionDenied, and the reference a person quotes to whoever runs the node,
+// and nothing about roles or capabilities. The account is not there afterwards.
+// On the API node's log, the reference names exactly one line, and that line
+// says why.
+func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) {
+	ctx, api, apiLog, queries, user := startPublicWriteTest(t, "reader")
 
 	// The reader may read: the stream is theirs, and the refusal below is
 	// the write's alone.
@@ -156,4 +169,56 @@ func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) 
 		`role \"reader\" holds no create capability on the data plane`} {
 		require.True(t, strings.Contains(line, want), "the line under the reference does not hold %q: %s", want, line)
 	}
+}
+
+func TestATypedGuardRefusalThroughStartedNodes(t *testing.T) {
+	const (
+		domain    = "guardtest"
+		concept   = "v1:guardtest:record"
+		diagnosis = "the record value is reserved"
+	)
+	memqldsl.RegisterTree(domain, fstest.MapFS{
+		dslfs.ManifestFile: {Data: []byte(dslfs.Manifest{Language: langparser.LanguageVersion, Edition: langparser.Edition}.Render())},
+		"concepts.memql":   {Data: []byte("concept record {\n  value string\n}\n")},
+		"mutations.memql": {Data: []byte(`use guardtest.concepts.{ record }
+mutation record addRecord {
+  args {
+    recordId string!
+    value string!
+  }
+  insert {
+    accept { value }
+    stamp {
+      id: args.recordId
+    }
+  }
+}
+`)},
+	})
+	t.Cleanup(func() { memqldsl.UnregisterTree(domain) })
+	memql.RegisterWriteGuard(concept, func(_ context.Context, w *memql.GuardedWrite) error {
+		if w.Row()["value"] == "reserved" {
+			return fmt.Errorf("%w: %s", memql.ErrInvalidArgument, diagnosis)
+		}
+		return nil
+	})
+	t.Cleanup(func() { memql.UnregisterWriteGuard(concept) })
+	ctx, api, apiLog, queries, _ := startPublicWriteTest(t, "admin")
+	_, err := queries.ExecuteNamed(ctx, "addRecord", `mutation addRecord(recordId: "allowed", value: "ordinary")`)
+	require.NoError(t, err)
+	_, err = queries.ExecuteNamed(ctx, "addRecord", `mutation addRecord(recordId: "refused", value: "reserved")`)
+	var refused *client.QueryError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "InvalidArgument", refused.Code)
+	require.Equal(t, publicerror.Message, refused.Message)
+	require.True(t, publicerror.IsRef(refused.Reference))
+	require.NotContains(t, err.Error(), diagnosis)
+	lines := apiLog.linesWith(refused.Reference)
+	require.Len(t, lines, 1)
+	for _, want := range []string{`msg="public error"`, "level=INFO", "failure_kind=refusal", "grpc_code=InvalidArgument", diagnosis} {
+		require.Contains(t, lines[0], want)
+	}
+	var ids []string
+	require.NoError(t, api.directDBGetter()().NewRaw(`SELECT id FROM "MemoryNodes" WHERE concept = ?`, concept).Scan(ctx, &ids))
+	require.Equal(t, []string{concept + ":allowed"}, ids)
 }

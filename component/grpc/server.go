@@ -737,10 +737,7 @@ func (s *service) queryFailure(ctx context.Context, err error) error {
 		}
 	}
 
-	// Wrap error to extract structured information
-	wrappedErr := memqlengine.WrapError(err)
-
-	code := classifyEngineError(err)
+	code, diagnostic := classifyEngineError(err)
 	if gone, ok := callerGoneCode(ctx); ok {
 		// The caller went away first -- a closed tab, a client timeout --
 		// and the engine stopped because of it. Nobody is waiting for
@@ -749,7 +746,7 @@ func (s *service) queryFailure(ctx context.Context, err error) error {
 		// refusal's (kindOf).
 		code = gone
 	}
-	msg := strings.TrimSpace(wrappedErr.Error())
+	msg := strings.TrimSpace(diagnostic.Error())
 	if msg == "" {
 		msg = "MemQL query failed."
 	}
@@ -759,7 +756,7 @@ func (s *service) queryFailure(ctx context.Context, err error) error {
 
 	// Extract structured metadata if available
 	var metadata map[string]string
-	if se, ok := wrappedErr.(*memqlengine.StructuredError); ok {
+	if se, ok := diagnostic.(*memqlengine.StructuredError); ok {
 		metadata = se.ToMetadata()
 		// Use the structured error code for the gRPC code field
 		metadata["code"] = string(se.Code)
@@ -2478,16 +2475,28 @@ func (s *streamSession) shutdown() {
 	})
 }
 
-func classifyEngineError(err error) codes.Code {
-	switch {
-	case errors.Is(err, memqlengine.ErrInvalidQuerySyntax),
-		errors.Is(err, memqlengine.ErrEmptyQuery):
-		return codes.InvalidArgument
-	case errors.Is(err, memqlengine.ErrEngineNotInitialized):
-		return codes.FailedPrecondition
-	default:
-		return codes.Internal
+// classifyEngineError chooses the public status from the original error.
+// WrapError can infer diagnostic hints from text, so it runs after classification.
+func classifyEngineError(err error) (codes.Code, error) {
+	var declared *memqlengine.StructuredError
+	if errors.As(err, &declared) && declared != nil {
+		switch declared.Code {
+		case memqlengine.ErrorCodeInvalidArgument, memqlengine.ErrorCodeValidationFailed,
+			memqlengine.ErrorCodeMissingRequiredFields, memqlengine.ErrorCodeInvalidFieldType:
+			return codes.InvalidArgument, declared
+		}
 	}
+
+	code := codes.Internal
+	switch {
+	case errors.Is(err, memqlengine.ErrInvalidArgument),
+		errors.Is(err, memqlengine.ErrInvalidQuerySyntax),
+		errors.Is(err, memqlengine.ErrEmptyQuery):
+		code = codes.InvalidArgument
+	case errors.Is(err, memqlengine.ErrEngineNotInitialized):
+		code = codes.FailedPrecondition
+	}
+	return code, memqlengine.WrapError(err)
 }
 
 // callerGoneCode reports whether the caller's own context has ended -- its

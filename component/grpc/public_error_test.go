@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -277,6 +278,64 @@ func TestAStructuredErrorKeepsItsCodeAndLogsItsDetails(t *testing.T) {
 	}
 	ref := publicQueryError(t, onlyQueryError(t, stream).GetError(), codes.Internal, string(memqlengine.ErrorCodeSyntaxError))
 	loggedOnce(t, log, ref, "ERROR", rawSentinel, "unexpected token")
+}
+
+// The transport classifies the error the engine returned. Similar words in
+// an unmarked error can be diagnostic hints without being a caller refusal.
+func TestTypedValidationErrorsKeepOnePublicReference(t *testing.T) {
+	invalid := fmt.Errorf("%w: %s", memqlengine.ErrInvalidArgument, rawSentinel)
+	for _, tc := range []struct {
+		name     string
+		err      error
+		code     codes.Code
+		protocol string
+		level    string
+		kind     string
+	}{
+		{"invalid argument", invalid, codes.InvalidArgument, "", "INFO", "refusal"},
+		{"wrapped invalid argument", fmt.Errorf("guard: %w", invalid), codes.InvalidArgument, "", "INFO", "refusal"},
+		{"missing structured error", fmt.Errorf("%s: %w", rawSentinel, (*memqlengine.StructuredError)(nil)), codes.Internal, "", "ERROR", "failure"},
+		{"unmarked guard failure", errors.New(invalid.Error()), codes.Internal, "", "ERROR", "failure"},
+		{"unmarked failure with validation wording", errors.New("storage requires a field: " + rawSentinel), codes.Internal, string(memqlengine.ErrorCodeInvalidArgument), "ERROR", "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &logLines{}
+			s, stream := publicErrorSession(log, context.Background())
+			if err := s.answerQueryFailure("q1", "m1", s.service.queryFailure(context.Background(), tc.err)); err != nil {
+				t.Fatal(err)
+			}
+			ref := publicQueryError(t, onlyQueryError(t, stream).GetError(), tc.code, tc.protocol)
+			line := loggedOnce(t, log, ref, tc.level, rawSentinel)
+			if line["failure_kind"] != tc.kind || line["grpc_code"] != tc.code.String() {
+				t.Errorf("private record has kind %v, code %v", line["failure_kind"], line["grpc_code"])
+			}
+		})
+	}
+}
+
+// App guards may also return Engine's structured validation errors. The
+// fixed code survives wrapping, and diagnostic fields stay in the node log.
+func TestDeclaredValidationCodesSurviveGuardWrapping(t *testing.T) {
+	for _, code := range []memqlengine.ErrorCode{
+		memqlengine.ErrorCodeInvalidArgument, memqlengine.ErrorCodeValidationFailed,
+		memqlengine.ErrorCodeMissingRequiredFields, memqlengine.ErrorCodeInvalidFieldType,
+	} {
+		t.Run(string(code), func(t *testing.T) {
+			log := &logLines{}
+			s, stream := publicErrorSession(log, context.Background())
+			validation := memqlengine.NewStructuredError(code, "field validation failed").
+				WithDetails(map[string]any{"field": rawSentinel})
+			failure := s.service.queryFailure(context.Background(), fmt.Errorf("guard: %w", validation))
+			if err := s.answerQueryFailure("q1", "m1", failure); err != nil {
+				t.Fatal(err)
+			}
+			ref := publicQueryError(t, onlyQueryError(t, stream).GetError(), codes.InvalidArgument, string(code))
+			line := loggedOnce(t, log, ref, "INFO", "guard: field validation failed", rawSentinel)
+			if line["failure_kind"] != "refusal" {
+				t.Errorf("private record has kind %v", line["failure_kind"])
+			}
+		})
+	}
 }
 
 // A syntax error the engine classifies says InvalidArgument, and the words of

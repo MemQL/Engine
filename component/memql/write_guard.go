@@ -23,7 +23,9 @@ import (
 // as well as a named mutation. It runs after the engine has
 // merged the write over the stored row and applied its own stamps and rules,
 // and before anything is stored. A guard that returns an error refuses the
-// write: nothing is stored and nothing is published.
+// write: nothing is stored and nothing is published. A guard can wrap
+// ErrInvalidArgument to report invalid input. The caller gets InvalidArgument
+// and a reference to the private log entry containing the guard's diagnosis.
 //
 // An app registers its guards from Go, in the init() that registers its DSL
 // tree, so a program that links the app has the app's concepts and their
