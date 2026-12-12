@@ -143,53 +143,11 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NoError(t, err)
 	require.False(t, hasOwner, "a brand-new database has no owner")
 
-	claimDetails := identityhttp.SetupRequest{
-		Domain:         "test",
-		BrandName:      "Example Organization",
-		OwnerEmail:     "owner@example.test",
-		OwnerFirstName: "Ada",
-		OwnerLastName:  "Owner",
-	}
-	status, body := postToNode(t, signInHTTP, "/setup", "", claimDetails)
-	require.Equal(t, http.StatusOK, status, string(body))
-	var claim identityhttp.SetupResponse
-	require.NoError(t, json.Unmarshal(body, &claim))
-	enrolment := claim.BootstrapToken
-
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Bootstrap "+enrolment, map[string]string{})
-	require.Equal(t, http.StatusOK, status, string(body))
-	var creation identityhttp.WebAuthnRegisterBeginResponse
-	require.NoError(t, json.Unmarshal(body, &creation))
-	encodedHandle, ok := creation.CreationOptions.Response.User.ID.(string)
-	require.True(t, ok, "the user handle is sent as base64url text")
-	handle, err := base64.RawURLEncoding.DecodeString(encodedHandle)
-	require.NoError(t, err)
-
-	passkey := newNodesPasskey(t)
-	credential := passkey.create(t, creation.CreationOptions.Response.Challenge.String())
-	// The claim's own writes start automations that write rows it goes on to
-	// write: renaming the seeded account starts refreshAccountGroup, which
-	// renames the account's group and adds the owner to it, as the claim does.
-	// A claim that loses that race answers bootstrap_incomplete, and the client
-	// retries the step, which resumes at the same rows with the passkey
-	// already recorded.
-	for attempt := 1; ; attempt++ {
-		status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Bootstrap "+enrolment, identityhttp.WebAuthnRegisterFinishRequest{
-			ChallengeId: creation.ChallengeId,
-			Credential:  credential,
-		})
-		if status != http.StatusConflict || !strings.Contains(string(body), "bootstrap_incomplete") || attempt == 3 {
-			break
-		}
-		t.Logf("the claim's attempt %d answered %d %s; retrying the step", attempt, status, strings.TrimSpace(string(body)))
-	}
-	require.Equal(t, http.StatusOK, status, string(body))
+	passkey, handle := claimFreshOwner(t, ctx, signInHTTP)
 
 	hasOwner, err = store.HasOwnerUser(ctx)
 	require.NoError(t, err)
 	require.True(t, hasOwner, "the claim made an owner")
-	status, body = postToNode(t, signInHTTP, "/setup", "", claimDetails)
-	require.Equal(t, http.StatusNotFound, status, "a claimed instance still answered setup: %s", body)
 
 	// The claim configured the account the seed wrote: the owner's
 	// organization, under the name the claim gave it.
@@ -277,7 +235,7 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NotEmpty(t, enrolmentCode, "the link carries its code: %s", link.Redacted())
 
 	developerKey := newNodesPasskey(t)
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
+	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
 	require.Equal(t, http.StatusOK, status, string(body))
 	var developerCreation identityhttp.WebAuthnRegisterBeginResponse
 	require.NoError(t, json.Unmarshal(body, &developerCreation))
@@ -327,6 +285,70 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.Equal(t, client.Standing{SignedOut: true}, standing)
 }
 
+// claimFreshOwner exercises the public setup and passkey registration routes.
+// A second setup request must be closed even to the same caller.
+func claimFreshOwner(t *testing.T, ctx context.Context, signInHTTP string) (*nodesPasskey, []byte) {
+	t.Helper()
+	claimDetails := identityhttp.SetupRequest{
+		Domain:         "test",
+		BrandName:      "Example Organization",
+		OwnerEmail:     "owner@example.test",
+		OwnerFirstName: "Instance",
+		OwnerLastName:  "Owner",
+	}
+	var status int
+	var body []byte
+	// /readyz can precede the startup automation that creates the self account.
+	for {
+		status, body = postToNode(t, signInHTTP, "/setup", "", claimDetails)
+		if status == http.StatusOK || !strings.Contains(string(body), "bootstrap_incomplete") {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for first-owner setup")
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	require.Equal(t, http.StatusOK, status)
+	var claim identityhttp.SetupResponse
+	require.NoError(t, json.Unmarshal(body, &claim))
+	enrolment := claim.BootstrapToken
+
+	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Bootstrap "+enrolment, map[string]string{})
+	require.Equal(t, http.StatusOK, status)
+	var creation identityhttp.WebAuthnRegisterBeginResponse
+	require.NoError(t, json.Unmarshal(body, &creation))
+	encodedHandle, ok := creation.CreationOptions.Response.User.ID.(string)
+	require.True(t, ok, "the user handle is sent as base64url text")
+	handle, err := base64.RawURLEncoding.DecodeString(encodedHandle)
+	require.NoError(t, err)
+
+	passkey := newNodesPasskey(t)
+	credential := passkey.create(t, creation.CreationOptions.Response.Challenge.String())
+	// The claim's own writes start automations that write rows it goes on to
+	// write: renaming the seeded account starts refreshAccountGroup, which
+	// renames the account's group and adds the owner to it, as the claim does.
+	// A claim that loses that race answers bootstrap_incomplete, and the client
+	// retries the step, which resumes at the same rows with the passkey
+	// already recorded.
+	for attempt := 1; ; attempt++ {
+		status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Bootstrap "+enrolment, identityhttp.WebAuthnRegisterFinishRequest{
+			ChallengeId: creation.ChallengeId,
+			Credential:  credential,
+		})
+		if status != http.StatusConflict || !strings.Contains(string(body), "bootstrap_incomplete") || attempt == 3 {
+			break
+		}
+		t.Logf("owner claim is still completing, retrying attempt %d", attempt+1)
+	}
+	require.Equal(t, http.StatusOK, status)
+
+	status, _ = postToNode(t, signInHTTP, "/setup", "", claimDetails)
+	require.Equal(t, http.StatusNotFound, status, "a claimed instance still answered setup")
+	return passkey, handle
+}
+
 // passkeySignIn signs a person in on the sign-in node as a client does: the
 // passkey on its page, an auth code on the client's loopback callback, and
 // the code redeemed with the PKCE verifier only the client holds.
@@ -344,7 +366,7 @@ func passkeySignIn(t *testing.T, ctx context.Context, signInHTTP string, passkey
 		CodeChallenge:       base64.RawURLEncoding.EncodeToString(codeChallenge[:]),
 		CodeChallengeMethod: "S256",
 	})
-	require.Equal(t, http.StatusOK, status, string(body))
+	require.Equal(t, http.StatusOK, status)
 	var request identityhttp.WebAuthnLoginBeginResponse
 	require.NoError(t, json.Unmarshal(body, &request))
 
@@ -352,12 +374,12 @@ func passkeySignIn(t *testing.T, ctx context.Context, signInHTTP string, passkey
 		ChallengeId: request.ChallengeId,
 		Credential:  passkey.assert(t, request.RequestOptions.Response.Challenge.String(), handle),
 	})
-	require.Equal(t, http.StatusOK, status, string(body))
+	require.Equal(t, http.StatusOK, status)
 	var signedIn identityhttp.WebAuthnLoginFinishResponse
 	require.NoError(t, json.Unmarshal(body, &signedIn))
-	require.True(t, signedIn.Success, signedIn.Error)
+	require.True(t, signedIn.Success, "passkey sign-in was refused")
 	callback, err := url.Parse(signedIn.RedirectTo)
-	require.NoError(t, err)
+	require.True(t, err == nil, "invalid sign-in callback")
 	require.Equal(t, state, callback.Query().Get("state"))
 
 	form := url.Values{
@@ -372,7 +394,7 @@ func passkeySignIn(t *testing.T, ctx context.Context, signInHTTP string, passkey
 	asBehindTheProxy(tokenRequest)
 	tokenRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	status, body = sendToNode(t, tokenRequest)
-	require.Equal(t, http.StatusOK, status, string(body))
+	require.Equal(t, http.StatusOK, status)
 	var tokens signedInTokens
 	require.NoError(t, json.Unmarshal(body, &tokens))
 	require.Equal(t, "Bearer", tokens.TokenType)

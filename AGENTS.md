@@ -26,6 +26,9 @@ servers and its nodes. It knows nothing of any app, client or screen.
 | `make test` | Runs every test of every module against a database. |
 | `make build` | Builds every package of every module. |
 | `make nodes` | Builds the sign-in node and the API node into `bin/`. |
+| `make local-up` | Starts or reopens a private, single-node k3d instance. |
+| `make local-down` | Deletes that local instance and its persistent volumes. |
+| `make test-local` | Claims an owner and queries the bare nodes on a fresh k3d installation, then removes it. |
 | `make db-image` | Builds the database image, once its checks pass. |
 
 `make test` is the way to run the tests, and it never skips a database test: it
@@ -37,6 +40,24 @@ end. That needs Docker and the image (`make db-image`).
 A bare `go test ./...` misses modules: in a workspace, `./...` stops at the
 module it starts in. A new module is added to `go.work` in the same change; a
 test fails until it is.
+
+### Local instance
+
+The local targets use k3d, kubectl, Docker, OpenSSL, Go, and the database image
+built by `make db-image`. Select a cluster with `LOCAL_INSTANCE` (default
+`memql-local`) and its private directory with `LOCAL_STATE`. Keep that directory
+for subsequent runs. It holds the kubeconfig, database credentials and signing
+keys. The cluster exposes its Kubernetes API on loopback and leaves your current
+context alone. The `identity` and `api` Services expose HTTP on 8080 and the
+API stream on 50051. Use the instance kubeconfig for port forwarding.
+
+The provider-neutral Kustomize profiles live in `deploy/instance`. The default
+`dedicated` profile creates PostgreSQL with a persistent volume. For `shared`,
+set `LOCAL_DATABASE_MODE=shared` and supply `LOCAL_DATABASE_DSN` through the
+environment on first use. Use a separately provisioned logical database and
+role for each instance. The shared profile leaves the server in place when the
+instance is removed. `LOCAL_NAMESPACE`, `LOCAL_DOMAIN`, and `LOCAL_IDENTITY_ORIGIN`
+select the namespace, instance domain, and sign-in origin.
 
 ## Rules
 

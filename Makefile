@@ -44,3 +44,17 @@ sdk-gen:
 ## Regenerate, compare with the committed client, and fail on drift.
 sdk-gen-check:
 	$(GO) run ./scripts/sdk-gen --check --dsl=dsl --out=sdk/go/client
+
+.PHONY: local-up local-down test-local
+
+## Start a private development instance on this machine.
+local-up:
+	@GO="$(GO)" DB_IMAGE="$(DB_IMAGE)" bash scripts/local-instance.sh up
+
+## Remove the development cluster owned by this state directory.
+local-down:
+	@bash scripts/local-instance.sh down
+
+## Prove the owner claim and SDK query on a fresh local installation.
+test-local:
+	@GO="$(GO)" DB_IMAGE="$(DB_IMAGE)" bash scripts/test-local.sh

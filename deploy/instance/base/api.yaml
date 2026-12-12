@@ -1,0 +1,108 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: api
+        app.kubernetes.io/part-of: memql
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: node
+          image: memql-local-node:e7
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: grpc
+              containerPort: 50051
+            - name: mesh
+              containerPort: 9090
+          envFrom:
+            - configMapRef:
+                name: instance-config
+          env:
+            - name: MEMQL_NODE_TYPE
+              value: bff
+            - name: MEMQL_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: MEMQL_NODE_ADDRESS
+              value: "[$(POD_IP)]:9090"
+            - name: MEMQL_SERVER_ADDRESS
+              value: ":8080"
+            - name: MEMQL_GRPC_ADDRESS
+              value: ":50051"
+            - name: MEMQL_NODE_SERVICE_ADDRESS
+              value: ":9090"
+            - name: MEMQL_FILE_STORAGE_DIR
+              value: /var/lib/memql/files
+            - name: MEMQL_DATABASE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: instance-secrets
+                  key: MEMQL_DATABASE_DSN
+            - name: MEMQL_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: instance-secrets
+                  key: MEMQL_MASTER_KEY
+            - name: MEMQL_NODE_BOOTSTRAP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: instance-secrets
+                  key: MEMQL_NODE_BOOTSTRAP_TOKEN
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: files
+              mountPath: /var/lib/memql/files
+      volumes:
+        - name: files
+          persistentVolumeClaim:
+            claimName: instance-files
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: grpc
+      port: 50051
+      targetPort: grpc
+    - name: mesh
+      port: 9090
+      targetPort: mesh

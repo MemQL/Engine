@@ -1,3 +1,5 @@
+//go:build !e7
+
 package app
 
 import (
