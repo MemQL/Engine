@@ -400,3 +400,22 @@ func TestAccountHierarchyInvitationProjectionAndRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, false, accountRowPayload(row)["active"])
 }
+
+// An account-management write can commit after the mutation checked its
+// row fence, before the lifecycle writer takes the account authority lock.
+// Even a clock ahead of the winner must not turn an absent-row check into
+// permission to overwrite a removal.
+func TestAuthorityAppendRechecksMembershipAbsenceUnderLock(t *testing.T) {
+	eng := hierarchyTestEngine(t)
+	ctx := ContextWithRowVersionFence(groupSeedCtx(), conceptIdentityGroupMembership, "acct-self-dev", time.Time{})
+	seedMembership(t, eng, "acct-self", "dev", "removed")
+	latest, found, err := authorityRow(ctx, eng.database(), conceptIdentityGroupMembership, "acct-self-dev")
+	require.NoError(t, err)
+	require.True(t, found)
+	latest.CreatedAt = latest.CreatedAt.Add(time.Second)
+	payload := accountRowPayload(latest)
+	payload["status"] = "active"
+	latest.Payload, err = json.Marshal(payload)
+	require.NoError(t, err)
+	require.ErrorIs(t, (&bunStore{db: eng.database()}).insertAuthorityNode(ctx, &latest), ErrRowVersionChanged)
+}

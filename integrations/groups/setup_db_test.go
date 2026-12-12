@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/MemQL/Engine/component/automations"
@@ -115,4 +116,79 @@ func TestSeedSelfAccountThenConfigureWithRealEngine(t *testing.T) {
 	require.NoError(t, err)
 	require.ErrorContains(t, integration.ConfigureSelfAccount(internal, "Forbidden", "seed-other-owner"), "verified claim owner")
 	require.Equal(t, claimed, readSelf())
+}
+
+// A user-created event and an invitation both place the same operator. Pause
+// the event just before its mutation, after it decided membership was missing.
+// Both placements run against the real engine, without a timing dependency.
+type delayedOperatorWrite struct {
+	Engine
+	before func()
+	writes int
+}
+
+func (d *delayedOperatorWrite) Execute(ctx context.Context, q string) (any, error) {
+	if strings.HasPrefix(q, "mutation writeGroupMembership(") {
+		d.writes++
+		if d.writes == 1 {
+			d.before()
+		}
+	}
+	return d.Engine.Execute(ctx, q)
+}
+
+func TestOperatorPlacementKeepsConcurrentInvitationAndRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		remove, newer bool
+	}{
+		{name: "invitation"},
+		{name: "invitation ahead of local clock", newer: true},
+		{name: "removal", remove: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, db := connectionLocalEngine(t, "operator membership placement")
+			ctx := SystemActorContext(context.Background())
+			_, err := eng.Execute(ctx, `insert("v1:identity:user", id="owner", payload={"displayName":"Owner", "primaryEmail":"owner@example.test", "role":"owner", "active":true})`)
+			require.NoError(t, err)
+			other := New(setupDBEngine{eng}, nil)
+			require.NoError(t, other.ConfigureSelfAccount(ctx, "Example", "owner"))
+			_, err = eng.Execute(ctx, `insert("v1:identity:user", id="dev", payload={"displayName":"Developer", "primaryEmail":"dev@example.test", "role":"developer", "active":true})`)
+			require.NoError(t, err)
+
+			group := AccountGroupID("self")
+			id := MembershipID(group, "dev")
+			const concept = "v1:identity:groupMembership"
+			delayed := &delayedOperatorWrite{Engine: setupDBEngine{eng}, before: func() {
+				require.NoError(t, other.PlaceInvitedMember(ctx, group, "dev", "owner"))
+				if tc.newer {
+					_, err := db.ExecContext(ctx, `UPDATE "MemoryNodes" SET "createdAt" = "createdAt" + interval '1 minute' WHERE id = ?`, concept+":"+id)
+					require.NoError(t, err)
+				}
+				if tc.remove {
+					require.NoError(t, other.store.WriteMembership(ctx, Membership{
+						ID: id, GroupID: group, UserID: "dev", Origin: OriginInvitation, Status: StatusRemoved,
+					}, "owner", "owner"))
+				}
+			}}
+			_, err = New(delayed, nil).handleGroupEnsureOperatorMembership(ctx, map[string]any{"userId": "dev"}, 0)
+			if tc.remove {
+				require.Error(t, err, "a removal must not be reported as a successful placement")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, 1, delayed.writes, "a stale event must not retry a grant")
+			var versions []memorynodes.MemoryNode
+			require.NoError(t, db.NewSelect().Model(&versions).Where("id = ?", concept+":"+id).OrderExpr(`"createdAt" DESC`).Scan(ctx))
+			wantStatus, wantVersions := StatusActive, 1
+			if tc.remove {
+				wantStatus, wantVersions = StatusRemoved, 2
+			}
+			require.Len(t, versions, wantVersions)
+			var latest map[string]any
+			require.NoError(t, json.Unmarshal(versions[0].Payload, &latest))
+			require.Equal(t, wantStatus, latest["status"])
+			require.Equal(t, OriginInvitation, latest["origin"])
+		})
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -96,22 +97,46 @@ func (i *Integration) ConfigureSelfAccount(ctx context.Context, name, ownerUserI
 	return i.ensureSelfMembership(ctx, ownerUserID)
 }
 
-func (i *Integration) ensureSelfMembership(ctx context.Context, ownerUserID string) error {
+func (i *Integration) ensureSelfMembership(ctx context.Context, userID string) error {
 	if _, err := i.handleGroupEnsureForAccount(ctx, map[string]any{"accountId": "self"}, 0); err != nil {
 		return err
 	}
+	return i.ensurePrimaryMember(ctx, userID, userID)
+}
+
+// The user event, boot sweep and invitation can place the same operator.
+// Only create a missing membership. A concurrent invitation owns its origin
+// and any subsequent removal must stand, even if this event arrives late.
+func (i *Integration) ensurePrimaryMember(ctx context.Context, userID, addedBy string) error {
 	groupID := AccountGroupID("self")
-	members, err := i.store.MembersOfGroup(ctx, groupID)
-	if err != nil {
+	id := MembershipID(groupID, userID)
+	active := func() (bool, error) {
+		members, err := i.store.MembersOfGroup(memql.ContextWithFreshRead(ctx), groupID)
+		if err != nil {
+			return false, err
+		}
+		for _, member := range members {
+			if member.ID == id && member.GroupID == groupID && member.UserID == userID && member.Status == StatusActive {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	if present, err := active(); err != nil || present {
 		return err
 	}
-	for _, member := range members {
-		if member.UserID == ownerUserID && member.Status == StatusActive {
-			return nil
-		}
+	create := memql.ContextWithRowVersionFence(ctx, "v1:identity:groupMembership", id, time.Time{})
+	err := i.store.WriteMembership(create, Membership{
+		ID: id, GroupID: groupID, UserID: userID, Origin: OriginAdded, Status: StatusActive,
+	}, addedBy, "")
+	if !memql.IsRowVersionChanged(err) {
+		return err
 	}
-	return i.store.WriteMembership(ctx, Membership{
-		ID: MembershipID(groupID, ownerUserID), GroupID: groupID, UserID: ownerUserID,
-		Origin: OriginAdded, Status: StatusActive,
-	}, ownerUserID, "")
+	// Never retry the grant. Only a fresh matching active row is success.
+	if present, readErr := active(); readErr != nil {
+		return readErr
+	} else if present {
+		return nil
+	}
+	return err
 }

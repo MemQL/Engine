@@ -91,6 +91,14 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 	if err != nil {
 		return err
 	}
+	// Account-management writers serialize on accountAuthorityLock, not
+	// the row fence lock. One may have committed since checkRowVersionFences.
+	// Recheck the target under their lock before allowing an append.
+	for _, fence := range rowVersionFences(ctx) {
+		if fence.concept == node.Concept && BareShortId(fence.id) == BareShortId(node.ID) && !fence.version.Equal(prior.CreatedAt) {
+			return ErrRowVersionChanged
+		}
+	}
 	if found && !node.CreatedAt.After(prior.CreatedAt) {
 		return errors.New("account_access_changed: read the current record before changing access")
 	}

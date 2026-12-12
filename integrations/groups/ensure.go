@@ -73,6 +73,9 @@ func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[
 
 	ensureOwner := func() error {
 		if owner := memql.BareShortId(rowString(account, "ownerUserId")); owner != "" {
+			if accountID == "self" {
+				return i.ensurePrimaryMember(ctx, owner, "")
+			}
 			members, err := i.store.MembersOfGroup(ctx, AccountGroupID(accountID))
 			if err != nil {
 				return err
