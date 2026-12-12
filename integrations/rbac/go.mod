@@ -2,7 +2,7 @@ module github.com/MemQL/Engine/integrations/rbac
 
 go 1.26.8
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 replace (
 	github.com/MemQL/Engine/component/auth => ../../component/auth

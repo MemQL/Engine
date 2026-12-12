@@ -2,7 +2,7 @@ module github.com/MemQL/Engine/component/secret
 
 go 1.26.8
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require golang.org/x/crypto v0.60.0
 

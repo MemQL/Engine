@@ -2,7 +2,7 @@ module github.com/MemQL/Engine/component/server
 
 go 1.26.8
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/MemQL/Engine/component/bus v1.0.0-alpha.5
