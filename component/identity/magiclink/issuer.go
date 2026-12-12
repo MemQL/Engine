@@ -94,6 +94,7 @@ type NoticeInput struct {
 
 // SendInput is the rendered email request the Sender consumes.
 type SendInput struct {
+	ownerCode         string
 	Email             string
 	LinkURL           string
 	BrandName         string
@@ -150,6 +151,7 @@ type Issuer struct {
 
 // IssueInput is the per-request payload the HTTP handler passes in.
 type IssueInput struct {
+	ownerRequest                  string
 	WaitlistName, WaitlistContext string
 	Email                         string
 	ClientId                      string
@@ -470,6 +472,9 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 	if err != nil {
 		return out, fmt.Errorf("magiclink: generate request id: %w", err)
 	}
+	if in.ownerRequest != "" {
+		requestId = in.ownerRequest
+	}
 
 	ttl := i.Cfg.MagicLinkTTL
 	if ttl <= 0 {
@@ -548,7 +553,12 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 	}
 	out = IssueResult{RequestId: requestId, BindingNonce: bindingNonce, ExpiresAt: expiresAt}
 
-	linkURL := buildMagicLinkURL(i.Cfg.BaseURL, plainToken)
+	var linkURL, ownerCode string
+	if in.ownerRequest != "" {
+		ownerCode = plainToken
+	} else {
+		linkURL = buildMagicLinkURL(i.Cfg.BaseURL, plainToken)
+	}
 
 	var sendErr error
 	if i.Sender != nil {
@@ -557,6 +567,7 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 			brandName = "MemQL"
 		}
 		if err := i.Sender.SendMagicLink(ctx, SendInput{
+			ownerCode:         ownerCode,
 			Email:             email,
 			LinkURL:           linkURL,
 			BrandName:         brandName,
@@ -617,6 +628,9 @@ func (i *Issuer) Issue(ctx context.Context, in IssueInput) (IssueResult, error) 
 		ev.FailureReason = "delivery_failed"
 	}
 	i.audit(ctx, ev)
+	if in.ownerRequest != "" && sendErr != nil {
+		return out, errOwnerMail
+	}
 
 	return out, nil
 }

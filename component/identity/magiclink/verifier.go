@@ -177,6 +177,8 @@ func (v *Verifier) Inspect(ctx context.Context, plainToken, sourceIP, userAgent 
 // function's job is the exactly-once consume and everything downstream of
 // it.
 type FinishInput struct {
+	owner     *OwnerClaim
+	ownerHash string
 	RequestId string
 	SourceIP  string
 	UserAgent string
@@ -241,6 +243,9 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 	if err != nil {
 		return nil, fmt.Errorf("magiclink: lookup: %w", err)
 	}
+	if fin.owner != nil && !fin.owner.matches(row, fin.ownerHash) {
+		return nil, ErrInvalidToken
+	}
 	if row == nil {
 		v.auditFailure(ctx, "magic_link_consume", in, "token_not_found")
 		return nil, ErrInvalidToken
@@ -267,6 +272,11 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		return nil, errors.New("this local installation uses passkeys only")
 	}
 	if bootstrap {
+		// The provisioning request ID is for idempotent delivery only. Its
+		// unbound code must come through the dedicated completion route.
+		if state == "setup" && adminSession && !row.HasBinding() && fin.owner == nil {
+			return nil, ErrInvalidToken
+		}
 		release, err := v.Store.AcquireBootstrapGate(ctx)
 		if err != nil {
 			return nil, err
@@ -278,6 +288,9 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		}
 		if current == nil || !current.ConsumedAt.IsZero() {
 			return nil, ErrTokenAlreadyUsed
+		}
+		if fin.owner != nil && !fin.owner.matches(current, fin.ownerHash) {
+			return nil, ErrInvalidToken
 		}
 		token, err := v.Store.ResumeOwnerSetupLocked(ctx, v.Cfg, row.Email, map[string]string{
 			"client_id": clientId, "redirect_uri": redirectURI, "state": state,

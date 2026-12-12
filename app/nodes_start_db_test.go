@@ -313,9 +313,16 @@ func claimFreshOwner(t *testing.T, ctx context.Context, signInHTTP string) (*nod
 	require.Equal(t, http.StatusOK, status)
 	var claim identityhttp.SetupResponse
 	require.NoError(t, json.Unmarshal(body, &claim))
-	enrolment := claim.BootstrapToken
+	passkey, handle := completeOwnerPasskey(t, signInHTTP, claim.BootstrapToken)
 
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Bootstrap "+enrolment, map[string]string{})
+	status, _ = postToNode(t, signInHTTP, "/setup", "", claimDetails)
+	require.Equal(t, http.StatusNotFound, status, "a claimed instance still answered setup")
+	return passkey, handle
+}
+
+func completeOwnerPasskey(t *testing.T, signInHTTP, enrolment string) (*nodesPasskey, []byte) {
+	t.Helper()
+	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Bootstrap "+enrolment, map[string]string{})
 	require.Equal(t, http.StatusOK, status)
 	var creation identityhttp.WebAuthnRegisterBeginResponse
 	require.NoError(t, json.Unmarshal(body, &creation))
@@ -344,8 +351,6 @@ func claimFreshOwner(t *testing.T, ctx context.Context, signInHTTP string) (*nod
 	}
 	require.Equal(t, http.StatusOK, status)
 
-	status, _ = postToNode(t, signInHTTP, "/setup", "", claimDetails)
-	require.Equal(t, http.StatusNotFound, status, "a claimed instance still answered setup")
 	return passkey, handle
 }
 

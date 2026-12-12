@@ -40,14 +40,15 @@ import (
 // in app/integrations_identity.go and shared across requests; safe for
 // concurrent use because every dependency is concurrency-safe.
 type Server struct {
-	Cfg        identity.Config
-	Store      *identity.Store
-	Issuer     *identity.JWTIssuer
-	MLIssuer   *magiclink.Issuer
-	MLVerifier *magiclink.Verifier
-	Rotator    *refresh.Rotator
-	Audit      identity.AuditLogger
-	Logger     *slog.Logger
+	Cfg         identity.Config
+	Store       *identity.Store
+	Issuer      *identity.JWTIssuer
+	MLIssuer    *magiclink.Issuer
+	MLVerifier  *magiclink.Verifier
+	HostedOwner *magiclink.OwnerClaim
+	Rotator     *refresh.Rotator
+	Audit       identity.AuditLogger
+	Logger      *slog.Logger
 
 	// ChallengeBackend overrides shared Postgres persistence for an isolated
 	// embedding or test harness. Nil uses Store.DirectDB, never local memory.
@@ -397,6 +398,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// never from the request Host. Login is memql#3407.
 	// A local instance is claimed from outside it: setup.go.
 	mux.HandleFunc("POST /setup", wrap(s.cors(s.handleSetup)))
+	mux.HandleFunc("POST /setup/claim", wrap(s.handleHostedOwner))
 	mux.HandleFunc("OPTIONS /setup", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/register/begin", wrap(s.cors(s.handleWebAuthnRegisterBegin)))
 	mux.HandleFunc("OPTIONS /auth/webauthn/register/begin", wrap(s.cors(s.handleOptions)))

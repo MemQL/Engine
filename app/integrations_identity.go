@@ -122,8 +122,11 @@ func (a *App) integrationsIdentity() {
 		identity.InstallDoorResolver(identity.NewDoorResolver(a.engine))
 	}
 
-	// The engine keeps no mail sender yet, so the issuer persists each
-	// request and sends nothing.
+	claim, err := magiclink.OwnerClaimFromEnv(cfg)
+	if err != nil {
+		a.fatal("owner claim configuration rejected", "error", err)
+	}
+	// Ordinary sign-in never receives the operator's delivery credentials.
 	mlIssuer := &magiclink.Issuer{
 		Cfg:            cfg,
 		Store:          store,
@@ -190,6 +193,7 @@ func (a *App) integrationsIdentity() {
 	deviceCodeStore := &devicecode.Store{Engine: a.engine, Logger: a.Logger}
 
 	httpSrv := &httpidentity.Server{
+		HostedOwner: claim,
 		Cfg:         cfg,
 		Store:       store,
 		DeviceCodes: deviceCodeStore,
@@ -255,7 +259,7 @@ func (a *App) integrationsIdentity() {
 	// The unattended path: when every required MEMQL_IDENTITY_BOOTSTRAP_*
 	// variable is set and the instance has not been bootstrapped, persist the
 	// cluster settings from them. Failures are warnings, not fatal.
-	a.attemptAutoBootstrap(context.Background(), cfg, store, mlIssuer)
+	a.attemptAutoBootstrap(context.Background(), cfg, store, mlIssuer, claim)
 
 	// The owner recovery key is an INVARIANT, evaluated on every start: "if
 	// an owner exists and there is no active, unredeemed recovery key, mint
@@ -357,9 +361,24 @@ func (a *App) attemptAutoBootstrap(
 	cfg identity.Config,
 	store *identity.Store,
 	mlIssuer *magiclink.Issuer,
+	claim *magiclink.OwnerClaim,
 ) {
 	if cfg.LocalPasskeyOnly() || !cfg.Bootstrap.HasAllRequired() {
 		return
+	}
+	ctx = identity.ContextWithSystemActor(ctx)
+	release, err := store.AcquireBootstrapGate(ctx)
+	if err != nil {
+		a.Logger.Warn("identity auto-bootstrap unavailable")
+		return
+	}
+	defer release()
+	issue := func() {
+		if claim != nil {
+			if err := claim.IssueLocked(ctx, mlIssuer); err != nil {
+				a.Logger.Warn("hosted owner verification unavailable", "error", err)
+			}
+		}
 	}
 
 	// Decide from the instance's CLAIMED state, not from bootstrappedAt
@@ -397,23 +416,17 @@ func (a *App) attemptAutoBootstrap(
 			"component", identity.ComponentName)
 		return
 	case identity.BootstrapActionSuppress:
-		// The settings row is present but there is no owner yet: the claim
-		// link was issued on the start that created the row, and issuing one
-		// on every restart would spam the owner.
-		a.Logger.Info("identity auto-bootstrap skipped: cluster settings already present (awaiting owner claim); not re-issuing the claim link on restart",
-			"owner_email", cfg.Bootstrap.OwnerEmail,
-			"component", identity.ComponentName)
+		// The settings already exist. Each operator-selected revision can
+		// send only once, including across a concurrent replica restart.
+		issue()
 		return
 	case identity.BootstrapActionSend:
 		// A fresh instance (no stamp, no owner, no row, reads succeeded):
 		// persist the row and issue exactly one claim link.
 	}
 
-	// The engine requires an actor for any mutation; the identity service
-	// owns this row, so 'system:identity-svc' is the attribution.
-	ctx = identity.ContextWithSystemActor(ctx)
-
 	row := identity.ClusterSettingsRow{
+		BrandName:                 cfg.BrandName,
 		ClusterDomain:             cfg.Bootstrap.Domain,
 		RegistrationMode:          cfg.Bootstrap.RegistrationMode,
 		RegistrationDomains:       strings.Join(cfg.Bootstrap.RegistrationDomains, ","),
@@ -434,37 +447,7 @@ func (a *App) attemptAutoBootstrap(
 		return
 	}
 
-	// Owner creation waits for a verified address AND a registered passkey.
-	// The address is verified by the claim link, and the engine keeps no
-	// mail sender yet: a link issued now would reach nobody.
-	if mlIssuer == nil || mlIssuer.Sender == nil {
-		a.Logger.Warn("identity auto-bootstrap: cluster settings persisted, but this engine has no mail sender, so no claim link was issued",
-			"owner_email", cfg.Bootstrap.OwnerEmail,
-			"domain", cfg.Bootstrap.Domain,
-			"component", identity.ComponentName)
-		return
-	}
-
-	// UNBOUND, and it has to be: nobody is holding a browser. Every other
-	// issue path answers a request FROM a browser and binds the link to it;
-	// this one runs at start-up and goes to the address the operator
-	// configured, on an instance with no owner credential yet.
-	if _, err := mlIssuer.Issue(ctx, magiclink.IssueInput{
-		Email:        cfg.Bootstrap.OwnerEmail,
-		State:        "setup",
-		Bootstrap:    true,
-		AdminSession: true,
-		Unbound:      true,
-	}); err != nil {
-		a.Logger.Warn("identity auto-bootstrap: issue owner magic link failed",
-			"error", err, "owner_email", cfg.Bootstrap.OwnerEmail,
-			"component", identity.ComponentName)
-		return
-	}
-	a.Logger.Info("identity auto-bootstrap: owner magic link issued",
-		"owner_email", cfg.Bootstrap.OwnerEmail,
-		"domain", cfg.Bootstrap.Domain,
-		"component", identity.ComponentName)
+	issue()
 }
 
 // autoBootstrapReadRetries bounds how many times the claim-link guard

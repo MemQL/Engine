@@ -11,8 +11,8 @@ package http
 // then registered at /auth/webauthn/register/begin and /finish with
 // `Authorization: Bootstrap <token>`, and the claim completes there.
 //
-// Only a local instance is served. Elsewhere the owner's address is verified
-// by mail before a passkey is enrolled, and the engine keeps no mail sender.
+// Only a local instance is served. A hosted instance verifies the operator's
+// configured mailbox via POST /setup/claim before enrolling a passkey.
 //
 // The token travels in the answer, so the request must be secure, as on the
 // passkey routes that take it.

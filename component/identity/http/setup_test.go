@@ -74,8 +74,7 @@ func TestALocalInstanceIsClaimedFromOutsideThroughSetup(t *testing.T) {
 }
 
 func TestSetupServesOnlyALocalInstance(t *testing.T) {
-	// Elsewhere the owner's address is verified by mail before a passkey is
-	// enrolled, and the engine keeps no mail sender: nothing is begun.
+	// A hosted claim never takes the owner's address from the setup request.
 	for _, provider := range []string{"", "hosted"} {
 		s, _, _ := bootstrapServers(t, provider)
 		w := postSetup(t, s, "https://identity.test", ownerDetails)
