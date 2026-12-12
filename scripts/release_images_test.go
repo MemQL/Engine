@@ -209,3 +209,30 @@ esac
 		}
 	}
 }
+
+// A release archive extracted with umask 077 leaves the source script 0700.
+// The database checks run as UID 26, so their input must have a mode defined
+// by the build, isolated from the runtime image.
+func TestDatabaseSmokeScriptIndependentOfArchivePermissions(t *testing.T) {
+	dockerfile, err := os.ReadFile("../deploy/db-image/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, tail, ok := strings.Cut(string(dockerfile), "FROM operand AS verified\n")
+	if !ok {
+		t.Fatal("missing non-root database verification stage")
+	}
+	verified, runtime, ok := strings.Cut(tail, "FROM operand AS runtime\n")
+	if !ok || strings.TrimSpace(runtime) != "" {
+		t.Fatal("runtime must inherit the unmodified database operand")
+	}
+	if !strings.Contains(before, "\nUSER 26\n") || strings.Contains(verified, "USER ") {
+		t.Fatal("verification must inherit UID 26")
+	}
+	if !strings.Contains(before, "FROM scratch AS smoke\nCOPY --chmod=0444 smoke-in-container.sh /memql-db-smoke.sh\n") {
+		t.Fatal("a 0700 archive script must be staged read-only for UID 26")
+	}
+	if !strings.Contains(verified, "--mount=type=bind,from=smoke,source=/memql-db-smoke.sh,target=/memql-db-smoke.sh,readonly") {
+		t.Fatal("mount the normalized script read-only from the smoke stage")
+	}
+}

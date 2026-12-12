@@ -79,8 +79,13 @@ LABEL org.opencontainers.image.title="memql-db" \
 
 # `make db-image` builds this stage first: it runs the checks of
 # smoke-in-container.sh against the image and leaves nothing of them in a layer.
+# An archive extracted under umask 077 makes the script unreadable to UID 26.
+# Set permissions only on the disposable copy mounted by the check.
+FROM scratch AS smoke
+COPY --chmod=0444 smoke-in-container.sh /memql-db-smoke.sh
+
 FROM operand AS verified
-RUN --mount=type=bind,source=smoke-in-container.sh,target=/memql-db-smoke.sh,readonly \
+RUN --mount=type=bind,from=smoke,source=/memql-db-smoke.sh,target=/memql-db-smoke.sh,readonly \
     --mount=type=tmpfs,target=/tmp \
     bash /memql-db-smoke.sh "${PG_MAJOR}" "${TIMESCALEDB_VERSION}" "${TIMESCALEDB_PREVIOUS_VERSION}"
 
