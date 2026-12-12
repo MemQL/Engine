@@ -42,6 +42,7 @@ import (
 	"github.com/MemQL/Engine/core/buildinfo"
 	"github.com/MemQL/Engine/core/common"
 	"github.com/MemQL/Engine/core/component"
+	"github.com/MemQL/Engine/core/id"
 	"github.com/MemQL/Engine/core/logger"
 )
 
@@ -130,6 +131,8 @@ type App struct {
 	// Phase 6: cluster
 	nodeIdentity  *node.Identity
 	nodeLifecycle *node.NodeLifecycle
+	// Stable across redeliveries for this lifetime, even when a restart reuses the node ID.
+	shutdownID string
 	// opDrain is closed once when an owner asks this node to drain for
 	// maintenance; the run loop treats it as a shutdown trigger.
 	opDrain       chan struct{}
@@ -143,6 +146,7 @@ func newApp(serviceLogger *slog.Logger, version string, overrides Overrides) *Ap
 		Version:          version,
 		overrides:        overrides,
 		verifierRequired: true,
+		shutdownID:       id.NewShortId(),
 	}
 	if serviceLogger != nil {
 		slog.SetDefault(serviceLogger)

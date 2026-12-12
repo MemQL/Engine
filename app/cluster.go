@@ -472,22 +472,38 @@ func (a *App) EmitSystemStartup() {
 	)
 }
 
-// EmitSystemShutdown publishes the system.shutdown event.
+// EmitSystemShutdown publishes the system.shutdown event asynchronously.
 func (a *App) EmitSystemShutdown() {
-	if a.eventBus == nil || a.nodeIdentity == nil {
+	if a.nodeIdentity != nil {
+		a.eventBus.Publish(a.shutdownEvent())
+	}
+}
+
+// The shutdown automation stores the node's final audit event. Give its local
+// handler time to commit while the database is open, including on owner drain.
+func (a *App) waitForShutdownHandlers(timeout time.Duration) {
+	if a.nodeIdentity == nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := a.eventBus.PublishAndWait(ctx, a.shutdownEvent()); err != nil {
+		a.Logger.Warn("shutdown event handlers did not finish before teardown", "error", err)
+	}
+}
 
-	a.eventBus.Publish(events.Event{
+func (a *App) shutdownEvent() events.Event {
+	return events.Event{
 		Topic: events.TopicSystemShutdown,
 		Kind:  events.KindSystemShutdown,
+		Cause: events.Cause{CorrelationId: a.shutdownID},
 		Payload: map[string]any{
 			"node": map[string]any{
 				"id":   a.nodeIdentity.ID,
 				"type": string(a.nodeIdentity.Type),
 			},
 		},
-	})
+	}
 }
 
 // parseDatabaseInfo extracts non-secret database metadata from the DSN.

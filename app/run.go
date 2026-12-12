@@ -129,7 +129,7 @@ func runApplication(cfg RunConfig, application *App) {
 	application.BeginNodeDrain()
 	applyShutdownDrain(cfg.Logger, cfg.BeginDrain, cfg.DrainDelay, time.Sleep)
 	waitForInflightDrain(cfg.Logger, cfg.ActiveWork, cfg.GracePeriod, time.Sleep)
-	application.EmitSystemShutdown()
+	application.waitForShutdownHandlers(timeout)
 	// Stopped is written before the pools close, so the node's own last
 	// status write lands.
 	application.MarkNodeStopped()

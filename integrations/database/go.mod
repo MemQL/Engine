@@ -26,8 +26,8 @@ replace (
 )
 
 require (
-	github.com/MemQL/Engine/component/database v1.0.0-alpha.3
-	github.com/MemQL/Engine/component/memql v1.0.0-alpha.3
+	github.com/MemQL/Engine/component/database v1.0.0-alpha.4
+	github.com/MemQL/Engine/component/memql v1.0.0-alpha.4
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
 	github.com/uptrace/bun/dialect/pgdialect v1.3.0
@@ -35,22 +35,22 @@ require (
 )
 
 require (
-	github.com/MemQL/Engine/component/auth v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/bus v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/config v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/events v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/language v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/component/secret v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/core v1.0.0-alpha.3 // indirect
-	github.com/MemQL/Engine/dsl v1.0.0-alpha.3 // indirect
+	github.com/MemQL/Engine/component/auth v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/bus v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/config v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/events v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/language v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/secret v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/core v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/dsl v1.0.0-alpha.4 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dgraph-io/ristretto v0.2.0 // indirect

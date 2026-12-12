@@ -1,6 +1,7 @@
 package events
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"strconv"
@@ -173,19 +174,7 @@ func (b *Bus) Subscribe(pattern string, handler Handler, opts ...SubscribeOption
 // Publish sends an event to all matching subscribers asynchronously.
 // This method is non-blocking; events are delivered in goroutines.
 func (b *Bus) Publish(event Event) {
-	if b == nil || b.closed.Load() {
-		return
-	}
-
-	b.mu.RLock()
-	subs := make([]*subscription, 0, len(b.subscriptions))
-	for _, sub := range b.subscriptions {
-		if sub != nil && !sub.closed.Load() && Match(sub.pattern, event.Topic) {
-			subs = append(subs, sub)
-		}
-	}
-	b.mu.RUnlock()
-
+	subs := b.matchingSubscriptions(event.Topic)
 	if len(subs) == 0 {
 		return
 	}
@@ -208,34 +197,53 @@ func (b *Bus) Publish(event Event) {
 // This method blocks until all handlers have completed.
 // Useful for testing or when delivery order matters.
 func (b *Bus) PublishSync(event Event) {
+	_ = b.PublishAndWait(context.Background(), event)
+}
+
+// PublishAndWait delivers to the current matching subscribers and waits for
+// their handlers to return. Canceling ctx stops the wait. A handler already
+// running finishes independently and never blocks reporting its completion.
+func (b *Bus) PublishAndWait(ctx context.Context, event Event) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	subs := b.matchingSubscriptions(event.Topic)
+	if len(subs) == 0 {
+		return nil
+	}
+
+	done := make(chan struct{}, len(subs))
+	for _, sub := range subs {
+		go func(s *subscription, e Event) {
+			defer func() { done <- struct{}{} }()
+			b.deliverEvent(s, e)
+		}(sub, event.Clone())
+	}
+	for range subs {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (b *Bus) matchingSubscriptions(topic string) []*subscription {
 	if b == nil || b.closed.Load() {
-		return
+		return nil
 	}
 
 	b.mu.RLock()
 	subs := make([]*subscription, 0, len(b.subscriptions))
 	for _, sub := range b.subscriptions {
-		if sub != nil && !sub.closed.Load() && Match(sub.pattern, event.Topic) {
+		if sub != nil && !sub.closed.Load() && Match(sub.pattern, topic) {
 			subs = append(subs, sub)
 		}
 	}
 	b.mu.RUnlock()
 
-	if len(subs) == 0 {
-		return
-	}
-
-	cloned := event.Clone()
-
-	var wg sync.WaitGroup
-	for _, sub := range subs {
-		wg.Add(1)
-		go func(s *subscription) {
-			defer wg.Done()
-			b.deliverEvent(s, cloned)
-		}(sub)
-	}
-	wg.Wait()
+	return subs
 }
 
 // Close shuts down the event bus and cleans up all subscriptions.
