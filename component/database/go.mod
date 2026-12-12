@@ -5,11 +5,11 @@ go 1.26.8
 toolchain go1.27.4
 
 require (
-	github.com/MemQL/Engine/component/language v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.4
-	github.com/MemQL/Engine/core v1.0.0-alpha.4
+	github.com/MemQL/Engine/component/language v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.5
+	github.com/MemQL/Engine/core v1.0.0-alpha.5
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
@@ -18,7 +18,7 @@ require (
 )
 
 require (
-	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.4 // indirect
+	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.5 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect

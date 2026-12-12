@@ -5,12 +5,12 @@ go 1.26.8
 toolchain go1.27.4
 
 require (
-	github.com/MemQL/Engine/component/config v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/language v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.4
-	github.com/MemQL/Engine/core v1.0.0-alpha.4
-	github.com/MemQL/Engine/dsl v1.0.0-alpha.4
+	github.com/MemQL/Engine/component/config v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/language v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.5
+	github.com/MemQL/Engine/core v1.0.0-alpha.5
+	github.com/MemQL/Engine/dsl v1.0.0-alpha.5
 )
 
 require (
@@ -43,17 +43,17 @@ require (
 )
 
 require (
-	github.com/MemQL/Engine/component/auth v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/bus v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/database v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/events v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.4
-	github.com/MemQL/Engine/component/secret v1.0.0-alpha.4
+	github.com/MemQL/Engine/component/auth v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/bus v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/database v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/events v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.5
+	github.com/MemQL/Engine/component/secret v1.0.0-alpha.5
 	github.com/dgraph-io/ristretto v0.2.0
 	github.com/lib/pq v1.12.3
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1

@@ -28,6 +28,16 @@ db-image:
 	docker build --target verified deploy/db-image
 	docker build --tag $(DB_IMAGE) deploy/db-image
 
+.PHONY: images publish-images
+
+## Build an installable image of each bare node and the verified database.
+images:
+	@GO="$(GO)" bash scripts/engine-images.sh build
+
+## Push the built images and write the verified digest references.
+publish-images:
+	@bash scripts/engine-images.sh publish
+
 ## Regenerate the Go bindings of the proto sources, with the pinned tools.
 ## PROTO_GEN_ONLY=<proto dir> narrows the run to one directory.
 proto-gen:

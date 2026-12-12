@@ -30,6 +30,8 @@ servers and its nodes. It knows nothing of any app, client or screen.
 | `make local-down` | Deletes that local instance and its persistent volumes. |
 | `make test-local` | Claims an owner and queries the bare nodes on a fresh k3d installation, then removes it. |
 | `make db-image` | Builds the database image, once its checks pass. |
+| `make images` | Builds the identity, API and database release images from the current commit. |
+| `make publish-images` | Stages images in a loopback registry or promotes the digests verified on a fresh cluster. |
 
 `make test` is the way to run the tests, and it never skips a database test: it
 sets `MEMQL_REQUIRE_DB=1`, so a missing database fails the run. It uses the
@@ -37,9 +39,36 @@ database `MEMQL_DATABASE_DSN` names; when that is unset, it starts a throwaway
 database from the database image on a free local port and removes it at the
 end. That needs Docker and the image (`make db-image`).
 
+For a local installation of published images, pass `LOCAL_IMAGE_PINS` to
+`make local-up` with the JSON file from `make publish-images`. The instance
+records the three release digests for subsequent starts. In shared database
+mode it pulls only the two node images. A mirror on a local Docker network
+can be supplied with `LOCAL_REGISTRY_CONFIG` and `LOCAL_REGISTRY_NETWORK`.
+
 A bare `go test ./...` misses modules: in a workspace, `./...` stops at the
 module it starts in. A new module is added to `go.work` in the same change; a
 test fails until it is.
+
+### Release images
+
+Set `IMAGE_REGISTRY` to a disposable loopback registry and optional namespace,
+for example `127.0.0.1:5000/test`. The Docker daemon must be able to reach it.
+Run `make images`, then `make publish-images` at the same commit with
+`IMAGE_PINS` set to the staging JSON output path. The latter pushes the three
+images, pulls each digest back and matches it to the built image. Both use the
+Docker daemon's Linux architecture by default. Select `linux/amd64` or
+`linux/arm64` with `IMAGE_PLATFORM`. Each run pins one platform. The database
+smoke test executes on that architecture. The build reads committed source,
+and node images receive only the linked binary and run as a non-root user.
+
+After the fresh-cluster check has exercised the staged Engine and OS images,
+set `IMAGE_REGISTRY` to the release registry and `IMAGE_VERIFICATION` to the
+resulting JSON receipt. Run `make publish-images` again at the tested commit
+with a separate `IMAGE_PINS` path for the release. Docker Buildx and jq are
+required. The command validates the seven recorded pins, checks the Engine
+images' source, commit and role, then copies their exact manifests by digest.
+Each published tag identifies the source revision, platform and digest.
+The output file is replaced once every registry digest matches the receipt.
 
 ### Local instance
 
