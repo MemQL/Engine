@@ -19,6 +19,7 @@ import (
 	"time"
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/core/grpclimits"
 	"github.com/MemQL/Engine/core/id"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -166,7 +167,10 @@ func Connect(ctx context.Context, cfg ConnectConfig) (*Connection, error) {
 			"tls", useTLS,
 		)
 	}
-	conn, err := grpc.NewClient(dial, transport)
+	// The server answers with up to grpclimits.MaxMessageBytes. Under gRPC's
+	// own 4 MiB receive default, a larger answer ended the whole stream.
+	conn, err := grpc.NewClient(dial, transport,
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(grpclimits.MaxMessageBytes)))
 	if err != nil {
 		return nil, fmt.Errorf("dial %s: %w", dial, err)
 	}

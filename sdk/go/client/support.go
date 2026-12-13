@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -504,6 +505,16 @@ func renderMemQLValue(value any) string {
 		}
 		return "{" + strings.Join(parts, ", ") + "}"
 	default:
+		// A typed list arg arrives as the slice the generator declared for it
+		// (goType in sdk/gen): `[]object` as []map[string]any, `[]int` as []int,
+		// and so on. It goes out as a MemQL list, never as Go's %v text.
+		if list := reflect.ValueOf(v); list.Kind() == reflect.Slice {
+			items := make([]string, list.Len())
+			for i := range items {
+				items[i] = renderMemQLValue(list.Index(i).Interface())
+			}
+			return "[" + strings.Join(items, ", ") + "]"
+		}
 		return fmt.Sprintf("%v", v)
 	}
 }

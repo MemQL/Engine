@@ -9,6 +9,10 @@
 // error on the bridge's stream, and the bridge ends the whole WebSocket on
 // any read error, so every request in flight on that browser tab goes with
 // it. That is why the limit is stated once, here, and imported by both.
+//
+// The Go SDK (sdk/go/client) receives the same messages on behalf of every Go
+// client, and imports the number for the same reason: past its receive limit,
+// the read error ends the client's stream.
 package grpclimits
 
 // MaxMessageBytes is the largest single message the stream carries in either
