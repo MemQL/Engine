@@ -14,7 +14,8 @@ servers and its nodes. It knows nothing of any app, client or screen.
 | `go.work` | The workspace: every module of the repository is listed here. |
 | `go.mod` | The root module, `github.com/MemQL/Engine`. |
 | `main.go`, `app` | The node program, its start-up, and the seam a MemQL app joins a node through; the build tag, or `MEMQL_NODE_TYPE` untagged, picks the node. |
-| `internal/testdb` | Tells the test suite whether its database answers. |
+| `component/database/dbtest` | Gives the database tests of each test process a new database of their own. |
+| `tests/repo` | Checks of this repository's own rules: the commands AGENTS.md teaches, and what sits at the root. |
 | `scripts/test.sh` | What `make test` runs. |
 | `deploy/db-image` | The database image: PostgreSQL 16, TimescaleDB Community, pgvector. |
 | `VERSION` | The version of the next release. |
@@ -116,4 +117,9 @@ select the namespace, instance domain, and sign-in origin.
    lands it on `main`.
 9. **Every command goes through make.** A command this file teaches is
    `make <target>`, and the Makefile has the target. A new command is a new
-   target, added in the same change. `agents_md_make_test.go` fails otherwise.
+   target, added in the same change. `tests/repo/agents_md_make_test.go`
+   fails otherwise.
+10. **Tests sit by what they test.** A package's tests are in its folder, and
+    the checks of this repository's own rules are in `tests/repo`. The only Go
+    file at the repository root is `main.go`, the node program: `tests/repo`
+    fails otherwise.

@@ -1,4 +1,4 @@
-package main
+package repo
 
 import (
 	"fmt"
@@ -22,7 +22,7 @@ import (
 // The packages it must reach are listed module by module from every go.mod in
 // the tree, so a module missing from go.work fails here too.
 func TestAgentsMdTestCommandReachesEveryModule(t *testing.T) {
-	md, err := os.ReadFile("AGENTS.md")
+	md, err := os.ReadFile(filepath.Join(root, "AGENTS.md"))
 	if err != nil {
 		t.Fatalf("read AGENTS.md: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestAgentsMdTestCommandReachesEveryModule(t *testing.T) {
 			continue
 		}
 		checked++
-		got := goList(t, ".", patterns)
+		got := goList(t, root, patterns)
 		var missing []string
 		for pkg := range want {
 			if !got[pkg] {
@@ -64,11 +64,11 @@ func TestAgentsMdTestCommandReachesEveryModule(t *testing.T) {
 func packagesOfEveryModule(t *testing.T) map[string]bool {
 	t.Helper()
 	all := map[string]bool{}
-	err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && path != "." {
+		if d.IsDir() && path != root {
 			if name := d.Name(); name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 				return filepath.SkipDir
 			}
@@ -180,7 +180,7 @@ func resolvePatterns(t *testing.T, cmd string) ([]string, bool) {
 }
 
 func makefileAllPkgs() (string, error) {
-	b, err := os.ReadFile("Makefile")
+	b, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
 		return "", err
 	}

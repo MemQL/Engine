@@ -1,4 +1,4 @@
-package main
+package repo
 
 // agents_md_make_test.go -- every command goes through make.
 //
@@ -19,11 +19,11 @@ import (
 
 // TestAgentsMdTeachesOnlyMakeTargets holds this repository to the rule.
 func TestAgentsMdTeachesOnlyMakeTargets(t *testing.T) {
-	md, err := os.ReadFile("AGENTS.md")
+	md, err := os.ReadFile("../../AGENTS.md")
 	if err != nil {
 		t.Fatalf("read AGENTS.md: %v", err)
 	}
-	mk, err := os.ReadFile("Makefile")
+	mk, err := os.ReadFile("../../Makefile")
 	if err != nil {
 		t.Fatalf("read the Makefile: %v", err)
 	}
