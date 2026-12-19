@@ -797,6 +797,8 @@ func propertyDeclToParsed(prop *parser.PropertyDecl) (parsedProperty, error) {
 		}
 	}
 
+	out.description = parser.EffectiveDescription(prop.DocComment, out.description)
+
 	// A @variant with NO branch block is refused, at any depth (memql#3123).
 	//
 	// It used to be dropped in silence: the discriminator is harvested only

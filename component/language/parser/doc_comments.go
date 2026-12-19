@@ -43,17 +43,16 @@ func (p *Parser) addTransparentSpan(from, to int) {
 	}
 }
 
-// takeFieldDocFor is takeDocFor scoped to args-block FIELDS: only a block
-// that STARTS after the enclosing args block opened may attach, so a
-// single-line (or hoisted) args block cannot steal the declaration's own
-// doc block for its first field (memql#2633 review).
+// Only documentation inside the declaration body can belong to a field.
+// Otherwise the first field on the opening line could consume the
+// declaration's own comment. This also protects hoisted args blocks.
 func (p *Parser) takeFieldDocFor(firstLine int) string {
 	if len(p.docBlocks) == 0 {
 		return ""
 	}
 	for line := firstLine - 1; line > 0; line-- {
 		for i := range p.docBlocks {
-			if !p.docConsumed[i] && p.docBlocks[i].EndLine == line && p.docBlocks[i].StartLine > p.argsBlockOpenLine {
+			if !p.docConsumed[i] && p.docBlocks[i].EndLine == line && p.docBlocks[i].StartLine > p.fieldBlockOpenLine {
 				p.docConsumed[i] = true
 				return JoinDocComment(p.docBlocks[i].Lines)
 			}

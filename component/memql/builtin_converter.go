@@ -151,8 +151,14 @@ func builtinDeclToFunction(decl *languageParser.BuiltinDecl, origin string) (*Fu
 					metadata.Secret = true
 				case "description":
 					metadata.Description, _ = attr.Value.(string)
+				case "enum":
+					// Both enum(...) and @enum(...) use the same attribute.
+					for _, choice := range attributeValueList(attr.Value) {
+						metadata.Enum = append(metadata.Enum, choice)
+					}
 				}
 			}
+			metadata.Description = languageParser.EffectiveDescription(field.DocComment, metadata.Description)
 			contract.Fields = append(contract.Fields, metadata)
 			contract.Properties[field.Name] = field.Type
 			if field.Required {

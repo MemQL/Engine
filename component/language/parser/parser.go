@@ -22,10 +22,10 @@ type Parser struct {
 	uses    []*UseDeclaration // populated during parseFile for implicit concept resolution
 
 	// Doc-comment side channel (memql#2633; see doc_comments.go).
-	docBlocks         []DocCommentBlock
-	docConsumed       []bool
-	transparentLines  map[int]bool
-	argsBlockOpenLine int
+	docBlocks          []DocCommentBlock
+	docConsumed        []bool
+	transparentLines   map[int]bool
+	fieldBlockOpenLine int
 
 	// pendingArgs holds a file-top `args { ... }` block parsed
 	// immediately before the next definition. parseFile attaches it
@@ -1536,6 +1536,7 @@ func (p *Parser) parseConceptDecl(attrs []*Attribute) (*ConceptDecl, error) {
 	}
 	p.advance()
 
+	p.fieldBlockOpenLine = p.current.Line
 	if err := p.expect(TokenBraceOpen); err != nil {
 		return nil, err
 	}
@@ -1552,7 +1553,9 @@ func (p *Parser) parseConceptDecl(attrs []*Attribute) (*ConceptDecl, error) {
 			// one as body-level; the rest become the next property's
 			// prefix attributes.
 			var prefix []*Attribute
+			var prefixLine int
 			for p.check(TokenAt) {
+				line := p.current.Line
 				attr, err := p.parseAttribute()
 				if err != nil {
 					return nil, err
@@ -1579,6 +1582,9 @@ func (p *Parser) parseConceptDecl(attrs []*Attribute) (*ConceptDecl, error) {
 				// TestNestedBlock_PrefixAnnotationOnALaterLineStillBindsForward
 				// pins. What memql#3692 refuses is the other position, where
 				// the property ABOVE can claim the same token.
+				if len(prefix) == 0 {
+					prefixLine = line
+				}
 				prefix = append(prefix, attr)
 			}
 			if p.check(TokenBraceClose) || p.check(TokenEOF) {
@@ -1593,6 +1599,9 @@ func (p *Parser) parseConceptDecl(attrs []*Attribute) (*ConceptDecl, error) {
 				return nil, err
 			}
 			if len(prefix) > 0 {
+				if prop.DocComment == "" {
+					prop.DocComment = p.takeFieldDocFor(prefixLine)
+				}
 				prop.Attributes = append(prefix, prop.Attributes...)
 			}
 			decl.Properties = append(decl.Properties, prop)
@@ -1729,6 +1738,7 @@ func (p *Parser) parseBuiltinDecl(attrs []*Attribute) (*BuiltinDecl, error) {
 		return nil, err
 	}
 
+	p.fieldBlockOpenLine = p.current.Line
 	if err := p.expect(TokenBraceOpen); err != nil {
 		return nil, err
 	}
@@ -1757,7 +1767,7 @@ func (p *Parser) parseBuiltinField(builtinName string) (*BuiltinField, error) {
 	if !p.check(TokenIdentifier) {
 		return nil, newParseErrorf(&p.current, "expected builtin field name, got %q", p.current.Literal)
 	}
-	field := &BuiltinField{Name: p.current.Literal}
+	field := &BuiltinField{Name: p.current.Literal, DocComment: p.takeFieldDocFor(p.current.Line)}
 	p.advance()
 
 	// Type: optional `[]` prefix + ident.
@@ -2071,7 +2081,7 @@ func (p *Parser) parsePropertyDecl() (*PropertyDecl, error) {
 		return nil, err
 	}
 	defer p.leaveNesting()
-	prop := &PropertyDecl{Name: p.current.Literal}
+	prop := &PropertyDecl{Name: p.current.Literal, DocComment: p.takeFieldDocFor(p.current.Line)}
 	// The line the property is DECLARED on. Every annotation that belongs to
 	// it has to sit on this line (memql#3692) -- see
 	// refuseOwnLinePropertyAttribute.

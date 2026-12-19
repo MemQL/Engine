@@ -48,7 +48,7 @@ func ParseArgsSchema(source string) (*ArgsSchema, error) {
 // with literal "args". parseDefinition / parseFile checks for that
 // before falling through to the regular switch.
 func (p *Parser) parseFileTopArgsBlock() (*ArgsSchema, error) {
-	p.argsBlockOpenLine = p.current.Line
+	p.fieldBlockOpenLine = p.current.Line
 	if !(p.check(TokenIdentifier) && p.current.Literal == "args") {
 		return nil, newParseErrorf(&p.current, "expected `args` keyword")
 	}
