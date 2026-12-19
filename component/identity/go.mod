@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/database v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/database v1.0.0-alpha.6.login.2
 	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.6
