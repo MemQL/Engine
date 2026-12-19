@@ -12,7 +12,7 @@ func TestEmailDiscoveryFailClosed(t *testing.T) {
 	s := Server{Cfg: identity.Config{CORSAllowedOrigins: []string{"https://example.org"}}}
 	m := http.NewServeMux()
 	s.Mount(m)
-	for _, path := range []string{"methods", "request", "complete", "cancel"} {
+	for _, path := range []string{"methods", "request", "complete", "cancel", "generate", "redeem"} {
 		req := httptest.NewRequest("POST", "https://identity.example.org/auth/email/"+path, strings.NewReader("{}"))
 		req.Header.Set("Origin", "https://example.org")
 		req.Header.Set("Content-Type", "application/json")

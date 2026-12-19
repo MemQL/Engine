@@ -20,7 +20,7 @@ func browserCookie(w http.ResponseWriter, nonce string) {
 	http.SetCookie(w, &http.Cookie{Name: emailBinding, Value: nonce, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: age})
 }
 func (s *Server) mountBrowserEmail(m *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc) {
-	for _, op := range []string{"methods", "request", "cancel", "complete"} {
+	for _, op := range []string{"methods", "request", "cancel", "complete", "generate", "redeem"} {
 		path := "/auth/email/" + op
 		var inner http.Handler = http.HandlerFunc(s.browserEmail)
 		if op == "request" && s.Abuse != nil {
@@ -32,7 +32,9 @@ func (s *Server) mountBrowserEmail(m *http.ServeMux, wrap func(http.HandlerFunc)
 			w.Header().Set("Cache-Control", "no-store")
 			on := s.BrowserOrigin != "" && r.Header.Get("Origin") == s.BrowserOrigin && s.BrowserIssuer != nil && s.BrowserIssuer.Sender != nil && s.MLVerifier != nil && s.Issuer != nil && s.Store != nil && s.Abuse != nil && !s.Cfg.LocalPasskeyOnly()
 			if op == "methods" {
-				writeJSON(w, 200, map[string]bool{"email": on})
+				c, _ := r.Cookie(emailBinding)
+				transfer := on && s.MLVerifier.TransferEnabled()
+				writeJSON(w, 200, map[string]bool{"email": on, "transfer": transfer, "pending": transfer && c != nil && magiclink.BrowserPending(c.Value)})
 				return
 			}
 			if !on || r.URL.RawQuery != "" {
@@ -45,10 +47,14 @@ func (s *Server) mountBrowserEmail(m *http.ServeMux, wrap func(http.HandlerFunc)
 	}
 }
 func (s *Server) browserEmail(w http.ResponseWriter, r *http.Request) {
-	var body struct{ Email, Token, Path string }
+	var body struct{ Email, Token, Path, Code string }
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if d.Decode(&body) != nil || d.Decode(new(any)) != io.EOF {
+		http.Error(w, "invalid", 400)
+		return
+	}
+	if r.URL.Path != "/auth/email/redeem" && body.Code != "" {
 		http.Error(w, "invalid", 400)
 		return
 	}
@@ -73,19 +79,46 @@ func (s *Server) browserEmail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		browserCookie(w, nonce)
-	case "/auth/email/complete":
+	case "/auth/email/generate":
+		if body.Email != "" || body.Path != "" {
+			http.Error(w, "invalid", 400)
+			return
+		}
+		var nonce string
+		if c, err := r.Cookie(emailBinding); err == nil {
+			nonce = c.Value
+		}
+		code, seconds, err := s.MLVerifier.GenerateBrowserCode(r.Context(), s.BrowserOrigin, body.Token, nonce, clientIP(r), r.UserAgent())
+		if err != nil {
+			http.Error(w, "unavailable", 401)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"code": code, "seconds": seconds})
+		return
+	case "/auth/email/complete", "/auth/email/redeem":
 		c, err := r.Cookie(emailBinding)
 		if err != nil {
 			http.Error(w, "unavailable", 401)
 			return
 		}
-		user, err := s.MLVerifier.FinishBrowser(r.Context(), s.BrowserOrigin, body.Token, c.Value, clientIP(r), r.UserAgent())
+		var user *identity.UserRow
+		action := "magic_link_completed"
+		if r.URL.Path == "/auth/email/redeem" {
+			if body.Email != "" || body.Path != "" || body.Token != "" || len(body.Code) != 8 || strings.Trim(body.Code, "0123456789") != "" {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			user, err = s.MLVerifier.RedeemBrowserCode(r.Context(), s.BrowserOrigin, body.Code, c.Value, clientIP(r))
+			action = "magic_link_code_completed"
+		} else {
+			user, err = s.MLVerifier.FinishBrowser(r.Context(), s.BrowserOrigin, body.Token, c.Value, clientIP(r), r.UserAgent())
+		}
 		if err != nil {
 			http.Error(w, "unavailable", 401)
 			return
 		}
 		subject := browserSessionSubject{UserId: user.ID, Email: user.PrimaryEmail, lookup: func(context.Context) (*identity.UserRow, error) { return user, nil }}
-		if err = s.startBrowserSession(w, r, subject, "magic_link_completed"); err != nil {
+		if err = s.startBrowserSession(w, r, subject, action); err != nil {
 			http.Error(w, "unavailable", 503)
 			return
 		}

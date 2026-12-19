@@ -110,7 +110,7 @@ func (b *browserMailer) SendMagicLink(ctx context.Context, in SendInput) error {
 	if err != nil {
 		return errBrowserMail
 	}
-	_, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: Sign in to your account\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nOpen this link in the browser where you requested it. It expires in %d seconds and works once.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this message.\r\n", b.from, in.Email, int(in.ExpiresIn.Seconds()), in.LinkURL)
+	_, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: Sign in to your account\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nOpen this link to sign in. In a different browser, choose Generate code and enter the code in the browser where you started. Never share the code. It expires in %d seconds and works once.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this message.\r\n", b.from, in.Email, int(in.ExpiresIn.Seconds()), in.LinkURL)
 	if err != nil || w.Close() != nil {
 		return errBrowserMail
 	}

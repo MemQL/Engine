@@ -22,10 +22,14 @@ func (m capturedMail) SendSignInDisabledNotice(context.Context, magiclink.Notice
 	return nil
 }
 
-func TestBrowserEmailAcrossReplicas(t *testing.T) {
+type browserPost func(int, string, string, *http.Cookie, int) *httptest.ResponseRecorder
+type browserCookieRead func(*httptest.ResponseRecorder, string) *http.Cookie
+
+func browserMailFixture(t *testing.T, limit int) (*limitFixture, string, capturedMail, browserPost, browserCookieRead) {
+	t.Helper()
 	f := newStandingFixture(t)
 	if f == nil {
-		return
+		t.Fatal("missing fixture")
 	}
 	const origin = "https://interface.test"
 	var email string
@@ -38,7 +42,7 @@ func TestBrowserEmailAcrossReplicas(t *testing.T) {
 		s.BrowserOrigin = origin
 		s.BrowserIssuer = &magiclink.Issuer{Cfg: s.Cfg, Store: s.Store, Sender: box, IsBootstrapped: func(context.Context) bool { return true }}
 		s.MLVerifier = &magiclink.Verifier{Cfg: s.Cfg, Store: s.Store}
-		s.Abuse = &abuse.Middleware{IPLimiter: abuse.NewIPRateLimiter(8, nil)}
+		s.Abuse = &abuse.Middleware{IPLimiter: abuse.NewIPRateLimiter(limit, nil)}
 	}
 	post := func(server int, path, body string, c *http.Cookie, expected int) *httptest.ResponseRecorder {
 		s := f.servers[server]
@@ -52,7 +56,7 @@ func TestBrowserEmailAcrossReplicas(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		m.ServeHTTP(w, req)
-		if w.Code != expected {
+		if expected != 0 && w.Code != expected {
 			t.Fatalf("%s status %d expected %d", path, w.Code, expected)
 		}
 		return w
@@ -66,6 +70,12 @@ func TestBrowserEmailAcrossReplicas(t *testing.T) {
 		t.Fatal("missing secure cookie")
 		return nil
 	}
+	return f, email, box, post, cookie
+}
+
+func TestBrowserEmailAcrossReplicas(t *testing.T) {
+	const origin = "https://interface.test"
+	f, email, box, post, cookie := browserMailFixture(t, 8)
 	w := post(0, "/auth/email/methods", "{}", nil, 200)
 	if !strings.Contains(w.Body.String(), `"email":true`) {
 		t.Fatal("discovery")
@@ -115,4 +125,91 @@ func TestBrowserEmailAcrossReplicas(t *testing.T) {
 		t.Fatal("binding not removed")
 	}
 	post(0, "/auth/email/complete", `{"token":"`+token+`"}`, second, 401)
+}
+
+func TestBrowserEmailTransferAcrossReplicas(t *testing.T) {
+	f, email, box, post, cookie := browserMailFixture(t, 100)
+	request := func() (*http.Cookie, string) {
+		t.Helper()
+		w := post(0, "/auth/email/request", `{"email":"`+email+`","path":"/sample"}`, nil, 204)
+		bound := cookie(w, emailBinding)
+		select {
+		case link := <-box:
+			return bound, `{"token":"` + strings.Split(link, "#signin=")[1] + `"}`
+		case <-time.After(5 * time.Second):
+			t.Fatal("no delivery")
+			return nil, ""
+		}
+	}
+	generate := func(link string) string {
+		t.Helper()
+		w := post(1, "/auth/email/generate", link, nil, 200)
+		var b struct{ Code string }
+		if json.Unmarshal(w.Body.Bytes(), &b) != nil || len(b.Code) != 8 || len(w.Result().Cookies()) > 0 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("invalid code response")
+		}
+		return `{"code":"` + b.Code + `"}`
+	}
+	bound, link := request()
+	for _, c := range []*http.Cookie{nil, bound} {
+		w := post(1, "/auth/email/methods", "{}", c, 200)
+		var m struct{ Transfer, Pending bool }
+		if json.Unmarshal(w.Body.Bytes(), &m) != nil || !m.Transfer || m.Pending != (c != nil) {
+			t.Fatal("browser discovery")
+		}
+	}
+	post(0, "/auth/email/generate", link, bound, 401)
+	post(1, "/auth/email/complete", link, nil, 401)
+	code := generate(link)
+	post(1, "/auth/email/redeem", code, nil, 401)
+	post(1, "/auth/email/redeem", code, &http.Cookie{Name: emailBinding, Value: strings.Repeat("z", 43) + bound.Value[43:]}, 401)
+	post(0, "/auth/email/redeem", `{"code":"bad"}`, bound, 400)
+	other, otherLink := request()
+	post(1, "/auth/email/redeem", code, other, 401)
+	done := post(0, "/auth/email/redeem", code, bound, 204)
+	if cookie(done, emailBinding).MaxAge >= 0 {
+		t.Fatal("binding retained")
+	}
+	post(1, "/auth/refresh", "{}", cookie(done, refreshCookieName), 200)
+	post(1, "/auth/email/redeem", code, bound, 401)
+	post(1, "/auth/email/complete", link, bound, 401)
+	post(1, "/auth/email/generate", link, nil, 401)
+	next := generate(otherLink)
+	post(0, "/auth/email/cancel", "{}", other, 204)
+	post(1, "/auth/email/redeem", next, other, 401)
+	bound, link = request()
+	code = generate(link)
+	if _, err := f.db.ExecContext(context.Background(), "UPDATE identity_email_transfers SET expires_at=now()-interval '1 second'"); err != nil {
+		t.Fatal(err)
+	}
+	post(1, "/auth/email/redeem", code, bound, 401)
+	bound, link = request()
+	code = generate(link)
+	wrong := `{"code":"00000000"}`
+	if wrong == code {
+		wrong = `{"code":"11111111"}`
+	}
+	for i := 0; i < 5; i++ {
+		post(i%2, "/auth/email/redeem", wrong, bound, 401)
+	}
+	post(0, "/auth/email/redeem", code, bound, 401)
+	post(1, "/auth/email/generate", link, nil, 401)
+	// A locked-out code never strands a same-browser user.
+	post(1, "/auth/email/complete", link, bound, 204)
+	bound, link = request()
+	code = generate(link)
+	post(0, "/auth/email/complete", link, bound, 204)
+	post(1, "/auth/email/redeem", code, bound, 401)
+
+	// Race the two finish paths on independent servers. Only one browser
+	// session can be issued even if the two submissions arrive together.
+	bound, link = request()
+	code = generate(link)
+	replies := make(chan int, 2)
+	go func() { replies <- post(0, "/auth/email/redeem", code, bound, 0).Code }()
+	go func() { replies <- post(1, "/auth/email/complete", link, bound, 0).Code }()
+	first, second := <-replies, <-replies
+	if !(first == 204 && second == 401 || first == 401 && second == 204) {
+		t.Fatalf("unexpected completion statuses %d and %d", first, second)
+	}
 }

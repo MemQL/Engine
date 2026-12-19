@@ -15,3 +15,9 @@ The selected plug-in supplies only a sign-in delivery callback. No app
 routes, customer lists or campaign jobs run for sign-in. Existing active
 accounts subject to their own sign-in policy are eligible. Never log a
 request body, cookie, response body or the sign-in URL.
+
+## Opening the link in another browser
+
+After applying the email transfer migration, discovery can also report `transfer` and the presence of a local pending cookie. This says nothing about delivery or account eligibility. When the mailbox opens elsewhere, the user can explicitly ask for a code. A POST to `/auth/email/generate` with the link token gives that browser an eight-digit code for up to five minutes, bounded by the original link lifetime. It grants no session. Never forward a code or enter one on behalf of someone else.
+
+Only the requesting cookie can redeem the code at `/auth/email/redeem`. The shared challenge holds a request-specific digest and five attempts. Regeneration replaces the prior code without resetting the attempt budget. A successful code or direct confirmation consumes the same request. The sign-in policy and account revision are checked again. Old challenges are pruned in bounded batches on subsequent generation, keeping spent attempt budgets beyond the maximum link lifetime. A blocked or missing cookie requires a new request. Keep request and response bodies out of logs.

@@ -82,10 +82,17 @@ func (v *Verifier) FinishBrowser(ctx context.Context, origin, token, nonce, ip, 
 	if err != nil || !browserAllowed(row, user, origin, nonce) {
 		return nil, ErrInvalidToken
 	}
-	if err = v.Store.ConsumeMagicLinkRequest(ctx, row.ID, ip); err != nil {
+	return v.finishBrowserRequest(ctx, row, origin, nonce, ip)
+}
+
+func (v *Verifier) finishBrowserRequest(ctx context.Context, row *identity.MagicLinkRow, origin, nonce, ip string) (*identity.UserRow, error) {
+	if !time.Now().Before(row.ExpiresAt) {
 		return nil, ErrInvalidToken
 	}
-	user, err = v.Store.LookupUserByEmail(ctx, row.Email)
+	if err := v.Store.ConsumeMagicLinkRequest(ctx, row.ID, ip); err != nil {
+		return nil, ErrInvalidToken
+	}
+	user, err := v.Store.LookupUserByEmail(ctx, row.Email)
 	if err != nil || !browserAllowed(row, user, origin, nonce) {
 		return nil, ErrInvalidToken
 	}
