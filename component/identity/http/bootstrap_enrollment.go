@@ -22,6 +22,11 @@ func bootstrapToken(r *http.Request) (string, bool) {
 // branches on bootstrap_incomplete and tells the person how to resume; what
 // went wrong is on the log line under the answer's reference.
 func (s *Server) bootstrapError(w http.ResponseWriter, r *http.Request, err error) {
+	if s.FirstOwner != nil {
+		s.setupEvent("registration_incomplete")
+		http.Error(w, "unavailable", http.StatusConflict)
+		return
+	}
 	s.writeCodedError(w, r, http.StatusConflict, "bootstrap_incomplete", "ownership enrollment failed", "error", err.Error())
 }
 
@@ -44,9 +49,20 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer release()
+	if s.FirstOwner != nil {
+		h, err := s.readHandoff(ctx)
+		if err != nil || h.Sealed || !h.Verified || !h.valid(r) || token == "" {
+			http.Error(w, "unavailable", 403)
+			return
+		}
+	}
 	row, err := s.Store.BootstrapEnrollment(ctx, token, s.Cfg)
 	if err != nil {
 		s.bootstrapError(w, r, err)
+		return
+	}
+	if (s.FirstOwner != nil && row.FirstOwnerOrigin != s.FirstOwner.Origin) || (s.FirstOwner == nil && row.FirstOwnerOrigin != "") {
+		http.Error(w, "unavailable", 403)
 		return
 	}
 	if row.Complete {
@@ -124,6 +140,11 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 	}
 	if err := s.finishBootstrapLocked(ctx, row); err != nil {
 		s.bootstrapError(w, r, err)
+		return
+	}
+	if s.FirstOwner != nil {
+		s.firstOwnerDone(ctx, w)
+		writeJSON(w, http.StatusOK, map[string]any{"success": true})
 		return
 	}
 	s.ownerClaimed(ctx)
@@ -212,7 +233,7 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	if err := s.Store.ConfigureBootstrapOrganization(ctx, row); err != nil {
 		return err
 	}
-	if row.Local {
+	if row.Local || row.FirstOwnerOrigin != "" {
 		if err := s.Store.SetUserSignInPolicy(ctx, row.UserID, identity.SignInPolicyPasskeyOnly); err != nil {
 			return err
 		}

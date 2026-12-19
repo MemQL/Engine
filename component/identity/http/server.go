@@ -40,6 +40,7 @@ import (
 // in app/integrations_identity.go and shared across requests; safe for
 // concurrent use because every dependency is concurrency-safe.
 type Server struct {
+	FirstOwner    *FirstOwner
 	BrowserOrigin string
 	BrowserIssuer *magiclink.Issuer
 	Cfg           identity.Config
@@ -308,12 +309,13 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// EXIST to bootstrap a session, so the engine's actor-required
 	// check needs a system fallback. See identity/middleware.go.
 	wrap := func(h http.HandlerFunc) http.HandlerFunc {
-		return identity.SystemActorHandlerFunc(abuse.SecurityHeadersHandlerFunc(h))
+		return identity.SystemActorHandlerFunc(abuse.SecurityHeadersHandlerFunc(s.ownerGate(h)))
 	}
 	wrapHandler := func(h http.Handler) http.Handler {
-		return identity.SystemActorMiddleware(abuse.SecurityHeadersMiddleware(h))
+		return identity.SystemActorMiddleware(abuse.SecurityHeadersMiddleware(s.ownerGate(h.ServeHTTP)))
 	}
 	mux.HandleFunc("GET /.well-known/webauthn", wrap(s.handleWebAuthnOrigins))
+	s.mountFirstOwner(mux, wrap)
 	s.mountBrowserEmail(mux, wrap)
 
 	// POST /auth/magic-link, outside in: cors(), the media-type check, the

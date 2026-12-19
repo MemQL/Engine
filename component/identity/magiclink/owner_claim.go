@@ -40,6 +40,10 @@ func mailbox(raw string) bool {
 // OwnerClaimFromEnv leaves hosted claims off unless SMTP delivery is enabled.
 // A partial configuration fails at startup rather than silently losing mail.
 func OwnerClaimFromEnv(cfg identity.Config) (*OwnerClaim, error) {
+	return ownerTransport(cfg, false)
+}
+
+func ownerTransport(cfg identity.Config, first bool) (*OwnerClaim, error) {
 	get := func(name string) string { return os.Getenv("MEMQL_IDENTITY_BOOTSTRAP_SMTP_" + name) }
 	c := &OwnerClaim{email: cfg.Bootstrap.OwnerEmail, origin: strings.TrimRight(cfg.BaseURL, "/"),
 		addr: get("ADDR"), username: get("USERNAME"), password: get("PASSWORD"), from: get("FROM")}
@@ -50,8 +54,8 @@ func OwnerClaimFromEnv(cfg identity.Config) (*OwnerClaim, error) {
 	invalid := errors.New("invalid hosted owner claim configuration")
 	u, err := url.Parse(c.origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
-		cfg.DeployProvider == "" || cfg.LocalPasskeyOnly() || !cfg.Bootstrap.HasAllRequired() || cfg.SigningKeyB64 == "" ||
-		!mailbox(c.email) || !mailbox(c.from) || c.username == "" || c.password == "" || strings.ContainsAny(c.username+c.password, "\x00\r\n") {
+		cfg.DeployProvider == "" || cfg.LocalPasskeyOnly() || (!first && !cfg.Bootstrap.HasAllRequired()) || cfg.SigningKeyB64 == "" ||
+		(!first && !mailbox(c.email)) || !mailbox(c.from) || c.username == "" || c.password == "" || strings.ContainsAny(c.username+c.password, "\x00\r\n") {
 		return nil, invalid
 	}
 	host, port, err := net.SplitHostPort(c.addr)
@@ -66,6 +70,9 @@ func OwnerClaimFromEnv(cfg identity.Config) (*OwnerClaim, error) {
 		if err != nil || !c.roots.AppendCertsFromPEM(data) {
 			return nil, invalid
 		}
+	}
+	if first {
+		return c, nil
 	}
 	// Replicas of one installation use the same opaque request ID. A new
 	// revision selects a different request, invalidating earlier codes.
@@ -134,6 +141,31 @@ func (c *OwnerClaim) SendMagicLink(ctx context.Context, in SendInput) error {
 	if !in.Bootstrap || in.Email != c.email || len(in.ownerCode) != 43 {
 		return errOwnerMail
 	}
+	return c.deliver(ctx, c.email, fmt.Sprintf("Use this code only with your installation at %s.\r\nCode: %s\r\nThe code expires in %d seconds. Complete registration with your passkey.\r\n", c.origin, in.ownerCode, int(in.ExpiresIn.Seconds())))
+}
+
+// FirstOwnerDelivery uses dedicated setup SMTP credentials. Verification
+// links are limited to the instance shell and have no sign-in authority.
+func FirstOwnerDelivery(cfg identity.Config) (func(context.Context, string, string, time.Duration) error, error) {
+	b := cfg.Bootstrap
+	if b.OwnerEmail != "" || b.OwnerFirstName != "" || b.OwnerLastName != "" || b.OwnerGender != "" || b.OwnerPhone != "" || b.OwnerPrimaryRole != "" || b.OwnerBirthdate != "" || b.Domain == "" || cfg.ShellOrigin() == "" {
+		return nil, errOwnerMail
+	}
+	sender, err := ownerTransport(cfg, true)
+	if err != nil || sender == nil {
+		return nil, errOwnerMail
+	}
+	prefix := cfg.ShellOrigin() + "/identity/setup#verify="
+	return func(ctx context.Context, address, link string, ttl time.Duration) error {
+		key, ok := strings.CutPrefix(link, prefix)
+		if !ok || !linkPart.MatchString(key) || !mailbox(address) || ttl <= 0 || ttl > 10*time.Minute {
+			return errOwnerMail
+		}
+		return sender.deliver(ctx, address, fmt.Sprintf("You requested ownership of %s. Open this link in the browser where you started and confirm your email. It expires in %d seconds.\r\n\r\n%s\r\n\r\nIf you did not request setup, ignore this message. Never forward this link.\r\n", cfg.ShellOrigin(), int(ttl.Seconds()), link))
+	}, nil
+}
+
+func (c *OwnerClaim) deliver(ctx context.Context, to, message string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	dialer := tls.Dialer{Config: &tls.Config{ServerName: c.host, MinVersion: tls.VersionTLS12, RootCAs: c.roots}}
@@ -151,16 +183,14 @@ func (c *OwnerClaim) SendMagicLink(ctx context.Context, in SendInput) error {
 		return errOwnerMail
 	}
 	defer client.Close()
-	if client.Auth(smtp.PlainAuth("", c.username, c.password, c.host)) != nil || client.Mail(c.from) != nil || client.Rcpt(c.email) != nil {
+	if client.Auth(smtp.PlainAuth("", c.username, c.password, c.host)) != nil || client.Mail(c.from) != nil || client.Rcpt(to) != nil {
 		return errOwnerMail
 	}
 	body, err := client.Data()
 	if err != nil {
 		return errOwnerMail
 	}
-	_, err = fmt.Fprintf(body, "From: %s\r\nTo: %s\r\nSubject: Verify installation ownership\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
-		"Use this code only with your installation at %s.\r\nCode: %s\r\n"+
-		"The code expires in %d seconds. Complete registration with your passkey.\r\n", c.from, c.email, c.origin, in.ownerCode, int(in.ExpiresIn.Seconds()))
+	_, err = fmt.Fprintf(body, "From: %s\r\nTo: %s\r\nSubject: Verify installation ownership\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s", c.from, to, message)
 	if err != nil || body.Close() != nil {
 		return errOwnerMail
 	}

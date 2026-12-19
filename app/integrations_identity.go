@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -123,9 +124,27 @@ func (a *App) integrationsIdentity() {
 		identity.InstallDoorResolver(identity.NewDoorResolver(a.engine))
 	}
 
-	claim, err := magiclink.OwnerClaimFromEnv(cfg)
-	if err != nil {
-		a.fatal("owner claim configuration rejected", "error", err)
+	var claim *magiclink.OwnerClaim
+	var first *httpidentity.FirstOwner
+	socket := os.Getenv("MEMQL_IDENTITY_SETUP_SOCKET")
+	switch os.Getenv("MEMQL_IDENTITY_FIRST_OWNER") {
+	case "":
+		if socket != "" {
+			a.fatal("installer socket requires invitation setup")
+		}
+		claim, err = magiclink.OwnerClaimFromEnv(cfg)
+		if err != nil {
+			a.fatal("owner claim configuration rejected", "error", err)
+		}
+	case "invitation":
+		send, sendErr := magiclink.FirstOwnerDelivery(cfg)
+		origin := cfg.ShellOrigin()
+		if sendErr != nil || cfg.BaseURL != "https://identity."+cfg.Bootstrap.Domain || !slices.Contains(cfg.CORSAllowedOrigins, origin) || cfg.BrandName == "" || cfg.Bootstrap.RegistrationMode != "invite_only" {
+			a.fatal("invalid first-owner invitation configuration")
+		}
+		first = &httpidentity.FirstOwner{Origin: origin, Send: send}
+	default:
+		a.fatal("unknown owner setup mode")
 	}
 	// Ordinary sign-in never receives the operator's delivery credentials.
 	mlIssuer := &magiclink.Issuer{
@@ -220,6 +239,7 @@ func (a *App) integrationsIdentity() {
 		BrowserOrigin: browserOrigin,
 		BrowserIssuer: &browserIssuer,
 		HostedOwner:   claim,
+		FirstOwner:    first,
 		Cfg:           cfg,
 		Store:         store,
 		DeviceCodes:   deviceCodeStore,
@@ -251,6 +271,15 @@ func (a *App) integrationsIdentity() {
 	// everybody except the operator.
 	httpSrv.OIDCLookup = httpSrv.DefaultOIDCLookup
 	httpSrv.OIDCSignIn = httpSrv.DefaultOIDCSignIn
+	if socket != "" {
+		closeSocket, err := httpSrv.StartInstaller(socket)
+		if err != nil {
+			a.fatal("installer socket unavailable")
+		}
+		life := newLifetime("identity installer")
+		life.onStop(closeSocket)
+		a.Dependencies = append(a.Dependencies, life)
+	}
 	svc.SetHTTPMounter(httpSrv)
 
 	// Personal access tokens. They live under the v1:identity:identity

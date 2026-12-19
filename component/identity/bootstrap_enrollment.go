@@ -29,16 +29,17 @@ var ErrBootstrapEnrollment = errors.New("ownership enrollment is unavailable or 
 // BootstrapEnrollment contains no login authority. Proof is the server-verified
 // public credential, saved before any graph write so failures can be resumed.
 type BootstrapEnrollment struct {
-	TokenHash     string `json:"-"`
-	UserID        string
-	IdentityID    string
-	Local         bool
-	EmailVerified bool
-	Settings      ClusterSettingsRow
-	OAuth         map[string]string
-	Proof         json.RawMessage `json:",omitempty"`
-	Complete      bool
-	Recovery      bool // Resumes the installer-named owner, including older unclaimed owner rows.
+	FirstOwnerOrigin string `json:",omitempty"`
+	TokenHash        string `json:"-"`
+	UserID           string
+	IdentityID       string
+	Local            bool
+	EmailVerified    bool
+	Settings         ClusterSettingsRow
+	OAuth            map[string]string
+	Proof            json.RawMessage `json:",omitempty"`
+	Complete         bool
+	Recovery         bool // Resumes the installer-named owner, including older unclaimed owner rows.
 }
 
 // OrganizationNameFor is the organization a claim creates: the name the owner
@@ -139,6 +140,18 @@ func ValidateOwnerSetup(settings ClusterSettingsRow) error {
 // arrive only from the verified magic-link finisher. A retry of the same email
 // rotates enrollment authority without replacing the reserved profile or proof.
 func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, settings ClusterSettingsRow, oauth map[string]string, verified bool) (string, error) {
+	return s.beginEnrollmentLocked(ctx, cfg, settings, oauth, verified, "", time.Now().Add(24*time.Hour))
+}
+
+// BeginFirstOwnerLocked reserves the browser-verified owner only for the
+// remaining setup session. It shares the durable credential ceremony.
+func (s *Store) BeginFirstOwnerLocked(ctx context.Context, cfg Config, settings ClusterSettingsRow, origin string, end time.Time) (string, error) {
+	if origin == "" || cfg.LocalPasskeyOnly() || !end.After(time.Now()) {
+		return "", ErrBootstrapEnrollment
+	}
+	return s.beginEnrollmentLocked(ctx, cfg, settings, nil, true, origin, end)
+}
+func (s *Store) beginEnrollmentLocked(ctx context.Context, cfg Config, settings ClusterSettingsRow, oauth map[string]string, verified bool, origin string, end time.Time) (string, error) {
 	if err := ValidateOwnerSetup(settings); err != nil {
 		return "", err
 	}
@@ -149,7 +162,7 @@ func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, 
 	if err != nil {
 		return "", err
 	}
-	if reserved != nil && (reserved.Complete || reserved.Local || !verified || !strings.EqualFold(reserved.Settings.BootstrapEmail, settings.BootstrapEmail)) {
+	if reserved != nil && (reserved.FirstOwnerOrigin != origin || reserved.Complete || reserved.Local || !verified || !strings.EqualFold(reserved.Settings.BootstrapEmail, settings.BootstrapEmail)) {
 		return "", ErrBootstrapEnrollment
 	}
 	bytes := make([]byte, 32)
@@ -165,7 +178,7 @@ func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, 
 	if err != nil {
 		return "", err
 	}
-	row := &BootstrapEnrollment{UserID: uid, IdentityID: iid, Local: cfg.LocalPasskeyOnly(), EmailVerified: verified, Settings: settings, OAuth: oauth}
+	row := &BootstrapEnrollment{FirstOwnerOrigin: origin, UserID: uid, IdentityID: iid, Local: cfg.LocalPasskeyOnly(), EmailVerified: verified, Settings: settings, OAuth: oauth}
 	db, err := s.bootstrapDB()
 	if err != nil {
 		return "", err
@@ -176,10 +189,10 @@ func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, 
 	if reserved != nil {
 		row = reserved
 		payload, _ := json.Marshal(row)
-		_, err = db.ExecContext(ctx, `UPDATE identity_bootstrap_enrollment SET token_hash=$1, payload=$2::jsonb, expires_at=$3 WHERE token_hash=$4`, bootstrapHash(token), string(payload), time.Now().Add(24*time.Hour), reserved.TokenHash)
+		_, err = db.ExecContext(ctx, `UPDATE identity_bootstrap_enrollment SET token_hash=$1, payload=$2::jsonb, expires_at=$3 WHERE token_hash=$4`, bootstrapHash(token), string(payload), end, reserved.TokenHash)
 	} else {
 		payload, _ := json.Marshal(row)
-		_, err = db.ExecContext(ctx, `INSERT INTO identity_bootstrap_enrollment(token_hash,payload,reserved,expires_at) VALUES($1,$2::jsonb,$3,$4)`, bootstrapHash(token), string(payload), !row.Local, time.Now().Add(24*time.Hour))
+		_, err = db.ExecContext(ctx, `INSERT INTO identity_bootstrap_enrollment(token_hash,payload,reserved,expires_at) VALUES($1,$2::jsonb,$3,$4)`, bootstrapHash(token), string(payload), !row.Local, end)
 	}
 	return token, err
 }
