@@ -97,14 +97,14 @@ type OwnershipView struct {
 // StartOwnership runs inside first-owner setup before login is enabled.
 // It never runs as a side effect of reading or upgrading a claimed instance.
 func (e *MemQLEngine) StartOwnership(ctx context.Context, actor, client string) error {
-	_, err := e.ownership(ctx, OwnershipRequest{Actor: actor, Action: "start", Email: client}, true)
+	_, err := e.ownership(ctx, OwnershipRequest{Actor: actor, Action: "start", Email: client}, true, nil)
 	return err
 }
 func (e *MemQLEngine) Ownership(ctx context.Context, r OwnershipRequest) (OwnershipView, error) {
-	return e.ownership(ctx, r, false)
+	return e.ownership(ctx, r, false, nil)
 }
 
-func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start bool) (OwnershipView, error) {
+func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start bool, offers *[]OwnershipOffer) (OwnershipView, error) {
 	var out OwnershipView
 	var written []memorynodes.Node
 	r.Actor = BareShortId(r.Actor)
@@ -118,6 +118,9 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return err
 		}
 		tech, business := s.instanceOwner(), s.owner()
+		if offers != nil && (!s.split() || tech == "" || (tech != r.Actor && business != r.Actor)) {
+			return nil
+		}
 		if tech == "" {
 			return errOwnership
 		}
@@ -171,6 +174,47 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		if !activeAuthorityUser(person) || (!ownInstance && !ownOrg && r.Action != "accept") {
 			return errOwnership
 		}
+		canChoose := ownInstance && business == ""
+		canClaim := canChoose && state.Client == "" && !open
+		canRemind := dual && !open
+		canSend := func(scope string) bool {
+			return !open && mayInvite(scope, r.Actor) && !now.Before(state.LastSent.Add(time.Minute))
+		}
+		// Stop before the write path. An expired invitation was cleared in
+		// this transaction's private copy only. Showing a reminder is a write.
+		if offers != nil {
+			if open {
+				if pending.Issuer == r.Actor {
+					*offers = append(*offers, OwnershipOffer{Action: "cancel", Scope: pending.Scope})
+				}
+				return nil
+			}
+			if canClaim {
+				*offers = append(*offers, OwnershipOffer{Action: "claim"})
+			}
+			if canChoose && !state.Deferred {
+				*offers = append(*offers, OwnershipOffer{Action: "defer"})
+			}
+			for _, scope := range []string{"organization", "instance"} {
+				if !canSend(scope) {
+					continue
+				}
+				offer := OwnershipOffer{Action: "transfer", Scope: scope}
+				if canChoose {
+					offer.Action = "assign"
+					offer.Bound = state.Client != ""
+				}
+				*offers = append(*offers, offer)
+			}
+			if canRemind {
+				if p.Disabled {
+					*offers = append(*offers, OwnershipOffer{Action: "enable"})
+				} else {
+					*offers = append(*offers, OwnershipOffer{Action: "snooze"}, OwnershipOffer{Action: "disable"})
+				}
+			}
+			return nil
+		}
 		previousTech, previousBusiness := tech, business
 		switch r.Action {
 		case "start":
@@ -180,22 +224,22 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			state.Client = r.Email
 			business = ""
 		case "home":
-			if dual && !open {
+			if canRemind {
 				out.Reminder = p.show(now)
 			}
 		case "read":
 		case "defer":
-			if !ownInstance || business != "" {
+			if !canChoose {
 				return errOwnership
 			}
 			state.Deferred = true
 		case "claim":
-			if business != "" || !ownInstance || state.Client != "" || open {
+			if !canClaim {
 				return errOwnership
 			}
 			business = tech
 		case "snooze", "disable", "enable":
-			if !dual || open {
+			if !canRemind {
 				return errOwnership
 			}
 			if r.Action == "snooze" && p.Disabled {
@@ -205,7 +249,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			p.Next = now.Add(reminderInterval)
 			out.Reminder = r.Action == "enable"
 		case "invite":
-			if !mayInvite(r.Scope, r.Actor) || open || r.Email == "" || r.Digest == "" || now.Before(state.LastSent.Add(time.Minute)) ||
+			if !canSend(r.Scope) || r.Email == "" || r.Digest == "" ||
 				strings.EqualFold(r.Email, stringFromAny(person["primaryEmail"])) ||
 				business == "" && state.Client != "" && r.Email != state.Client {
 				return errOwnership
