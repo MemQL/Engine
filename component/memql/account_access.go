@@ -63,7 +63,7 @@ func loadAccountAccess(ctx context.Context, db bun.IDB, accountID string) (*acco
 
 func (s *accountAccessState) owner() string {
 	owner := BareShortId(stringFromAny(accountRowPayload(s.account)["ownerUserId"]))
-	if owner != "" || BareShortId(s.account.ID) != "self" {
+	if owner != "" || BareShortId(s.account.ID) != "self" || s.split() {
 		return owner
 	}
 	// A self row may carry no owner attribution. Resolve only one
@@ -144,12 +144,16 @@ func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 	if userID == s.owner() {
 		return auth.AccountOwner
 	}
-	if BareShortId(s.account.ID) == "self" {
+	if !s.split() && BareShortId(s.account.ID) == "self" {
 		// Primary roles keep their existing cluster meaning. Client roles
 		// never change identity:user.role or acquire cluster capabilities.
 		if role := stringFromAny(accountRowPayload(user)["role"]); auth.IsClusterOperator(auth.Role(role)) {
 			return accountRoleForClusterRole(role)
 		}
+	}
+	if s.split() && s.operator(userID) {
+		row, _ := s.member(userID)
+		return approvedPrimaryRole(accountRowPayload(row), userID)
 	}
 	if row, ok := s.member(userID); ok {
 		role := auth.AccountRole(stringFromAny(accountRowPayload(row)["organizationRole"]))
@@ -246,6 +250,9 @@ func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
 // person, at a role below the actor's (MayManageAccountMember).
 func (s *accountAccessState) placesNewMembers(actor, target string) bool {
 	if BareShortId(s.account.ID) == "self" {
+		if s.split() {
+			return actor == s.owner()
+		}
 		return s.clusterOwner(actor)
 	}
 	if auth.AccountRoleRank(s.inAccount(actor)) < auth.AccountRoleRank(auth.AccountAdmin) {
@@ -268,7 +275,7 @@ func (s *accountAccessState) assignsApps(userID string) bool {
 // staff as its Developer. On the primary account the cluster owner is its
 // Owner.
 func (s *accountAccessState) manager(userID string) auth.AccountRole {
-	if BareShortId(s.account.ID) == "self" && s.clusterOwner(userID) {
+	if !s.split() && BareShortId(s.account.ID) == "self" && s.clusterOwner(userID) {
 		return auth.AccountOwner
 	}
 	return s.role(userID)
@@ -672,6 +679,9 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 	op := stringFromAny(args["operation"])
 	accountID := BareShortId(s.account.ID)
 	change := accountAuthorityMutation{}
+	if op == "transfer" && s.split() {
+		return nil, errOwnership
+	}
 	if op == "transfer" && accountID == "self" {
 		change.primaryOwner = BareShortId(stringFromAny(args["userId"]))
 	}
@@ -887,7 +897,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			if op == "groupMembers" && current == "" {
 				return nil, errors.New("account_member_refused: the person must belong to this account")
 			}
-			if accountID == "self" && op == "members" {
+			if accountID == "self" && !s.split() && op == "members" {
 				p := accountRowPayload(u)
 				global := string(memberNext)
 				if memberNext == auth.AccountMember {

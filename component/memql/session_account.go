@@ -237,7 +237,20 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 	if inPrimary {
 		// In the primary account cluster roles keep their meaning, so the role
 		// shown there is the cluster role.
-		add(primary, string(role))
+		label := string(role)
+		p := accountRowPayload(accounts[primary])
+		if boolFromAny(p["separateOwnership"]) {
+			if BareShortId(stringFromAny(p["ownerUserId"])) == userID {
+				if role == auth.RoleOwner {
+					label = "owner"
+				} else {
+					label = "organization-owner"
+				}
+			} else if role == auth.RoleOwner {
+				label = "instance-owner"
+			}
+		}
+		add(primary, label)
 	}
 	for account, accountRole := range clientRoles {
 		add(account, string(accountRole))

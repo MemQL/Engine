@@ -51,6 +51,13 @@ func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error) {
 	if err != nil || !found {
 		return "", err
 	}
+	if boolFromAny(accountRowPayload(self)["separateOwnership"]) {
+		owners, err := activePrimaryOwners(ctx, db)
+		if err != nil || len(owners) != 1 {
+			return "", err
+		}
+		return owners[0], nil
+	}
 	owner := BareShortId(stringFromAny(accountRowPayload(self)["ownerUserId"]))
 	if owner == "" {
 		return "", nil

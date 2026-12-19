@@ -286,8 +286,9 @@ type accountScopeMemo struct {
 }
 
 type clientRolesEntry struct {
-	once  sync.Once
-	roles map[string]auth.AccountRole
+	primary primaryAccess
+	once    sync.Once
+	roles   map[string]auth.AccountRole
 }
 
 // markedScopeKey names one marked scope: the bare id of the person the mark is

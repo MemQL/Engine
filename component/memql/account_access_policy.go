@@ -201,7 +201,22 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // account asked about, the directory once per request however many accounts.
 // A state that cannot be loaded bars, as it does for a client's own person.
 func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account string, subject auth.Subject, d auth.Decision) auth.Decision {
-	if account == "" || BareShortId(account) == "self" {
+	if BareShortId(account) == "self" {
+		if allowed, judged := e.allowedSetFor(ctx); judged {
+			if allowed.primary.split && allowed.primary.role != auth.AccountOwner && !(d.Resource == "app:interface" && d.Verb == auth.VerbRead) {
+				if allowed.primary.role == "" || allowed.primary.role == auth.AccountViewer && d.Verb != auth.VerbRead {
+					d.Held = false
+					d.Barred = true
+				}
+			}
+		} else if subject.UserId != "" && e != nil && e.database() != nil && !organizationOperator(ctx) && (d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Resource == "app:accounts" || d.Resource == "app:users") {
+			if s, err := e.accountAccessFor(ctx, account); err == nil && s.split() && s.owner() == BareShortId(subject.UserId) && !d.Barred && (d.Held || d.Source != auth.SourceUser && d.Source != auth.SourceGroup) {
+				d.Held = d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Verb == auth.VerbRead
+			}
+		}
+		return d
+	}
+	if account == "" {
 		return d
 	}
 	operator := auth.IsClusterOperator(subject.Role)

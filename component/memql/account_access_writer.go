@@ -167,7 +167,7 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	if apps != nil {
 		p["allowedApps"] = apps
 	}
-	if groupID == "acct-"+accountID && accountID != "self" {
+	if groupID == "acct-"+accountID && (accountID != "self" || s.split()) {
 		stored := accountRowPayload(s.members[memberID])
 		approves := !remove && origin == "added" && w.actor != "" && w.actor != BareShortId(userID) &&
 			auth.MayManageAccountMember(s.inAccount(w.actor), "", next)

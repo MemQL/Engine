@@ -21,7 +21,10 @@ import (
 const accountAuthorityLock = `SELECT pg_advisory_xact_lock(1297173610, 0)`
 
 type accountAuthorityMutationKey struct{}
-type accountAuthorityMutation struct{ primaryOwner string }
+type accountAuthorityMutation struct {
+	primaryOwner string
+	ownership    bool
+}
 
 func accountAuthorityConcept(concept string) bool {
 	return concept == conceptIdentityUser || concept == "v1:accounts:account" || concept == conceptIdentityGroupMembership || concept == conceptIdentityGroup
@@ -158,6 +161,10 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 	case "v1:accounts:account":
 		owner := BareShortId(stringFromAny(next["ownerUserId"]))
 		oldOwner := BareShortId(stringFromAny(before["ownerUserId"]))
+		split := boolFromAny(next["separateOwnership"])
+		if (split || boolFromAny(before["separateOwnership"])) && (BareShortId(node.ID) != "self" || !change.ownership && (owner != oldOwner || !reflect.DeepEqual(before["separateOwnership"], next["separateOwnership"]) || next["status"] != "active")) {
+			return errors.New("ownership_managed: use the verified ownership handoff")
+		}
 		if oldOwner != "" && owner != oldOwner && !authorized {
 			return errors.New("account_owner_transfer_required: use the account ownership transfer")
 		}
@@ -192,7 +199,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				owner = stood
 			}
 		}
-		if owner == "" && stringFromAny(next["status"]) == "active" {
+		if !split && owner == "" && stringFromAny(next["status"]) == "active" {
 			// The self seed precedes the first ownership ceremony. Existing
 			// unowned rows are repaired only from one unambiguous cluster owner.
 			owners, err := activePrimaryOwners(ctx, db)
@@ -219,7 +226,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			if !exists || !activeAuthorityUser(accountRowPayload(user)) {
 				return errors.New("account_owner_required: choose an active person as the account owner")
 			}
-			if BareShortId(node.ID) == "self" && stringFromAny(accountRowPayload(user)["role"]) != "owner" {
+			if !split && BareShortId(node.ID) == "self" && stringFromAny(accountRowPayload(user)["role"]) != "owner" {
 				return errors.New("account_owner_required: the primary account belongs to the cluster owner")
 			}
 		}

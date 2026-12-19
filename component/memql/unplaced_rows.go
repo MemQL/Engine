@@ -835,6 +835,9 @@ func primaryOwnerFrom(self memorynodes.MemoryNode, users map[string]memorynodes.
 		return ""
 	}
 	state := &accountAccessState{account: self, users: users}
+	if state.split() {
+		return state.instanceOwner()
+	}
 	owner := state.owner()
 	if owner == "" || !state.clusterOwner(owner) {
 		return ""

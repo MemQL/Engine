@@ -24,8 +24,9 @@ import (
 // FirstOwner enables the invitation-based hosted setup. This transport
 // never grants ordinary browser sign-in or lets the browser choose an origin.
 type FirstOwner struct {
-	Origin string
-	Send   func(context.Context, string, string, time.Duration) error
+	Ownership *Ownership
+	Origin    string
+	Send      func(context.Context, string, string, time.Duration) error
 }
 
 const (
@@ -267,6 +268,10 @@ func (s *Server) mountFirstOwner(mux *http.ServeMux, wrap func(http.HandlerFunc)
 	if s.FirstOwner == nil {
 		return
 	}
+	if s.FirstOwner.Ownership != nil {
+		mux.HandleFunc("OPTIONS /auth/ownership", wrap(s.cors(s.handleOptions)))
+		mux.HandleFunc("POST /auth/ownership", wrap(s.cors(s.ownershipRequest)))
+	}
 	for _, op := range []string{"status", "exchange", "send", "verify", "resume"} {
 		mux.HandleFunc("OPTIONS "+firstPath+op, wrap(s.cors(s.handleOptions)))
 		mux.HandleFunc("POST "+firstPath+op, wrap(s.cors(s.firstOwnerRequest)))
@@ -404,6 +409,12 @@ func (s *Server) firstOwnerRequest(w http.ResponseWriter, r *http.Request) {
 		h.First = strings.TrimSpace(in.First)
 		h.Last = strings.TrimSpace(in.Last)
 		h.Email = strings.ToLower(strings.TrimSpace(in.Email))
+		// A managed recipient cannot be the initial installer. Reject
+		// before reserving a credential or writing either principal.
+		if o := s.FirstOwner.Ownership; o != nil && o.Client != "" && strings.EqualFold(h.Email, o.Client) {
+			http.Error(w, "invalid", 400)
+			return
+		}
 		if !validName(h.First) || !validName(h.Last) || len(h.Email) > 254 || strings.ContainsAny(h.Email, "\r\n\x00") || identity.ValidateOwnerSetup(s.ownerSettings(h)) != nil {
 			http.Error(w, "invalid", 400)
 			return

@@ -194,6 +194,9 @@ func (e *MemQLEngine) clusterOwnerArmPredicate(ctx context.Context, concept stri
 	if !rowAuthzIsClusterOwner(ctx) || !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
 		return &constantBoolExpression{value: true}
 	}
+	if a, ok := e.allowedSetFor(ctx); ok && a.primary.split && a.primary.role != auth.AccountOwner {
+		return &constantBoolExpression{value: false}
+	}
 	return recordedAccountMatch(concept, primaryAccountSpellings())
 }
 
@@ -221,7 +224,11 @@ func operatorRecordConcept(concept string) bool {
 // account, and the tier decides. The kind is asked first, so no other kind
 // costs a read. Safe on a nil engine.
 func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept string) bool {
-	return operatorRecordConcept(concept) && e.primaryOwnerActs(ctx)
+	if !operatorRecordConcept(concept) || !e.primaryOwnerActs(ctx) {
+		return false
+	}
+	a, _ := e.allowedSetFor(ctx)
+	return !a.primary.split
 }
 
 // primaryOwnerActs reports whether the actor on ctx acts in the OWNER ROLE BY

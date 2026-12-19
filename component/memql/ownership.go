@@ -1,0 +1,322 @@
+package memql
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/core/id"
+	"github.com/uptrace/bun"
+)
+
+// The user with the cluster owner role operates the instance. The primary
+// account's ownerUserId controls its business. A blank assignment is meaningful.
+func (s *accountAccessState) split() bool {
+	return BareShortId(s.account.ID) == "self" && boolFromAny(accountRowPayload(s.account)["separateOwnership"])
+}
+
+func (s *accountAccessState) instanceOwner() string {
+	var who string
+	for uid := range s.users {
+		if s.clusterOwner(uid) {
+			if who != "" {
+				return ""
+			}
+			who = uid
+		}
+	}
+	return who
+}
+
+// Automatic placement of technical staff in acct-self is never a
+// business grant. Only governed membership actions set clientApprovedBy.
+func approvedPrimaryRole(p map[string]any, user string) auth.AccountRole {
+	approver := BareShortId(stringFromAny(p["clientApprovedBy"]))
+	if p["status"] != "active" || approver == "" || approver == BareShortId(user) {
+		return ""
+	}
+	return membershipAccountRole(p)
+}
+
+const reminderInterval = 30 * 24 * time.Hour
+
+var errOwnership = errors.New("ownership unavailable or no longer authorized")
+
+type ownershipPreference struct {
+	Next     time.Time
+	Disabled bool
+}
+
+func (p *ownershipPreference) show(now time.Time) bool {
+	if p.Disabled || now.Before(p.Next) {
+		return false
+	}
+	p.Next = now.Add(reminderInterval)
+	return true
+}
+
+type ownerInvitation struct {
+	Scope, Issuer, Email, Subject, Digest string
+	Expires                               time.Time
+}
+type ownerSettings struct {
+	Client     string
+	Preference ownershipPreference
+	Deferred   bool
+	Pending    ownerInvitation
+	LastSent   time.Time
+}
+
+// OwnershipRequest is internal to Identity. Actor is the verified person,
+// Digest is a digest of the single-use invitation, never the bearer value.
+type OwnershipRequest struct {
+	Actor, Action, Scope, Email, Subject, Digest string
+}
+
+type OwnershipView struct {
+	Instance         bool      `json:"instance,omitempty"`
+	Organization     bool      `json:"organization,omitempty"`
+	InstanceName     string    `json:"instanceName,omitempty"`
+	OrganizationName string    `json:"organizationName,omitempty"`
+	Choose           bool      `json:"choose,omitempty"`
+	Deferred         bool      `json:"deferred,omitempty"`
+	Managed          bool      `json:"managed,omitempty"`
+	Reminder         bool      `json:"reminder,omitempty"`
+	Disabled         bool      `json:"disabled,omitempty"`
+	Next             time.Time `json:"next"`
+	Pending          string    `json:"pending,omitempty"`
+	Recipient        string    `json:"recipient,omitempty"`
+	// Available to Identity only after proof. Never sent to a browser.
+	Subject string `json:"-"`
+}
+
+// StartOwnership runs inside first-owner setup before login is enabled.
+// It never runs as a side effect of reading or upgrading a claimed instance.
+func (e *MemQLEngine) StartOwnership(ctx context.Context, actor, client string) error {
+	_, err := e.ownership(ctx, OwnershipRequest{Actor: actor, Action: "start", Email: client}, true)
+	return err
+}
+func (e *MemQLEngine) Ownership(ctx context.Context, r OwnershipRequest) (OwnershipView, error) {
+	return e.ownership(ctx, r, false)
+}
+
+func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start bool) (OwnershipView, error) {
+	var out OwnershipView
+	var written []memorynodes.Node
+	r.Actor = BareShortId(r.Actor)
+	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
+	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		s, err := loadAccountAccess(ctx, tx, "self")
+		if err != nil {
+			return err
+		}
+		tech, business := s.instanceOwner(), s.owner()
+		if tech == "" {
+			return errOwnership
+		}
+		var state ownerSettings
+		var before []byte
+		if s.split() {
+			if err := tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id='self' FOR UPDATE").Scan(&before); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(before, &state); err != nil {
+				return err
+			}
+			if start {
+				if tech != r.Actor || state.Client != r.Email {
+					return errOwnership
+				}
+				return nil
+			}
+		} else if !start || tech != r.Actor || business != tech {
+			return errOwnership
+		}
+		now := time.Now().UTC()
+		p := &state.Preference
+		pending := &state.Pending
+		if !now.Before(pending.Expires) {
+			*pending = ownerInvitation{}
+		}
+		open := pending.Scope != ""
+		ownInstance, ownOrg := tech == r.Actor, business != "" && business == r.Actor
+		dual := ownInstance && ownOrg
+		mayInvite := func(scope, who string) bool {
+			switch scope {
+			case "instance":
+				return business != "" && who == tech
+			case "organization":
+				return who == business && business != "" || business == "" && who == tech
+			}
+			return false
+		}
+		proof := func() bool {
+			return open && r.Digest != "" && r.Digest == pending.Digest && mayInvite(pending.Scope, pending.Issuer)
+		}
+		if r.Action == "inspect" {
+			if !proof() {
+				return errOwnership
+			}
+			out.Pending, out.Recipient, out.Subject = pending.Scope, pending.Email, pending.Subject
+			return nil
+		}
+		person := accountRowPayload(s.users[r.Actor])
+		if !activeAuthorityUser(person) || (!ownInstance && !ownOrg && r.Action != "accept") {
+			return errOwnership
+		}
+		previousTech, previousBusiness := tech, business
+		switch r.Action {
+		case "start":
+			if !start || r.Email != "" && strings.EqualFold(r.Email, stringFromAny(person["primaryEmail"])) {
+				return errOwnership
+			}
+			state.Client = r.Email
+			business = ""
+		case "home":
+			if dual && !open {
+				out.Reminder = p.show(now)
+			}
+		case "read":
+		case "defer":
+			if !ownInstance || business != "" {
+				return errOwnership
+			}
+			state.Deferred = true
+		case "claim":
+			if business != "" || !ownInstance || state.Client != "" || open {
+				return errOwnership
+			}
+			business = tech
+		case "snooze", "disable", "enable":
+			if !dual || open {
+				return errOwnership
+			}
+			if r.Action == "snooze" && p.Disabled {
+				return errOwnership
+			}
+			p.Disabled = r.Action == "disable"
+			p.Next = now.Add(reminderInterval)
+			out.Reminder = r.Action == "enable"
+		case "invite":
+			if !mayInvite(r.Scope, r.Actor) || open || r.Email == "" || r.Digest == "" || now.Before(state.LastSent.Add(time.Minute)) ||
+				strings.EqualFold(r.Email, stringFromAny(person["primaryEmail"])) ||
+				business == "" && state.Client != "" && r.Email != state.Client {
+				return errOwnership
+			}
+			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Expires: now.Add(24 * time.Hour)}
+			state.LastSent = now
+		case "cancel", "deliveryFailure":
+			if !open || pending.Issuer != r.Actor || r.Action == "deliveryFailure" && !proof() {
+				return errOwnership
+			}
+			*pending = ownerInvitation{}
+		case "accept":
+			state.LastSent = time.Time{}
+			if !proof() || r.Actor == pending.Issuer || pending.Subject != "" && r.Actor != pending.Subject ||
+				!strings.EqualFold(pending.Email, stringFromAny(person["primaryEmail"])) || auth.RoleAccountScope(auth.Role(stringFromAny(person["role"]))) != "" {
+				return errOwnership
+			}
+			if pending.Scope == "instance" {
+				tech = r.Actor
+			} else {
+				business = r.Actor
+			}
+			*pending = ownerInvitation{}
+		default:
+			return errOwnership
+		}
+		if previousTech != tech || previousBusiness != business {
+			ctx, w := e.newAccountAccessWriter(ctx, tx, s, r.Actor, accountAuthorityMutation{primaryOwner: tech, ownership: true}, "ownership")
+			if previousTech != tech {
+				for _, x := range []struct{ uid, role string }{{previousTech, "viewer"}, {tech, "owner"}} {
+					u := accountRowPayload(s.users[x.uid])
+					u["role"] = x.role
+					if err := w.appendRow(ctx, conceptIdentityUser, x.uid, u); err != nil {
+						return err
+					}
+				}
+			}
+			if previousTech != tech && previousTech != business {
+				if err := w.writeMember(ctx, "acct-self", previousTech, "", true, nil, membershipOriginTransfer); err != nil {
+					return err
+				}
+			}
+			if business != "" {
+				if _, exists := s.member(business); !exists {
+					if err := w.writeMember(ctx, "acct-self", business, auth.AccountMember, false, nil, membershipOriginTransfer); err != nil {
+						return err
+					}
+				}
+			}
+			account := accountRowPayload(s.account)
+			account["separateOwnership"] = true
+			account["accessRevision"] = id.NewShortId()
+			delete(account, "ownerUserId")
+			if business != "" {
+				account["ownerUserId"] = conceptIdentityUser + ":" + business
+			}
+			if err := w.appendRow(ctx, conceptAccount, "self", account); err != nil {
+				return err
+			}
+			// Only remove membership introduced for ownership. An independent
+			// assignment survives a handoff.
+			if previousBusiness != business && previousBusiness != "" && previousBusiness != tech {
+				if row, ok := s.member(previousBusiness); ok && accountRowPayload(row)["origin"] == membershipOriginTransfer {
+					if err := w.writeMember(ctx, "acct-self", previousBusiness, "", true, nil, membershipOriginTransfer); err != nil {
+						return err
+					}
+				}
+			}
+			if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
+				"occurredAt": now.Format(time.RFC3339Nano), "category": "admin", "action": "ownership_" + r.Action, "actorUserId": conceptIdentityUser + ":" + r.Actor,
+				"actorRole": person["role"], "targetType": "account", "targetId": "self", "outcome": "success",
+				"detail": map[string]any{"instance": tech, "organization": business, "previousInstance": previousTech, "previousOrganization": previousBusiness},
+			}); err != nil {
+				return err
+			}
+			written = w.written
+			*p = ownershipPreference{}
+			state.Deferred = false
+			if business == tech && r.Action == "claim" {
+				out.Reminder = p.show(now)
+			}
+		}
+		out.Instance, out.Organization = tech == r.Actor, business == r.Actor
+		out.InstanceName = stringFromAny(accountRowPayload(s.users[tech])["displayName"])
+		out.OrganizationName = stringFromAny(accountRowPayload(s.users[business])["displayName"])
+		out.Choose, out.Managed, out.Deferred = business == "", state.Client != "", state.Deferred
+		if pending.Issuer == r.Actor {
+			out.Pending, out.Recipient = pending.Scope, pending.Email
+		}
+		if business == "" && state.Client != "" {
+			out.Recipient = state.Client
+		}
+		if tech == business {
+			out.Disabled, out.Next = p.Disabled, p.Next
+		}
+		raw, err := json.Marshal(state)
+		if err != nil {
+			return err
+		}
+		var old ownerSettings
+		if !start && json.Unmarshal(before, &old) == nil && old == state {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self',?::jsonb) ON CONFLICT (account_id) DO UPDATE SET state=excluded.state", string(raw))
+		return err
+	})
+	if err != nil {
+		return OwnershipView{}, err
+	}
+	if len(written) > 0 {
+		e.announceAccountAccessWrites(ctx, r.Actor, written)
+	}
+	return out, nil
+}

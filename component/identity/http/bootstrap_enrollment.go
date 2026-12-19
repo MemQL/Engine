@@ -11,6 +11,7 @@ import (
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/webauthn"
+	engine "github.com/MemQL/Engine/component/memql"
 )
 
 func bootstrapToken(r *http.Request) (string, bool) {
@@ -230,8 +231,17 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	// Complete the existing self organization before sealing the claim or
 	// issuing a session. All steps in this builtin are idempotent; a failure
 	// resumes under the same claim lock and passkey proof on another replica.
-	if err := s.Store.ConfigureBootstrapOrganization(ctx, row); err != nil {
-		return err
+	// After the roles have split, retrying the old combined setup would
+	// attempt to assign the organization again. Resume only the final seal.
+	initialized := false
+	if s.FirstOwner != nil && s.FirstOwner.Ownership != nil && row.FirstOwnerOrigin != "" {
+		current, err := s.FirstOwner.Ownership.Engine.Ownership(ctx, engine.OwnershipRequest{Actor: row.UserID, Action: "read"})
+		initialized = err == nil && current.Instance
+	}
+	if !initialized {
+		if err := s.Store.ConfigureBootstrapOrganization(ctx, row); err != nil {
+			return err
+		}
 	}
 	if row.Local || row.FirstOwnerOrigin != "" {
 		if err := s.Store.SetUserSignInPolicy(ctx, row.UserID, identity.SignInPolicyPasskeyOnly); err != nil {
@@ -241,6 +251,12 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	// Only hosted email verification supplies mailbox ownership evidence.
 	if row.EmailVerified {
 		if err := s.Store.CreateIdentityMagicLink(ctx, "bootstrap-"+row.UserID, row.UserID, "Verified owner email"); err != nil {
+			return err
+		}
+	}
+	if s.FirstOwner != nil && s.FirstOwner.Ownership != nil && row.FirstOwnerOrigin != "" {
+		o := s.FirstOwner.Ownership
+		if err := o.Engine.StartOwnership(ctx, row.UserID, o.Client); err != nil {
 			return err
 		}
 	}

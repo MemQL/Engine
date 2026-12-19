@@ -1,0 +1,230 @@
+package memql
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/stretchr/testify/require"
+)
+
+func ownerFixture(t *testing.T, client string) (*MemQLEngine, *MemQLEngine) {
+	t.Helper()
+	e, other, _, _, ctx := twoReplicaEngines(t)
+	seedPrincipal(t, e, "operator", auth.RoleOwner)
+	seedPrincipal(t, e, "recipient", auth.Role("viewer"))
+	seedPrincipal(t, e, "staff", auth.RoleDeveloper)
+	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"domainStatus": "unverified", "name": "Primary", "status": "active", "ownerUserId": "v1:identity:user:operator"})
+	seedGroup(t, e, "acct-self", "Primary", "account", "self")
+	seedMembership(t, e, "acct-self", "operator", "active")
+	require.NoError(t, e.StartOwnership(ctx, "operator", client))
+	return e, other
+}
+
+func TestIndependentOwnership(t *testing.T) {
+	e, other := ownerFixture(t, "")
+	ctx := context.Background()
+	op := rankActorCtx("operator", auth.RoleOwner)
+	check := func(person, action string) OwnershipView {
+		v, err := e.Ownership(ctx, OwnershipRequest{Actor: person, Action: action})
+		require.NoError(t, err, action)
+		return v
+	}
+	require.True(t, check("operator", "home").Choose)
+	require.False(t, e.MayAccessAccountContent(op, "self"))
+	require.False(t, e.OrganizationCapable(op, "self", auth.VerbRead, auth.ResourceData))
+	require.True(t, check("operator", "claim").Reminder)
+	require.True(t, e.MayAccessAccountContent(op, "self"))
+	require.False(t, check("operator", "home").Reminder)
+	require.True(t, check("operator", "snooze").Next.After(time.Now().Add(29*24*time.Hour)))
+	v, err := other.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "home"})
+	require.NoError(t, err)
+	require.False(t, v.Reminder)
+	require.True(t, check("operator", "disable").Disabled)
+	require.True(t, check("operator", "enable").Reminder)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "staff", Action: "disable"})
+	require.Error(t, err)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "organization", Email: "recipient@example.test", Digest: "proof"})
+	require.NoError(t, err)
+	require.True(t, check("operator", "read").Organization)
+	_, err = other.Ownership(ctx, OwnershipRequest{Actor: "staff", Action: "accept", Digest: "proof"})
+	require.Error(t, err)
+	v, err = other.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
+	require.NoError(t, err)
+	require.True(t, v.Organization)
+	require.False(t, v.Instance)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
+	require.Error(t, err)
+	require.False(t, e.MayAccessAccountContent(op, "self"))
+	require.False(t, e.OrganizationCapable(op, "self", "execute", "app:deployables/sales"))
+	require.False(t, e.MayAccessAccountContent(rankActorCtx("staff", auth.RoleDeveloper), "self"))
+	a, err := e.PersonAccounts(ctx, "operator")
+	require.NoError(t, err)
+	require.Len(t, a, 1)
+	require.Equal(t, "instance-owner", a[0].Role)
+	a, err = e.PersonAccounts(ctx, "recipient")
+	require.NoError(t, err)
+	require.Len(t, a, 1)
+	require.Equal(t, "organization-owner", a[0].Role)
+	require.True(t, e.MayAccessAccountContent(rankActorCtx("recipient", auth.Role("viewer")), "self"))
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "claim"})
+	require.Error(t, err)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "invite", Scope: "instance", Email: "staff@example.test", Digest: "proof2"})
+	require.Error(t, err)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof2"})
+	require.NoError(t, err)
+	v, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof2"})
+	require.NoError(t, err)
+	require.True(t, v.Instance && v.Organization)
+	require.True(t, check("recipient", "home").Reminder)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "claim"})
+	require.Error(t, err)
+}
+
+func TestManagedOwnership(t *testing.T) {
+	e, _ := ownerFixture(t, "recipient@example.test")
+	for _, r := range []OwnershipRequest{
+		{Actor: "operator", Action: "claim"},
+		{Actor: "operator", Action: "invite", Scope: "organization", Email: "staff@example.test", Digest: "a"},
+		{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "b"},
+	} {
+		_, err := e.Ownership(context.Background(), r)
+		require.Error(t, err)
+	}
+}
+
+func TestOwnershipInterval(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var p ownershipPreference
+	require.True(t, p.show(now))
+	require.False(t, p.show(now.Add(30*24*time.Hour-time.Nanosecond)))
+	require.True(t, p.show(now.Add(30*24*time.Hour)))
+	p.Disabled = true
+	require.False(t, p.show(now.Add(90*24*time.Hour)))
+}
+
+func TestOrganizationApprovalIsIndependentOfClusterRole(t *testing.T) {
+	e, other := ownerFixture(t, "recipient@example.test")
+	ctx := context.Background()
+	invite := func(actor, target string) {
+		_, err := e.Ownership(ctx, OwnershipRequest{Actor: actor, Action: "invite", Scope: "organization", Email: target + "@example.test", Digest: "proof", Subject: target})
+		require.NoError(t, err)
+		_, err = other.Ownership(ctx, OwnershipRequest{Actor: target, Action: "accept", Digest: "proof"})
+		require.NoError(t, err)
+	}
+	invite("operator", "recipient")
+	op := rankActorCtx("operator", auth.RoleOwner)
+	business := rankActorCtx("recipient", auth.Role("viewer"))
+	require.True(t, e.OrganizationCapable(business, "self", "update", auth.ResourceData))
+	require.False(t, e.MayAccessAccountContent(op, "self"))
+	_, err := hierarchyCall(t, e, "operator", auth.RoleOwner, "self", nil)
+	require.Error(t, err)
+	roster, err := hierarchyCall(t, e, "recipient", auth.Role("viewer"), "self", nil)
+	require.NoError(t, err)
+	for _, remove := range []bool{false, true} {
+		roster, err = hierarchyCall(t, e, "recipient", auth.Role("viewer"), "self", map[string]any{"operation": "members", "role": "viewer", "userIds": []string{"operator"}, "revision": roster["revision"], "remove": remove})
+		require.NoError(t, err)
+		require.Equal(t, !remove, other.MayAccessAccountContent(op, "self"))
+		require.False(t, other.OrganizationCapable(op, "self", "update", auth.ResourceData))
+		require.False(t, other.OrganizationCapable(op, "self", "execute", "app:deployables/sales"))
+		v, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
+		require.NoError(t, err)
+		require.True(t, v.Instance && !v.Organization)
+	}
+	seedPrincipal(t, e, "next", auth.Role("viewer"))
+	invite("recipient", "next")
+	require.False(t, other.MayAccessAccountContent(business, "self"))
+	require.True(t, other.MayAccessAccountContent(rankActorCtx("next", auth.Role("viewer")), "self"))
+}
+
+func TestOneReminderAcrossReplicasAndPendingHandoff(t *testing.T) {
+	e, replica := ownerFixture(t, "")
+	ctx := context.Background()
+	run := func(action string) OwnershipView {
+		v, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: action})
+		require.NoError(t, err)
+		return v
+	}
+	run("claim")
+	run("snooze")
+	// The database holds an overdue reminder, as if the browser had been
+	// closed for more than thirty days.
+	_, err := e.database().ExecContext(ctx, `UPDATE identity_ownership SET state=jsonb_set(state,'{Preference,Next}', '"2020-01-01T00:00:00Z"')`)
+	require.NoError(t, err)
+	invite := func(digest string) {
+		_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "organization", Email: "recipient@example.test", Subject: "recipient", Digest: digest})
+		require.NoError(t, err)
+	}
+	invite("cancelled")
+	require.False(t, run("home").Reminder)
+	require.True(t, run("cancel").Organization)
+	_, err = replica.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "cancelled"})
+	require.Error(t, err)
+	type result struct {
+		v   OwnershipView
+		err error
+	}
+	answers := make(chan result, 2)
+	for _, engine := range []*MemQLEngine{e, replica} {
+		go func() {
+			v, err := engine.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "home"})
+			answers <- result{v, err}
+		}()
+	}
+	a, b := <-answers, <-answers
+	require.NoError(t, a.err)
+	require.NoError(t, b.err)
+	require.NotEqual(t, a.v.Reminder, b.v.Reminder)
+	require.True(t, a.v.Next.Equal(b.v.Next))
+	run("disable")
+	_, err = e.database().ExecContext(ctx, `UPDATE identity_ownership SET state=jsonb_set(state,'{LastSent}', '"2020-01-01T00:00:00Z"')`)
+	require.NoError(t, err)
+	invite("expired")
+	_, err = e.database().ExecContext(ctx, `UPDATE identity_ownership SET state=jsonb_set(state,'{Pending,Expires}', '"2020-01-01T00:00:00Z"')`)
+	require.NoError(t, err)
+	_, err = replica.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "expired"})
+	require.Error(t, err)
+	v := run("home")
+	require.True(t, v.Disabled && v.Organization && v.Instance)
+	require.Empty(t, v.Pending)
+}
+
+func TestUnmigratedInstallationsCannotOptInFromTheBrowser(t *testing.T) {
+	e := hierarchyTestEngine(t)
+	seedPrincipal(t, e, "operator", auth.RoleOwner)
+	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"name": "Primary", "domainStatus": "unverified", "status": "active", "ownerUserId": "v1:identity:user:operator"})
+	for _, action := range []string{"start", "claim", "home", "disable", "accept"} {
+		_, err := e.Ownership(context.Background(), OwnershipRequest{Actor: "operator", Action: action})
+		require.Error(t, err)
+	}
+	a, err := e.PersonAccounts(context.Background(), "operator")
+	require.NoError(t, err)
+	require.Len(t, a, 1)
+	require.Equal(t, "owner", a[0].Role)
+}
+
+func TestOwnershipPrimaryRowBoundary(t *testing.T) {
+	mountCatalogKinds(t)
+	e, replica := ownerFixture(t, "")
+	ctx := context.Background()
+	seedRowIn(t, e, catalogBin, "sensitive", "ownerUserId", "recipient", "self", nil)
+	check := func(want bool) {
+		t.Helper()
+		ids := []string{"sensitive"}
+		for _, call := range []context.Context{ownSession(t, replica, "operator", auth.RoleOwner), borrowedRequest(replica, "operator")} {
+			require.Equal(t, want, boundaryRowsSelectedBySQL(t, replica, call, catalogBin, ids)["sensitive"])
+			require.Equal(t, want, boundaryRowsAdmittedByTheGate(t, replica, call, catalogBin, ids)["sensitive"])
+		}
+	}
+	check(false)
+	_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "claim"})
+	require.NoError(t, err)
+	check(true)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "organization", Subject: "recipient", Email: "recipient@example.test", Digest: "proof"})
+	require.NoError(t, err)
+	check(true)
+	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
+	require.NoError(t, err)
+	check(false)
+}

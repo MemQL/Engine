@@ -442,6 +442,7 @@ type judgedActorEntry struct {
 // mark is a context key, not a field of the actor, so a marked and an unmarked
 // context can carry one actor: each adds its own mark when it reads the set.
 type allowedSet struct {
+	primary primaryAccess
 	// accounts is sorted bare account ids.
 	accounts []string
 	// roles is the role each client account in accounts gave the person; the
@@ -648,8 +649,10 @@ func (e *MemQLEngine) resolveAllowedSet(ctx context.Context, ac *auth.AccessCont
 	}
 	var set allowedSet
 	if identified {
-		set.roles = e.clientAccountRoles(ctx, ac.UserId)
-		set.accounts = append(set.accounts, primaryAccountBareId())
+		set.roles, set.primary = e.accountRolesForBoundary(ctx, ac.UserId)
+		if !set.primary.split || set.primary.role != "" {
+			set.accounts = append(set.accounts, primaryAccountBareId())
+		}
 		for account := range set.roles {
 			set.accounts = append(set.accounts, account)
 		}
@@ -1052,6 +1055,11 @@ func contentOwnRow(ctx context.Context, concept string, row map[string]any) bool
 // left would refuse every visitor's form.
 func (e *MemQLEngine) contentRoleWrites(ctx context.Context, account string) bool {
 	account = BareShortId(strings.TrimSpace(account))
+	if account == primaryAccountBareId() {
+		if allowed, judged := e.allowedSetFor(ctx); judged && allowed.primary.split {
+			return auth.AccountRoleRank(allowed.primary.role) >= auth.AccountRoleRank(auth.AccountMember)
+		}
+	}
 	if account == "" || account == primaryAccountBareId() {
 		return true
 	}
@@ -1364,7 +1372,7 @@ func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
 	entries := map[string]struct{}{}
 	for _, account := range allowed.accounts {
 		if account == primaryAccountBareId() {
-			entries[account] = struct{}{}
+			entries[account+"="+string(allowed.primary.role)] = struct{}{}
 			continue
 		}
 		entries[account+"="+string(allowed.roles[account])] = struct{}{}

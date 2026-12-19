@@ -282,7 +282,8 @@ func (e *MemQLEngine) organizationDecision(ctx context.Context, account string, 
 	// and their borrowed work give one answer about such an account. The
 	// primary account and no account are answered below.
 	if e.humanContentOperator(ctx) && strings.TrimSpace(account) != "" &&
-		BareShortId(strings.TrimSpace(account)) != primaryAccountBareId() && !e.MayAccessAccountContent(ctx, account) {
+		!(BareShortId(account) == "self" && resource == "app:interface" && verb == auth.VerbRead) &&
+		!e.MayAccessAccountContent(ctx, account) {
 		return auth.Decision{Verb: verb, Resource: resource, Source: auth.SourceRole, Barred: true}
 	}
 	if strings.TrimSpace(account) != "" && !organizationOperator(ctx) {

@@ -82,32 +82,37 @@ func membershipAccountRole(payload map[string]any) auth.AccountRole {
 // auth.NoteReadFailure, activeGroupIdsForUser's rule: the tolerant answer for
 // a gate that widens, and a caller that would rather refuse can see the note.
 func (e *MemQLEngine) clientAccountRoles(ctx context.Context, userID string) map[string]auth.AccountRole {
-	userID = BareShortId(strings.TrimSpace(userID))
-	if userID == "" || e == nil {
-		return map[string]auth.AccountRole{}
-	}
-	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
-	if memo == nil {
-		return e.resolveClientAccountRoles(ctx, userID)
-	}
-	entry := memo.clientRolesEntry(userID)
-	entry.once.Do(func() { entry.roles = e.resolveClientAccountRoles(ctx, userID) })
-	out := make(map[string]auth.AccountRole, len(entry.roles))
-	for account, role := range entry.roles {
-		out[account] = role
-	}
-	return out
+	roles, _ := e.accountRolesForBoundary(ctx, userID)
+	return roles
 }
 
-// resolveClientAccountRoles is the tolerant form every gate asks through
-// clientAccountRoles: a failed read answers nothing and is noted.
-func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID string) map[string]auth.AccountRole {
-	roles, err := e.readClientAccountRoles(ctx, userID)
-	if err != nil {
-		auth.NoteReadFailure(ctx, err)
-		return map[string]auth.AccountRole{}
+// Resolve the primary restriction in the same snapshot as client roles.
+// Keep self out of the client map and avoid another per-row account lookup.
+type primaryAccess struct {
+	split bool
+	role  auth.AccountRole
+}
+
+func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string) (map[string]auth.AccountRole, primaryAccess) {
+	userID = BareShortId(strings.TrimSpace(userID))
+	entry := &clientRolesEntry{}
+	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
+		entry = memo.clientRolesEntry(userID)
 	}
-	return roles
+	entry.once.Do(func() {
+		roles, err := e.readAccountRoles(ctx, userID, &entry.primary)
+		if err != nil {
+			auth.NoteReadFailure(ctx, err)
+			entry.primary = primaryAccess{split: true}
+			return
+		}
+		entry.roles = roles
+	})
+	out := make(map[string]auth.AccountRole, len(entry.roles))
+	for k, v := range entry.roles {
+		out[k] = v
+	}
+	return out, entry.primary
 }
 
 // readClientAccountRoles is the resolution itself, with a failed read told
@@ -124,6 +129,9 @@ func (e *MemQLEngine) resolveClientAccountRoles(ctx context.Context, userID stri
 // Under accountAuthorityLock it reads on the lock holder's transaction
 // (authorityReader, authority_tx.go says why).
 func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string) (map[string]auth.AccountRole, error) {
+	return e.readAccountRoles(ctx, userID, nil)
+}
+func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, primary *primaryAccess) (map[string]auth.AccountRole, error) {
 	out := map[string]auth.AccountRole{}
 	if e == nil {
 		return out, nil
@@ -146,7 +154,7 @@ func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string)
 		return nil, err
 	}
 	userPayload := accountRowPayload(user)
-	if !found || !activeAuthorityUser(userPayload) {
+	if (!found || !activeAuthorityUser(userPayload)) && primary == nil {
 		return out, nil
 	}
 	operator := auth.IsClusterOperator(auth.Role(stringFromAny(userPayload["role"])))
@@ -161,6 +169,12 @@ func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string)
 	for _, row := range accounts {
 		id := BareShortId(row.ID)
 		p := accountRowPayload(row)
+		if id == "self" && primary != nil && boolFromAny(p["separateOwnership"]) {
+			primary.split = true
+			if found && activeAuthorityUser(userPayload) && p["status"] == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), userID) {
+				primary.role = auth.AccountOwner
+			}
+		}
 		if id == "" || id == "self" || stringFromAny(p["status"]) != "active" {
 			continue
 		}
@@ -170,9 +184,23 @@ func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string)
 		}
 	}
 
+	if !found || !activeAuthorityUser(userPayload) {
+		return map[string]auth.AccountRole{}, nil
+	}
 	members, err := authorityMembershipsForUser(ctx, db, userID)
 	if err != nil {
 		return nil, err
+	}
+	if primary != nil && primary.split && primary.role == "" {
+		if role := approvedPrimaryRole(newestMembership(members, "acct-self", userID), userID); role != "" {
+			group, ok, err := authorityRow(ctx, db, conceptIdentityGroup, "acct-self")
+			if err != nil {
+				return nil, err
+			}
+			if ok && accountOwnGroup(accountRowPayload(group), "self") {
+				primary.role = role
+			}
+		}
 	}
 	placed := map[string]auth.AccountRole{}
 	asked := map[string]bool{}

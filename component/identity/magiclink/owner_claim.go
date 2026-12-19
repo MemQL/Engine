@@ -197,3 +197,23 @@ func (c *OwnerClaim) deliver(ctx context.Context, to, message string) error {
 	_ = client.Quit()
 	return nil
 }
+
+// OwnershipDelivery delivers a single role handoff to the installer's own
+// origin. The invitation grants no session and requires a passkey ceremony.
+func OwnershipDelivery(cfg identity.Config) (func(context.Context, string, string, string) error, error) {
+	sender, err := ownerTransport(cfg, true)
+	if err != nil || sender == nil || cfg.ShellOrigin() == "" {
+		return nil, errOwnerMail
+	}
+	return func(ctx context.Context, address, scope, key string) error {
+		if !mailbox(address) || !linkPart.MatchString(key) || (scope != "organization" && scope != "instance") {
+			return errOwnerMail
+		}
+		role := "Organization Owner"
+		if scope == "instance" {
+			role = "Instance Owner"
+		}
+		link := cfg.ShellOrigin() + "/identity/setup#handoff=" + key
+		return sender.deliver(ctx, address, fmt.Sprintf("You are invited to become %s on %s. Review and accept using a passkey within 24 hours.\r\n\r\n%s\r\n\r\nIf this was unexpected, ignore this message. Never forward this link.\r\n", role, cfg.ShellOrigin(), link))
+	}, nil
+}

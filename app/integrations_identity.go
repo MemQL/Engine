@@ -142,7 +142,12 @@ func (a *App) integrationsIdentity() {
 		if sendErr != nil || cfg.BaseURL != "https://identity."+cfg.Bootstrap.Domain || !slices.Contains(cfg.CORSAllowedOrigins, origin) || cfg.BrandName == "" || cfg.Bootstrap.RegistrationMode != "invite_only" {
 			a.fatal("invalid first-owner invitation configuration")
 		}
-		first = &httpidentity.FirstOwner{Origin: origin, Send: send}
+		delivery, deliveryErr := magiclink.OwnershipDelivery(cfg)
+		roles, roleErr := httpidentity.NewOwnership(a.engine, os.Getenv("MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL"), delivery)
+		if deliveryErr != nil || roleErr != nil {
+			a.fatal("invalid organization handoff configuration")
+		}
+		first = &httpidentity.FirstOwner{Origin: origin, Send: send, Ownership: roles}
 	default:
 		a.fatal("unknown owner setup mode")
 	}

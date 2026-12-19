@@ -16,6 +16,7 @@ use identity.concepts.{ user }
 @belongsTo(cluster)
 concept account {
   allowedApps []string @description("App ceiling assigned only by the primary account owner. Client roles and grants cannot exceed it. An absent value derives from the canonical group's existing app grants.")
+  separateOwnership bool @description("The primary organization names its own business owner independently of the instance owner. Managed by the ownership ceremony.")
   accessRevision string @description("Opaque concurrency witness for atomic account access changes; profile edits do not change it.")
   ownerUserId  string   @description("The real principal owning this organization, stamped from the creator. The synthetic self seed starts unowned; successful ownership setup persists the verified claiming user. Group membership grants authorized organization access separately from this attribution.")
   name         string!  @description("The client's name, as a person would say it. REQUIRED: an account whose name is a placeholder is a row nobody can pick out of a list. The seeded `self` row carries a starter value rather than a real one, and its absent configuredAt says so.")

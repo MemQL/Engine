@@ -51,3 +51,37 @@ Run `make test` with the disposable database image. The HTTP tests exercise
 two replicas, competing browsers, failed delivery, replay, expiry,
 revocation and interruption. The default and local setup paths remain
 separate.
+
+## Independent ownership
+
+A fresh invitation setup with the ownership migration starts with one
+Instance Owner. Until the primary organization has an Organization Owner,
+its business content stays closed to the operator. A self-managed installer
+can explicitly take both assignments. For a managed installation, set
+`MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL` to the client's verified contact
+on **every Identity replica before the first claim**. The initial technical
+recipient must use a different address. The database retains the recipient
+binding, so later changes to an environment variable cannot reopen the claim.
+Each installation needs its own logical database.
+
+Identity serves `POST /auth/ownership` on the invitation-enabled issuer.
+It requires the exact shell origin and a current personal session for
+settings. Each handoff concerns one role. The sender confirms with a fresh
+passkey assertion. A recipient opens a one-use email link valid for 24
+hours, then explicitly accepts using an existing or newly registered
+passkey. Only the acceptance changes the assignment. A canceled or expired
+link grants nothing. There can be one pending handoff at a time.
+
+The cluster role identifies the Instance Owner and the primary account
+names its Organization Owner. The private ownership row holds the original
+binding, outstanding invitation digest and reminder schedule. Engine writes
+the assignments, membership changes and audit event together under its
+authority lock. Reassigning the instance changes the cluster roles and
+revocation epochs. Reassigning the organization alone keeps the instance
+operator and existing account ID. Explicit business permissions and any
+additional application policy still apply.
+
+The migration creates storage. Older installations keep their assignments
+and require a separate reviewed mapping before enabling a split. Do not
+replay the first-owner setup on a claimed installation. Run `make test`
+with a local test database to exercise both modes and concurrent replicas.
