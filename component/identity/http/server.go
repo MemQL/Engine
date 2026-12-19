@@ -40,15 +40,17 @@ import (
 // in app/integrations_identity.go and shared across requests; safe for
 // concurrent use because every dependency is concurrency-safe.
 type Server struct {
-	Cfg         identity.Config
-	Store       *identity.Store
-	Issuer      *identity.JWTIssuer
-	MLIssuer    *magiclink.Issuer
-	MLVerifier  *magiclink.Verifier
-	HostedOwner *magiclink.OwnerClaim
-	Rotator     *refresh.Rotator
-	Audit       identity.AuditLogger
-	Logger      *slog.Logger
+	BrowserOrigin string
+	BrowserIssuer *magiclink.Issuer
+	Cfg           identity.Config
+	Store         *identity.Store
+	Issuer        *identity.JWTIssuer
+	MLIssuer      *magiclink.Issuer
+	MLVerifier    *magiclink.Verifier
+	HostedOwner   *magiclink.OwnerClaim
+	Rotator       *refresh.Rotator
+	Audit         identity.AuditLogger
+	Logger        *slog.Logger
 
 	// ChallengeBackend overrides shared Postgres persistence for an isolated
 	// embedding or test harness. Nil uses Store.DirectDB, never local memory.
@@ -312,6 +314,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 		return identity.SystemActorMiddleware(abuse.SecurityHeadersMiddleware(h))
 	}
 	mux.HandleFunc("GET /.well-known/webauthn", wrap(s.handleWebAuthnOrigins))
+	s.mountBrowserEmail(mux, wrap)
 
 	// POST /auth/magic-link, outside in: cors(), the media-type check, the
 	// anti-abuse stack, the handler.

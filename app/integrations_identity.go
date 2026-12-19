@@ -192,18 +192,26 @@ func (a *App) integrationsIdentity() {
 	// device_code grant on the HTTP server.
 	deviceCodeStore := &devicecode.Store{Engine: a.engine, Logger: a.Logger}
 
+	browserOrigin, delivery, err := magiclink.BrowserMailFromEnv(cfg)
+	if err != nil {
+		a.fatal("browser email configuration rejected", "error", err)
+	}
+	browserIssuer := *mlIssuer
+	browserIssuer.Sender = delivery
 	httpSrv := &httpidentity.Server{
-		HostedOwner: claim,
-		Cfg:         cfg,
-		Store:       store,
-		DeviceCodes: deviceCodeStore,
-		Issuer:      svc.Issuer(),
-		MLIssuer:    mlIssuer,
-		MLVerifier:  mlVerifier,
-		Rotator:     rotator,
-		Audit:       auditLogger,
-		Logger:      a.Logger,
-		Abuse:       abuseMW,
+		BrowserOrigin: browserOrigin,
+		BrowserIssuer: &browserIssuer,
+		HostedOwner:   claim,
+		Cfg:           cfg,
+		Store:         store,
+		DeviceCodes:   deviceCodeStore,
+		Issuer:        svc.Issuer(),
+		MLIssuer:      mlIssuer,
+		MLVerifier:    mlVerifier,
+		Rotator:       rotator,
+		Audit:         auditLogger,
+		Logger:        a.Logger,
+		Abuse:         abuseMW,
 		// An OIDC first sign-in reaches this only once the provider has
 		// VERIFIED the address.
 		OnUserProvisioned: placer.placeFirstSignIn,

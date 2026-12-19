@@ -82,7 +82,7 @@ type magicLinkPeek struct {
 }
 
 // Wrap returns an http.Handler that runs the abuse stack before
-// delegating to next. Only POST /auth/magic-link and POST /login are
+// delegating to next. The JSON, browser email and form issue routes are
 // gated (shouldGate); every other request is delegated unchanged. A
 // gated request reaches next only when every check passed on its whole
 // body.
@@ -228,7 +228,7 @@ func (m *Middleware) shouldGate(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case magicLinkPath, webLoginPath:
+	case magicLinkPath, webLoginPath, "/auth/email/request":
 	default:
 		return false
 	}

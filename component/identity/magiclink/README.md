@@ -1,0 +1,9 @@
+# Browser email sign-in
+
+The first-party interface can offer a one-use sign-in link alongside passkeys. This path only authenticates existing active users whose policy allows email. It cannot create an account, accept an invitation or claim ownership.
+
+Leave the five browser delivery settings unset to keep it disabled. A deployment needs a bootstrapped instance with HTTPS, a static CORS entry for the interface and a same-site identity origin. Set `MEMQL_IDENTITY_BROWSER_ORIGIN` to the exact HTTPS interface origin without a trailing slash. Supply the separate `MEMQL_IDENTITY_BROWSER_SMTP_ADDR` (host and port for implicit TLS), `MEMQL_IDENTITY_BROWSER_SMTP_FROM`, `MEMQL_IDENTITY_BROWSER_SMTP_USERNAME` and `MEMQL_IDENTITY_BROWSER_SMTP_PASSWORD` via protected runtime configuration. Never reuse owner bootstrap credentials. Partial configuration stops startup. Discovery reflects configuration. A separate delivery test is necessary to check the mailbox.
+
+The interface posts to `/auth/email/methods` before offering email. Request queues delivery with a browser-bound cookie. A link can return to the root or one app path on the configured origin. The interface removes the fragment before loading settings. Only a confirmation posts the token to `/auth/email/complete`. The link lasts at most ten minutes. Cancel drops the cookie and attempts to consume any issued request. Queued delivery can still arrive. No binding means no session.
+
+Run `make test` with Docker available. The browser tests use a captured mailbox, check malformed destinations and cookie binding, and exercise cancellation, reuse, refresh and session standing across two replicas. Real mail delivery is outside this suite.
