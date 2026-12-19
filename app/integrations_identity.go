@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"os"
 	"strings"
 	"time"
 
@@ -192,7 +193,24 @@ func (a *App) integrationsIdentity() {
 	// device_code grant on the HTTP server.
 	deviceCodeStore := &devicecode.Store{Engine: a.engine, Logger: a.Logger}
 
-	browserOrigin, delivery, err := magiclink.BrowserMailFromEnv(cfg)
+	// Only the named mail adapter is initialized here. Identity never runs
+	// application routes or the general app background services.
+	var send magiclink.Delivery
+	if name := os.Getenv("MEMQL_IDENTITY_BROWSER_PROVIDER"); name != "" {
+		adapter, ok := a.engine.IntegrationByName(name).(interface {
+			BrowserSignInDelivery(*Wiring) (magiclink.Delivery, error)
+		})
+		if !ok {
+			a.fatal("browser mail provider unavailable")
+		}
+		w := &Wiring{app: a, name: name}
+		send, err = adapter.BrowserSignInDelivery(w)
+		w.done = true
+		if err != nil || send == nil {
+			a.fatal("browser mail provider rejected configuration")
+		}
+	}
+	browserOrigin, delivery, err := magiclink.BrowserMailWithDelivery(cfg, send)
 	if err != nil {
 		a.fatal("browser email configuration rejected", "error", err)
 	}

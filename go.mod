@@ -14,7 +14,7 @@ require (
 	github.com/MemQL/Engine/component/filestore v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/identity v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/identity v1.0.0-alpha.6.login.1
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/memql v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.6

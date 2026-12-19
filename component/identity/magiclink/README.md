@@ -7,3 +7,11 @@ Leave the five browser delivery settings unset to keep it disabled. A deployment
 The interface posts to `/auth/email/methods` before offering email. Request queues delivery with a browser-bound cookie. A link can return to the root or one app path on the configured origin. The interface removes the fragment before loading settings. Only a confirmation posts the token to `/auth/email/complete`. The link lasts at most ten minutes. Cancel drops the cookie and attempts to consume any issued request. Queued delivery can still arrive. No binding means no session.
 
 Run `make test` with Docker available. The browser tests use a captured mailbox, check malformed destinations and cookie binding, and exercise cancellation, reuse, refresh and session standing across two replicas. Real mail delivery is outside this suite.
+
+For an in-process delivery adapter set the exact HTTPS browser origin,
+`MEMQL_IDENTITY_BROWSER_PROVIDER` and `MEMQL_IDENTITY_BROWSER_FROM` on
+the sign-in node only. Do not combine these with browser SMTP settings.
+The selected plug-in supplies only a sign-in delivery callback. No app
+routes, customer lists or campaign jobs run for sign-in. Existing active
+accounts subject to their own sign-in policy are eligible. Never log a
+request body, cookie, response body or the sign-in URL.

@@ -10,29 +10,55 @@ import (
 	"net/smtp"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-type browserMailer struct{ origin, addr, host, username, password, from string }
+type Delivery func(ctx context.Context, from, to, link string, lifetime time.Duration) error
+
+type browserMailer struct {
+	origin, addr, host, username, password, from string
+	delivery                                     Delivery
+}
+
+var linkPart = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
 
 var errBrowserMail = errors.New("browser sign-in delivery unavailable")
 
 // BrowserMailFromEnv never inherits bootstrap credentials. A partial
 // configuration fails closed. Only a static first-party HTTPS origin is valid.
 func BrowserMailFromEnv(cfg identity.Config) (string, Sender, error) {
+	return BrowserMailWithDelivery(cfg, nil)
+}
+
+// BrowserMailWithDelivery accepts one explicitly selected transport. A
+// partial or ambiguous configuration must never fall back to a different one.
+func BrowserMailWithDelivery(cfg identity.Config, delivery Delivery) (string, Sender, error) {
 	get := func(k string) string { return os.Getenv("MEMQL_IDENTITY_BROWSER_" + k) }
 	b := browserMailer{origin: get("ORIGIN"), addr: get("SMTP_ADDR"), username: get("SMTP_USERNAME"), password: get("SMTP_PASSWORD"), from: get("SMTP_FROM")}
-	if b == (browserMailer{}) {
+	external := get("PROVIDER") != ""
+	smtp := b.addr != "" || b.username != "" || b.password != "" || b.from != ""
+	if !external && !smtp && b.origin == "" && get("FROM") == "" && delivery == nil {
 		return "", nil, nil
 	}
 	u, err := url.Parse(b.origin)
 	host, port, e := net.SplitHostPort(b.addr)
 	n, p := strconv.ParseUint(port, 10, 16)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || b.origin != "https://"+u.Host || !slices.Contains(cfg.CORSAllowedOrigins, b.origin) || !strings.HasPrefix(cfg.BaseURL, "https://") || cfg.LocalPasskeyOnly() ||
-		e != nil || p != nil || n == 0 || host == "" || !mailbox(b.from) || b.username == "" || b.password == "" || strings.ContainsAny(b.username+b.password, "\x00\r\n") {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || b.origin != "https://"+u.Host || !slices.Contains(cfg.CORSAllowedOrigins, b.origin) || !strings.HasPrefix(cfg.BaseURL, "https://") || cfg.LocalPasskeyOnly() {
+		return "", nil, errBrowserMail
+	}
+	if external {
+		if smtp || delivery == nil || !mailbox(get("FROM")) {
+			return "", nil, errBrowserMail
+		}
+		b.from = get("FROM")
+		b.delivery = delivery
+		return b.origin, &b, nil
+	}
+	if delivery != nil || get("FROM") != "" || e != nil || p != nil || n == 0 || host == "" || !mailbox(b.from) || b.username == "" || b.password == "" || strings.ContainsAny(b.username+b.password, "\x00\r\n") {
 		return "", nil, errBrowserMail
 	}
 	b.host = host
@@ -50,6 +76,15 @@ func (b *browserMailer) SendMagicLink(ctx context.Context, in SendInput) error {
 	prefix := dest + "#signin="
 	if in.Bootstrap || !mailbox(in.Email) || !strings.HasPrefix(in.LinkURL, prefix) || len(in.LinkURL) != len(prefix)+43 || strings.ContainsAny(in.LinkURL, "\r\n") {
 		return errBrowserMail
+	}
+	if !linkPart.MatchString(in.LinkURL[len(prefix):]) || in.ExpiresIn <= 0 || in.ExpiresIn > 10*time.Minute {
+		return errBrowserMail
+	}
+	if b.delivery != nil {
+		if b.delivery(ctx, b.from, in.Email, in.LinkURL, in.ExpiresIn) != nil {
+			return errBrowserMail
+		}
+		return nil
 	}
 	d := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: b.host}}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
