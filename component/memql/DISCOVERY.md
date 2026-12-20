@@ -4,7 +4,9 @@ A linked app calls `DiscoverySession` in a fresh organization read context.
 It needs a signed-in person, the session's current account, the authority
 store and a loaded registry. The Engine checks current role and membership
 and derives the access revision. The request cannot select a different user
-or account. Return any read failure before publishing an answer.
+or account. If a session has switched on another connection, its previous
+account binding is rejected even when both memberships remain active.
+Discovery never writes an initial account choice. Return any read failure before publishing an answer.
 
 `DiscoverableFunction` checks the Engine gates for a named construct. Keep
 the registry entry in process. The provider must check its own runtime,

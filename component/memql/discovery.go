@@ -15,21 +15,38 @@ type DiscoverySession struct {
 	Revision string
 }
 
-func discoveryActor(ctx context.Context) (string, string, error) {
-	person, _, err := personSessionWithSid(ctx)
+func discoveryActor(ctx context.Context) (string, string, string, error) {
+	person, sid, err := personSessionWithSid(ctx)
 	bound, ok := auth.SessionAccountFromContext(ctx)
 	if err != nil || !ok || bound.Account == "" || auth.OriginFromContext(ctx).IsInternal() || auth.IsRoleTestContext(ctx) {
-		return "", "", ErrCapabilityNotHeld
+		return "", "", "", ErrCapabilityNotHeld
 	}
-	return person, bound.Account, nil
+	return person, bound.Account, sid, nil
+}
+
+// A caller can still belong to the previous account after a switch. Reject a
+// stale request binding independently of membership. SessionAccountFor can
+// establish a default, so use the read-only lookup here.
+func (e *MemQLEngine) checkDiscoveryAccount(ctx context.Context, person, account, sid string) error {
+	row, found, err := readSessionAccount(ctx, e.database(), sid)
+	if err != nil {
+		return err
+	}
+	if found && (BareShortId(row.UserID) != person || row.AccountID != account) {
+		return ErrCapabilityNotHeld
+	}
+	return nil
 }
 
 // DiscoverySession uses the account already bound to this request. It never
 // chooses a default account or writes the person's last-used account.
 func (e *MemQLEngine) DiscoverySession(ctx context.Context) (DiscoverySession, error) {
 	var empty DiscoverySession
-	person, account, err := discoveryActor(ctx)
+	person, account, sid, err := discoveryActor(ctx)
 	if err != nil {
+		return empty, err
+	}
+	if err := e.checkDiscoveryAccount(ctx, person, account, sid); err != nil {
 		return empty, err
 	}
 	accounts, role, err := e.personAccounts(ctx, person)
@@ -66,7 +83,7 @@ func (e *MemQLEngine) DiscoverySession(ctx context.Context) (DiscoverySession, e
 // Providers must still check the account, channel, operation and record policy.
 // This is a trusted in-process read. No registry record goes on the wire.
 func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*Function, bool) {
-	_, account, err := discoveryActor(ctx)
+	_, account, _, err := discoveryActor(ctx)
 	if err != nil {
 		return nil, false
 	}
@@ -103,9 +120,12 @@ type OwnershipOffer struct {
 // OwnershipOffers inspects the same locked assignment and invitation state
 // as the write path. It cannot be selected as an action by an HTTP caller.
 func (e *MemQLEngine) OwnershipOffers(ctx context.Context) ([]OwnershipOffer, error) {
-	person, account, err := discoveryActor(ctx)
+	person, account, sid, err := discoveryActor(ctx)
 	if err != nil || account != "self" {
 		return nil, ErrCapabilityNotHeld
+	}
+	if err := e.checkDiscoveryAccount(ctx, person, account, sid); err != nil {
+		return nil, err
 	}
 	var offers []OwnershipOffer
 	_, err = e.ownership(ctx, OwnershipRequest{Actor: person}, false, &offers)

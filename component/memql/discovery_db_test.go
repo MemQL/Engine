@@ -81,3 +81,27 @@ func TestDiscoverySessionBoundary(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestDiscoveryRejectsAStaleAccountAfterSwitch(t *testing.T) {
+	e := sessionAccountCast(t)
+	restoreGrantResolution(t)
+	e.InstallGrantResolution()
+	person := "primary-owner"
+	ctx := signedIn(t, e, person, auth.RoleOwner, "sid-discovery", nil)
+	bound := func(account string) context.Context {
+		return auth.ContextWithSessionAccount(ctx, person, auth.SessionAccount{Account: account, SetBy: auth.SessionAccountChosen})
+	}
+	old := bound("self")
+	_, err := e.DiscoverySession(old)
+	require.NoError(t, err)
+	require.Empty(t, storedSessionAccountRows(t, e, "sid-discovery"))
+	_, err = callAccountBuiltin(e, ctx, `accountSwitch(accountId: "client")`)
+	require.NoError(t, err)
+	_, err = e.DiscoverySession(old)
+	require.ErrorIs(t, err, ErrCapabilityNotHeld)
+	s, err := e.DiscoverySession(bound("client"))
+	require.NoError(t, err)
+	require.Equal(t, "client", s.Account.AccountID)
+	require.Equal(t, "client", lastAccountOf(t, e, person))
+	require.Len(t, activitiesOfSession(t, e, "sid-discovery"), 1)
+}
