@@ -64,6 +64,7 @@ type ownerInvitation struct {
 	Expires                               time.Time
 }
 type ownerSettings struct {
+	Revision   string `json:",omitempty"`
 	Client     string
 	Preference ownershipPreference
 	Deferred   bool
@@ -74,10 +75,12 @@ type ownerSettings struct {
 // OwnershipRequest is internal to Identity. Actor is the verified person,
 // Digest is a digest of the single-use invitation, never the bearer value.
 type OwnershipRequest struct {
+	Session, Expected, Intent                    string
 	Actor, Action, Scope, Email, Subject, Digest string
 }
 
 type OwnershipView struct {
+	Revision         string    `json:"revision,omitempty"`
 	Instance         bool      `json:"instance,omitempty"`
 	Organization     bool      `json:"organization,omitempty"`
 	InstanceName     string    `json:"instanceName,omitempty"`
@@ -116,6 +119,15 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		s, err := loadAccountAccess(ctx, tx, "self")
 		if err != nil {
 			return err
+		}
+		if r.Session != "" {
+			row, found, err := readSessionAccount(ctx, tx, r.Session)
+			if err != nil {
+				return err
+			}
+			if found && (BareShortId(row.UserID) != r.Actor || row.AccountID != "self") {
+				return ErrCapabilityNotHeld
+			}
 		}
 		tech, business := s.instanceOwner(), s.owner()
 		if offers != nil && (!s.split() || tech == "" || (tech != r.Actor && business != r.Actor)) {
@@ -180,20 +192,25 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		canSend := func(scope string) bool {
 			return !open && mayInvite(scope, r.Actor) && !now.Before(state.LastSent.Add(time.Minute))
 		}
-		// Stop before the write path. An expired invitation was cleared in
-		// this transaction's private copy only. Showing a reminder is a write.
-		if offers != nil {
+		// The version is minted on change, never on inspection. Older rows
+		// already have the primary assignment's opaque access revision.
+		rev := state.Revision
+		if rev == "" {
+			rev = stringFromAny(accountRowPayload(s.account)["accessRevision"])
+		}
+		choices := func() []OwnershipOffer {
+			var available []OwnershipOffer
 			if open {
 				if pending.Issuer == r.Actor {
-					*offers = append(*offers, OwnershipOffer{Action: "cancel", Scope: pending.Scope})
+					available = append(available, OwnershipOffer{Action: "cancel", Scope: pending.Scope})
 				}
-				return nil
+				return available
 			}
 			if canClaim {
-				*offers = append(*offers, OwnershipOffer{Action: "claim"})
+				available = append(available, OwnershipOffer{Action: "claim"})
 			}
 			if canChoose && !state.Deferred {
-				*offers = append(*offers, OwnershipOffer{Action: "defer"})
+				available = append(available, OwnershipOffer{Action: "defer"})
 			}
 			for _, scope := range []string{"organization", "instance"} {
 				if !canSend(scope) {
@@ -204,16 +221,45 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 					offer.Action = "assign"
 					offer.Bound = state.Client != ""
 				}
-				*offers = append(*offers, offer)
+				available = append(available, offer)
 			}
 			if canRemind {
 				if p.Disabled {
-					*offers = append(*offers, OwnershipOffer{Action: "enable"})
+					available = append(available, OwnershipOffer{Action: "enable"})
 				} else {
-					*offers = append(*offers, OwnershipOffer{Action: "snooze"}, OwnershipOffer{Action: "disable"})
+					available = append(available, OwnershipOffer{Action: "snooze"}, OwnershipOffer{Action: "disable"})
 				}
 			}
+			return available
+		}
+		if offers != nil {
+			out.Revision = rev
+			*offers = choices()
 			return nil
+		}
+		// A generated command must still denote precisely the offered
+		// transition. An assignment cannot silently become a transfer.
+		if r.Expected != "" || r.Intent != "" {
+			if r.Expected == "" || r.Expected != rev || r.Session == "" {
+				return errOwnership
+			}
+			allowed := r.Action == "home" && r.Intent == "present" && canRemind && !p.Disabled && !now.Before(p.Next)
+			for _, offer := range choices() {
+				if offer.Action != r.Intent {
+					continue
+				}
+				if offer.Action == "assign" || offer.Action == "transfer" {
+					allowed = (r.Action == "invite" || r.Action == "settings") && r.Scope == offer.Scope
+				} else {
+					allowed = r.Action == r.Intent
+				}
+				if allowed {
+					break
+				}
+			}
+			if !allowed {
+				return errOwnership
+			}
 		}
 		previousTech, previousBusiness := tech, business
 		switch r.Action {
@@ -227,7 +273,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if canRemind {
 				out.Reminder = p.show(now)
 			}
-		case "read":
+		case "read", "settings":
 		case "defer":
 			if !canChoose {
 				return errOwnership
@@ -345,13 +391,20 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		if tech == business {
 			out.Disabled, out.Next = p.Disabled, p.Next
 		}
+		if r.Action == "settings" {
+			// A read may advertise a due reminder, never advance the clock.
+			out.Reminder = canRemind && !p.Disabled && !now.Before(p.Next)
+			out.Revision = rev
+			return nil
+		}
+		var old ownerSettings
+		if !start && previousTech == tech && previousBusiness == business && json.Unmarshal(before, &old) == nil && old == state {
+			return nil
+		}
+		state.Revision = id.NewShortId()
 		raw, err := json.Marshal(state)
 		if err != nil {
 			return err
-		}
-		var old ownerSettings
-		if !start && json.Unmarshal(before, &old) == nil && old == state {
-			return nil
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self',?::jsonb) ON CONFLICT (account_id) DO UPDATE SET state=excluded.state", string(raw))
 		return err

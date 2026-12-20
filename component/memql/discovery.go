@@ -120,17 +120,51 @@ type OwnershipOffer struct {
 // OwnershipOffers inspects the same locked assignment and invitation state
 // as the write path. It cannot be selected as an action by an HTTP caller.
 func (e *MemQLEngine) OwnershipOffers(ctx context.Context) ([]OwnershipOffer, error) {
+	p, err := e.OwnershipPlan(ctx)
+	return p.Offers, err
+}
+
+// OwnershipPlan is an actor-scoped snapshot. No names, contact details,
+// deadlines or invitation material leave Identity through discovery.
+type OwnershipPlan struct {
+	Revision string
+	Offers   []OwnershipOffer
+}
+
+func (e *MemQLEngine) OwnershipPlan(ctx context.Context) (OwnershipPlan, error) {
+	var p OwnershipPlan
 	person, account, sid, err := discoveryActor(ctx)
 	if err != nil || account != "self" {
-		return nil, ErrCapabilityNotHeld
+		return p, ErrCapabilityNotHeld
 	}
-	if err := e.checkDiscoveryAccount(ctx, person, account, sid); err != nil {
-		return nil, err
-	}
-	var offers []OwnershipOffer
-	_, err = e.ownership(ctx, OwnershipRequest{Actor: person}, false, &offers)
+	v, err := e.ownership(ctx, OwnershipRequest{Actor: person, Session: sid}, false, &p.Offers)
 	if err != nil {
-		return nil, err
+		return OwnershipPlan{}, err
 	}
-	return offers, nil
+	p.Revision = v.Revision
+	return p, nil
+}
+
+// OwnershipConcepts checks the actual installed actor and assignment
+// definitions. Expose only the reviewed contact constraint, never a raw
+// concept, a private field's documentation or a person's value.
+func (e *MemQLEngine) OwnershipConcepts() (emailRequired bool, ok bool) {
+	user, err := e.Concepts().Get(conceptIdentityUser)
+	if err != nil {
+		return false, false
+	}
+	account, err := e.Concepts().Get(conceptAccount)
+	if err != nil {
+		return false, false
+	}
+	u, err := flattenConceptFields(user)
+	if err != nil {
+		return false, false
+	}
+	a, err := flattenConceptFields(account)
+	if err != nil {
+		return false, false
+	}
+	email := u["primaryEmail"]
+	return email.Required, email.Type == "string" && email.Required && u["displayName"].Type == "string" && u["role"].Type == "string" && a["ownerUserId"].Type == "string" && a["separateOwnership"].Type == "bool"
 }
