@@ -17,13 +17,7 @@ import (
 // MEMQL_NODE_TYPE.
 func buildSignInNode(serviceLogger *slog.Logger, version string, overrides Overrides) *App {
 	a := newApp(serviceLogger, version, overrides)
-	a.nodeType = node.NodeTypeIdentity
-	// The sign-in node owns the signing keys: it does not verify bearers
-	// against a remote JWKS, so it installs no per-node verifier.
-	a.verifierRequired = false
-	a.configAndAuth()
-	a.databaseAndConcepts()
-	a.engineAndBus()
+	a.signInEngine()
 	a.integrationsIdentity()
 	a.transportBase()
 	a.transportIdentity()
@@ -32,6 +26,18 @@ func buildSignInNode(serviceLogger *slog.Logger, version string, overrides Overr
 	a.Dependencies = append(a.Dependencies, a.grpcServer)
 	a.Dependencies = append(a.Dependencies, a.httpServer)
 	return a
+}
+
+// signInEngine is the sign-in node as far as its engine: configured, on its
+// database, with nothing served yet.
+func (a *App) signInEngine() {
+	a.nodeType = node.NodeTypeIdentity
+	// The sign-in node owns the signing keys: it does not verify bearers
+	// against a remote JWKS, so it installs no per-node verifier.
+	a.verifierRequired = false
+	a.configAndAuth()
+	a.databaseAndConcepts()
+	a.engineAndBus()
 }
 
 // buildAPINode builds the API node: the gRPC and WebSocket surface every

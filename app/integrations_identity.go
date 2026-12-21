@@ -3,8 +3,8 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +21,23 @@ import (
 	"github.com/MemQL/Engine/component/identity/refresh"
 	"github.com/MemQL/Engine/integrations/groups"
 )
+
+// identityStore is the sign-in node's access to its rows.
+func (a *App) identityStore() *identity.Store {
+	return &identity.Store{
+		Engine: a.engine,
+		Logger: a.Logger,
+		// Shared passkey challenges and single-use identity gates resolve the
+		// live connection on every operation, including after recovery.
+		DirectDB: func() *sql.DB {
+			bdb := a.directDBGetter()()
+			if bdb == nil {
+				return nil
+			}
+			return bdb.DB
+		},
+	}
+}
 
 // integrationsIdentity registers integration providers for the sign-in node
 // and builds its identity service: the OAuth-style token endpoints, the
@@ -72,19 +89,7 @@ func (a *App) integrationsIdentity() {
 		a.fatal("failed to construct identity service", "error", err, "component", identity.ComponentName)
 	}
 
-	store := &identity.Store{
-		Engine: a.engine,
-		Logger: a.Logger,
-		// Shared passkey challenges and single-use identity gates resolve the
-		// live connection on every operation, including after recovery.
-		DirectDB: func() *sql.DB {
-			bdb := a.directDBGetter()()
-			if bdb == nil {
-				return nil
-			}
-			return bdb.DB
-		},
-	}
+	store := a.identityStore()
 	// The arrival seams' group placement. Built here because it is the
 	// meeting point of two packages that must not import each other:
 	// component/identity does not depend on integrations/, and
@@ -137,17 +142,19 @@ func (a *App) integrationsIdentity() {
 			a.fatal("owner claim configuration rejected", "error", err)
 		}
 	case "invitation":
+		if err := takesOwnerInvitations(cfg); err != nil {
+			a.fatal("invalid first-owner invitation configuration", "error", err)
+		}
 		send, sendErr := magiclink.FirstOwnerDelivery(cfg)
-		origin := cfg.ShellOrigin()
-		if sendErr != nil || cfg.BaseURL != "https://identity."+cfg.Bootstrap.Domain || !slices.Contains(cfg.CORSAllowedOrigins, origin) || cfg.BrandName == "" || cfg.Bootstrap.RegistrationMode != "invite_only" {
-			a.fatal("invalid first-owner invitation configuration")
+		if sendErr != nil {
+			a.fatal("invalid first-owner invitation configuration", "error", sendErr)
 		}
 		delivery, deliveryErr := magiclink.OwnershipDelivery(cfg)
 		roles, roleErr := httpidentity.NewOwnership(a.engine, os.Getenv("MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL"), delivery)
 		if deliveryErr != nil || roleErr != nil {
 			a.fatal("invalid organization handoff configuration")
 		}
-		first = &httpidentity.FirstOwner{Origin: origin, Send: send, Ownership: roles}
+		first = &httpidentity.FirstOwner{Origin: cfg.ShellOrigin(), Send: send, Ownership: roles}
 	default:
 		a.fatal("unknown owner setup mode")
 	}
@@ -276,6 +283,17 @@ func (a *App) integrationsIdentity() {
 	// everybody except the operator.
 	httpSrv.OIDCLookup = httpSrv.DefaultOIDCLookup
 	httpSrv.OIDCSignIn = httpSrv.DefaultOIDCSignIn
+	if first != nil {
+		// Asked before anything is served: at sign-in the same answer would
+		// turn everybody away, the owner included.
+		_, err := httpSrv.FirstOwnerClaimed(context.Background())
+		if errors.Is(err, httpidentity.ErrOlderClaim) {
+			a.fatal("this instance was claimed before owner invitations: unset MEMQL_IDENTITY_FIRST_OWNER, run this program once with the arguments owner-roles separate, then set it again")
+		}
+		if err != nil {
+			a.fatal("could not establish whether this instance has its owner", "error", err)
+		}
+	}
 	if socket != "" {
 		closeSocket, err := httpSrv.StartInstaller(socket)
 		if err != nil {

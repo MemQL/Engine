@@ -87,15 +87,15 @@ func claimMailbox(t *testing.T) <-chan string {
 	return out
 }
 
-func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
-	keepProcessState(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
+// hostedInstance sets a new hosted instance's environment, on a database of its
+// own, and returns what its claim mailbox receives.
+func hostedInstance(t *testing.T, purpose string) <-chan string {
+	t.Helper()
 	seed := make([]byte, 32)
 	_, err := rand.Read(seed)
 	require.NoError(t, err)
 	for name, value := range map[string]string{
-		"MEMQL_SERVICE_NAME": "memql", "MEMQL_DATABASE_DSN": dbtest.EmptyDatabase(t, "hosted first owner"),
+		"MEMQL_SERVICE_NAME": "memql", "MEMQL_DATABASE_DSN": dbtest.EmptyDatabase(t, purpose),
 		"MEMQL_DEPLOY_PROVIDER": "kubernetes", "MEMQL_IDENTITY_ENABLED": "true",
 		"MEMQL_IDENTITY_BASE_URL": nodesIdentityOrigin, "MEMQL_IDENTITY_BRAND_NAME": "Example Organization",
 		"MEMQL_IDENTITY_SIGNING_KEY_B64":  base64.StdEncoding.EncodeToString(seed),
@@ -106,22 +106,33 @@ func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	mail := claimMailbox(t)
-	nextCode := func() string {
-		select {
-		case message := <-mail:
-			require.False(t, strings.Contains(message, "?ml="))
-			for _, line := range strings.Split(message, "\n") {
-				if code, ok := strings.CutPrefix(line, "Code: "); ok && len(strings.TrimSpace(code)) == 43 {
-					return strings.TrimSpace(code)
-				}
+	return claimMailbox(t)
+}
+
+// claimCode is the one-time code of the next message the claim mailbox receives.
+func claimCode(t *testing.T, mail <-chan string) string {
+	t.Helper()
+	select {
+	case message := <-mail:
+		require.False(t, strings.Contains(message, "?ml="))
+		for _, line := range strings.Split(message, "\n") {
+			if code, ok := strings.CutPrefix(line, "Code: "); ok && len(strings.TrimSpace(code)) == 43 {
+				return strings.TrimSpace(code)
 			}
-			t.Fatal("missing one-time code")
-		case <-time.After(time.Second):
-			t.Fatal("no bootstrap message reached the loopback server")
 		}
-		return ""
+		t.Fatal("missing one-time code")
+	case <-time.After(time.Second):
+		t.Fatal("no bootstrap message reached the loopback server")
 	}
+	return ""
+}
+
+func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
+	keepProcessState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	mail := hostedInstance(t, "hosted first owner")
+	nextCode := func() string { return claimCode(t, mail) }
 	restart := func(t *testing.T) {
 		nodeEnv(t, "identity", loopbackAddress(t))
 		startNode(t, ctx, "hosted restart", buildSignInNode)
