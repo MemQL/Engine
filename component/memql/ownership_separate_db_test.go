@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -78,6 +79,33 @@ func TestSeparatingTheRolesPlacesAnOwnerWhoIsNoMember(t *testing.T) {
 	require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
 	_, member = boundaryState(t, other, "self").member("operator")
 	require.True(t, member)
+}
+
+// Until now an instance role of admin or above opened the organization, with a
+// membership on record or without. Those people keep what they had.
+func TestSeparatingTheRolesTakesNobodysPlace(t *testing.T) {
+	e, other := claimedInstance(t)
+	seedPrincipal(t, e, "manager", auth.RoleAdmin)
+	seedMembership(t, e, "acct-self", "manager", "active")
+	people := map[string]auth.Role{"operator": auth.RoleOwner, "staff": auth.RoleDeveloper, "manager": auth.RoleAdmin, "recipient": "viewer"}
+	places := func() map[string]string {
+		t.Helper()
+		s, out := boundaryState(t, other, "self"), map[string]string{}
+		for person, role := range people {
+			session := ownSession(t, other, person, role)
+			out[person] = fmt.Sprintf("%q opens %v changes %v", s.role(person), other.MayAccessAccountContent(session, "self"),
+				other.OrganizationCapable(session, "self", auth.VerbUpdate, auth.ResourceData))
+		}
+		return out
+	}
+	before := places()
+	require.Equal(t, `"developer" opens true changes true`, before["staff"])
+	require.Equal(t, `"admin" opens true changes true`, before["manager"])
+
+	require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
+	require.Equal(t, before, places())
+	require.NoError(t, e.UndoSeparateOwnership(context.Background(), nothingToRecord))
+	require.Equal(t, before, places())
 }
 
 func TestSeparatingTheRolesIsRefused(t *testing.T) {
@@ -226,4 +254,32 @@ func TestTheSeparationIsUndoneOnlyWhileOnePersonHoldsBothRoles(t *testing.T) {
 	require.NotContains(t, storedVersionOf(t, e, conceptAccount, "self"), "separateOwnership")
 	_, member := boundaryState(t, e, "self").member("recipient")
 	require.False(t, member, "the handover's own membership outlived it")
+}
+
+// While the roles are separate, a role in the organization says nothing about
+// the instance. Once they are one again, an Admin or Developer of the
+// organization would choose instance roles, so the undo waits until nobody
+// holds one by the organization alone.
+func TestTheUndoWaitsForRolesOfTheOrganizationAlone(t *testing.T) {
+	e, _ := claimedInstance(t)
+	ctx := context.Background()
+	require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+	give := func(role string) {
+		t.Helper()
+		roster, err := hierarchyCall(t, e, "operator", auth.RoleOwner, "self", nil)
+		require.NoError(t, err)
+		_, err = hierarchyCall(t, e, "operator", auth.RoleOwner, "self", map[string]any{
+			"operation": "members", "role": role, "userIds": []string{"recipient"}, "revision": roster["revision"]})
+		require.NoError(t, err)
+	}
+	for _, role := range []string{"admin", "developer"} {
+		give(role)
+		rows, settings := installerLeaves(t, e)
+		require.ErrorContains(t, e.UndoSeparateOwnership(ctx, nothingToRecord), "make them Member or Viewer first", role)
+		rowsAfter, settingsAfter := installerLeaves(t, e)
+		require.Equal(t, rows, rowsAfter)
+		require.Equal(t, settings, settingsAfter)
+	}
+	give("member")
+	require.NoError(t, e.UndoSeparateOwnership(ctx, nothingToRecord))
 }

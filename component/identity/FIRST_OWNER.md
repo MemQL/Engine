@@ -114,15 +114,25 @@ and 2 for a wrong command line. A refusal changes nothing. After a lost
 connection, run it again: it says when the roles are already separate. No
 request reaches it. Other nodes follow within a minute.
 
-From then on the [rules above](#independent-ownership) hold: an operator who
-is not the Organization Owner needs a role in the organization to open its
-content. Work nobody is signed in for keeps running for the organization.
+Whoever opened the organization by their instance role keeps that role in it,
+recorded as the owner's approval. From then on the
+[rules above](#independent-ownership) hold: a new operator needs a role in
+the organization to open its content. Work nobody is signed in for keeps
+running for the organization.
 
-With the setting on before the command, Identity does not start and names
-the command. The replicas already running keep serving.
+With the setting on before the command, or beside bootstrap owner fields,
+Identity does not start and says what to do. The replicas already running
+keep serving.
 
-`owner-roles undo` puts everything back as it was, which an earlier version
-needs. First unset the setting on Sites and Identity and wait for every
-replica: an undone claim with the setting on would shut everybody out. The
-undo needs one person in both roles and no open invitation, so it ends with
-the first handover unless the role comes back.
+`owner-roles undo` makes the two roles one again, which an earlier version
+needs:
+
+1. Unset the setting on Sites, then on Identity, and wait for every replica.
+   An undone claim with the setting on would shut everybody out. In the same
+   change put the bootstrap owner fields back or remove all five settings of
+   the claim mailbox: Identity does not start with the mailbox alone.
+2. Run `owner-roles undo` as above. It needs one person in both roles, no
+   open invitation to one, and nobody who is an Admin or Developer of the
+   organization but not of the instance. They would choose instance roles.
+
+After a handover the way back is closed until one person has both roles.

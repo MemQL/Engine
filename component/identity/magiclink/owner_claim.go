@@ -159,7 +159,10 @@ func firstOwnerMailbox(cfg identity.Config) (*OwnerClaim, error) {
 // links are limited to the instance shell and have no sign-in authority.
 func FirstOwnerDelivery(cfg identity.Config) (func(context.Context, string, string, time.Duration) error, error) {
 	b := cfg.Bootstrap
-	if b.OwnerEmail != "" || b.OwnerFirstName != "" || b.OwnerLastName != "" || b.OwnerGender != "" || b.OwnerPhone != "" || b.OwnerPrimaryRole != "" || b.OwnerBirthdate != "" || b.Domain == "" || cfg.ShellOrigin() == "" {
+	if b.OwnerEmail != "" || b.OwnerFirstName != "" || b.OwnerLastName != "" || b.OwnerGender != "" || b.OwnerPhone != "" || b.OwnerPrimaryRole != "" || b.OwnerBirthdate != "" {
+		return nil, errors.New("unset the MEMQL_IDENTITY_BOOTSTRAP_OWNER_ settings: they name the owner of a claim without an invitation")
+	}
+	if b.Domain == "" || cfg.ShellOrigin() == "" {
 		return nil, errOwnerMail
 	}
 	sender, err := firstOwnerMailbox(cfg)

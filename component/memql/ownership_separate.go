@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/core/id"
 	"github.com/uptrace/bun"
@@ -55,11 +56,15 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		}
 
 		ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{primaryOwner: owner, ownership: true}, "ownership")
+		roles := map[string]auth.AccountRole{}
 		account := accountRowPayload(s.account)
 		account["ownerUserId"], account["accessRevision"] = conceptIdentityUser+":"+owner, id.NewShortId()
 		if separate {
 			if err := w.placeOwner(ctx, owner); err != nil {
 				return err
+			}
+			for user := range s.users {
+				roles[user] = s.role(user)
 			}
 			account["separateOwnership"] = true
 			_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self','{}')")
@@ -75,12 +80,18 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 			if state.Pending.Scope != "" && time.Now().Before(state.Pending.Expires) {
 				return errors.New("an owner invitation is open: cancel it first")
 			}
+			if s.managesWithoutInstanceRole() {
+				return errors.New("somebody is an Admin or Developer of the organization and not of the instance: make them Member or Viewer first")
+			}
 			delete(account, "separateOwnership")
 		}
 		if err != nil {
 			return err
 		}
 		if err := w.appendRow(ctx, conceptAccount, "self", account); err != nil {
+			return err
+		}
+		if err := w.keepRoles(ctx, owner, roles); err != nil {
 			return err
 		}
 		if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
@@ -97,4 +108,34 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		e.announceAccountAccessWrites(ctx, "", written)
 	}
 	return err
+}
+
+// keepRoles gives back the roles people held in the organization by their
+// instance role alone. Separated, such a role counts only with the approval of
+// somebody in the organization, here its owner's.
+func (w *accountAccessWriter) keepRoles(ctx context.Context, owner string, roles map[string]auth.AccountRole) error {
+	installer := w.actor
+	w.actor = owner
+	defer func() { w.actor = installer }()
+	for user, role := range roles {
+		if w.s.role(user) == role {
+			continue
+		}
+		if err := w.writeMember(ctx, "acct-self", user, role, false, nil, "added"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// managesWithoutInstanceRole is somebody who manages the organization's people
+// by a role in it alone. Where the owner roles are one, managing them is
+// choosing instance roles.
+func (s *accountAccessState) managesWithoutInstanceRole() bool {
+	for user := range s.users {
+		if user != s.owner() && !s.operator(user) && auth.AccountRoleRank(s.role(user)) >= auth.AccountRoleRank(auth.AccountAdmin) {
+			return true
+		}
+	}
+	return false
 }

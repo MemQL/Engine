@@ -132,6 +132,10 @@ func TestAnOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
 		ownerInvitations(t, true)
 		settingRefused(t)
 	})
+	t.Run("the setting beside the earlier claim's owner stops the start", func(t *testing.T) {
+		t.Setenv("MEMQL_IDENTITY_FIRST_OWNER", "invitation")
+		refused(t, runNodeProgram(ctx), "unset the MEMQL_IDENTITY_BOOTSTRAP_OWNER_ settings")
+	})
 	t.Run("the command refuses what it cannot do", func(t *testing.T) {
 		for _, args := range [][]string{{"owner-roles"}, {"owner-roles", "apart"}, {"owner-roles", "separate", "now"}} {
 			run := runNodeProgram(ctx, args...)
