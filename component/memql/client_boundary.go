@@ -1046,24 +1046,25 @@ func contentOwnRow(ctx context.Context, concept string, row map[string]any) bool
 // records that the caller already reaches: does it let them change the
 // account's data? A Viewer's place does not. Member and above do.
 //
-// Two accounts are not asked. The primary account is not a client's, and its
-// rows stay with their tier. The account the work on this context is marked
-// unattended for is the other: nobody is writing there. The server acts for
+// Two accounts are not asked. The primary account is not a client's, and
+// while its ownership is not separate its rows stay with their tier. The
+// account the work on this context is marked unattended for is the other,
+// the primary account included: nobody is writing there. The server acts for
 // one of that account's rows under the borrowed authority of the row's owner,
 // who may hold no role in the account at all, and the allowed set the mark
 // gives is the whole test. Without it a site a primary person built and then
 // left would refuse every visitor's form.
 func (e *MemQLEngine) contentRoleWrites(ctx context.Context, account string) bool {
 	account = BareShortId(strings.TrimSpace(account))
+	if marked, ok := auth.UnattendedAccountFromContext(ctx); ok && marked == account {
+		return true
+	}
 	if account == primaryAccountBareId() {
 		if allowed, judged := e.allowedSetFor(ctx); judged && allowed.primary.split {
 			return auth.AccountRoleRank(allowed.primary.role) >= auth.AccountRoleRank(auth.AccountMember)
 		}
 	}
 	if account == "" || account == primaryAccountBareId() {
-		return true
-	}
-	if marked, ok := auth.UnattendedAccountFromContext(ctx); ok && marked == account {
 		return true
 	}
 	return auth.AccountRoleRank(e.allowedRoleIn(ctx, account)) >= auth.AccountRoleRank(auth.AccountMember)

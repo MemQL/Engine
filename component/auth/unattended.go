@@ -15,7 +15,9 @@ import (
 // owner can be a primary person the account removed or never placed. Judged as
 // that owner, the server's own work for the row would be refused because the
 // client never admitted the person who happens to own it, and the work would
-// stop for a decision nobody made about it.
+// stop for a decision nobody made about it. The instance's own account is such
+// an account too once its ownership is separate: the Instance Owner, who owns
+// its older rows, may hold no role in it.
 //
 // The key below marks such work, with the account it is done for, so the
 // boundary can tell "the owner is reading" from "the server is acting for this

@@ -194,16 +194,19 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 //     judged test is asked of the same person;
 //   - work marked unattended for THIS account: the server acting for a row of
 //     the account in its owner's name, an owner who may hold no role there
-//     at all. A mark for another account changes nothing here.
+//     at all. A mark for another account changes nothing here. The primary
+//     account, once its ownership is separate, answers marked work the same.
 //
 // THE COST for a judged operator is the account's state, built over the
 // request's one account directory (accountAccessFor): one account row per
 // account asked about, the directory once per request however many accounts.
 // A state that cannot be loaded bars, as it does for a client's own person.
 func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account string, subject auth.Subject, d auth.Decision) auth.Decision {
+	marked, unattended := auth.UnattendedAccountFromContext(ctx)
+	unattended = unattended && marked == BareShortId(account)
 	if BareShortId(account) == "self" {
 		if allowed, judged := e.allowedSetFor(ctx); judged {
-			if allowed.primary.split && allowed.primary.role != auth.AccountOwner && !(d.Resource == "app:interface" && d.Verb == auth.VerbRead) {
+			if !unattended && allowed.primary.split && allowed.primary.role != auth.AccountOwner && !(d.Resource == "app:interface" && d.Verb == auth.VerbRead) {
 				if allowed.primary.role == "" || allowed.primary.role == auth.AccountViewer && d.Verb != auth.VerbRead {
 					d.Held = false
 					d.Barred = true
@@ -221,10 +224,7 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 	}
 	operator := auth.IsClusterOperator(subject.Role)
 	if operator {
-		if !e.humanContentOperator(ctx) {
-			return d
-		}
-		if marked, ok := auth.UnattendedAccountFromContext(ctx); ok && marked == BareShortId(account) {
+		if !e.humanContentOperator(ctx) || unattended {
 			return d
 		}
 	}
