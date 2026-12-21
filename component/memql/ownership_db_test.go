@@ -9,16 +9,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func ownerFixture(t *testing.T, client string) (*MemQLEngine, *MemQLEngine) {
+// claimedInstance is two replicas of an instance claimed before its two owner
+// roles were separate: one person owns it and its organization.
+func claimedInstance(t *testing.T) (*MemQLEngine, *MemQLEngine) {
 	t.Helper()
-	e, other, _, _, ctx := twoReplicaEngines(t)
+	e, other, _, _, _ := twoReplicaEngines(t)
 	seedPrincipal(t, e, "operator", auth.RoleOwner)
 	seedPrincipal(t, e, "recipient", auth.Role("viewer"))
 	seedPrincipal(t, e, "staff", auth.RoleDeveloper)
-	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"domainStatus": "unverified", "name": "Primary", "status": "active", "ownerUserId": "v1:identity:user:operator"})
+	seedSelfAccount(t, e, userRef("operator"))
 	seedGroup(t, e, "acct-self", "Primary", "account", "self")
 	seedMembership(t, e, "acct-self", "operator", "active")
-	require.NoError(t, e.StartOwnership(ctx, "operator", client))
+	return e, other
+}
+
+func ownerFixture(t *testing.T, client string) (*MemQLEngine, *MemQLEngine) {
+	t.Helper()
+	e, other := claimedInstance(t)
+	require.NoError(t, e.StartOwnership(context.Background(), "operator", client))
 	return e, other
 }
 

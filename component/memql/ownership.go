@@ -42,6 +42,14 @@ func approvedPrimaryRole(p map[string]any, user string) auth.AccountRole {
 	return membershipAccountRole(p)
 }
 
+// placeOwner makes the organization's owner a member of it, if they are none.
+func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error {
+	if _, exists := w.s.member(user); exists {
+		return nil
+	}
+	return w.writeMember(ctx, "acct-self", user, auth.AccountMember, false, nil, membershipOriginTransfer)
+}
+
 const reminderInterval = 30 * 24 * time.Hour
 
 var errOwnership = errors.New("ownership unavailable or no longer authorized")
@@ -249,10 +257,8 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				}
 			}
 			if business != "" {
-				if _, exists := s.member(business); !exists {
-					if err := w.writeMember(ctx, "acct-self", business, auth.AccountMember, false, nil, membershipOriginTransfer); err != nil {
-						return err
-					}
+				if err := w.placeOwner(ctx, business); err != nil {
+					return err
 				}
 			}
 			account := accountRowPayload(s.account)
