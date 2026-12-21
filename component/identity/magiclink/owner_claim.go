@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"net/mail"
-	"net/smtp"
 	"net/url"
 	"os"
 	"strconv"
@@ -25,9 +23,8 @@ import (
 // OwnerClaim is a single-purpose sender for an operator-provisioned mailbox.
 // It is never installed on the issuer handling public sign-in requests.
 type OwnerClaim struct {
-	id, email, origin                    string
-	addr, host, username, password, from string
-	roots                                *x509.CertPool
+	id, email, origin string
+	mailer
 }
 
 var errOwnerMail = errors.New("owner claim delivery failed")
@@ -46,7 +43,7 @@ func OwnerClaimFromEnv(cfg identity.Config) (*OwnerClaim, error) {
 func ownerTransport(cfg identity.Config, first bool) (*OwnerClaim, error) {
 	get := func(name string) string { return os.Getenv("MEMQL_IDENTITY_BOOTSTRAP_SMTP_" + name) }
 	c := &OwnerClaim{email: cfg.Bootstrap.OwnerEmail, origin: strings.TrimRight(cfg.BaseURL, "/"),
-		addr: get("ADDR"), username: get("USERNAME"), password: get("PASSWORD"), from: get("FROM")}
+		mailer: mailer{addr: get("ADDR"), username: get("USERNAME"), password: get("PASSWORD"), from: get("FROM")}}
 	ca := get("CA_FILE")
 	if c.addr == "" && c.username == "" && c.password == "" && c.from == "" && ca == "" {
 		return nil, nil
@@ -135,13 +132,27 @@ func (c *OwnerClaim) SendSignInDisabledNotice(context.Context, NoticeInput) erro
 	return errOwnerMail
 }
 
-// Never include the code in a URL. Do not expose SMTP responses to the
-// caller or logger: a remote server can echo any part of a message.
+// Never include the code in a URL.
 func (c *OwnerClaim) SendMagicLink(ctx context.Context, in SendInput) error {
 	if !in.Bootstrap || in.Email != c.email || len(in.ownerCode) != 43 {
 		return errOwnerMail
 	}
 	return c.deliver(ctx, c.email, fmt.Sprintf("Use this code only with your installation at %s.\r\nCode: %s\r\nThe code expires in %d seconds. Complete registration with your passkey.\r\n", c.origin, in.ownerCode, int(in.ExpiresIn.Seconds())))
+}
+
+// ErrNoOwnerMailbox is a claim mailbox with none of its settings there, which
+// an instance that has its owner may do without. Half of them is an error.
+var ErrNoOwnerMailbox = errors.New("the claim mailbox is not configured")
+
+func firstOwnerMailbox(cfg identity.Config) (*OwnerClaim, error) {
+	sender, err := ownerTransport(cfg, true)
+	if err != nil {
+		return nil, errOwnerMail
+	}
+	if sender == nil {
+		return nil, ErrNoOwnerMailbox
+	}
+	return sender, nil
 }
 
 // FirstOwnerDelivery uses dedicated setup SMTP credentials. Verification
@@ -151,9 +162,9 @@ func FirstOwnerDelivery(cfg identity.Config) (func(context.Context, string, stri
 	if b.OwnerEmail != "" || b.OwnerFirstName != "" || b.OwnerLastName != "" || b.OwnerGender != "" || b.OwnerPhone != "" || b.OwnerPrimaryRole != "" || b.OwnerBirthdate != "" || b.Domain == "" || cfg.ShellOrigin() == "" {
 		return nil, errOwnerMail
 	}
-	sender, err := ownerTransport(cfg, true)
-	if err != nil || sender == nil {
-		return nil, errOwnerMail
+	sender, err := firstOwnerMailbox(cfg)
+	if err != nil {
+		return nil, err
 	}
 	prefix := cfg.ShellOrigin() + "/identity/setup#verify="
 	return func(ctx context.Context, address, link string, ttl time.Duration) error {
@@ -166,54 +177,8 @@ func FirstOwnerDelivery(cfg identity.Config) (func(context.Context, string, stri
 }
 
 func (c *OwnerClaim) deliver(ctx context.Context, to, message string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	dialer := tls.Dialer{Config: &tls.Config{ServerName: c.host, MinVersion: tls.VersionTLS12, RootCAs: c.roots}}
-	conn, err := dialer.DialContext(ctx, "tcp", c.addr)
-	if err != nil {
+	if c.send(ctx, to, "Verify installation ownership", message) != nil {
 		return errOwnerMail
 	}
-	defer conn.Close()
-	deadline, _ := ctx.Deadline()
-	if conn.SetDeadline(deadline) != nil {
-		return errOwnerMail
-	}
-	client, err := smtp.NewClient(conn, c.host)
-	if err != nil {
-		return errOwnerMail
-	}
-	defer client.Close()
-	if client.Auth(smtp.PlainAuth("", c.username, c.password, c.host)) != nil || client.Mail(c.from) != nil || client.Rcpt(to) != nil {
-		return errOwnerMail
-	}
-	body, err := client.Data()
-	if err != nil {
-		return errOwnerMail
-	}
-	_, err = fmt.Fprintf(body, "From: %s\r\nTo: %s\r\nSubject: Verify installation ownership\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s", c.from, to, message)
-	if err != nil || body.Close() != nil {
-		return errOwnerMail
-	}
-	_ = client.Quit()
 	return nil
-}
-
-// OwnershipDelivery delivers a single role handoff to the installer's own
-// origin. The invitation grants no session and requires a passkey ceremony.
-func OwnershipDelivery(cfg identity.Config) (func(context.Context, string, string, string) error, error) {
-	sender, err := ownerTransport(cfg, true)
-	if err != nil || sender == nil || cfg.ShellOrigin() == "" {
-		return nil, errOwnerMail
-	}
-	return func(ctx context.Context, address, scope, key string) error {
-		if !mailbox(address) || !linkPart.MatchString(key) || (scope != "organization" && scope != "instance") {
-			return errOwnerMail
-		}
-		role := "Organization Owner"
-		if scope == "instance" {
-			role = "Instance Owner"
-		}
-		link := cfg.ShellOrigin() + "/identity/setup#handoff=" + key
-		return sender.deliver(ctx, address, fmt.Sprintf("You are invited to become %s on %s. Review and accept using a passkey within 24 hours.\r\n\r\n%s\r\n\r\nIf this was unexpected, ignore this message. Never forward this link.\r\n", role, cfg.ShellOrigin(), link))
-	}, nil
 }

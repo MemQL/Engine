@@ -634,11 +634,12 @@ const (
 // nodesPasskey is a software authenticator: an ES256 key pair that answers a
 // WebAuthn creation and an assertion for the sign-in node's relying party as a
 // browser's authenticator would. It is identity/http's test authenticator,
-// trimmed to the two calls this test makes.
+// trimmed to the two calls this test makes. origin is the page it is used on.
 type nodesPasskey struct {
 	key          *ecdsa.PrivateKey
 	credentialID []byte
 	signCount    uint32
+	origin       string
 }
 
 func newNodesPasskey(t *testing.T) *nodesPasskey {
@@ -648,7 +649,7 @@ func newNodesPasskey(t *testing.T) *nodesPasskey {
 	credentialID := make([]byte, 32)
 	_, err = rand.Read(credentialID)
 	require.NoError(t, err)
-	return &nodesPasskey{key: key, credentialID: credentialID}
+	return &nodesPasskey{key: key, credentialID: credentialID, origin: nodesIdentityOrigin}
 }
 
 // authenticatorData is the relying party id's hash, the flags and the
@@ -665,7 +666,7 @@ func (p *nodesPasskey) clientData(t *testing.T, kind, challenge string) []byte {
 	data, err := json.Marshal(map[string]any{
 		"type":        kind,
 		"challenge":   challenge,
-		"origin":      nodesIdentityOrigin,
+		"origin":      p.origin,
 		"crossOrigin": false,
 	})
 	require.NoError(t, err)

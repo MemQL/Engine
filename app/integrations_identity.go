@@ -129,10 +129,41 @@ func (a *App) integrationsIdentity() {
 		identity.InstallDoorResolver(identity.NewDoorResolver(a.engine))
 	}
 
+	invitations := os.Getenv("MEMQL_IDENTITY_FIRST_OWNER")
+	// Only the named mail adapter is initialized here. Identity never runs
+	// application routes or the general app background services. Writing owner
+	// invitations is an adapter's choice, asked about only where they are on.
+	var send magiclink.Delivery
+	var invite magiclink.OwnerInvitationDelivery
+	if name := os.Getenv("MEMQL_IDENTITY_BROWSER_PROVIDER"); name != "" {
+		provider := a.engine.IntegrationByName(name)
+		adapter, ok := provider.(interface {
+			BrowserSignInDelivery(*Wiring) (magiclink.Delivery, error)
+		})
+		if !ok {
+			a.fatal("browser mail provider unavailable")
+		}
+		w := &Wiring{app: a, name: name}
+		send, err = adapter.BrowserSignInDelivery(w)
+		if inviter, ok := provider.(interface {
+			OwnerInvitationDelivery(*Wiring) (magiclink.OwnerInvitationDelivery, error)
+		}); ok && err == nil && invitations != "" {
+			invite, err = inviter.OwnerInvitationDelivery(w)
+		}
+		w.done = true
+		if err != nil || send == nil {
+			a.fatal("browser mail provider rejected configuration")
+		}
+	}
+	browserOrigin, signIn, err := magiclink.BrowserMailWithDelivery(cfg, send)
+	if err != nil {
+		a.fatal("browser email configuration rejected", "error", err)
+	}
+
 	var claim *magiclink.OwnerClaim
 	var first *httpidentity.FirstOwner
 	socket := os.Getenv("MEMQL_IDENTITY_SETUP_SOCKET")
-	switch os.Getenv("MEMQL_IDENTITY_FIRST_OWNER") {
+	switch invitations {
 	case "":
 		if socket != "" {
 			a.fatal("installer socket requires invitation setup")
@@ -145,16 +176,19 @@ func (a *App) integrationsIdentity() {
 		if err := takesOwnerInvitations(cfg); err != nil {
 			a.fatal("invalid first-owner invitation configuration", "error", err)
 		}
-		send, sendErr := magiclink.FirstOwnerDelivery(cfg)
-		if sendErr != nil {
-			a.fatal("invalid first-owner invitation configuration", "error", sendErr)
+		verify, err := magiclink.FirstOwnerDelivery(cfg)
+		if err != nil && !errors.Is(err, magiclink.ErrNoOwnerMailbox) {
+			a.fatal("invalid first-owner invitation configuration", "error", err)
 		}
-		delivery, deliveryErr := magiclink.OwnershipDelivery(cfg)
-		roles, roleErr := httpidentity.NewOwnership(a.engine, os.Getenv("MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL"), delivery)
-		if deliveryErr != nil || roleErr != nil {
-			a.fatal("invalid organization handoff configuration")
+		handoff, err := magiclink.OwnershipDelivery(cfg, signIn, invite)
+		if err != nil {
+			a.fatal("invalid organization handoff configuration", "error", err)
 		}
-		first = &httpidentity.FirstOwner{Origin: cfg.ShellOrigin(), Send: send, Ownership: roles}
+		roles, err := httpidentity.NewOwnership(a.engine, os.Getenv("MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL"), handoff)
+		if err != nil {
+			a.fatal("invalid organization handoff configuration", "error", err)
+		}
+		first = &httpidentity.FirstOwner{Origin: cfg.ShellOrigin(), Send: verify, Ownership: roles}
 	default:
 		a.fatal("unknown owner setup mode")
 	}
@@ -224,29 +258,8 @@ func (a *App) integrationsIdentity() {
 	// device_code grant on the HTTP server.
 	deviceCodeStore := &devicecode.Store{Engine: a.engine, Logger: a.Logger}
 
-	// Only the named mail adapter is initialized here. Identity never runs
-	// application routes or the general app background services.
-	var send magiclink.Delivery
-	if name := os.Getenv("MEMQL_IDENTITY_BROWSER_PROVIDER"); name != "" {
-		adapter, ok := a.engine.IntegrationByName(name).(interface {
-			BrowserSignInDelivery(*Wiring) (magiclink.Delivery, error)
-		})
-		if !ok {
-			a.fatal("browser mail provider unavailable")
-		}
-		w := &Wiring{app: a, name: name}
-		send, err = adapter.BrowserSignInDelivery(w)
-		w.done = true
-		if err != nil || send == nil {
-			a.fatal("browser mail provider rejected configuration")
-		}
-	}
-	browserOrigin, delivery, err := magiclink.BrowserMailWithDelivery(cfg, send)
-	if err != nil {
-		a.fatal("browser email configuration rejected", "error", err)
-	}
 	browserIssuer := *mlIssuer
-	browserIssuer.Sender = delivery
+	browserIssuer.Sender = signIn
 	httpSrv := &httpidentity.Server{
 		BrowserOrigin: browserOrigin,
 		BrowserIssuer: &browserIssuer,
@@ -286,12 +299,15 @@ func (a *App) integrationsIdentity() {
 	if first != nil {
 		// Asked before anything is served: at sign-in the same answer would
 		// turn everybody away, the owner included.
-		_, err := httpSrv.FirstOwnerClaimed(context.Background())
+		claimed, err := httpSrv.FirstOwnerClaimed(context.Background())
 		if errors.Is(err, httpidentity.ErrOlderClaim) {
 			a.fatal("this instance was claimed before owner invitations: unset MEMQL_IDENTITY_FIRST_OWNER, run this program once with the arguments owner-roles separate, then set it again")
 		}
 		if err != nil {
 			a.fatal("could not establish whether this instance has its owner", "error", err)
+		}
+		if !claimed && first.Send == nil {
+			a.fatal("this instance has no owner yet, and the first one proves an address through the claim mailbox: set MEMQL_IDENTITY_BOOTSTRAP_SMTP_ADDR, FROM, USERNAME and PASSWORD")
 		}
 	}
 	if socket != "" {

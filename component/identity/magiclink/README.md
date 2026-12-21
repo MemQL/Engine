@@ -16,6 +16,12 @@ routes, customer lists or campaign jobs run for sign-in. Existing active
 accounts subject to their own sign-in policy are eligible. Never log a
 request body, cookie, response body or the sign-in URL.
 
+With owner invitations on, the same sender carries the invitations to the
+two owner roles, in their own words: from the browser SMTP mailbox, or from
+an adapter that offers `OwnerInvitationDelivery` beside its
+`BrowserSignInDelivery`. An adapter without it is never handed one, and the
+claim mailbox sends them instead ([FIRST_OWNER.md](../FIRST_OWNER.md)).
+
 ## Opening the link in another browser
 
 After applying the email transfer migration, discovery can also report `transfer` and the presence of a local pending cookie. This says nothing about delivery or account eligibility. When the mailbox opens elsewhere, the user can explicitly ask for a code. A POST to `/auth/email/generate` with the link token gives that browser an eight-digit code for up to five minutes, bounded by the original link lifetime. It grants no session. Never forward a code or enter one on behalf of someone else.

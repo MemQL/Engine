@@ -2,12 +2,10 @@ package magiclink
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"github.com/MemQL/Engine/component/identity"
 	"net"
-	"net/smtp"
 	"net/url"
 	"os"
 	"regexp"
@@ -20,8 +18,9 @@ import (
 type Delivery func(ctx context.Context, from, to, link string, lifetime time.Duration) error
 
 type browserMailer struct {
-	origin, addr, host, username, password, from string
-	delivery                                     Delivery
+	origin string
+	mailer
+	delivery Delivery
 }
 
 var linkPart = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
@@ -38,7 +37,7 @@ func BrowserMailFromEnv(cfg identity.Config) (string, Sender, error) {
 // partial or ambiguous configuration must never fall back to a different one.
 func BrowserMailWithDelivery(cfg identity.Config, delivery Delivery) (string, Sender, error) {
 	get := func(k string) string { return os.Getenv("MEMQL_IDENTITY_BROWSER_" + k) }
-	b := browserMailer{origin: get("ORIGIN"), addr: get("SMTP_ADDR"), username: get("SMTP_USERNAME"), password: get("SMTP_PASSWORD"), from: get("SMTP_FROM")}
+	b := browserMailer{origin: get("ORIGIN"), mailer: mailer{addr: get("SMTP_ADDR"), username: get("SMTP_USERNAME"), password: get("SMTP_PASSWORD"), from: get("SMTP_FROM")}}
 	external := get("PROVIDER") != ""
 	smtp := b.addr != "" || b.username != "" || b.password != "" || b.from != ""
 	if !external && !smtp && b.origin == "" && get("FROM") == "" && delivery == nil {
@@ -86,34 +85,8 @@ func (b *browserMailer) SendMagicLink(ctx context.Context, in SendInput) error {
 		}
 		return nil
 	}
-	d := tls.Dialer{Config: &tls.Config{MinVersion: tls.VersionTLS12, ServerName: b.host}}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	conn, err := d.DialContext(ctx, "tcp", b.addr)
-	if err != nil {
+	if b.send(ctx, in.Email, "Sign in to your account", fmt.Sprintf("Open this link to sign in. In a different browser, choose Generate code and enter the code in the browser where you started. Never share the code. It expires in %d seconds and works once.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this message.\r\n", int(in.ExpiresIn.Seconds()), in.LinkURL)) != nil {
 		return errBrowserMail
 	}
-	defer conn.Close()
-	deadline, _ := ctx.Deadline()
-	if conn.SetDeadline(deadline) != nil {
-		return errBrowserMail
-	}
-	c, err := smtp.NewClient(conn, b.host)
-	if err != nil {
-		return errBrowserMail
-	}
-	defer c.Close()
-	if c.Auth(smtp.PlainAuth("", b.username, b.password, b.host)) != nil || c.Mail(b.from) != nil || c.Rcpt(in.Email) != nil {
-		return errBrowserMail
-	}
-	w, err := c.Data()
-	if err != nil {
-		return errBrowserMail
-	}
-	_, err = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: Sign in to your account\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nOpen this link to sign in. In a different browser, choose Generate code and enter the code in the browser where you started. Never share the code. It expires in %d seconds and works once.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this message.\r\n", b.from, in.Email, int(in.ExpiresIn.Seconds()), in.LinkURL)
-	if err != nil || w.Close() != nil {
-		return errBrowserMail
-	}
-	_ = c.Quit()
 	return nil
 }

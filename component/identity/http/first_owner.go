@@ -26,7 +26,9 @@ import (
 type FirstOwner struct {
 	Ownership *Ownership
 	Origin    string
-	Send      func(context.Context, string, string, time.Duration) error
+	// Send mails the first owner's proof of address. An instance that has its
+	// owner may be without it.
+	Send func(context.Context, string, string, time.Duration) error
 }
 
 const (
@@ -452,7 +454,7 @@ func (s *Server) firstOwnerRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		release()
 		release = nil // Never wait for SMTP under the installation lock.
-		if s.FirstOwner.Send(ctx, h.Email, s.FirstOwner.Origin+"/identity/setup#verify="+secret, time.Until(h.ProofEnd)) != nil {
+		if s.FirstOwner.Send == nil || s.FirstOwner.Send(ctx, h.Email, s.FirstOwner.Origin+"/identity/setup#verify="+secret, time.Until(h.ProofEnd)) != nil {
 			s.setupEvent("delivery_failed")
 			http.Error(w, "unavailable", 503)
 			return
