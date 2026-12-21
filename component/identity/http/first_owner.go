@@ -140,6 +140,24 @@ func (s *Server) ownership(ctx context.Context) (string, error) {
 	return "locked", nil
 }
 
+// ErrOlderClaim is an instance whose owner claimed it before invitations. Its
+// claim names no address (identity.RecordClaimOrigin), so the gate would
+// refuse everybody, the owner included.
+var ErrOlderClaim = errors.New("this instance was claimed before owner invitations")
+
+// FirstOwnerClaimed is the gate's own answer before anything is served:
+// whether this instance has its owner. An error is what the gate would refuse
+// everybody for, so the caller does not start.
+func (s *Server) FirstOwnerClaimed(ctx context.Context) (bool, error) {
+	state, err := s.ownership(ctx)
+	if errors.Is(err, errSetup) {
+		if row, rowErr := s.Store.ReservedBootstrap(ctx); rowErr == nil && row != nil && row.Complete && row.FirstOwnerOrigin == "" {
+			return false, ErrOlderClaim
+		}
+	}
+	return state == "claimed", err
+}
+
 // IssueFirstOwner is an installer operation. It is never mounted on the public mux.
 func (s *Server) IssueFirstOwner(ctx context.Context) (string, error) {
 	return s.rotateInvitation(ctx, false)

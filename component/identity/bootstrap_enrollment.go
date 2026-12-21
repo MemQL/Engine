@@ -234,3 +234,31 @@ func (s *Store) ConfigureBootstrapOrganization(ctx context.Context, row *Bootstr
 	_, err := s.Engine.Execute(ctx, "builtin configureSelfAccount(name: "+langparser.QuoteString(row.Settings.BrandName)+", ownerUserId: "+langparser.QuoteString(row.UserID)+")")
 	return err
 }
+
+// RecordClaimOrigin records the address a claim made before owner invitations
+// belongs to, as an invitation records it. ownerGate serves a claimed instance
+// only at the address its claim names. It changes one completed claim that
+// names none, and nothing else.
+func RecordClaimOrigin(ctx context.Context, tx *sql.Tx, origin string) error {
+	return changeClaim(ctx, tx, `UPDATE identity_bootstrap_enrollment SET payload = payload || jsonb_build_object('FirstOwnerOrigin', $1::text)
+ WHERE reserved AND (payload->>'Complete')::boolean AND payload->>'FirstOwnerOrigin' IS NULL`, origin)
+}
+
+// ForgetClaimOrigin takes back what RecordClaimOrigin recorded. A claim made
+// through an invitation keeps its address.
+func ForgetClaimOrigin(ctx context.Context, tx *sql.Tx) error {
+	return changeClaim(ctx, tx, `UPDATE identity_bootstrap_enrollment SET payload = payload - 'FirstOwnerOrigin'
+ WHERE reserved AND (payload->>'Complete')::boolean AND payload->>'FirstOwnerOrigin' IS NOT NULL
+ AND NOT EXISTS (SELECT FROM identity_first_owner)`)
+}
+
+func changeClaim(ctx context.Context, tx *sql.Tx, statement string, args ...any) error {
+	res, err := tx.ExecContext(ctx, statement, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("there is no completed claim from before owner invitations to change")
+	}
+	return nil
+}
