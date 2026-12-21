@@ -2,7 +2,8 @@
 
 For a fresh hosted installation, set `MEMQL_IDENTITY_FIRST_OWNER=invitation`
 on every Identity and Sites replica. Keep that selection consistent across
-restarts. Leave it unset for existing installations. A completed enrollment,
+restarts. An installation that already has its owner separates the roles
+[first](#an-installation-that-already-has-its-owner). A completed enrollment,
 an existing owner or contradictory setup history blocks a new invitation.
 
 ## Requirements
@@ -15,6 +16,12 @@ the normal signing key, hosted deployment provider, brand, bootstrap domain,
 Leave all bootstrap owner fields empty. Supply the dedicated TLS sender
 through `MEMQL_IDENTITY_BOOTSTRAP_SMTP_` settings `ADDR`, `FROM`, `USERNAME`,
 `PASSWORD` and optionally `CA_FILE`. Keep those credentials on Identity.
+
+This claim mailbox serves the first owner. Later invitations to an owner
+role go out through the sender of the sign-in emails when it writes them
+([magiclink](magiclink/README.md)), and through the claim mailbox otherwise.
+An installation that has its owner and such a sender can remove all five
+settings. A part of them is refused.
 
 ## Private installer
 
@@ -81,7 +88,41 @@ revocation epochs. Reassigning the organization alone keeps the instance
 operator and existing account ID. Explicit business permissions and any
 additional application policy still apply.
 
-The migration creates storage. Older installations keep their assignments
-and require a separate reviewed mapping before enabling a split. Do not
-replay the first-owner setup on a claimed installation. Run `make test`
-with a local test database to exercise both modes and concurrent replicas.
+The migration creates storage and changes no assignment. Do not replay the
+first-owner setup on a claimed installation. Run `make test` with a local
+test database to exercise both modes and concurrent replicas.
+
+## An installation that already has its owner
+
+An installation claimed before owner invitations has one owner of both the
+instance and its organization. Separate the two roles once, in this order:
+
+1. Run this version on every node, with `MEMQL_IDENTITY_FIRST_OWNER` still
+   unset. Earlier versions refuse to change an organization with separate
+   owners.
+2. Run the Identity program once more beside the running one, with its
+   settings: `kubectl exec deployment/identity -- /node owner-roles separate`.
+3. Remove the bootstrap owner fields and set
+   `MEMQL_IDENTITY_FIRST_OWNER=invitation` on Identity. Set it on Sites once
+   Identity is ready.
+
+The command records which address the claim belongs to and gives its one
+owner both roles, together or not at all, with an audit event that names
+the installer. It needs exactly one active owner of both, a completed claim
+and settings that can take invitations. It exits 0 when done, 1 when refused
+and 2 for a wrong command line. A refusal changes nothing. After a lost
+connection, run it again: it says when the roles are already separate. No
+request reaches it. Other nodes follow within a minute.
+
+From then on the [rules above](#independent-ownership) hold: an operator who
+is not the Organization Owner needs a role in the organization to open its
+content. Work nobody is signed in for keeps running for the organization.
+
+With the setting on before the command, Identity does not start and names
+the command. The replicas already running keep serving.
+
+`owner-roles undo` puts everything back as it was, which an earlier version
+needs. First unset the setting on Sites and Identity and wait for every
+replica: an undone claim with the setting on would shut everybody out. The
+undo needs one person in both roles and no open invitation, so it ends with
+the first handover unless the role comes back.
