@@ -4,6 +4,6 @@ go 1.26.8
 
 toolchain go1.27.5
 
-require github.com/MemQL/Engine/core v1.0.0-alpha.6
+require github.com/MemQL/Engine/core v1.0.0-alpha.7
 
 replace github.com/MemQL/Engine/core => ../core
