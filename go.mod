@@ -5,25 +5,25 @@ go 1.26.8
 toolchain go1.27.5
 
 require (
-	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/automations v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/bus v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/config v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/database v1.0.0-alpha.6.login.2
+	github.com/MemQL/Engine/component/database v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/events v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/filestore v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/identity v1.0.0-alpha.6.login.2
+	github.com/MemQL/Engine/component/identity v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/memql v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/memql v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/node v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/retention v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/secret v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/server v1.0.0-alpha.6
 	github.com/MemQL/Engine/core v1.0.0-alpha.6
-	github.com/MemQL/Engine/dsl v1.0.0-alpha.6
+	github.com/MemQL/Engine/dsl v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/integrations/accounts v1.0.0-alpha.6
 	github.com/MemQL/Engine/integrations/auth v1.0.0-alpha.6
 	github.com/MemQL/Engine/integrations/database v1.0.0-alpha.6

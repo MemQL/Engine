@@ -10,7 +10,7 @@ require (
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.6
 	github.com/MemQL/Engine/core v1.0.0-alpha.6
-	github.com/MemQL/Engine/dsl v1.0.0-alpha.6
+	github.com/MemQL/Engine/dsl v1.0.0-alpha.6.owners.1
 )
 
 require (
@@ -43,10 +43,10 @@ require (
 )
 
 require (
-	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/bus v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/database v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/database v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/events v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.6

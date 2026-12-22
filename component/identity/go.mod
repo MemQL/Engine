@@ -5,16 +5,16 @@ go 1.26.8
 toolchain go1.27.5
 
 require (
-	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/database v1.0.0-alpha.6.login.2
+	github.com/MemQL/Engine/component/auth v1.0.0-alpha.6.owners.1
+	github.com/MemQL/Engine/component/database v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/frontdoor v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.6
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.6
-	github.com/MemQL/Engine/component/memql v1.0.0-alpha.6
+	github.com/MemQL/Engine/component/memql v1.0.0-alpha.6.owners.1
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.6
 	github.com/MemQL/Engine/core v1.0.0-alpha.6
-	github.com/MemQL/Engine/dsl v1.0.0-alpha.6
+	github.com/MemQL/Engine/dsl v1.0.0-alpha.6.owners.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
