@@ -77,7 +77,9 @@ settings. Each handoff concerns one role. The sender confirms with a fresh
 passkey assertion. A recipient opens a one-use email link valid for 24
 hours, then explicitly accepts using an existing or newly registered
 passkey. Only the acceptance changes the assignment. A canceled or expired
-link grants nothing. There can be one pending handoff at a time.
+link grants nothing. There can be one pending handoff at a time. An
+invitation whose email cannot be sent is withdrawn: the owner is told, the
+audit log keeps it, and the mail sender logs the reason.
 
 The cluster role identifies the Instance Owner and the primary account
 names its Organization Owner. The private ownership row holds the original
@@ -85,8 +87,10 @@ binding, outstanding invitation digest and reminder schedule. Engine writes
 the assignments, membership changes and audit event together under its
 authority lock. Reassigning the instance changes the cluster roles and
 revocation epochs. Reassigning the organization alone keeps the instance
-operator and existing account ID. Explicit business permissions and any
-additional application policy still apply.
+operator and existing account ID. A role given in the organization leaves
+the person's instance role as it is, so its Organization Owner can give one
+to anybody on the instance, the Instance Owner included. Explicit business
+permissions and any additional application policy still apply.
 
 The migration creates storage and changes no assignment. Do not replay the
 first-owner setup on a claimed installation. Run `make test` with a local

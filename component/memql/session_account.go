@@ -84,6 +84,9 @@ type PersonAccount struct {
 	Name      string `json:"name"`
 	Primary   bool   `json:"primary"` // the primary account, `self`
 	Role      string `json:"role"`    // in a client account the role it gave (owner, developer, admin, member, viewer); in the primary account the person's cluster role
+	// ClusterRole is the person's cluster role where Role is organization-owner
+	// or instance-owner instead of it, for what opens by the cluster role.
+	ClusterRole auth.Role `json:"-"`
 }
 
 // ErrAccountSwitchRefused is the answer to a switch into an account the person
@@ -218,7 +221,7 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 	}
 
 	out := make([]PersonAccount, 0, len(clientRoles)+1)
-	add := func(account, accountRole string) {
+	add := func(account, accountRole string, held auth.Role) {
 		row, ok := accounts[account]
 		payload := accountRowPayload(row)
 		if !ok || stringFromAny(payload["status"]) != "active" {
@@ -228,32 +231,31 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 			return
 		}
 		out = append(out, PersonAccount{
-			AccountID: account,
-			Name:      strings.TrimSpace(stringFromAny(payload["name"])),
-			Primary:   account == primary,
-			Role:      accountRole,
+			AccountID:   account,
+			Name:        strings.TrimSpace(stringFromAny(payload["name"])),
+			Primary:     account == primary,
+			Role:        accountRole,
+			ClusterRole: held,
 		})
 	}
 	if inPrimary {
 		// In the primary account cluster roles keep their meaning, so the role
-		// shown there is the cluster role.
-		label := string(role)
+		// shown there is the cluster role. An owner of one of the two separate
+		// roles is shown as that owner.
+		label, held := string(role), auth.Role("")
 		p := accountRowPayload(accounts[primary])
 		if boolFromAny(p["separateOwnership"]) {
-			if BareShortId(stringFromAny(p["ownerUserId"])) == userID {
-				if role == auth.RoleOwner {
-					label = "owner"
-				} else {
-					label = "organization-owner"
-				}
-			} else if role == auth.RoleOwner {
-				label = "instance-owner"
+			owns := BareShortId(stringFromAny(p["ownerUserId"])) == userID
+			if owns && role != auth.RoleOwner {
+				label, held = "organization-owner", role
+			} else if !owns && role == auth.RoleOwner {
+				label, held = "instance-owner", role
 			}
 		}
-		add(primary, label)
+		add(primary, label, held)
 	}
 	for account, accountRole := range clientRoles {
-		add(account, string(accountRole))
+		add(account, string(accountRole), "")
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Primary != out[j].Primary {

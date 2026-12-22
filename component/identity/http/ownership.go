@@ -258,12 +258,18 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	// A later delivery failure can only cancel this exact invitation.
 	release()
 	release = nil
-	if err = o.Send(ctx, email, scope, raw); err != nil {
+	if o.Send(ctx, email, scope, raw) != nil {
 		cmd.Action = "deliveryFailure"
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_, _ = o.Engine.Ownership(cleanup, cmd)
-		deny()
+		// The person inviting is the owner, so the answer says what happened.
+		// Why it happened is the mail sender's to log: what a provider answers
+		// can hold the link.
+		s.audit(r, identity.AuditEvent{Category: identity.AuditCategoryAdmin, Action: "ownership_invite",
+			ActorUserId: "v1:identity:user:" + cmd.Actor, TargetType: "account", TargetId: "self", TargetEmail: email,
+			Outcome: identity.AuditOutcomeFailure, FailureReason: "delivery_failed", Detail: map[string]any{"scope": scope}})
+		s.writeCodedError(w, r, 503, "invitation_not_sent", "an owner invitation was not sent: its mail sender failed")
 		return
 	}
 	writeJSON(w, 200, out)

@@ -880,14 +880,16 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			// ON THE PRIMARY ACCOUNT a member's role there is their cluster
 			// role, so a membership change rewrites it: one staff developer
 			// must not change a fellow staff member's, whatever an older
-			// membership row says. The cluster owner still may.
+			// membership row says. The cluster owner still may. With separate
+			// owner roles a change there leaves the cluster role alone, and
+			// the rule of a client account holds.
 			//
 			// INSIDE A CLIENT ACCOUNT the role the account gave each of them
 			// is the whole rule (MayManageAccountMember), and a primary rank
 			// adds nothing on either side: a primary developer the
 			// account made its Developer gives a fellow primary developer a
 			// place below their own, as for anybody else.
-			staffPeer := accountID == "self" && s.staff(actor) && !s.clusterOwner(actor) && s.staff(uid)
+			staffPeer := accountID == "self" && !s.split() && s.staff(actor) && !s.clusterOwner(actor) && s.staff(uid)
 			if uid == actor || staffPeer || !auth.MayManageAccountMember(role, current, memberNext) {
 				return nil, errors.New("account_member_refused: you can manage only roles below your own; transfer ownership separately")
 			}

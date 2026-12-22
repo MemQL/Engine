@@ -2,6 +2,8 @@ package memql
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -144,6 +146,75 @@ func TestOrganizationApprovalIsIndependentOfClusterRole(t *testing.T) {
 	invite("recipient", "next")
 	require.False(t, other.MayAccessAccountContent(business, "self"))
 	require.True(t, other.MayAccessAccountContent(rankActorCtx("next", auth.Role("viewer")), "self"))
+}
+
+// A role in the organization stops being an instance role once the two owner
+// roles are separate, so a Developer who becomes the Organization Owner can
+// give the Instance Owner any role there, and take it back.
+func TestADeveloperWhoOwnsTheOrganizationPlacesTheInstanceOwner(t *testing.T) {
+	e, other := ownerFixture(t, "")
+	ctx := context.Background()
+	for _, r := range []OwnershipRequest{
+		{Actor: "operator", Action: "claim"},
+		{Actor: "operator", Action: "invite", Scope: "organization", Subject: "staff", Email: "staff@example.test", Digest: "proof"},
+		{Actor: "staff", Action: "accept", Digest: "proof"},
+	} {
+		_, err := e.Ownership(ctx, r)
+		require.NoError(t, err, r.Action)
+	}
+	op := rankActorCtx("operator", auth.RoleOwner)
+	roster, err := hierarchyCall(t, e, "staff", auth.RoleDeveloper, "self", nil)
+	require.NoError(t, err)
+	for _, role := range []string{"developer", "admin", "member", "viewer"} {
+		for _, remove := range []bool{false, true} {
+			roster, err = hierarchyCall(t, e, "staff", auth.RoleDeveloper, "self", map[string]any{"operation": "members", "role": role, "userIds": []string{"operator"}, "revision": roster["revision"], "remove": remove})
+			require.NoError(t, err, role)
+			require.Equal(t, !remove, other.MayAccessAccountContent(op, "self"), role)
+			v, err := other.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
+			require.NoError(t, err)
+			require.True(t, v.Instance, "the Instance Owner keeps their role in the instance")
+		}
+	}
+}
+
+// Beside the name of an owner role a list of accounts carries the person's
+// instance role, for the parts that open by it. It never leaves the program.
+func TestAnOwnersAccountKeepsTheInstanceRole(t *testing.T) {
+	e, _ := claimedInstance(t)
+	ctx := context.Background()
+	primary := func(person string) PersonAccount {
+		t.Helper()
+		a, err := e.PersonAccounts(ctx, person)
+		require.NoError(t, err)
+		require.Len(t, a, 1)
+		raw, err := json.Marshal(a[0])
+		require.NoError(t, err)
+		require.NotContains(t, strings.ToLower(string(raw)), "clusterrole")
+		return a[0]
+	}
+	accept := func(from, to string) {
+		t.Helper()
+		_, err := e.Ownership(ctx, OwnershipRequest{Actor: from, Action: "invite", Scope: "organization", Subject: to, Email: to + "@example.test", Digest: "proof"})
+		require.NoError(t, err)
+		_, err = e.Ownership(ctx, OwnershipRequest{Actor: to, Action: "accept", Digest: "proof"})
+		require.NoError(t, err)
+	}
+	require.Equal(t, "owner", primary("operator").Role)
+	require.Equal(t, "developer", primary("staff").Role)
+	require.Empty(t, primary("staff").ClusterRole)
+
+	require.NoError(t, e.StartOwnership(ctx, "operator", ""))
+	accept("operator", "staff")
+	require.Equal(t, "instance-owner", primary("operator").Role)
+	require.Equal(t, auth.RoleOwner, primary("operator").ClusterRole)
+	require.Equal(t, "organization-owner", primary("staff").Role)
+	require.Equal(t, auth.RoleDeveloper, primary("staff").ClusterRole)
+	accept("staff", "recipient")
+	require.Equal(t, "organization-owner", primary("recipient").Role)
+	require.Equal(t, auth.Role("viewer"), primary("recipient").ClusterRole)
+	accept("recipient", "operator")
+	require.Equal(t, "owner", primary("operator").Role)
+	require.Empty(t, primary("operator").ClusterRole)
 }
 
 func TestOneReminderAcrossReplicasAndPendingHandoff(t *testing.T) {

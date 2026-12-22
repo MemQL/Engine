@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,11 +30,18 @@ func (signInMailer) BrowserSignInDelivery(*Wiring) (magiclink.Delivery, error) {
 // invitationMailer writes owner invitations too.
 type invitationMailer struct{ signInMailer }
 
-// mailedInvitations are the invitations handed to invitationMailer.
-var mailedInvitations = make(chan magiclink.OwnerInvitation, 1)
+// mailedInvitations are the invitations handed to invitationMailer, which
+// refuses them while refusesInvitations is set.
+var (
+	mailedInvitations  = make(chan magiclink.OwnerInvitation, 1)
+	refusesInvitations atomic.Bool
+)
 
 func (invitationMailer) OwnerInvitationDelivery(*Wiring) (magiclink.OwnerInvitationDelivery, error) {
 	return func(_ context.Context, in magiclink.OwnerInvitation) error {
+		if refusesInvitations.Load() {
+			return errors.New("the mail service refused the letter")
+		}
 		mailedInvitations <- in
 		return nil
 	}, nil
@@ -74,6 +83,14 @@ func withoutClaimMailbox(t *testing.T) {
 // returns the person's handle, which a new person's passkey only learns here.
 func confirmOwnership(t *testing.T, address, token string, passkey *nodesPasskey, handle string, request map[string]any) string {
 	t.Helper()
+	handle, status, body := answerOwnership(t, address, token, passkey, handle, request)
+	require.Equal(t, http.StatusOK, status, string(body))
+	return handle
+}
+
+// answerOwnership is confirmOwnership with whatever the node answers at last.
+func answerOwnership(t *testing.T, address, token string, passkey *nodesPasskey, handle string, request map[string]any) (string, int, []byte) {
+	t.Helper()
 	status, body := ownershipOnNode(t, address, token, request)
 	require.Equal(t, http.StatusOK, status, string(body))
 	var asked struct {
@@ -99,8 +116,7 @@ func confirmOwnership(t *testing.T, address, token string, passkey *nodesPasskey
 		request["credential"] = passkey.assert(t, asked.Options.PublicKey.Challenge, handle)
 	}
 	status, body = ownershipOnNode(t, address, token, request)
-	require.Equal(t, http.StatusOK, status, string(body))
-	return handle
+	return handle, status, body
 }
 
 // AN INSTANCE THAT HAS ITS OWNER NEEDS NO CLAIM MAILBOX WHEN THE SENDER OF ITS
@@ -140,16 +156,46 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 	}
 
 	addresses := make([]string, 2)
+	var node *App
+	var log *lockedBuffer
 	for i := range addresses {
 		addresses[i] = loopbackAddress(t)
 		nodeEnv(t, "identity", addresses[i])
 		t.Setenv("MEMQL_NODE_ID", "invitations-"+string(rune('a'+i)))
-		startNode(t, ctx, "sign-in", buildSignInNode)
+		if a, logs := startNodeLogging(t, ctx, "sign-in", buildSignInNode); i == 0 {
+			node, log = a, logs
+		}
 	}
 	owner := passkeySignIn(t, ctx, addresses[0], passkey, handle, "owner")
-	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, map[string]any{
-		"action": "invite", "scope": "organization", "email": "next@example.test",
-	})
+	invite := func() map[string]any {
+		return map[string]any{"action": "invite", "scope": "organization", "email": "next@example.test"}
+	}
+
+	// A letter the sender refuses: the owner is told, nothing stays open, and
+	// the audit log and the node's log have it. What a provider answers stays
+	// with its adapter.
+	refusesInvitations.Store(true)
+	_, status, body := answerOwnership(t, addresses[0], owner.AccessToken, passkey, handle, invite())
+	refusesInvitations.Store(false)
+	require.Equal(t, http.StatusServiceUnavailable, status, string(body))
+	require.Contains(t, string(body), `"errorCode":"invitation_not_sent"`)
+	require.NotEmpty(t, log.linesWith("invitation_not_sent"))
+	require.Empty(t, log.linesWith("the mail service refused the letter"))
+	require.Empty(t, log.linesWith("#handoff="))
+	var failure, person, to, reason string
+	require.Eventually(t, func() bool {
+		return node.BunDB().QueryRowContext(ctx, `SELECT payload->>'outcome', payload->>'actorUserId', payload->>'targetEmail', payload->>'failureReason'
+			FROM "MemoryNodes" WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = 'ownership_invite'`).Scan(&failure, &person, &to, &reason) == nil
+	}, 5*time.Second, 50*time.Millisecond, "the refused letter is in the audit log")
+	require.Equal(t, []string{"failure", "v1:identity:user:" + handle, "next@example.test", "delivery_failed"}, []string{failure, person, to, reason})
+	status, body = ownershipOnNode(t, addresses[1], owner.AccessToken, map[string]string{"action": "read"})
+	require.Equal(t, http.StatusOK, status, string(body))
+	require.NotContains(t, string(body), "next@example.test")
+	// The next invitation is free a minute later.
+	_, err := node.BunDB().ExecContext(ctx, `UPDATE identity_ownership SET state = jsonb_set(state, '{LastSent}', '"2020-01-01T00:00:00Z"')`)
+	require.NoError(t, err)
+
+	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, invite())
 	var invitation magiclink.OwnerInvitation
 	select {
 	case invitation = <-mailedInvitations:
