@@ -371,7 +371,9 @@ func (s *Store) executeServerOnly(ctx context.Context, q string) (*memqlengine.E
 // Bundle.Nodes, and which axis is populated depends on the projection rather
 // than on the caller.
 func (s *Store) queryRows(ctx context.Context, q string) ([]*Row, error) {
-	res, err := s.executeServerOnly(ctx, q)
+	// Only the keys. An answer otherwise also holds the records a key refers to,
+	// and its owner is not a key.
+	res, err := s.executeServerOnly(memqlengine.ContextWithRootsOnlyRead(ctx), q)
 	if err != nil {
 		return nil, err
 	}

@@ -188,6 +188,10 @@ func redact(plain string) string {
 	return plain[:8] + "<redacted>"
 }
 
+// RealEngine is realEngine for the tests outside this package: they drive an
+// operation of a package that imports this one.
+var RealEngine = realEngine
+
 // realEngine builds an engine over the test database. Mirrors component/memql's
 // readMergeTestEngine; kept local because that helper is unexported and this
 // package cannot be imported from there (component/memql is one of this
