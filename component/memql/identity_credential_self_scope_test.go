@@ -20,8 +20,9 @@ import (
 // enumerate a stranger's credential metadata just by passing their id. So the
 // PAT listing is split into a self-scoped half (`patIdentitiesForSelf`:
 // `userId==actor.userId`, no userId arg) serving a person's own tokens and a
-// capability-gated half (`patIdentitiesForUser`) serving the operator CLI, and
-// badges have the self-scoped shape only (`badgesForSelf`).
+// capability-gated half (`patIdentitiesForUser`) serving the operator CLI. The
+// badge listing is split the same way: `badgesForSelf` and
+// `badgeIdentitiesForUser`.
 //
 // FIDELITY. These tests do not grep the .memql source and they do not
 // hand-build an expression. They boot a REAL engine with the REAL embedded DSL,
@@ -195,8 +196,7 @@ func TestPatAdminQueryStillServesTheOperatorCLI(t *testing.T) {
 	}
 }
 
-// Badges follow the PAT self half, with no operator arm: nothing needs to read
-// another user's badges.
+// Badges follow the PAT split, and this is its self half.
 func TestBadgeSelfQueryDeniesAStrangersBadges(t *testing.T) {
 	eng := selfScopeEngine(t)
 
@@ -225,13 +225,32 @@ func TestBadgeSelfQueryDeclaresNoUserIdArg(t *testing.T) {
 	}
 }
 
-// The caller-supplied-id badge query must be GONE, not merely unreferenced --
-// an ungated copy left registered is the hole still open, reachable by any
-// client that knows the name.
+// The badges of somebody else are listed by badgeIdentitiesForUser, for the
+// audience of patIdentitiesForUser and behind the same capability.
+func TestBadgeAdminQueryAsksForWhatItsTokenTwinAsks(t *testing.T) {
+	eng := selfScopeEngine(t)
+	bobBadge := identityRowNode(t, "v1:identity:identity:badge-bob", selfScopeBob, "badge")
+	bobPAT := identityRowNode(t, "v1:identity:identity:pat-bob", selfScopeBob, "api_key")
+	aliceBadge := identityRowNode(t, "v1:identity:identity:badge-alice", selfScopeAlice, "badge")
+
+	filter := evaluableFilter(t, eng, selfScopeOperatorCtx("system:identity-svc"),
+		`query badgeIdentitiesForUser(userId:"`+selfScopeBob+`")`)
+	assert.True(t, matchesFilter(t, bobBadge, filter), "the badge of the person who was named")
+	assert.False(t, matchesFilter(t, bobPAT, filter), "another credential of theirs")
+	assert.False(t, matchesFilter(t, aliceBadge, filter), "the badge of somebody else")
+
+	fn, err := eng.functions.Get("badgeIdentitiesForUser")
+	require.NoError(t, err)
+	assert.Error(t, eng.refuseBelowRequiredCapability(selfScopeUserCtx(selfScopeAlice), fn, "badgeIdentitiesForUser"))
+	assert.NoError(t, eng.refuseBelowRequiredCapability(selfScopeOperatorCtx("system:identity-svc"), fn, "badgeIdentitiesForUser"))
+}
+
+// badgesForUser is no query. A person's badges have the two names above, one
+// that takes no id and one that is gated.
 func TestRetiredCallerSuppliedBadgeQueryIsGone(t *testing.T) {
 	eng := selfScopeEngine(t)
 	_, err := eng.functions.Get("badgesForUser")
 	assert.Error(t, err,
-		"badgesForUser is registered; badgesForSelf is the self-scoped badge query, and "+
-			"a caller-supplied-id version left in the tree leaves the hole open")
+		"badgesForUser is registered; badgesForSelf lists one's own badges and "+
+			"badgeIdentitiesForUser somebody else's")
 }

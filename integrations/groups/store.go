@@ -16,9 +16,8 @@ package groups
 //
 // The GUARDS are what bound this, and they are checked before anything here is
 // called: guards.go asks whether the CALLER may do what they asked, against
-// their own AccessContext, and the two account-lifecycle builtins are gated a
-// step earlier still, by the `@requiresCapability` the engine's builtin
-// executor enforces before their handlers run. Running the write under an
+// their own AccessContext, and the lifecycle's builtins (ensure.go, setup.go)
+// refuse whoever is not the server itself. Running the write under an
 // operator identity after that check is the same division customdomain makes
 // -- the caller's authority decides, the engine's identity writes.
 //
@@ -170,7 +169,8 @@ func (s *Store) MembersOfGroup(ctx context.Context, groupID string) ([]Membershi
 	return out, nil
 }
 
-// AccountStatus reads one account's status, empty when the row is not there.
+// AccountStatus reads one account's status, empty when the row is not there, past
+// what this node has kept (AccountByID): a group is made or archived by the answer.
 //
 // Reads through the SAME synthetic operator the writes use rather than the
 // caller's actor. The question is "does this account exist and is it live",
@@ -178,28 +178,35 @@ func (s *Store) MembersOfGroup(ctx context.Context, groupID string) ([]Membershi
 // not about what this caller may see, and answering it from the caller's own
 // visibility would let two admins get different answers about one account.
 func (s *Store) AccountStatus(ctx context.Context, accountID string) (string, error) {
-	rows, err := s.rows(ctx, fmt.Sprintf("query clientAccountById(accountId: %s)", langparser.QuoteString(accountID)))
-	if err != nil {
-		return "", err
-	}
-	if len(rows) == 0 {
-		return "", nil
-	}
-	return rowString(rows[0], "status"), nil
+	account, err := s.AccountByID(ctx, accountID)
+	return rowString(account, "status"), err
 }
 
-// AccountByID reads the fields the domain join and the ensure path need.
+// AccountByID reads one account, past what this node has kept of the accounts: its
+// callers write by the answer. What another node has written is told of here in one
+// message and dropped from what is kept in another, and they come in any order.
 func (s *Store) AccountByID(ctx context.Context, accountID string) (map[string]any, error) {
-	rows, err := s.rows(ctx, fmt.Sprintf("query clientAccountById(accountId: %s)", langparser.QuoteString(accountID)))
+	rows, err := s.rows(memql.ContextWithFreshRead(ctx), fmt.Sprintf("query clientAccountById(accountId: %s)", langparser.QuoteString(accountID)))
 	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
 	return rows[0], nil
 }
 
-// UserRole reads one user's role slug, empty when the row is not there.
+// UserRole reads one active user's role slug, empty when there is none. Who is put
+// in a group is active.
 func (s *Store) UserRole(ctx context.Context, userID string) (string, error) {
-	rows, err := s.rows(ctx, fmt.Sprintf("query userByIdSystem(userId: %s)", langparser.QuoteString(userID)))
+	return s.roleIn(ctx, fmt.Sprintf("query userByIdSystem(userId: %s)", langparser.QuoteString(userID)))
+}
+
+// UserRoleIncludingInactive is UserRole for a suspended user as well, who is taken
+// out of a group by whoever may take an active one out.
+func (s *Store) UserRoleIncludingInactive(ctx context.Context, userID string) (string, error) {
+	return s.roleIn(ctx, fmt.Sprintf("query userByIdIncludingInactive(userId: %s)", langparser.QuoteString(userID)))
+}
+
+func (s *Store) roleIn(ctx context.Context, query string) (string, error) {
+	rows, err := s.rows(ctx, query)
 	if err != nil {
 		return "", err
 	}

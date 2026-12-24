@@ -11,11 +11,12 @@ import (
 
 // ANONYMOUS ROW ADMISSION.
 //
-// The tier is ENFORCED AND EMPTY. Nothing in the engine tree declares
-// @rowAuthz(public); a bundle declares it on its own content concepts when
-// it means to publish them. Until one does, this file admits nobody --
-// there is no concept for it to admit anyone to, and no bridge accepts an
-// anonymous session unless an operator turns one on.
+// The tier is ENFORCED AND, FOR A STRANGER, EMPTY. The engine's own concepts
+// that declare `public` declare `requiresIdentity` beside it, so they are for
+// everybody signed in. A bundle declares plain @rowAuthz(public) on its own
+// content concepts when it means to publish them. Until one does, this file
+// admits nobody -- there is no concept for it to admit anyone to, and no
+// bridge accepts an anonymous session unless an operator turns one on.
 //
 // # The rule, stated once
 //
@@ -41,13 +42,13 @@ import (
 //
 // # Two seams, again
 //
-// Row-authz enforcement has two mechanisms and the anonymous caller has to
-// be decided at both:
+// Row-authz enforcement judges each row and narrows what a named read asks
+// for, and the anonymous caller has to be decided at both:
 //
 //   - The ROW GATE (rowAuthzAdmits), below. It decides one row from its own
-//     concept's declaration and is the ONLY enforcement a raw query string
-//     gets, since filter injection resolves from plan.BoundConcept and a
-//     generic browse has none.
+//     concept's declaration, and a raw query string, which has no
+//     plan.BoundConcept to be refused by, counts its rows by the same answer
+//     (wholeKind).
 //   - The PLAN, refuseNonPublicReadForAnonymous. Strictly speaking the row
 //     gate alone is sufficient -- it denies every row a non-public read
 //     could return -- but "sufficient" there means the query RUNS, scans,

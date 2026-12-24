@@ -517,6 +517,44 @@ func TestManagingAClientsPerson(t *testing.T) {
 	require.False(t, ok)
 }
 
+// Being suspended takes nobody out of an account, so whoever manages a person manages them
+// while they are suspended, and nobody else does.
+func TestASuspendedPersonIsManagedByWhomAnActiveOneIs(t *testing.T) {
+	e := approvalFixture(t)
+	placeStaff(t, e, "client", "dev", auth.AccountAdmin)
+	placeStaff(t, e, "client", "developer-a", auth.AccountAdmin)
+	managers := func(person string) map[string]bool {
+		t.Helper()
+		out := map[string]bool{}
+		for asker, role := range map[string]auth.Role{"primary-owner": auth.RoleOwner, "dev": auth.RoleDeveloper, "adm": auth.RoleAdmin} {
+			if asker != person { // whoever asks is active
+				ok, err := e.MayManageClientPerson(ownSession(t, e, asker, role), person)
+				require.NoError(t, err)
+				out[asker] = ok
+			}
+		}
+		return out
+	}
+	for person, want := range map[string]map[string]bool{
+		"member":       {"primary-owner": true, "dev": true, "adm": false},   // adm is in no client account
+		"client-owner": {"primary-owner": false, "dev": false, "adm": false}, // nobody is above the account's owner
+		"developer-a":  {"primary-owner": true, "dev": false, "adm": false},  // an Admin there, as dev is
+		"dev":          {"primary-owner": true, "adm": true},                 // primary staff are nobody's client
+		"stranger":     {"primary-owner": true, "dev": true, "adm": true},    // in no client account
+	} {
+		require.Equal(t, want, managers(person), "who manages %s", person)
+		row, found, err := authorityRow(t.Context(), e.database(), conceptIdentityUser, person)
+		require.NoError(t, err)
+		require.True(t, found, person)
+		payload := accountRowPayload(row)
+		payload["active"], payload["suspendedAt"] = false, time.Now().UTC().Format(time.RFC3339Nano)
+		seedAuthorityFixture(t, e, conceptIdentityUser, person, payload)
+		require.Equal(t, want, managers(person), "who manages %s, who is suspended", person)
+		payload["active"], payload["suspendedAt"] = true, ""
+		seedAuthorityFixture(t, e, conceptIdentityUser, person, payload)
+	}
+}
+
 func TestManagingAClientAccount(t *testing.T) {
 	e := approvalFixture(t)
 	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }

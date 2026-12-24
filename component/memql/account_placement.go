@@ -209,7 +209,11 @@ func (e *MemQLEngine) PlaceAccountlessPerson(ctx context.Context, userID, accoun
 func (e *MemQLEngine) writePlacement(ctx context.Context, tx bun.Tx, s *accountAccessState, owner, userID string, role auth.AccountRole) ([]memorynodes.Node, error) {
 	accountID := BareShortId(s.account.ID)
 	client := accountID != primaryAccountBareId()
-	if userID == "" || !slices.Contains(accountlessFrom(s), userID) {
+	primary, err := primaryAccountInTx(ctx, tx, s)
+	if err != nil {
+		return nil, err
+	}
+	if userID == "" || !slices.Contains(accountlessFrom(s, primary), userID) {
 		return nil, errPlacementNotWaiting
 	}
 	// Before the role checks, so the Developer refusal below never answers for
@@ -246,7 +250,7 @@ func (e *MemQLEngine) writePlacement(ctx context.Context, tx bun.Tx, s *accountA
 	}
 	// Asked over the state the writer left, by both answers to "where is this
 	// person": the boundary's (inAccount) and a call's (accountlessFrom).
-	if s.inAccount(userID) == "" || slices.Contains(accountlessFrom(s), userID) {
+	if s.inAccount(userID) == "" || slices.Contains(accountlessFrom(s, primary), userID) {
 		return nil, errPlacementWouldNotCount
 	}
 

@@ -51,7 +51,8 @@ func TestReadStandingReturnsASignOut(t *testing.T) {
 // AN ANSWER THAT IS NOT A STANDING IS AN ERROR. A refusal, an outage and a
 // body that says neither "signed out" nor a revision all come back as errors,
 // so a caller never mistakes one for a sign-out or for a revision. A refused
-// token says so, for the caller to refresh it and ask again.
+// token says so, for the caller to refresh it and ask again, unless it is of a
+// kind that is refused however new it is.
 func TestReadStandingTurnsEveryOtherAnswerIntoAnError(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -62,6 +63,7 @@ func TestReadStandingTurnsEveryOtherAnswerIntoAnError(t *testing.T) {
 	}{
 		{"an expired token", http.StatusUnauthorized, `{"success":false,"errorCode":"unauthenticated","error":"token rejected"}`, "unauthenticated", true},
 		{"not a person's own session", http.StatusForbidden, `{"success":false,"errorCode":"caller_class_rejected"}`, "caller_class_rejected", false},
+		{"an assistant's token", http.StatusUnauthorized, `{"success":false,"errorCode":"caller_class_rejected"}`, "caller_class_rejected", false},
 		{"a read that failed", http.StatusServiceUnavailable, `{"success":false,"errorCode":"session_check_unavailable"}`, "session_check_unavailable", false},
 		{"a body that is not JSON", http.StatusOK, `<html>`, "", false},
 		{"neither signed out nor a revision", http.StatusOK, `{"signedOut":false}`, "", false},

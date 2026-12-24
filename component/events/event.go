@@ -2,6 +2,7 @@
 package events
 
 import (
+	"strings"
 	"time"
 )
 
@@ -244,6 +245,17 @@ func (e Event) WithMetadata(key, value string) Event {
 // IsRemote returns true if this event was forwarded from another node.
 func (e Event) IsRemote() bool {
 	return e.OriginNodeId != ""
+}
+
+// RowConcept is the concept of the row that this event is about, and whether it is about
+// a row at all. The topic says that it is, whatever the payload holds. The concept is
+// empty where the payload does not name one.
+func (e Event) RowConcept() (concept string, isRow bool) {
+	if !strings.HasPrefix(e.Topic, TopicGraphNode+".") {
+		return "", false
+	}
+	concept, _ = e.Payload["concept"].(string)
+	return strings.TrimSpace(concept), true
 }
 
 // PayloadOmittedFieldsKey is the payload key that marks a thinned row event: a

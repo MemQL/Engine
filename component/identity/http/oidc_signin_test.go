@@ -25,6 +25,10 @@ func (e *oidcJoiningEngine) Execute(_ context.Context, q string) (*memqlengine.E
 		e.writes = append(e.writes, q)
 		return memqlengine.NewResultWithOutput([]any{}), nil
 	}
+	if strings.HasPrefix(q, "query usersByEmailIncludingInactive(") {
+		// Nobody has the address yet.
+		return memqlengine.NewResultWithOutput([]any{}), nil
+	}
 	return nil, fmt.Errorf("unexpected construct: %s", q)
 }
 

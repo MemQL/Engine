@@ -119,6 +119,10 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 			s.bootstrapError(w, r, err)
 			return
 		}
+		if s.refusesAssistant(r, body.ClientId) {
+			s.writeCodedError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
+			return
+		}
 		cred, err := ceremony.FinishRegistration(body.ChallengeId, row.UserID, bytes.NewReader(body.Credential))
 		if err != nil {
 			s.bootstrapError(w, r, err)
@@ -160,6 +164,7 @@ func (s *Server) handleBootstrapRegister(w http.ResponseWriter, r *http.Request,
 // Ordered, idempotent writes under the cluster claim lock. The immutable proof
 // lands first; an owner can never appear without a persisted passkey. A retry
 // uses the same user and credential IDs and never creates another credential.
+// The caller's row becomes the claim as it is finished.
 func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.BootstrapEnrollment) error {
 	if row.Local != s.Cfg.LocalPasskeyOnly() || (!row.Local && !row.EmailVerified) || len(row.Proof) == 0 {
 		return identity.ErrBootstrapEnrollment
@@ -171,10 +176,10 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	if reserved == nil || reserved.UserID != row.UserID {
 		return identity.ErrBootstrapEnrollment
 	}
-	if reserved.Complete {
+	*row = *reserved // A hosted re-verification may have rotated the grant before this lock.
+	if row.Complete {
 		return nil
 	}
-	row = reserved // A hosted re-verification may have rotated the grant before this lock.
 	var cred webauthn.RegisteredCredential
 	if err := json.Unmarshal(row.Proof, &cred); err != nil {
 		return err
@@ -214,6 +219,15 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	// default is supplied here so that claim finishes instead of refusing on
 	// every retry. SaveBootstrapEnrollmentLocked below records it.
 	row.Settings.BrandName = identity.OrganizationNameFor(row.Settings)
+	if owner == nil {
+		// An owner who is still to be made gets the address in small letters: a
+		// sign-in letter is asked for in those. The claim says so before they are
+		// made, because whoever takes it up again finds them by its address.
+		row.Settings.BootstrapEmail = identity.InSmallLetters(row.Settings.BootstrapEmail)
+		if err := s.Store.SaveBootstrapEnrollmentLocked(ctx, row); err != nil {
+			return err
+		}
+	}
 	if err := s.Store.PersistClusterSettings(ctx, row.Settings); err != nil {
 		return err
 	}

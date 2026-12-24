@@ -3,12 +3,12 @@ package memql
 // badge_gate_request_id_test.go -- the coupling between the two badge lists
 // (memql#3935).
 //
-// badgeGate decides WHICH payloads a live operator grant may not send.
-// badgePayloadRequestId pulls the inner request_id off a payload so the
-// refusal correlates to the caller's request rather than only to the envelope
-// messageId. They are two switches over one set, in two functions, forty lines
-// apart, and adding a payload to the first without adding it to the second is
-// the natural mistake.
+// badgeGate decides WHICH payloads a live operator grant may not send, by
+// messageKindOf (message_kinds.go). badgePayloadRequestId pulls the inner
+// request_id off a payload so the refusal correlates to the caller's request
+// rather than only to the envelope messageId. They are two switches over one
+// set, in two files, and adding a payload to the first without adding it to the
+// second is the natural mistake.
 //
 // IT IS ALSO THE WORSE FAILURE. A stream-keyed SDK dispatcher routes replies by
 // request_id; a rejection carrying none reaches no waiting listener, so the

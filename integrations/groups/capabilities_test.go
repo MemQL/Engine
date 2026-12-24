@@ -2,10 +2,15 @@ package groups
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // The six verbs, driven end to end against a stub graph.
@@ -50,6 +55,12 @@ func (s *stubEngine) Execute(_ context.Context, query string) (any, error) {
 	case strings.HasPrefix(query, "query clientAccountById("):
 		return rowsFor(s.accounts[argOf(query, "accountId")]), nil
 	case strings.HasPrefix(query, "query userByIdSystem("):
+		// It finds active people only.
+		if user := s.users[argOf(query, "userId")]; user["active"] != false {
+			return rowsFor(user), nil
+		}
+		return rowsFor(nil), nil
+	case strings.HasPrefix(query, "query userByIdIncludingInactive("):
 		return rowsFor(s.users[argOf(query, "userId")]), nil
 	case strings.HasPrefix(query, "query membersOfGroup("):
 		return map[string]any{"rows": s.members[argOf(query, "groupId")]}, nil
@@ -60,9 +71,10 @@ func (s *stubEngine) Execute(_ context.Context, query string) (any, error) {
 		}
 		return map[string]any{"rows": []any{map[string]any{"id": account}}}, nil
 	case strings.HasPrefix(query, "query groupsForAccount("):
+		// It finds an account's groups in either spelling of its id.
 		var out []any
 		for _, g := range s.groups {
-			if g["accountId"] == argOf(query, "accountId") {
+			if memql.BareShortId(asString(g["accountId"])) == memql.BareShortId(argOf(query, "accountId")) {
 				out = append(out, g)
 			}
 		}
@@ -382,10 +394,95 @@ func TestAnArchivedGroupRefusesEdits(t *testing.T) {
 	}
 }
 
+// Whoever suspends somebody takes them out of their groups as well. So a suspended
+// person is taken out by whom an active one is, and put in by nobody. The same goes for
+// a person whose account was deleted, whose row keeps their role and nothing personal.
+func TestASuspendedPersonIsTakenOutOfAGroupByRank(t *testing.T) {
+	owner, developer := callerCtx("u-owner", auth.RoleOwner), callerCtx("u-dev", auth.RoleDeveloper)
+	for _, tc := range []struct {
+		name string
+		by   context.Context
+		user string
+		want string
+	}{
+		{"a writer, by an admin", adminCtx(), "u-writer", ""},
+		{"an admin, by an admin", adminCtx(), "u-admin2", CodeRankNotBelowCaller},
+		{"an admin, by a developer", developer, "u-admin2", ""},
+		{"a developer, by an admin", adminCtx(), "u-dev", CodeRankNotBelowCaller},
+		{"a developer, by the owner", owner, "u-dev", ""},
+		{"an owner, by an admin", adminCtx(), "u-boss", CodeRankNotBelowCaller},
+		{"an owner, by a developer", developer, "u-boss", CodeRankNotBelowCaller},
+		{"an owner, by the owner", owner, "u-boss", CodeRankNotBelowCaller},
+		{"somebody whose role is not known, by a developer", developer, "u-lead", CodeRankNotBelowCaller},
+		{"somebody whose role is not known, by the owner", owner, "u-lead", ""},
+		{"nobody, by the owner", owner, "u-nobody", CodeTargetUserNotFound},
+	} {
+		for _, state := range []string{"active", "suspended", "deleted"} {
+			t.Run(tc.name+", "+state, func(t *testing.T) {
+				i, stub := newFixture(t)
+				stub.users["u-boss"] = map[string]any{"id": "u-boss", "role": "owner"}
+				stub.users["u-lead"] = map[string]any{"id": "u-lead", "role": "support-lead"}
+				if person := stub.users[tc.user]; person != nil {
+					person["active"], person["primaryEmail"] = state == "active", tc.user+"@example.test"
+					if state != "active" {
+						person["suspendedAt"] = "2026-05-02T08:00:00Z"
+					}
+					if state == "deleted" {
+						person["primaryEmail"] = ""
+					}
+				}
+				args := map[string]any{"groupId": "g-custom", "userId": tc.user}
+				_, err := i.handleGroupMemberRemove(tc.by, args, 0)
+				if RefusalCode(err) != tc.want || (err == nil) != (tc.want == "") {
+					t.Fatalf("taken out: got %v, want the code %q", err, tc.want)
+				}
+				if removed := len(stub.writesNamed("writeGroupMembership")); (removed == 1) != (tc.want == "") {
+					t.Fatalf("taken out: %d memberships were written", removed)
+				}
+				if state == "active" {
+					return
+				}
+				if _, err := i.handleGroupMemberAdd(tc.by, args, 0); RefusalCode(err) != CodeTargetUserNotFound {
+					t.Fatalf("put in: got %v, want the code %q", err, CodeTargetUserNotFound)
+				}
+			})
+		}
+	}
+}
+
+// failsToRead is an engine on which one query fails.
+type failsToRead struct {
+	*stubEngine
+	query string
+}
+
+func (e failsToRead) Execute(ctx context.Context, query string) (any, error) {
+	if strings.HasPrefix(query, "query "+e.query+"(") {
+		return nil, errors.New("the connection was lost")
+	}
+	return e.stubEngine.Execute(ctx, query)
+}
+
+// A person who could not be read is not known to stand below anybody. Nobody takes
+// them out, and the answer is the failure, not that there is no such person.
+func TestAPersonWhoCannotBeReadIsTakenOutOfAGroupByNobody(t *testing.T) {
+	_, stub := newFixture(t)
+	i := New(failsToRead{stub, "userByIdIncludingInactive"}, func(string, ...any) {})
+	for _, by := range []context.Context{adminCtx(), callerCtx("u-owner", auth.RoleOwner)} {
+		_, err := i.handleGroupMemberRemove(by, map[string]any{"groupId": "g-custom", "userId": "u-writer"}, 0)
+		if err == nil || RefusalCode(err) != "" {
+			t.Fatalf("got %v, want the failure itself", err)
+		}
+	}
+	if len(stub.writes) != 0 {
+		t.Fatalf("written: %v", stub.writes)
+	}
+}
+
 func TestEnsureForAccountIsIdempotent(t *testing.T) {
 	i, stub := newFixture(t)
 	// The account already has its group, so a re-run writes nothing.
-	res, err := i.handleGroupEnsureForAccount(context.Background(), map[string]any{"accountId": "alpha"}, 0)
+	res, err := i.handleGroupEnsureForAccount(SystemActorContext(context.Background()), map[string]any{"accountId": "alpha"}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +495,7 @@ func TestEnsureForAccountIsIdempotent(t *testing.T) {
 
 	// An account with none gets exactly one.
 	stub.accounts["beta"] = map[string]any{"id": "beta", "name": "Beta", "status": StatusActive}
-	if _, err := i.handleGroupEnsureForAccount(context.Background(), map[string]any{"accountId": "beta"}, 0); err != nil {
+	if _, err := i.handleGroupEnsureForAccount(SystemActorContext(context.Background()), map[string]any{"accountId": "beta"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	writes := stub.writesNamed("writeGroup")
@@ -420,7 +517,7 @@ func TestEnsureForAccountSkipsAnArchivedAccount(t *testing.T) {
 	// The cascade archives an account's groups; a backfill that re-created
 	// one would undo that on the next boot, forever, with nobody watching.
 	i, stub := newFixture(t)
-	if _, err := i.handleGroupEnsureForAccount(context.Background(), map[string]any{"accountId": "gone"}, 0); err != nil {
+	if _, err := i.handleGroupEnsureForAccount(SystemActorContext(context.Background()), map[string]any{"accountId": "gone"}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if len(stub.writesNamed("writeGroup")) != 0 {
@@ -433,6 +530,10 @@ func TestArchiveGroupsForAccountTakesBothKinds(t *testing.T) {
 	// that is gone. Leaving it active would mean the archive changed what
 	// the screens show and not what the people can reach.
 	i, stub := newFixture(t)
+	stub.accounts["alpha"]["status"] = StatusArchived
+	stub.groups["g-made-in-it"] = map[string]any{
+		"id": "g-made-in-it", "name": "Board", "kind": KindCustom, "accountId": "v1:accounts:account:alpha", "status": StatusActive,
+	}
 	stub.members["acct-alpha"] = []any{
 		map[string]any{"id": "acct-alpha-u-1", "groupId": "acct-alpha", "userId": "u-1", "status": StatusActive},
 	}
@@ -440,10 +541,60 @@ func TestArchiveGroupsForAccountTakesBothKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if groups != 2 {
-		t.Fatalf("archived %d groups, want 2 (the account-kind one AND the custom one tied to it)", groups)
+	if groups != 3 {
+		t.Fatalf("archived %d groups, want 3 (the account-kind one AND the custom ones tied to it)", groups)
 	}
 	if memberships != 1 {
 		t.Fatalf("removed %d memberships, want 1", memberships)
+	}
+}
+
+// The groups of an account end when it has ended: not while it is active, and not for
+// an id that names no account.
+func TestTheGroupsOfAnAccountThatIsNotArchivedStay(t *testing.T) {
+	i, stub := newFixture(t)
+	for account, want := range map[string]string{
+		"alpha": CodeGroupAccountActive, "v1:accounts:account:alpha": CodeGroupAccountActive,
+		"not-there": CodeAccountNotFound, "": CodeAccountNotFound,
+	} {
+		_, err := i.handleGroupArchiveForAccount(SystemActorContext(context.Background()), map[string]any{"accountId": account}, 0)
+		require.Error(t, err, "%q", account)
+		require.Equal(t, want, RefusalCode(err), "%q: %v", account, err)
+	}
+	require.Empty(t, stub.writes)
+}
+
+// unasked is an engine that nobody may ask.
+type unasked struct{ t *testing.T }
+
+func (e unasked) Execute(_ context.Context, query string) (any, error) {
+	e.t.Errorf("the engine is asked: %s", query)
+	return nil, errors.New("not to be asked")
+}
+
+// The groups of an account begin and end with it, and both are the server's to do.
+// Whoever else calls is refused before anything is read, whatever they may do besides,
+// and in the same words for every account, so that they learn nothing of one.
+func TestTheServerAloneBeginsAndEndsTheGroupsOfAnAccount(t *testing.T) {
+	i := New(unasked{t}, func(string, ...any) {})
+	for name, call := range map[string]func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error){
+		"groupEnsureForAccount":  i.handleGroupEnsureForAccount,
+		"groupArchiveForAccount": i.handleGroupArchiveForAccount,
+	} {
+		t.Run(name, func(t *testing.T) {
+			said := map[string]bool{}
+			for who, by := range map[string]context.Context{
+				"nobody": context.Background(), "a member": memberCtx(), "an admin": adminCtx(),
+				"a developer": callerCtx("u-dev", auth.RoleDeveloper), "the owner": callerCtx("u-owner", auth.RoleOwner),
+				"the server's name from outside": auth.ContextWithClientOrigin(SystemActorContext(context.Background())),
+			} {
+				for _, account := range []string{"alpha", "gone", "not-there", ""} {
+					_, err := call(by, map[string]any{"accountId": account}, 0)
+					require.ErrorContains(t, err, "requires internal origin", "%s, %q", who, account)
+					said[err.Error()] = true
+				}
+			}
+			require.Len(t, said, 1, "the refusal differs")
+		})
 	}
 }

@@ -236,6 +236,11 @@ const (
 	// Public routes answer anyone, with no credential. Only an app's own
 	// node serves them: the API node's public surface is the engine's.
 	Public
+	// AssistantDoor routes answer only an outside assistant whose session was
+	// issued for the address the request arrived at (assistant_door.go). The
+	// handler finds it with AssistantFrom. Only the API node serves one, at
+	// Wiring.DoorPath.
+	AssistantDoor
 )
 
 // Route is an HTTP route an app serves on a node.
@@ -248,9 +253,20 @@ type Route struct {
 	Handler http.Handler
 }
 
-// Handle serves an HTTP route on this node, with the surface it declares. A
-// public route is refused on the API node, whose public surface is the
-// engine's, and a pattern the node's routes already cover is refused.
+// DoorPath is the path of this node's door for assistants, which is where an
+// AssistantDoor route is served. It is false on an app's own node, and on an
+// instance that accepts no assistant.
+func (w *Wiring) DoorPath() (string, bool) {
+	if w.app.assistantDoor == nil {
+		return "", false
+	}
+	return w.app.assistantDoor.path, true
+}
+
+// Handle serves an HTTP route on this node, with the surface it declares. It
+// refuses a public route on the API node, whose public surface is the
+// engine's; a door for assistants anywhere but at DoorPath; and a pattern the
+// node's routes already cover.
 func (w *Wiring) Handle(route Route) (err error) {
 	if err := w.open("a route served"); err != nil {
 		return err
@@ -263,14 +279,20 @@ func (w *Wiring) Handle(route Route) (err error) {
 	if a.surfaceSealed {
 		return fmt.Errorf("app %s: %s: the node's routes were fixed when its HTTP server was built", w.name, pattern)
 	}
+	handler := route.Handler
 	switch route.Surface {
 	case SignedIn:
 	case Public:
 		if !a.appNode {
 			return fmt.Errorf("app %s: %s is public, and the API node serves no public app route; serve it from the app's own node", w.name, pattern)
 		}
+	case AssistantDoor:
+		if err := a.checkDoorRoute(pattern); err != nil {
+			return fmt.Errorf("app %s: %s %w", w.name, pattern, err)
+		}
+		handler = keepCredential(handler)
 	default:
-		return fmt.Errorf("app %s: %s needs a surface, SignedIn or Public", w.name, pattern)
+		return fmt.Errorf("app %s: %s needs a surface: SignedIn, Public or AssistantDoor", w.name, pattern)
 	}
 	recorded := len(a.registeredRoutes)
 	defer func() {
@@ -281,12 +303,17 @@ func (w *Wiring) Handle(route Route) (err error) {
 			err = fmt.Errorf("app %s: %s: %v", w.name, pattern, r)
 		}
 	}()
-	a.handleRoute(pattern, route.Handler)
+	a.handleRoute(pattern, handler)
+	a.declareSurface(pattern, route.Surface)
+	return nil
+}
+
+// declareSurface records who may call a route the node has mounted.
+func (a *App) declareSurface(pattern string, surface Surface) {
 	if a.appRoutes == nil {
 		a.appRoutes = map[string]Surface{}
 	}
-	a.appRoutes[pattern] = route.Surface
-	return nil
+	a.appRoutes[pattern] = surface
 }
 
 // Change is one change to a row of an app's concept, on any node: the row's
@@ -340,7 +367,9 @@ func (w *Wiring) lifetime() *lifetime {
 }
 
 // Reader opens trusted reads of the named concepts of the app (see Reader).
-// Each must be loaded on this node and belong to an app, not to the engine.
+// Each must be loaded on this node, belong to an app and not to the engine, and
+// show the instance every row: one that it keeps from it would read like one that
+// is not there.
 func (w *Wiring) Reader(concepts ...string) (*Reader, error) {
 	if len(concepts) == 0 {
 		return nil, fmt.Errorf("app %s: a reader names the concepts it reads", w.name)
@@ -351,18 +380,23 @@ func (w *Wiring) Reader(concepts ...string) (*Reader, error) {
 		if err := checkAppConcept(name); err != nil {
 			return nil, fmt.Errorf("app %s: %w", w.name, err)
 		}
-		if c, err := w.app.registry.Get(name); err != nil || c == nil {
+		c, err := w.app.registry.Get(name)
+		if err != nil || c == nil {
 			return nil, fmt.Errorf("app %s: %s is not loaded on this node", w.name, name)
+		}
+		if !memql.ShowsTheInstanceEveryRow(c.RowAuthz) {
+			return nil, fmt.Errorf("app %s: %s does not show the instance every row, and a reader reads as the instance: its @rowAuthz lacks clusterOwner", w.name, name)
 		}
 		r.concepts[name] = true
 	}
 	return r, nil
 }
 
-// Reader reads rows of an app's concepts as the instance itself, past any
-// caller's view of them, and always from the database, never from a cache.
-// An app uses it to serve what it has published to whoever asks for it. It
-// reads only the concepts it was opened for. Open one with Wiring.Reader.
+// Reader reads rows of an app's concepts as the instance itself, whoever asks
+// the app, and always from the database, never from a cache. An app uses it to
+// serve what it has published to whoever asks for it. It reads only the concepts
+// it was opened for, and each of them shows the instance every row. Open one
+// with Wiring.Reader.
 type Reader struct {
 	engine   *memql.MemQLEngine
 	actor    string

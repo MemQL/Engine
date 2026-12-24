@@ -1,9 +1,14 @@
 /// A MemQL cluster -- the top-level deployment unit consisting of a shared database and seed nodes.
 /// Partitions exist within a cluster for data isolation.
+///
+/// WRITTEN BY THE SERVER ALONE. The deployment records itself once, when its first node starts.
+/// READ FROM ADMIN UP: what a deployment is made of, and where, is for the people who run it.
 // NO `status=` SLOT: the cluster stores no health verdict (see the note in
 // the body), and a display card with no status slot says nothing about
 // health, which is the true statement.
 @displayCard(primary="name", secondary="provider", tertiary="region")
+@serverWritten
+@rowAuthz(clusterOwner, rankFloor="admin")
 @belongsTo(cluster)
 concept cluster {
   name              string! @description("Cluster name (e.g., 'development', 'staging-us-central1').")
@@ -96,7 +101,17 @@ concept identityProvider {
 /// A registered node in the MemQL cluster. The record is written on registration and updated on
 /// every health transition (connecting, healthy, degraded, draining, offline, stopped). States
 /// mirror the health enum the node runtime reports -- that enum is the source of truth.
+///
+/// WRITTEN BY THE DEPLOYMENT: a node about itself, and the others about a node they lost. The other
+/// nodes connect to the `address` a row names and send it what they share, so nobody below the
+/// cluster owner writes one. The node runtime writes as a system actor of its own
+/// (component/node/status_writer.go), and takes no internal origin, because every context there
+/// descends from a request. That is why the tier states the writer here and @serverWritten does not.
+///
+/// READ FROM ADMIN UP: the nodes, where they listen and how they fare are for the people who run
+/// the deployment.
 @displayCard(primary="id", secondary="nodeType", tertiary="address", status="health")
+@rowAuthz(clusterOwner, rankFloor="admin")
 @belongsTo(cluster)
 concept node {
   nodeType      string! @description("Node role (e.g. bff).")
@@ -114,7 +129,11 @@ concept node {
 }
 
 /// Definition of a node type and its expected capabilities.
+///
+/// Written by the cluster owner and read from admin up, like the nodes themselves: a type names the
+/// container image its nodes run.
 @displayCard(primary="name", secondary="description", tertiary="image")
+@rowAuthz(clusterOwner, rankFloor="admin")
 @belongsTo(cluster)
 concept nodeType {
   name          string! @description("Node type identifier: one of the node runtime's roles (e.g. bff).")
@@ -127,7 +146,12 @@ concept nodeType {
 
 /// Lifecycle event recording node state transitions (started, stopped, failed). Used for audit
 /// trail and cluster state recovery. The name stays for data compatibility: stored rows carry it.
+///
+/// WRITTEN BY THE SERVER ALONE. A trail is worth what it says because only what happened writes in
+/// it. Read from admin up, like the nodes it tells of.
 @displayCard(primary="action", secondary="nodeId", tertiary="reason", status="action")
+@serverWritten
+@rowAuthz(clusterOwner, rankFloor="admin")
 @belongsTo(cluster)
 concept spawnEvent {
   nodeId        string! @description("ID of the node this event pertains to.")

@@ -49,22 +49,30 @@ const (
 // than falling through -- see capability_catalog.go's header for why that
 // fallback would be an escalation rather than a courtesy.
 func roleRank(r Role) int {
-	if rank, answered := catalogRank(string(r)); answered {
-		return rank
+	rank, _ := roleStanding(r)
+	return rank
+}
+
+// roleStanding is roleRank together with whether this node knows the role at
+// all, both from one catalog: a rank of 0 is a retired role's as well as that of
+// one nobody has heard of.
+func roleStanding(r Role) (rank int, known bool) {
+	if rank, known, answered := catalogRank(string(r)); answered {
+		return rank, known
 	}
 	switch r {
 	case RoleOwner:
-		return rankOwner
+		return rankOwner, true
 	case RoleDeveloper:
-		return rankDeveloper
+		return rankDeveloper, true
 	case RoleAdmin:
-		return rankAdmin
+		return rankAdmin, true
 	case RoleWriter, seedSlugUser:
-		return rankUser // writer -> member tier
+		return rankUser, true // writer -> member tier
 	case RoleReader, seedSlugViewer:
-		return rankViewer // reader -> viewer tier
+		return rankViewer, true // reader -> viewer tier
 	default:
-		return rankUnknown
+		return rankUnknown, false
 	}
 }
 

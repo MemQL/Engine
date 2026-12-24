@@ -2,7 +2,6 @@ package memql
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -10,7 +9,6 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/accounttoken"
-	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/core/id"
 )
 
@@ -39,8 +37,9 @@ import (
 //
 // # Authorization: the engine decides, this file only asks
 //
-// The ownership check is `query accountById` executed AS THE CALLER.
-// v1:identity:account declares @rowAuthz(owner="ownerUserId"), so the
+// The ownership check is `query accountById` executed AS THE CALLER
+// (accounttoken.Store.OwnsAccount, which the store asks again before it
+// writes). v1:identity:account declares @rowAuthz(owner="ownerUserId"), so the
 // engine ANDs `ownerUserId == actor.userId` into that read
 // (component/memql/rowauthz_enforce.go) whatever this file believes.
 // A caller who does not own the account gets zero rows, and zero rows
@@ -55,20 +54,21 @@ import (
 // actually see. Owned and admin do not compose; the honest surface
 // refuses rather than pretending.
 
-// accountTokenAuditor builds the audit sink for this file.
+// auditTrail builds the audit sink of what a stream does itself: this file,
+// and the sessions it ends (endSession).
 //
 // Constructed per call rather than held on the service because
-// component/grpc has no audit plumbing of its own (the badge handlers
-// emit nothing, which is its own gap). Threading an
+// component/grpc has no audit plumbing of its own. Threading an
 // identity.AuditLogger through the service struct is the better home
 // and is a wiring change; until then this keeps the guarantee local and
-// true: BOTH ends of an account token's life are audited.
+// true: BOTH ends of an account token's life are audited, and every
+// session that is ended here.
 //
 // SlogAuditLogger fans out to the structured log (always) and the DB
 // sink (best-effort). Failure to write the row is logged and swallowed
 // -- the slog stream is the canonical destination, exactly as every
 // other audit call site in the tree treats it.
-func (s *streamSession) accountTokenAuditor() identity.AuditLogger {
+func (s *streamSession) auditTrail() identity.AuditLogger {
 	return &identity.SlogAuditLogger{
 		Logger: s.service.logger,
 		DB:     &identity.EngineAuditSink{Engine: s.service.engine, Logger: s.service.logger},
@@ -87,28 +87,9 @@ func (s *streamSession) callerScopedContext() context.Context {
 	return s.bindCaller(ctx, s.ensureAccess(ctx))
 }
 
-// callerOwnsAccount asks the ENGINE whether this account is the
-// caller's, by reading it as the caller. Returns false with no error
-// when the read succeeds and returns nothing -- "no such account" and
-// "not yours" are one answer on purpose, so the mint endpoint is not
-// an oracle for which account ids exist on the cluster.
-func (s *streamSession) callerOwnsAccount(ctx context.Context, accountId string) (bool, error) {
-	res, err := s.service.engine.Execute(ctx,
-		fmt.Sprintf(`query accountById(accountId:%s)`, langparser.QuoteString(accountId)))
-	if err != nil {
-		return false, err
-	}
-	if res == nil {
-		return false, nil
-	}
-	if res.Bundle != nil && len(res.Bundle.Nodes) > 0 {
-		return true, nil
-	}
-	_, data, err := res.ToAPIResult()
-	if err != nil {
-		return false, err
-	}
-	return len(data) > 0, nil
+// callerIdentity is whoever the stream runs on now, as the trail names them.
+func (s *streamSession) callerIdentity() (auth.UserIdentity, error) {
+	return auth.UserIdentityFromContext(s.callerScopedContext())
 }
 
 // handleCreateAccountToken mints an account token. The plaintext is
@@ -130,7 +111,7 @@ func (s *streamSession) handleCreateAccountToken(envelope *memqlv1.MemqlClientMe
 		})
 	}
 
-	caller, err := auth.UserIdentityFromContext(s.stream.Context())
+	caller, err := s.callerIdentity()
 	if err != nil {
 		return send(&memqlv1.CreateAccountTokenResult{
 			ErrorCode:    "unauthenticated",
@@ -176,9 +157,10 @@ func (s *streamSession) handleCreateAccountToken(envelope *memqlv1.MemqlClientMe
 	}
 
 	ctx := s.callerScopedContext()
-	auditor := s.accountTokenAuditor()
+	auditor := s.auditTrail()
+	store := &accounttoken.Store{Engine: s.service.engine, Logger: s.service.logger}
 
-	owns, err := s.callerOwnsAccount(ctx, accountId)
+	owns, err := store.OwnsAccount(ctx, accountId)
 	if err != nil {
 		return send(&memqlv1.CreateAccountTokenResult{
 			ErrorCode:    "lookup_failed",
@@ -210,7 +192,6 @@ func (s *streamSession) handleCreateAccountToken(envelope *memqlv1.MemqlClientMe
 		})
 	}
 
-	store := &accounttoken.Store{Engine: s.service.engine, Logger: s.service.logger}
 	if err := store.Create(ctx, identityId, accountId, label, hash, parseOptionalRFC3339(msg.GetExpiresAt())); err != nil {
 		// The error is returned verbatim, and it cannot contain the
 		// plaintext: Store.Create has no parameter for it.
@@ -255,7 +236,7 @@ func (s *streamSession) handleRevokeAccountToken(envelope *memqlv1.MemqlClientMe
 		})
 	}
 
-	caller, err := auth.UserIdentityFromContext(s.stream.Context())
+	caller, err := s.callerIdentity()
 	if err != nil {
 		return send(&memqlv1.RevokeAccountTokenResult{
 			ErrorCode:    "unauthenticated",
@@ -286,7 +267,7 @@ func (s *streamSession) handleRevokeAccountToken(envelope *memqlv1.MemqlClientMe
 	}
 
 	ctx := s.callerScopedContext()
-	auditor := s.accountTokenAuditor()
+	auditor := s.auditTrail()
 	store := &accounttoken.Store{Engine: s.service.engine, Logger: s.service.logger}
 
 	// Resolve the row AS THE CALLER. accountTokenById carries

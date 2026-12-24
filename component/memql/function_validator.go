@@ -472,7 +472,7 @@ func (v *functionValidator) expandFunctionCall(call *FunctionCallExpression) (Ex
 			}
 			return cloneExpressionNode(spec.Expr), nil
 		}
-		return nil, fmt.Errorf("function %q not found", key)
+		return nil, &functionNotFoundError{name: key}
 	}
 	if strings.EqualFold(strings.TrimSpace(fn.FunctionKind), "mutation") {
 		return nil, fmt.Errorf("function %q is a mutation and cannot be used inside query expressions", key)
@@ -1503,6 +1503,7 @@ func resolvePlanFunctionsWithAmbient(plan *QueryPlan, functions *FunctionRegistr
 	// no name left to look the concept up by.
 	plan.BoundConcept = boundConceptForPlanRoot(plan.Root, functions)
 	plan.SourceFunction = queryFunctionNameForPlanRoot(plan.Root, functions)
+	plan.RowAuthzGated = planIsGated(plan, functions, origin)
 
 	resolved, err := validator.expandExpression(plan.Root)
 	if err != nil {

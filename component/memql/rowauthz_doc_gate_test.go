@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/MemQL/Engine/component/language/annotations"
 )
 
@@ -61,6 +63,27 @@ func TestRowAuthzDocDoesNotClaimEnforcementIsInert(t *testing.T) {
 				"half of it -- the doc has to say that declaring a tier changes what reads "+
 				"return, or the next reader is left to guess.", required)
 		}
+	}
+}
+
+// The doc sends its reader to the tests that measure what it says.
+func TestRowAuthzDocCitesTestsThatExist(t *testing.T) {
+	theTestsItNamesAreThere(t, annotations.Docs["rowAuthz"])
+}
+
+// The language takes via=, and a concept with it shows its rows to nobody
+// (TestNobodyIsShownARowThatARelationshipDecidesAbout). Whoever looks it up, under the
+// annotation or under the key, is told so.
+func TestRowAuthzDocDoesNotOfferVia(t *testing.T) {
+	texts := []string{annotations.Docs["rowAuthz"]}
+	for _, key := range annotations.KeywordArgsFor("rowAuthz") {
+		if key.Name == "via" {
+			texts = append(texts, key.Doc)
+		}
+	}
+	require.Len(t, texts, 2)
+	for _, text := range texts {
+		require.Contains(t, text, "shows its rows to nobody: take another form")
 	}
 }
 

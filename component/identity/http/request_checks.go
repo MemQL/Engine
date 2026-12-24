@@ -56,7 +56,12 @@ func (s *Server) requireSecureRequest(w http.ResponseWriter, r *http.Request) bo
 // local issuer. Returns the verified claims on success; writes 401
 // and returns ok=false on failure.
 //
-// IT CHECKS THE SIGNATURE AND NOTHING ELSE. Whether the session behind the
+// AN ASSISTANT'S TOKEN IS REFUSED HERE, so every route behind this function
+// refuses it, with the 401 a request without a token gets and the code
+// caller_class_rejected. The audit trail has it as assistant_token_refused.
+// Every other class is the caller's to judge.
+//
+// BEYOND THAT IT CHECKS ONLY THE SIGNATURE. Whether the session behind the
 // token still stands -- not revoked, its person active, its token not older
 // than the person's last change of role -- is a second question, and a caller
 // of this function has to ask it: through requireStandingBearer, or through
@@ -72,6 +77,17 @@ func (s *Server) requireBearer(w http.ResponseWriter, r *http.Request) (*identit
 	claims, err := s.Issuer.VerifyAccessToken(bearer, time.Now().UTC())
 	if err != nil {
 		s.writeBearerError(w, r, http.StatusUnauthorized, "unauthenticated", "token rejected", "error", err.Error())
+		return nil, false
+	}
+	if strings.TrimSpace(claims.Class) == identity.ClassAssistant {
+		s.audit(r, identity.AuditEvent{
+			Category: identity.AuditCategoryAuth, Action: "assistant_token_refused", Outcome: identity.AuditOutcomeBlocked,
+			FailureReason: "caller_class_" + identity.ClassAssistant,
+			ActorUserId:   claims.Subject, TargetType: "session", TargetId: claims.SessionId,
+			Detail: map[string]any{"assistant": claims.Assistant, "path": r.URL.Path},
+		})
+		s.writeBearerError(w, r, http.StatusUnauthorized, codeCallerClassRejected, "an assistant's token is not accepted here",
+			standingLine(claims, nil)...)
 		return nil, false
 	}
 	return claims, true

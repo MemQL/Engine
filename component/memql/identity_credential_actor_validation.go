@@ -12,13 +12,18 @@ import (
 // dsl/identity/concepts.memql:identity.
 const conceptIdentityIdentity = "v1:identity:identity"
 
+// personalTokenIdentityType is the one credential a person writes
+// themselves: a personal access token of their own.
+const personalTokenIdentityType = "api_key"
+
 // machineCredentialIdentityTypes are the v1:identity:identity variants
 // that authenticate a MACHINE or a physical token, never an interactive
 // human login. Every legitimate write to one of these rows happens
 // through a dedicated handler / CLI / bootstrap path running under a
-// system actor (the credential-mint gRPC handlers wrap
-// contextWithSystemActor; the identity service's HTTP surface stamps
-// system:identity-svc; the CLI + /node/bootstrap use system actors).
+// system actor (the badge operations of component/identity/adminops wrap
+// identity.ContextWithSystemCredentialActor; the identity service's HTTP
+// surface stamps system:identity-svc; the CLI + /node/bootstrap use system
+// actors).
 //
 // The rows are pure attribution/authentication keys: whoever can write
 // one can forge a credential. A badge row is the sharpest case --
@@ -62,41 +67,31 @@ var machineCredentialIdentityTypes = map[string]bool{
 	"recovery_key":    true,
 }
 
-// validateIdentityCredentialActorScope rejects a NON-system actor
-// writing a v1:identity:identity row of a machine-credential
-// identityType. This is the row-write backstop the DSL grammar cannot
-// express: the per-row-authz classifier only sees literal
-// payload.<userScopeField> filter references, and the credential-mint
-// mutations bind the owner via `args.userId` shorthand, so they read as
-// unscoped and slip past it. Without this guard any authenticated
-// caller could craft a raw `mutation createBadgeIdentity(...)` over
-// ExecuteQuery (handleExecuteQuery admits any authenticated role;
-// per-row authz is the only gate) and register a credential mapping
-// their own token to another user's account.
+// validateIdentityCredentialActorScope decides who may write which kind of
+// credential row. It judges the MERGED row, so an update that names a stored
+// credential is judged by what that credential is and whose.
 //
-// Mirrors validateRbacBaseRoleImmutable: the mutation surface stays
-// permissive so the legitimate system-actor paths keep writing; the
-// rejection sits above the row write.
+//   - A machine credential is a system actor's to write, whatever the call's
+//     origin: a badge, a token or a passkey bound to a person by anybody else
+//     would be a way of being that person.
+//   - Any other credential is the server's to write, under the actor it acts
+//     for: a verified link, a provider's statement, an account token.
+//   - A person writes one themselves: a personal access token, for themselves,
+//     in their own signed-in session (auth.RequirePersonSession). A token acts
+//     as the person `userId` names, so it is compared with the caller, and one
+//     that a badge or another token could make would outlive what made it.
 //
-// Contract:
-//   - payload with no identityType, or an interactive type
-//     (magic_link / oauth / api_key): pass -- those have their own
-//     write paths and are out of scope for this backstop.
-//   - a machine-credential identityType written by a system actor:
-//     pass.
-//   - a machine-credential identityType written by any other actor:
-//     reject with a typed error.
+// The concept lets a client reach this with the mutations its @serverWritten
+// names (createPATIdentity, revokePATIdentity) and with nothing else. Both name
+// the row by an id the caller gives, which is why whose it is gets decided
+// here.
 func (e *MemQLEngine) validateIdentityCredentialActorScope(ctx context.Context, payload map[string]any, actor string) error {
 	if payload == nil {
 		return nil
 	}
-	rawType, present := payload["identityType"]
-	if !present {
-		return nil
-	}
-	identityType := strings.ToLower(strings.TrimSpace(stringFromAny(rawType)))
+	identityType := strings.ToLower(strings.TrimSpace(stringFromAny(payload["identityType"])))
 	if !machineCredentialIdentityTypes[identityType] {
-		return nil
+		return validatePersonalTokenWrite(ctx, identityType, stringFromAny(payload["userId"]))
 	}
 
 	identity, _ := auth.UserIdentityFromContext(ctx)
@@ -110,4 +105,23 @@ func (e *MemQLEngine) validateIdentityCredentialActorScope(ctx context.Context, 
 			"component/memql/identity_credential_actor_validation.go.",
 		identityType,
 	)
+}
+
+// validatePersonalTokenWrite holds a client's write of a credential to a
+// personal access token of the caller's own.
+func validatePersonalTokenWrite(ctx context.Context, identityType, userId string) error {
+	if auth.OriginFromContext(ctx).IsInternal() {
+		return nil
+	}
+	if identityType != personalTokenIdentityType {
+		return fmt.Errorf("%s: a client writes no credential of type %q, the identity service does", conceptIdentityIdentity, identityType)
+	}
+	person, err := auth.RequirePersonSession(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: a personal access token is made and ended by its person: %w", conceptIdentityIdentity, err)
+	}
+	if BareShortId(userId) != BareShortId(person) {
+		return fmt.Errorf("%s: a personal access token is made and ended by its person, and userId names somebody else", conceptIdentityIdentity)
+	}
+	return nil
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/uptrace/bun"
 
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
@@ -67,6 +68,7 @@ const (
 // queries the named target concept by the named field.
 const incomingFixtureConcepts = `/// Fixture parent. Declares the INCOMING side of a parent relationship, so
 /// childOf and the incoming lookup branches are reachable.
+@rowAuthz(clusterOwner)
 concept hub {
   label string @description("Human label, so the fixture rows are legible in a failure dump.")
 
@@ -75,6 +77,7 @@ concept hub {
 
 /// Fixture child. Many spokes point at one hub through hubId,
 /// which is precisely the case len(sourceIds) cannot bound.
+@rowAuthz(clusterOwner)
 concept spoke {
   hubId string @description("The v1:relincoming:hub.id this spoke hangs off.")
   label string @description("Human label, so the fixture rows are legible in a failure dump.")
@@ -207,8 +210,11 @@ func TestFetchNodesByJSONFieldValues_OneSourceIdManyTargets(t *testing.T) {
 	// Borrows the package engine: this case mounts no fixture and
 	// mutates no engine state -- it only calls fetchNodesByJSONFieldValues and
 	// reads rows it seeded under its own uniqueSuffix. That is exactly the
-	// borrowing rule readMergeTestEngine's doc comment states.
+	// borrowing rule readMergeTestEngine's doc comment states. The kind of
+	// those rows is registered while it reads, since a read holds no row of a
+	// kind that nobody loaded.
 	eng, db, _ := sharedReadMergeEngine(t)
+	registerProbeConcept(t, spokeConcept, &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner})
 	ctx := clusterOwnerCtx("u-rel-incoming-json")
 	sfx := uniqueSuffix("rel-incoming-json")
 	owner := "kb:" + sfx
@@ -246,6 +252,7 @@ func TestFetchNodesByJSONFieldValues_OneSourceIdManyTargets(t *testing.T) {
 // answer is capped at the number of identities asked about.
 func TestFetchNodesByNodeFieldValues_OneSourceValueManyTargets(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
+	registerProbeConcept(t, spokeConcept, &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner})
 	ctx := clusterOwnerCtx("u-rel-incoming-nodefield")
 	sfx := uniqueSuffix("rel-incoming-nodefield")
 	owner := "kb:" + sfx
@@ -278,6 +285,7 @@ func TestFetchNodesByNodeFieldValues_OneSourceValueManyTargets(t *testing.T) {
 // the whole matching set.
 func TestFetchNodesByJSONFieldValues_HonoursTheCallersLimit(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
+	registerProbeConcept(t, spokeConcept, &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner})
 	ctx := clusterOwnerCtx("u-rel-incoming-limit")
 	sfx := uniqueSuffix("rel-incoming-limit")
 	owner := "kb:" + sfx

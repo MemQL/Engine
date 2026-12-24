@@ -11,9 +11,9 @@ import (
 //
 // `revokeAuthSession` declares (sessionId, revokedReason) and carries no owner
 // predicate of its own -- a MemQL mutation cannot hold a `filter`, which is a
-// read construct -- and it is not @serverOnly. So the ONLY thing standing
-// between a browser and "revoke any session in this cluster by id" is that the
-// handler resolves the id against the caller's own set first.
+// read construct. It is the server's to call, so whose session may be ended is
+// decided in Go, and first by the handler: it resolves the id against the
+// caller's own set.
 //
 // A test that drove the whole handler would be testing a stream. This drives
 // the decision, which is the part that must not regress: hand it the caller's
@@ -52,8 +52,7 @@ func TestPickOwnedLiveSession(t *testing.T) {
 			id:   "v1:identity:authSession:a-colleagues",
 			want: nil,
 			why: "THE security case. The list is the caller's own, so an id " +
-				"that is not in it is not theirs to end -- and revokeAuthSession " +
-				"would happily have written it.",
+				"that is not in it is not theirs to end.",
 		},
 		{
 			name: "an id that names nothing at all",

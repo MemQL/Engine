@@ -16,6 +16,8 @@ import (
 // PendingOwnerSetup reads server-owned installation details, never a requested
 // email/domain/provider. A completed claim or any previous sign-in credential
 // closes this first-passkey path, even when that credential was later revoked.
+// So does an address that is somebody's already (HolderOfAddress): nobody new is
+// made for it, and another address claims the instance.
 // Callers that mint authority must hold AcquireBootstrapGate and re-read here.
 func (s *Store) PendingOwnerSetup(ctx context.Context, cfg Config) (*BootstrapEnrollment, error) {
 	ctx = memqlengine.ContextWithFreshRead(ctx)
@@ -80,6 +82,8 @@ func (s *Store) PendingOwnerSetup(ctx context.Context, cfg Config) (*BootstrapEn
 		}
 	} else if len(owners) != 0 || settings.BootstrappedAt != "" {
 		return nil, nil
+	} else if holder, err := s.HolderOfAddress(ctx, settings.BootstrapEmail); err != nil || holder != nil {
+		return nil, err
 	}
 	if pending == nil {
 		pending = &BootstrapEnrollment{Local: cfg.LocalPasskeyOnly(), Settings: *settings, Recovery: true}

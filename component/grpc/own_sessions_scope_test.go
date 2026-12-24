@@ -19,10 +19,9 @@ import (
 // the argument bought nothing and cost everything.
 //
 // The fix removes the enumeration surface instead of gating it: the query
-// takes no argument and filters on the caller's own id (`actor.userId`, in
-// both the spellings a session row stores it in). That is only true
-// while THREE things hold together, and each is asserted below because each
-// fails silently on its own.
+// takes no argument and filters on the caller's own id (`actor.userId`). That
+// is only true while THREE things hold together, and each is asserted below
+// because each fails silently on its own.
 //
 // # Why this is a source test rather than an engine test
 //
@@ -73,28 +72,29 @@ func TestOwnSessionsReadTakesNoArgument(t *testing.T) {
 // 2. The read runs as the CALLER, never on the elevated context.
 //
 //	contextWithSystemActor stamps sub=grpc-system-actor, so a read handed
-//	that context compares `subject` against the bridge agent and matches
+//	that context compares `userId` against the bridge agent and matches
 //	nothing. The writes still need it; the read must not have it.
 //
-//	"As the caller" is callerContext(): the stream context plus the caller's
-//	own AccessContext. This used to demand the BARE stream context at every
-//	call site, which carries claims and no AccessContext, so the engine
-//	refused the read for every caller. A source test could not see that,
-//	which is why the handlers are also driven over a real engine
+//	"As the caller" is callerContextOn(ctx): a context made from the stream's
+//	plus the caller's own AccessContext. This used to demand the BARE stream
+//	context at every call site, which carries claims and no AccessContext, so
+//	the engine refused the read for every caller. A source test could not see
+//	that, which is why the handlers are also driven over a real engine
 //	(revoke_handlers_db_test.go). What a source test CAN see is that there is
-//	one place the read is made from and that the handlers all go through it.
+//	one place the read is made from, that the handlers all go through it, and
+//	that none of them hands it the elevated context.
 func TestOwnSessionsReadRunsAsTheCaller(t *testing.T) {
 	src := authSessionHandlerSource(t)
 
 	// The one caller of the read, and the context it takes.
-	wrapper := regexp.MustCompile(`(?s)func \(s \*streamSession\) ownSessions\(\)[^{]*\{(.*?)\n\}`).FindStringSubmatch(src)
+	wrapper := regexp.MustCompile(`(?s)func \(s \*streamSession\) ownSessions\(ctx context\.Context\)[^{]*\{(.*?)\n\}`).FindStringSubmatch(src)
 	if wrapper == nil {
 		t.Fatal("ownSessions not found -- if it was renamed, update this test")
 	}
-	if !strings.Contains(wrapper[1], "ctx, _ := s.callerContext()") || !strings.Contains(wrapper[1], "listOwnSessions(ctx, s.service.engine)") {
+	if !strings.Contains(wrapper[1], "caller, _ := s.callerContextOn(ctx)") || !strings.Contains(wrapper[1], "listOwnSessions(caller, s.service.engine)") {
 		t.Errorf("ownSessions does not read as the caller:%s\n"+
 			"A caller-scoped read must take the context that defines its scope: "+
-			"s.callerContext(), the stream context carrying the caller's AccessContext. "+
+			"s.callerContextOn(ctx), a context made from the stream's, carrying the caller's AccessContext. "+
 			"The bare stream context has no AccessContext and the engine refuses the read; "+
 			"the elevated context happens to leave the AccessContext alone, so it would "+
 			"resolve the same today -- but that is a coupling, not a guarantee: give "+
@@ -104,7 +104,7 @@ func TestOwnSessionsReadRunsAsTheCaller(t *testing.T) {
 
 	// Nothing else calls the read, and every revoke handler goes through the
 	// wrapper. Line-based rather than one regex over the file.
-	direct, viaWrapper := 0, 0
+	direct, viaWrapper, elevated := 0, 0, 0
 	for _, line := range strings.Split(src, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "func ") || strings.HasPrefix(trimmed, "//") {
@@ -113,9 +113,15 @@ func TestOwnSessionsReadRunsAsTheCaller(t *testing.T) {
 		if strings.Contains(trimmed, "listOwnSessions(") {
 			direct++
 		}
-		if strings.Contains(trimmed, "s.ownSessions()") {
+		if strings.Contains(trimmed, "s.ownSessions(") {
 			viaWrapper++
+			if !strings.Contains(trimmed, "s.ownSessions(ctx)") {
+				elevated++
+			}
 		}
+	}
+	if elevated != 0 {
+		t.Errorf("%d s.ownSessions call sites hand it another context than the handler's own", elevated)
 	}
 	if direct != 1 {
 		t.Errorf("found %d direct listOwnSessions call sites, want 1 (inside ownSessions): a handler "+
@@ -127,7 +133,7 @@ func TestOwnSessionsReadRunsAsTheCaller(t *testing.T) {
 	// up by the hash of the stream's bearer, found it only for a session's
 	// first token, and revoked nothing for every other stream.
 	if viaWrapper != 3 {
-		t.Errorf("found %d s.ownSessions() call sites, want 3 (revoke-current, revoke-all and revoke-one)", viaWrapper)
+		t.Errorf("found %d s.ownSessions call sites, want 3 (revoke-current, revoke-all and revoke-one)", viaWrapper)
 	}
 }
 

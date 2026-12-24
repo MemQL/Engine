@@ -29,10 +29,11 @@ import (
 // browser can send, under client origin, as each role's stream.
 //
 //   - A CONFIGURATION VARIABLE's row is written by a cluster owner or by stamped
-//     server code, and read by everyone signed in. Two gates stand on the write
-//     and the test reads which one answered: the coarse data-plane gate refuses
-//     a reader's write before the engine sees it, and the variable write rule
-//     refuses everyone else below the cluster owner.
+//     server code, and read by everyone signed in. Three gates stand on the
+//     write and the test reads which one answered: the coarse data-plane gate
+//     refuses a reader's write before the engine sees it, and everyone else
+//     below the cluster owner is refused a mutation by the rank it asks for and
+//     a raw insert by the concept's @serverWritten.
 //   - A SOURCE CREDENTIAL's row is server-written: a person's own stream may
 //     revoke their credential and nothing else.
 //
@@ -151,15 +152,21 @@ func TestVariableRowsOverTheStreamAreWrittenByTheClusterOwner(t *testing.T) {
 	// named query's reach is component/memql's to hold.
 	readSeed := fmt.Sprintf(`concept==%s && payload.name==%s`, variable, quote(seedName))
 
+	const (
+		byItsRank    = `requires the "owner" role or above`
+		byTheConcept = "@serverWritten requires internal origin, or the cluster owner"
+	)
 	for _, tc := range []struct {
-		role      auth.Role
-		refusedBy string // what a write's refusal names; "" when the write lands
+		role auth.Role
+		// What the refusal names, of a mutation and of a raw insert; "" when the
+		// write lands.
+		mutation, raw string
 	}{
-		{auth.RoleReader, "data plane"},
-		{auth.RoleWriter, "configuration variable"},
-		{auth.RoleAdmin, "configuration variable"},
-		{auth.RoleDeveloper, "configuration variable"},
-		{auth.RoleOwner, ""},
+		{auth.RoleReader, "data plane", "data plane"},
+		{auth.RoleWriter, byItsRank, byTheConcept},
+		{auth.RoleAdmin, byItsRank, byTheConcept},
+		{auth.RoleDeveloper, byItsRank, byTheConcept},
+		{auth.RoleOwner, "", ""},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			s, cs := h.session("variable-wire-"+string(tc.role), tc.role)
@@ -186,13 +193,17 @@ func TestVariableRowsOverTheStreamAreWrittenByTheClusterOwner(t *testing.T) {
 				driveGateQuery(t, s, w.kind, w.query)
 				nodes, _, refusal := h.outcome(cs, w.kind)
 				after, stored := h.stored(variable, w.id)
-				if tc.refusedBy == "" {
+				refusedBy := tc.mutation
+				if w.kind == "raw" {
+					refusedBy = tc.raw
+				}
+				if refusedBy == "" {
 					require.Empty(t, refusal, "a cluster owner's %s write was refused", w.kind)
 					require.Equal(t, 1, nodes)
 					require.Greater(t, after, before, "a cluster owner's %s write did not land", w.kind)
 					continue
 				}
-				require.Contains(t, refusal, tc.refusedBy, "a %s's %s write was not refused by the gate that owns it", tc.role, w.kind)
+				require.Contains(t, refusal, refusedBy, "a %s's %s write was not refused by the gate that owns it", tc.role, w.kind)
 				require.Equal(t, before, after, "a %s's refused %s write reached the table", tc.role, w.kind)
 				if w.kind == "overwrite" {
 					require.Equal(t, "set before any stream opened", stored["value"], "a %s's refused write changed the stored value", tc.role)

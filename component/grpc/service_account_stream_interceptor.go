@@ -12,6 +12,7 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/metrics"
 )
 
 // NewServiceAccountStreamInterceptor wraps `base` and admits a machine
@@ -26,13 +27,21 @@ import (
 // separate class buys is elsewhere: an HTTP route can admit the one whose
 // subject is a person without admitting the one whose subject is a binary.
 // The JWT is verified through the SAME per-node JWKS verifier every
-// authenticated surface uses -- crucially WITHOUT a DB lookup,
+// authenticated surface uses -- crucially WITHOUT looking the token up,
 // which is why this works on the BFF/mesh where a PAT does not (the per-node
 // verifier is constructed with a nil PATVerifier; PATs only verify on the
 // identity node). On success the call is pinned to a read/query surface
 // (ExecuteQuery / Subscribe + control frames); every credential change is
 // rejected with PermissionDenied, so a leaked synthetic credential can't
 // escalate.
+//
+// AN APP'S RUN IS LET IN WHILE ITS PERSON IS ACTIVE, and asked again for as
+// long as its stream is open, like the stream of a person's own session
+// (stream_standing.go). For a service account there is nobody to ask about.
+//
+// THE PIN IS ON MESSAGES and does not look into a statement. A statement acts
+// with the role of the token's subject: an app's run with its person's own, and
+// a service account, whose subject names no person, as a reader.
 //
 // Auth shape: `Authorization: Bearer <eyJ...>` with `class="service_account"`
 // and a `label` (stamped into VerifiedClaims.NodeId for audit attribution).
@@ -70,11 +79,20 @@ func NewServiceAccountStreamInterceptor(
 			return base(srv, ss, info, handler)
 		}
 
+		if err := v.CheckStanding(ctx, vc); err != nil {
+			if logger != nil {
+				logger.Info("grpc auth: credential no longer stands",
+					"class", vc.Class, "label", vc.NodeId, "sub", vc.UserId, "reason", verifier.DescribeStanding(err), "method", info.FullMethod)
+			}
+			verifier.RecordStandingReject(metrics.SurfaceGRPC, err)
+			return verifier.StandingStatus(err)
+		}
+
 		if logger != nil {
 			logger.Debug("machine credential admitted",
 				"class", vc.Class, "label", vc.NodeId, "sub", vc.UserId, "method", info.FullMethod)
 		}
-		ctx = withServiceAccountClaims(ctx, vc)
+		ctx = withServiceAccountClaims(verifier.AttachToContext(ctx, vc), vc)
 		return handler(srv, &serviceAccountStream{ServerStream: ss, ctx: ctx, logger: logger})
 	}
 }
@@ -149,7 +167,8 @@ func isServiceAccountPayload(payload any) bool {
 
 // withServiceAccountClaims stamps a system-actor identity onto the context,
 // carrying the verified token's subject + label for audit attribution. The
-// surface allowlist (not the role) is what contains the credential.
+// surface allowlist (not the role) is what contains the credential. It goes on
+// over the verified credential, whose own claims it stands in for.
 func withServiceAccountClaims(ctx context.Context, vc *verifier.VerifiedClaims) context.Context {
 	label, sub, class := "", "", verifier.ClassServiceAccount
 	if vc != nil {

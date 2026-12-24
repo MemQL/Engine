@@ -15,6 +15,7 @@ import (
 type recordedLine struct {
 	level slog.Level
 	msg   string
+	attrs map[string]slog.Value
 }
 
 // recordingHandler keeps every line at Debug and above, so a test can assert
@@ -37,8 +38,13 @@ func newRecordingLogger() (*slog.Logger, func() []recordedLine) {
 
 func (h recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
 func (h recordingHandler) Handle(_ context.Context, r slog.Record) error {
+	line := recordedLine{level: r.Level, msg: r.Message, attrs: map[string]slog.Value{}}
+	r.Attrs(func(a slog.Attr) bool {
+		line.attrs[a.Key] = a.Value
+		return true
+	})
 	h.mu.Lock()
-	*h.lines = append(*h.lines, recordedLine{level: r.Level, msg: r.Message})
+	*h.lines = append(*h.lines, line)
 	h.mu.Unlock()
 	return nil
 }

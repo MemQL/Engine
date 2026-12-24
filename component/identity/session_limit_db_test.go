@@ -197,7 +197,7 @@ func TestASlotFreesWhenItsSessionEnds(t *testing.T) {
 	if err := store.CreateClientAuthSession(ctx, 1, held); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.RevokeAuthSession(ctx, held.SessionId, "user_action"); err != nil {
+	if _, err := store.RevokeAuthSession(ctx, held.SessionId, "user_action"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CreateClientAuthSession(ctx, 1, limitSession(t, db, client, person)); err != nil {

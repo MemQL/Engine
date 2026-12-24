@@ -238,7 +238,7 @@ func AuditEventsByTargetBuild(args AuditEventsByTargetArgs) string {
 	return b.String()
 }
 
-// AuthActivityForSelf -- The caller's OWN authentication mechanics, newest first -- which devices refreshed their session and when. Available to every authenticated user, which is the point of the composite tier: a person can see the activity on their own account without an operator's help, and "a device I do not recognise refreshed my session" is the signal they are best placed to spot.
+// AuthActivityForSelf -- The caller's OWN authentication mechanics, newest first -- which devices refreshed their session and when. Available to every authenticated user, which is the point of the row's owner: a person can see the activity on their own account without an operator's help, and "a device I do not recognise refreshed my session" is the signal they are best placed to spot.
 //
 // Bound concept: v1:identity:authActivity (machine-readable: BoundConcepts["authActivityForSelf"] in generated_concepts.go).
 type AuthActivityForSelfArgs struct {
@@ -258,94 +258,6 @@ func AuthActivityForSelfBuild(args AuthActivityForSelfArgs) string {
 		b.WriteString("sessionId: ")
 		b.WriteString(quoteMemQL(args.SessionId))
 	}
-	b.WriteString(")")
-	return b.String()
-}
-
-// AuthCodeByCodeHash -- Returns the auth code whose codeHash matches the argument. Zero or one result.
-//
-// Bound concept: v1:identity:authCode (machine-readable: BoundConcepts["authCodeByCodeHash"] in generated_concepts.go).
-type AuthCodeByCodeHashArgs struct {
-	CodeHash string
-}
-
-// AuthCodeByCodeHash calls the engine query authCodeByCodeHash.
-func (qc *QueryClient) AuthCodeByCodeHash(ctx context.Context, args AuthCodeByCodeHashArgs) (*Result, error) {
-	call := AuthCodeByCodeHashBuild(args)
-	return qc.executeNamed(ctx, "authCodeByCodeHash", call)
-}
-
-func AuthCodeByCodeHashBuild(args AuthCodeByCodeHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query authCodeByCodeHash(")
-	b.WriteString("codeHash: ")
-	b.WriteString(quoteMemQL(args.CodeHash))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AuthSessionByPreviousRefreshTokenHash -- Returns the auth session whose previousRefreshTokenHash matches the argument. Used by the rotator's grace-window fallback. Zero or one result.
-//
-// Bound concept: v1:identity:authSession (machine-readable: BoundConcepts["authSessionByPreviousRefreshTokenHash"] in generated_concepts.go).
-type AuthSessionByPreviousRefreshTokenHashArgs struct {
-	PreviousRefreshTokenHash string
-}
-
-// AuthSessionByPreviousRefreshTokenHash calls the engine query authSessionByPreviousRefreshTokenHash.
-func (qc *QueryClient) AuthSessionByPreviousRefreshTokenHash(ctx context.Context, args AuthSessionByPreviousRefreshTokenHashArgs) (*Result, error) {
-	call := AuthSessionByPreviousRefreshTokenHashBuild(args)
-	return qc.executeNamed(ctx, "authSessionByPreviousRefreshTokenHash", call)
-}
-
-func AuthSessionByPreviousRefreshTokenHashBuild(args AuthSessionByPreviousRefreshTokenHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query authSessionByPreviousRefreshTokenHash(")
-	b.WriteString("previousRefreshTokenHash: ")
-	b.WriteString(quoteMemQL(args.PreviousRefreshTokenHash))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AuthSessionByRefreshTokenHash -- Returns the auth session whose refreshTokenHash matches the argument. Zero or one result.
-//
-// Bound concept: v1:identity:authSession (machine-readable: BoundConcepts["authSessionByRefreshTokenHash"] in generated_concepts.go).
-type AuthSessionByRefreshTokenHashArgs struct {
-	RefreshTokenHash string
-}
-
-// AuthSessionByRefreshTokenHash calls the engine query authSessionByRefreshTokenHash.
-func (qc *QueryClient) AuthSessionByRefreshTokenHash(ctx context.Context, args AuthSessionByRefreshTokenHashArgs) (*Result, error) {
-	call := AuthSessionByRefreshTokenHashBuild(args)
-	return qc.executeNamed(ctx, "authSessionByRefreshTokenHash", call)
-}
-
-func AuthSessionByRefreshTokenHashBuild(args AuthSessionByRefreshTokenHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query authSessionByRefreshTokenHash(")
-	b.WriteString("refreshTokenHash: ")
-	b.WriteString(quoteMemQL(args.RefreshTokenHash))
-	b.WriteString(")")
-	return b.String()
-}
-
-// AuthSessionByTokenHash -- Returns the auth session whose tokenHash matches the argument. Zero or one result.
-//
-// Bound concept: v1:identity:authSession (machine-readable: BoundConcepts["authSessionByTokenHash"] in generated_concepts.go).
-type AuthSessionByTokenHashArgs struct {
-	TokenHash string
-}
-
-// AuthSessionByTokenHash calls the engine query authSessionByTokenHash.
-func (qc *QueryClient) AuthSessionByTokenHash(ctx context.Context, args AuthSessionByTokenHashArgs) (*Result, error) {
-	call := AuthSessionByTokenHashBuild(args)
-	return qc.executeNamed(ctx, "authSessionByTokenHash", call)
-}
-
-func AuthSessionByTokenHashBuild(args AuthSessionByTokenHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query authSessionByTokenHash(")
-	b.WriteString("tokenHash: ")
-	b.WriteString(quoteMemQL(args.TokenHash))
 	b.WriteString(")")
 	return b.String()
 }
@@ -384,24 +296,26 @@ func AuthSessionsForSelfIncludingRevokedBuild(args AuthSessionsForSelfIncludingR
 	return "query authSessionsForSelfIncludingRevoked()"
 }
 
-// BadgeByKeyHash -- Hot-path badge lookup by keyHash for the operator grant exchange. Returns active + inactive rows.
+// BadgeIdentitiesForUser -- List the badge identities of ANOTHER user, active and ended, the newest first. The operator arm of the split, as patIdentitiesForUser is for tokens: use badgesForSelf for one's own.
+// Whoever ends a badge names it by its id (RevokeBadgeMsg), and this is where the id of somebody else's comes from. `update` on `principal`, as the other reads about what a person signs in with ask for. Who may end whose is decided by the operation (component/identity/adminops, badges.go), which compares the two.
+// Projects identitySummary, NEVER credentials: a badge's keyHash is the hash of a short number.
 //
-// Bound concept: v1:identity:identity (machine-readable: BoundConcepts["badgeByKeyHash"] in generated_concepts.go).
-type BadgeByKeyHashArgs struct {
-	KeyHash string
+// Bound concept: v1:identity:identity (machine-readable: BoundConcepts["badgeIdentitiesForUser"] in generated_concepts.go).
+type BadgeIdentitiesForUserArgs struct {
+	UserId string
 }
 
-// BadgeByKeyHash calls the engine query badgeByKeyHash.
-func (qc *QueryClient) BadgeByKeyHash(ctx context.Context, args BadgeByKeyHashArgs) (*Result, error) {
-	call := BadgeByKeyHashBuild(args)
-	return qc.executeNamed(ctx, "badgeByKeyHash", call)
+// BadgeIdentitiesForUser calls the engine query badgeIdentitiesForUser.
+func (qc *QueryClient) BadgeIdentitiesForUser(ctx context.Context, args BadgeIdentitiesForUserArgs) (*Result, error) {
+	call := BadgeIdentitiesForUserBuild(args)
+	return qc.executeNamed(ctx, "badgeIdentitiesForUser", call)
 }
 
-func BadgeByKeyHashBuild(args BadgeByKeyHashArgs) string {
+func BadgeIdentitiesForUserBuild(args BadgeIdentitiesForUserArgs) string {
 	var b strings.Builder
-	b.WriteString("query badgeByKeyHash(")
-	b.WriteString("keyHash: ")
-	b.WriteString(quoteMemQL(args.KeyHash))
+	b.WriteString("query badgeIdentitiesForUser(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
 	b.WriteString(")")
 	return b.String()
 }
@@ -615,7 +529,7 @@ func ClusterNodesBuild(args ClusterNodesArgs) string {
 	return "query clusterNodes()"
 }
 
-// ClusterSettingsCurrent -- Latest singleton cluster-settings row, pinned to id=cluster.
+// ClusterSettingsCurrent -- Latest singleton cluster-settings row, pinned to id=cluster. For whoever may change one.
 //
 // Bound concept: v1:identity:clusterSettings (machine-readable: BoundConcepts["clusterSettingsCurrent"] in generated_concepts.go).
 type ClusterSettingsCurrentArgs struct {
@@ -666,72 +580,6 @@ func CurrentUserBuild(args CurrentUserArgs) string {
 	return "query currentUser()"
 }
 
-// DeviceCodeByDeviceCodeHash -- Device-grant polling lookup by deviceCodeHash. Returns rows in every status so the token endpoint can emit the RFC-specified error rather than a generic invalid_grant.
-//
-// Bound concept: v1:identity:deviceCode (machine-readable: BoundConcepts["deviceCodeByDeviceCodeHash"] in generated_concepts.go).
-type DeviceCodeByDeviceCodeHashArgs struct {
-	DeviceCodeHash string
-}
-
-// DeviceCodeByDeviceCodeHash calls the engine query deviceCodeByDeviceCodeHash.
-func (qc *QueryClient) DeviceCodeByDeviceCodeHash(ctx context.Context, args DeviceCodeByDeviceCodeHashArgs) (*Result, error) {
-	call := DeviceCodeByDeviceCodeHashBuild(args)
-	return qc.executeNamed(ctx, "deviceCodeByDeviceCodeHash", call)
-}
-
-func DeviceCodeByDeviceCodeHashBuild(args DeviceCodeByDeviceCodeHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query deviceCodeByDeviceCodeHash(")
-	b.WriteString("deviceCodeHash: ")
-	b.WriteString(quoteMemQL(args.DeviceCodeHash))
-	b.WriteString(")")
-	return b.String()
-}
-
-// DeviceCodeByUserCodeHash -- Verification lookup by userCodeHash. Returns rows in every status so /device can tell the person "already approved" / "denied" / "expired" apart from "no such code".
-//
-// Bound concept: v1:identity:deviceCode (machine-readable: BoundConcepts["deviceCodeByUserCodeHash"] in generated_concepts.go).
-type DeviceCodeByUserCodeHashArgs struct {
-	UserCodeHash string
-}
-
-// DeviceCodeByUserCodeHash calls the engine query deviceCodeByUserCodeHash.
-func (qc *QueryClient) DeviceCodeByUserCodeHash(ctx context.Context, args DeviceCodeByUserCodeHashArgs) (*Result, error) {
-	call := DeviceCodeByUserCodeHashBuild(args)
-	return qc.executeNamed(ctx, "deviceCodeByUserCodeHash", call)
-}
-
-func DeviceCodeByUserCodeHashBuild(args DeviceCodeByUserCodeHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query deviceCodeByUserCodeHash(")
-	b.WriteString("userCodeHash: ")
-	b.WriteString(quoteMemQL(args.UserCodeHash))
-	b.WriteString(")")
-	return b.String()
-}
-
-// EnrolmentTokenByHash -- Enrolment-token lookup by tokenHash for the enrolment redeem path.
-//
-// Bound concept: v1:identity:enrolmentToken (machine-readable: BoundConcepts["enrolmentTokenByHash"] in generated_concepts.go).
-type EnrolmentTokenByHashArgs struct {
-	TokenHash string
-}
-
-// EnrolmentTokenByHash calls the engine query enrolmentTokenByHash.
-func (qc *QueryClient) EnrolmentTokenByHash(ctx context.Context, args EnrolmentTokenByHashArgs) (*Result, error) {
-	call := EnrolmentTokenByHashBuild(args)
-	return qc.executeNamed(ctx, "enrolmentTokenByHash", call)
-}
-
-func EnrolmentTokenByHashBuild(args EnrolmentTokenByHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query enrolmentTokenByHash(")
-	b.WriteString("tokenHash: ")
-	b.WriteString(quoteMemQL(args.TokenHash))
-	b.WriteString(")")
-	return b.String()
-}
-
 // ExistingCluster -- Returns the existing cluster record, if any
 //
 // Bound concept: v1:cluster:cluster (machine-readable: BoundConcepts["existingCluster"] in generated_concepts.go).
@@ -765,74 +613,6 @@ func (qc *QueryClient) ExpiredAuditEvents(ctx context.Context, args ExpiredAudit
 func ExpiredAuditEventsBuild(args ExpiredAuditEventsArgs) string {
 	_ = args
 	return "query expiredAuditEvents()"
-}
-
-// ExpiredConsumedAuthCodes -- CONSUMED auth codes whose expiresAt is before the supplied cutoff. Both predicates are load-bearing: the name says `Consumed`, so the consumedAt gate keeps the result set to spent-then-expired codes and never sweeps an unspent-but-expired code that a redemption is still racing against.
-//
-// Bound concept: v1:identity:authCode (machine-readable: BoundConcepts["expiredConsumedAuthCodes"] in generated_concepts.go).
-type ExpiredConsumedAuthCodesArgs struct {
-	AsOf string
-}
-
-// ExpiredConsumedAuthCodes calls the engine query expiredConsumedAuthCodes.
-func (qc *QueryClient) ExpiredConsumedAuthCodes(ctx context.Context, args ExpiredConsumedAuthCodesArgs) (*Result, error) {
-	call := ExpiredConsumedAuthCodesBuild(args)
-	return qc.executeNamed(ctx, "expiredConsumedAuthCodes", call)
-}
-
-func ExpiredConsumedAuthCodesBuild(args ExpiredConsumedAuthCodesArgs) string {
-	var b strings.Builder
-	b.WriteString("query expiredConsumedAuthCodes(")
-	b.WriteString("asOf: ")
-	b.WriteString(quoteMemQL(args.AsOf))
-	b.WriteString(")")
-	return b.String()
-}
-
-// ExpiredMagicLinkRequests -- Magic-link requests whose expiresAt is before the supplied cutoff.
-//
-// Bound concept: v1:identity:magicLinkRequest (machine-readable: BoundConcepts["expiredMagicLinkRequests"] in generated_concepts.go).
-type ExpiredMagicLinkRequestsArgs struct {
-	AsOf string
-}
-
-// ExpiredMagicLinkRequests calls the engine query expiredMagicLinkRequests.
-func (qc *QueryClient) ExpiredMagicLinkRequests(ctx context.Context, args ExpiredMagicLinkRequestsArgs) (*Result, error) {
-	call := ExpiredMagicLinkRequestsBuild(args)
-	return qc.executeNamed(ctx, "expiredMagicLinkRequests", call)
-}
-
-func ExpiredMagicLinkRequestsBuild(args ExpiredMagicLinkRequestsArgs) string {
-	var b strings.Builder
-	b.WriteString("query expiredMagicLinkRequests(")
-	b.WriteString("asOf: ")
-	b.WriteString(quoteMemQL(args.AsOf))
-	b.WriteString(")")
-	return b.String()
-}
-
-// ExpiredPendingAccessRequests -- Pending access requests, created before createdBefore when it is supplied; the expiry sweep expires each one it returns.
-//
-// Bound concept: v1:identity:accessRequest (machine-readable: BoundConcepts["expiredPendingAccessRequests"] in generated_concepts.go).
-type ExpiredPendingAccessRequestsArgs struct {
-	CreatedBefore string
-}
-
-// ExpiredPendingAccessRequests calls the engine query expiredPendingAccessRequests.
-func (qc *QueryClient) ExpiredPendingAccessRequests(ctx context.Context, args ExpiredPendingAccessRequestsArgs) (*Result, error) {
-	call := ExpiredPendingAccessRequestsBuild(args)
-	return qc.executeNamed(ctx, "expiredPendingAccessRequests", call)
-}
-
-func ExpiredPendingAccessRequestsBuild(args ExpiredPendingAccessRequestsArgs) string {
-	var b strings.Builder
-	b.WriteString("query expiredPendingAccessRequests(")
-	if args.CreatedBefore != "" {
-		b.WriteString("createdBefore: ")
-		b.WriteString(quoteMemQL(args.CreatedBefore))
-	}
-	b.WriteString(")")
-	return b.String()
 }
 
 // GlobalVariable -- Get a single instance-wide configuration variable by name (v1:platform:globalVariable)
@@ -1232,7 +1012,7 @@ func InboundRequestsHeldBuild(args InboundRequestsHeldArgs) string {
 	return b.String()
 }
 
-// InvitationById -- Returns the invitation with the given id. Zero or one result.
+// InvitationById -- Returns the invitation with the given id, without its hashes. For whoever may invite. Zero or one result.
 //
 // Bound concept: v1:identity:invitation (machine-readable: BoundConcepts["invitationById"] in generated_concepts.go).
 type InvitationByIdArgs struct {
@@ -1256,7 +1036,7 @@ func InvitationByIdBuild(args InvitationByIdArgs) string {
 
 // InvitationsForAccount -- The guest invitations sent on behalf of one account.
 // `invitationAdminSummary`, NEVER `invitationFull`: `invitationFull` projects `tokenHash`, `previousTokenHash` and `bindingHash` -- not the plaintext token, but the key the resolve path looks an invitation up BY -- and a rollup that says how many guests a client has never needs them.
-// `@requiresRank("developer")` is `pendingUserInvitations`' own gate, carried here for the same reason: the invitation concept declares no row tier, so this floor IS the authorization on this read, and a rollup that dropped it would be the shortest path to reading every invitation in the cluster. It FOLLOWS that gate rather than restating one, which is what keeps the two in step. Below the floor the CALL is refused rather than the result emptied, which is the more honest answer: an empty list is indistinguishable from "nobody is waiting".
+// `create` on `admission` is `pendingUserInvitations`' own gate, carried here for the same reason: an invitation names an address, and whoever may invite people needs to see it. The invitation concept leaves its rows to the queries that state who may call them, so this IS the authorization on this read. It FOLLOWS that gate rather than restating one, which is what keeps the two in step. Without the capability the CALL is refused rather than the result emptied, which is the more honest answer: an empty list is indistinguishable from "nobody is waiting".
 //
 // Bound concept: v1:identity:invitation (machine-readable: BoundConcepts["invitationsForAccount"] in generated_concepts.go).
 type InvitationsForAccountArgs struct {
@@ -1274,28 +1054,6 @@ func InvitationsForAccountBuild(args InvitationsForAccountArgs) string {
 	b.WriteString("query invitationsForAccount(")
 	b.WriteString("accountId: ")
 	b.WriteString(quoteMemQL(args.AccountId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// MagicLinkRequestByTokenHash -- Returns the magic-link request whose tokenHash matches the argument. Zero or one result.
-//
-// Bound concept: v1:identity:magicLinkRequest (machine-readable: BoundConcepts["magicLinkRequestByTokenHash"] in generated_concepts.go).
-type MagicLinkRequestByTokenHashArgs struct {
-	TokenHash string
-}
-
-// MagicLinkRequestByTokenHash calls the engine query magicLinkRequestByTokenHash.
-func (qc *QueryClient) MagicLinkRequestByTokenHash(ctx context.Context, args MagicLinkRequestByTokenHashArgs) (*Result, error) {
-	call := MagicLinkRequestByTokenHashBuild(args)
-	return qc.executeNamed(ctx, "magicLinkRequestByTokenHash", call)
-}
-
-func MagicLinkRequestByTokenHashBuild(args MagicLinkRequestByTokenHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query magicLinkRequestByTokenHash(")
-	b.WriteString("tokenHash: ")
-	b.WriteString(quoteMemQL(args.TokenHash))
 	b.WriteString(")")
 	return b.String()
 }
@@ -1393,73 +1151,6 @@ func NodesNotInDeploymentBuild(args NodesNotInDeploymentArgs) string {
 	return b.String()
 }
 
-// OAuthClientByClientId -- Returns the dynamically-registered OAuth client whose clientId matches the argument. Zero or one result.
-//
-// Bound concept: v1:identity:oauthClient (machine-readable: BoundConcepts["oAuthClientByClientId"] in generated_concepts.go).
-type OAuthClientByClientIdArgs struct {
-	ClientId string
-}
-
-// OAuthClientByClientId calls the engine query oAuthClientByClientId.
-func (qc *QueryClient) OAuthClientByClientId(ctx context.Context, args OAuthClientByClientIdArgs) (*Result, error) {
-	call := OAuthClientByClientIdBuild(args)
-	return qc.executeNamed(ctx, "oAuthClientByClientId", call)
-}
-
-func OAuthClientByClientIdBuild(args OAuthClientByClientIdArgs) string {
-	var b strings.Builder
-	b.WriteString("query oAuthClientByClientId(")
-	b.WriteString("clientId: ")
-	b.WriteString(quoteMemQL(args.ClientId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// OAuthClientCORSGrants -- Returns every registered OAuth client carrying a non-empty granted CORS origin list.
-//
-// Bound concept: v1:identity:oauthClient (machine-readable: BoundConcepts["oAuthClientCORSGrants"] in generated_concepts.go).
-type OAuthClientCORSGrantsArgs struct {
-}
-
-// OAuthClientCORSGrants calls the engine query oAuthClientCORSGrants.
-func (qc *QueryClient) OAuthClientCORSGrants(ctx context.Context, args OAuthClientCORSGrantsArgs) (*Result, error) {
-	call := OAuthClientCORSGrantsBuild(args)
-	return qc.executeNamed(ctx, "oAuthClientCORSGrants", call)
-}
-
-func OAuthClientCORSGrantsBuild(args OAuthClientCORSGrantsArgs) string {
-	_ = args
-	return "query oAuthClientCORSGrants()"
-}
-
-// OidcIdentityBySubject -- Resolve the upstream-provider link for one (issuer, subject) pair. Empty when this person has never signed in through the provider on this cluster.
-//
-// Bound concept: v1:identity:identity (machine-readable: BoundConcepts["oidcIdentityBySubject"] in generated_concepts.go).
-type OidcIdentityBySubjectArgs struct {
-	Issuer  string
-	Subject string
-}
-
-// OidcIdentityBySubject calls the engine query oidcIdentityBySubject.
-func (qc *QueryClient) OidcIdentityBySubject(ctx context.Context, args OidcIdentityBySubjectArgs) (*Result, error) {
-	call := OidcIdentityBySubjectBuild(args)
-	return qc.executeNamed(ctx, "oidcIdentityBySubject", call)
-}
-
-func OidcIdentityBySubjectBuild(args OidcIdentityBySubjectArgs) string {
-	var b strings.Builder
-	b.WriteString("query oidcIdentityBySubject(")
-	b.WriteString("issuer: ")
-	b.WriteString(quoteMemQL(args.Issuer))
-	if b.Len() > 28 {
-		b.WriteString(", ")
-	}
-	b.WriteString("subject: ")
-	b.WriteString(quoteMemQL(args.Subject))
-	b.WriteString(")")
-	return b.String()
-}
-
 // OutboundRequestsByStatus -- Outbound requests in a given delivery status, oldest first. The outbound worker drains 'pending' and 'retrying' through this; operators and products use it to audit delivery state. The worker advances one bounded page per status per poll and starts again at exhaustion, so rows awaiting another medium or a future retry do not hide later ready work.
 //
 // Bound concept: v1:platform:outboundRequest (machine-readable: BoundConcepts["outboundRequestsByStatus"] in generated_concepts.go).
@@ -1478,28 +1169,6 @@ func OutboundRequestsByStatusBuild(args OutboundRequestsByStatusArgs) string {
 	b.WriteString("query outboundRequestsByStatus(")
 	b.WriteString("status: ")
 	b.WriteString(quoteMemQL(args.Status))
-	b.WriteString(")")
-	return b.String()
-}
-
-// PasskeyByCredentialId -- Look up a passkey identity by its base64url credential id. Returns active + inactive rows.
-//
-// Bound concept: v1:identity:identity (machine-readable: BoundConcepts["passkeyByCredentialId"] in generated_concepts.go).
-type PasskeyByCredentialIdArgs struct {
-	CredentialId string
-}
-
-// PasskeyByCredentialId calls the engine query passkeyByCredentialId.
-func (qc *QueryClient) PasskeyByCredentialId(ctx context.Context, args PasskeyByCredentialIdArgs) (*Result, error) {
-	call := PasskeyByCredentialIdBuild(args)
-	return qc.executeNamed(ctx, "passkeyByCredentialId", call)
-}
-
-func PasskeyByCredentialIdBuild(args PasskeyByCredentialIdArgs) string {
-	var b strings.Builder
-	b.WriteString("query passkeyByCredentialId(")
-	b.WriteString("credentialId: ")
-	b.WriteString(quoteMemQL(args.CredentialId))
 	b.WriteString(")")
 	return b.String()
 }
@@ -1560,7 +1229,7 @@ func PatIdentitiesForUserBuild(args PatIdentitiesForUserArgs) string {
 	return b.String()
 }
 
-// PatIdentityById -- Lookup a PAT identity by id (full shape, includes keyHash). Server-side only -- never hand it to a client.
+// PatIdentityById -- Lookup a PAT identity by id, without its credentials.
 //
 // Bound concept: v1:identity:identity (machine-readable: BoundConcepts["patIdentityById"] in generated_concepts.go).
 type PatIdentityByIdArgs struct {
@@ -1578,28 +1247,6 @@ func PatIdentityByIdBuild(args PatIdentityByIdArgs) string {
 	b.WriteString("query patIdentityById(")
 	b.WriteString("identityId: ")
 	b.WriteString(quoteMemQL(args.IdentityId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// PatIdentityByKeyHash -- Hot-path PAT lookup by keyHash for the gRPC interceptor. Returns active + inactive rows.
-//
-// Bound concept: v1:identity:identity (machine-readable: BoundConcepts["patIdentityByKeyHash"] in generated_concepts.go).
-type PatIdentityByKeyHashArgs struct {
-	KeyHash string
-}
-
-// PatIdentityByKeyHash calls the engine query patIdentityByKeyHash.
-func (qc *QueryClient) PatIdentityByKeyHash(ctx context.Context, args PatIdentityByKeyHashArgs) (*Result, error) {
-	call := PatIdentityByKeyHashBuild(args)
-	return qc.executeNamed(ctx, "patIdentityByKeyHash", call)
-}
-
-func PatIdentityByKeyHashBuild(args PatIdentityByKeyHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query patIdentityByKeyHash(")
-	b.WriteString("keyHash: ")
-	b.WriteString(quoteMemQL(args.KeyHash))
 	b.WriteString(")")
 	return b.String()
 }
@@ -1628,8 +1275,27 @@ func PendingAccessRequestsBuild(args PendingAccessRequestsArgs) string {
 	return b.String()
 }
 
+// PendingEnrolmentLinks -- Every enrolment link that can still be used -- for whom, issued by whom, and until when. The newest first.
+// The list a revoke acts on (IdentityAdmin.revoke_enrolment_link takes the id), so it asks for what issuing and revoking a link ask for, `create` on `admission` (auth.CanAdmitPeople). A link that went to the wrong person has to be revoked before it is used, and whoever revokes it is not always who issued it.
+// A link that was used, revoked or has expired is over, so it is not here. The audit trail has it.
+//
+// Bound concept: v1:identity:enrolmentToken (machine-readable: BoundConcepts["pendingEnrolmentLinks"] in generated_concepts.go).
+type PendingEnrolmentLinksArgs struct {
+}
+
+// PendingEnrolmentLinks calls the engine query pendingEnrolmentLinks.
+func (qc *QueryClient) PendingEnrolmentLinks(ctx context.Context, args PendingEnrolmentLinksArgs) (*Result, error) {
+	call := PendingEnrolmentLinksBuild(args)
+	return qc.executeNamed(ctx, "pendingEnrolmentLinks", call)
+}
+
+func PendingEnrolmentLinksBuild(args PendingEnrolmentLinksArgs) string {
+	_ = args
+	return "query pendingEnrolmentLinks()"
+}
+
 // PendingUserInvitations -- Every pending user invitation on this cluster -- who was invited, by whom, and until when.
-// The "who is still outstanding" read, and the list a revoke acts on. Developer and above: an invitation names an address somebody chose to invite, which is not a fact every authenticated reader is owed -- but it is one every caller who can ISSUE an invitation needs, and developer can (auth.CanAdmitPeople). A FLOOR rather than a grant: the three roles that can issue are a contiguous top of the ladder, which is what `@requiresRank` says, and a floor also admits a custom role at that rung, which a list of role names never could. A caller able to send invitations and unable to see the outstanding ones cannot revoke a link sent to the wrong address, which is the one repair this list exists for.
+// The "who is still outstanding" read, and the list a revoke acts on. An invitation names an address somebody chose to invite, which is not a fact every authenticated reader is owed. It is one every caller who can ISSUE an invitation needs, so this asks for what issuing and revoking one ask for, `create` on `admission` (auth.CanAdmitPeople). A caller able to send invitations and unable to see the outstanding ones cannot revoke a link sent to the wrong address, which is the one repair this list exists for.
 // `row.kind == "user"` is load-bearing rather than decorative: the concept's `guest` kind is not an invitation to this cluster, and its rows must not appear here.
 //
 // Bound concept: v1:identity:invitation (machine-readable: BoundConcepts["pendingUserInvitations"] in generated_concepts.go).
@@ -1711,7 +1377,7 @@ func RecentAuditEventsBuild(args RecentAuditEventsArgs) string {
 	return b.String()
 }
 
-// RecentAuthActivity -- Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: cluster owner only, because that is the one role the concept's composite tier lets past the per-user narrowing (see the block above). Optional sessionId narrows to one device's story; optional actorUserId narrows to one person's.
+// RecentAuthActivity -- Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: cluster owner only (see the block above). Optional sessionId narrows to one device's story; optional actorUserId narrows to one person's.
 //
 // Bound concept: v1:identity:authActivity (machine-readable: BoundConcepts["recentAuthActivity"] in generated_concepts.go).
 type RecentAuthActivityArgs struct {
@@ -1743,6 +1409,25 @@ func RecentAuthActivityBuild(args RecentAuthActivityArgs) string {
 	return b.String()
 }
 
+// RegisteredOAuthClients -- Every registered OAuth client, the newest first: its name, where its sign-ins are sent and which origins it was allowed.
+// Whoever allows an origin or takes the allowance back names a client by its clientId (IdentityAdmin.set_oauth_client_cors_origins), so this asks for what that operation asks for, `create` on `principal` (auth.AtLeastAdmin). A client registers itself with nobody signed in, so its name and its addresses are what a program says of itself.
+// Clients configured in MEMQL_IDENTITY_REGISTERED_CLIENTS or MEMQL_ASSISTANT_CLIENTS have no row and are not here.
+//
+// Bound concept: v1:identity:oauthClient (machine-readable: BoundConcepts["registeredOAuthClients"] in generated_concepts.go).
+type RegisteredOAuthClientsArgs struct {
+}
+
+// RegisteredOAuthClients calls the engine query registeredOAuthClients.
+func (qc *QueryClient) RegisteredOAuthClients(ctx context.Context, args RegisteredOAuthClientsArgs) (*Result, error) {
+	call := RegisteredOAuthClientsBuild(args)
+	return qc.executeNamed(ctx, "registeredOAuthClients", call)
+}
+
+func RegisteredOAuthClientsBuild(args RegisteredOAuthClientsArgs) string {
+	_ = args
+	return "query registeredOAuthClients()"
+}
+
 // RoleBySlug -- Resolve a single role by its stable slug. Used to look up a principal's role row (rank + grants) on the auth/enforcement path and by the rank-bound check (a creator's own rank). roleSlug matches role.slug, not the node id.
 //
 // Bound concept: v1:rbac:role (machine-readable: BoundConcepts["roleBySlug"] in generated_concepts.go).
@@ -1765,12 +1450,11 @@ func RoleBySlugBuild(args RoleBySlugArgs) string {
 	return b.String()
 }
 
-// SearchUsers -- Search users, optionally gated by active status. Omit `active` to list active and deactivated users alike; pass true to return only active users or false for only deactivated ones. Developer-or-above only.
-// The `args.active == nil || ...` guard folds away when the arg is unset, so with no arguments the filter applies no predicate at all and returns every user in the cluster in userFull -- every @pii field plus the cluster-wide auth role. The rank floor is what bounds who may ask.
-// A ROLE GATE rather than @serverOnly, because unlike its three siblings this one is meant to be called by clients: gating by origin would refuse every one of them, gating by role keeps it working for the people it serves.
-// Developer and above, which is what the capability catalog says: dsl/rbac/seeds.memql grants developer `read` on `principal`, described as "see the user list; no management". Developers can also invite people (auth.CanAdmitPeople), and a cluster whose roster they could not see is not one they could invite anybody into.
-// A FLOOR RATHER THAN A GRANT. This is `@requiresRank("developer")` and not `@requiresCapability("read", "principal")`, and the two are genuinely different questions here: the read is bounded by "who works on this cluster", which is a rung, rather than by a permission a role was given. The three credential-adjacent siblings below go the other way, because what excludes a developer from those is a GRANT it does not hold. A floor also admits a custom role a cluster authored for itself at that rung, which a list of role names never could.
-// The MANAGEMENT verbs are untouched: a developer reading this list still cannot edit, re-role, suspend or delete anybody on it.
+// SearchUsers -- Search users, optionally gated by active status. Omit `active` to list active and deactivated users alike; pass true to return only active users or false for only deactivated ones. For a caller holding `read` on `principal`.
+// The `args.active == nil || ...` guard folds away when the arg is unset, so with no arguments the filter applies no predicate at all and returns every user in the cluster in userFull -- every @pii field plus the cluster-wide auth role. The capability is what bounds who may ask.
+// A CAPABILITY rather than @serverOnly, because unlike its three siblings this one is meant to be called by clients: gating by origin would refuse every one of them.
+// `read` ON `principal` is what the role catalog calls seeing the user list (dsl/rbac/seeds.memql), and userById asks for the same of whoever reads one person. The owner, developers and admins hold it. A role that a cluster authored for itself holds it when it was granted.
+// The MANAGEMENT verbs are others: a role that holds `read` alone sees this list and cannot edit, re-role, suspend or delete anybody on it.
 //
 // Bound concept: v1:identity:user (machine-readable: BoundConcepts["searchUsers"] in generated_concepts.go).
 type SearchUsersArgs struct {
@@ -1960,6 +1644,7 @@ func UserDefaultsBuild(args UserDefaultsArgs) string {
 // UserDisplayById -- Resolve a user id to a display name. Client-callable for any user.
 // The cross-user read that resolving another person's name needs. Deliberately projects userDisplayCard (id + displayName) and nothing else, so a cross-user lookup cannot return PII.
 // @public on purpose: this is the narrow counterpart of userByIdSystem above, and its whole value is that a caller can resolve a name WITHOUT reaching userFull. The pairing is the point: the wide read is @serverOnly, the narrow one is open.
+// The capability is what every role that reads anything holds. It says to the tier of v1:identity:user, which answers a person with their own row, that this query states who may call it.
 //
 // Bound concept: v1:identity:user (machine-readable: BoundConcepts["userDisplayById"] in generated_concepts.go).
 type UserDisplayByIdArgs struct {
@@ -1977,28 +1662,6 @@ func UserDisplayByIdBuild(args UserDisplayByIdArgs) string {
 	b.WriteString("query userDisplayById(")
 	b.WriteString("userId: ")
 	b.WriteString(quoteMemQL(args.UserId))
-	b.WriteString(")")
-	return b.String()
-}
-
-// UserInvitationByTokenHash -- Returns the kind="user" invitation whose tokenHash matches the argument. Zero or one result.
-//
-// Bound concept: v1:identity:invitation (machine-readable: BoundConcepts["userInvitationByTokenHash"] in generated_concepts.go).
-type UserInvitationByTokenHashArgs struct {
-	TokenHash string
-}
-
-// UserInvitationByTokenHash calls the engine query userInvitationByTokenHash.
-func (qc *QueryClient) UserInvitationByTokenHash(ctx context.Context, args UserInvitationByTokenHashArgs) (*Result, error) {
-	call := UserInvitationByTokenHashBuild(args)
-	return qc.executeNamed(ctx, "userInvitationByTokenHash", call)
-}
-
-func UserInvitationByTokenHashBuild(args UserInvitationByTokenHashArgs) string {
-	var b strings.Builder
-	b.WriteString("query userInvitationByTokenHash(")
-	b.WriteString("tokenHash: ")
-	b.WriteString(quoteMemQL(args.TokenHash))
 	b.WriteString(")")
 	return b.String()
 }

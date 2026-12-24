@@ -88,13 +88,10 @@ func (w *NodeStatusWriter) Handle(ctx context.Context, peer *nodev1.PeerInfo, ol
 		execCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		// Inject a system actor so the engine's mutation path accepts the
-		// write. The executor's mutationActor helper requires a non-empty
-		// actor; this is equivalent to how the registerNode automation's
-		// writes are attributed during startup.
-		execCtx = auth.ContextWithToken(execCtx, &auth.TokenInfo{
-			Subject: "system:node-status-writer",
-		})
+		// The deployment writes a node's row, so the write runs as a system
+		// actor: v1:cluster:node's tier admits it, and the row names it as
+		// the writer.
+		execCtx = auth.ContextWithSystemActor(execCtx, "node-status-writer")
 
 		if err := w.persistHealthTransition(execCtx, query, nodeId, nodeType, address, healthLabel, lastSeenISO); err != nil {
 			if memql.IsRowVersionChanged(err) {

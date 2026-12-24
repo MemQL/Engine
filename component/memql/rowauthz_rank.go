@@ -51,10 +51,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -147,7 +147,7 @@ func (s *rankScope) admits(set map[string]struct{}, stored string) bool {
 // read and write entry points so one request resolves the ladder once;
 // absent, rankScopeFor still answers correctly, it just recomputes.
 type rankScopeMemo struct {
-	once   sync.Once
+	once   answerOnce
 	engine *MemQLEngine
 	scope  *rankScope
 }
@@ -188,7 +188,7 @@ func rankScopeFromContext(ctx context.Context) *rankScope {
 	// is the thing this returns, and refusing to hand back an answer already
 	// computed because the resolver that computed it is not attached would
 	// make the memo's own contents unreachable.
-	memo.once.Do(func() {
+	memo.once.read(ctx, func(ctx context.Context) {
 		if memo.engine != nil {
 			memo.scope = memo.engine.resolveRankScope(ctx)
 		}
@@ -208,14 +208,14 @@ func (e *MemQLEngine) rankScopeFor(ctx context.Context) *rankScope {
 	if memo == nil {
 		return e.resolveRankScope(ctx)
 	}
-	memo.once.Do(func() { memo.scope = e.resolveRankScope(ctx) })
+	memo.once.read(ctx, func(ctx context.Context) { memo.scope = e.resolveRankScope(ctx) })
 	return memo.scope
 }
 
 // rankAdmitsRow is the ROW-GATE half of the rank rules -- the answer for
-// one row already in hand, used where there is no filter to push down:
-// a raw query string, graph expansion, a top-level builtin's results, the
-// subscription fan-out, and the write guard.
+// one row already in hand: every row of a read on its way out, graph
+// expansion, a top-level builtin's results, the subscription fan-out, and the
+// write guard.
 //
 // It reads the SAME resolved scope the filter term lowered from, so the
 // two halves of a single request cannot disagree about a single row.
@@ -292,14 +292,17 @@ func (e *MemQLEngine) resolveRankScope(ctx context.Context) *rankScope {
 	addOwnerSpellings(scope.readOwners, ac.UserId)
 	addOwnerSpellings(scope.writeOwners, ac.UserId)
 
+	actor := auth.Principal{UserId: ac.UserId, Rank: scope.actorRank, IsOwner: ac.IsClusterOwner()}
 	peers, privateValid := e.developerPeerOwners(ctx)
-	for id, roleSlug := range e.principalRoles(ctx) {
-		rank := ladder.rankOf(roleSlug)
+	// A read of the roles that failed adds nobody.
+	roles, _ := e.principalRoles(ctx)
+	for id, roleSlug := range roles {
+		stands := auth.CompareRank(actor, ladder.principal(id, roleSlug))
 		_, peer := peers[BareShortId(id)]
-		if rank <= scope.actorRank && !peer && privateValid {
+		if stands >= 0 && !peer && privateValid {
 			addOwnerSpellings(scope.readOwners, id)
 		}
-		if rank < scope.actorRank && !peer && privateValid {
+		if stands > 0 && !peer && privateValid {
 			addOwnerSpellings(scope.writeOwners, id)
 		}
 	}
@@ -346,9 +349,23 @@ func fingerprintOwnerSet(actorRank int, set map[string]struct{}, ladder roleLadd
 	return hex.EncodeToString(h.Sum(nil))[:16] + ":" + strconv.Itoa(actorRank)
 }
 
-// roleLadder is the resolved slug -> rank mapping.
+// roleLadder is the resolved slug -> rank mapping. A retired role is on no rung
+// of it, and known all the same.
 type roleLadder struct {
-	ranks map[string]int
+	ranks   map[string]int
+	retired map[string]bool
+}
+
+// principal is a person whose row names roleSlug, as this ladder and the
+// installed catalog have the role: whoever's records are read or written by rank.
+func (l roleLadder) principal(id, roleSlug string) auth.Principal {
+	p, slug := auth.PrincipalOf(id, roleSlug), normalizeCatalogSlug(roleSlug)
+	if rank, ok := l.ranks[slug]; ok {
+		p.Rank, p.RoleUnknown = rank, false
+	} else if l.retired[slug] {
+		p.RoleUnknown = false
+	}
+	return p
 }
 
 // rankOf resolves a role slug, falling back to the engine's compiled
@@ -411,22 +428,26 @@ func (e *MemQLEngine) rankLadder(ctx context.Context) roleLadder {
 // whether `reader` names the seeded viewer rung or a role somebody authored at
 // 299. A second copy of that rule would be a second answer to it, live during
 // exactly the window -- Init, before any catalog is installed -- where
-// @requiresRank floors and @rowAuthz unowned floors are validated.
+// @requiresRank floors and @rowAuthz unowned floors are validated. For the same
+// reason a role the program ships is on it whether or not its row is written yet.
 func (e *MemQLEngine) loadRankLadderFromDatabase(ctx context.Context) roleLadder {
 	cat, err := e.loadRbacCatalog(ctx)
 	if err != nil {
+		auth.NoteReadFailure(ctx, err)
 		return roleLadder{ranks: map[string]int{}}
 	}
 	return cat.ladder()
 }
 
 // principalRoles reads every principal's current role slug, keyed by user
-// id. The map is small and bounded by design.
-func (e *MemQLEngine) principalRoles(ctx context.Context) map[string]string {
+// id. The map is small and bounded by design. A read that failed is noted
+// (auth.NoteReadFailure), and answered as an error: the map is empty then, which
+// is no answer to who somebody ranks beside.
+func (e *MemQLEngine) principalRoles(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
 	db := e.database()
 	if db == nil {
-		return out
+		return out, nil
 	}
 	// COLLAPSED IN SQL, and that is not a micro-optimisation.
 	//
@@ -448,7 +469,8 @@ func (e *MemQLEngine) principalRoles(ctx context.Context) map[string]string {
 		Where("concept = ?", conceptIdentityUser).
 		OrderExpr(`id ASC, "createdAt" DESC`).
 		Scan(ctx); err != nil {
-		return out
+		auth.NoteReadFailure(ctx, err)
+		return out, err
 	}
 	for i := range nodes {
 		id := strings.TrimSpace(nodes[i].ID)
@@ -467,7 +489,7 @@ func (e *MemQLEngine) principalRoles(ctx context.Context) map[string]string {
 		}
 		out[id] = strings.TrimSpace(stringFromAny(payload["role"]))
 	}
-	return out
+	return out, nil
 }
 
 // rankRowPayload decodes one stored row. An unreadable payload yields nil
@@ -609,11 +631,11 @@ func (e *MemQLEngine) rankScopeComparison(ctx context.Context, n *RankScopeExpre
 	// who owns it is not a row this caller can be shown to own". Only a
 	// field that is PRESENT and empty is a deliberate statement of
 	// cluster ownership.
-	if n.UnownedFloor != "" && !n.Strict {
-		if rankFloorAdmits(scope.ladder, n.UnownedFloor, scope.actorRank) {
-			values = append(values, "")
-		}
-	}
+	//
+	// So it is a term of its own (blankTextMatch). An empty member in the list
+	// would admit the row with no owner key as well: `in` counts an absent
+	// field as an empty one.
+	unowned := n.UnownedFloor != "" && !n.Strict && rankFloorAdmits(scope.ladder, n.UnownedFloor, scope.actorRank)
 	// Sorted so the compiled parameter list -- and therefore the plan
 	// cache signature and every test assertion over it -- is stable rather
 	// than following Go's map iteration order.
@@ -623,9 +645,12 @@ func (e *MemQLEngine) rankScopeComparison(ctx context.Context, n *RankScopeExpre
 		// Nothing is admitted. Folding to a false constant rather than
 		// emitting `in []` keeps the SQL compiler off a degenerate list
 		// whose semantics vary by backend, and says the same thing.
+		if unowned {
+			return &blankTextMatch{field: n.OwnerField}
+		}
 		return &constantBoolExpression{value: false}
 	}
-	return &ComparisonExpression{
+	owned := &ComparisonExpression{
 		Field: FieldReference{
 			Raw:   "payload." + n.OwnerField,
 			Parts: []string{"payload", n.OwnerField},
@@ -633,6 +658,36 @@ func (e *MemQLEngine) rankScopeComparison(ctx context.Context, n *RankScopeExpre
 		Operator: OpIn,
 		Value:    values,
 	}
+	if unowned {
+		return &LogicalExpression{Op: LogicalOr, Left: owned, Right: &blankTextMatch{field: n.OwnerField}}
+	}
+	return owned
+}
+
+// blankTextMatch admits a row whose field holds a text that names nothing: the
+// text is there, and it is empty or blank. A field that is absent, or that holds
+// something else, says nothing.
+type blankTextMatch struct{ field string }
+
+func (*blankTextMatch) isExpressionNode() {}
+
+func (n *blankTextMatch) compile() (compiledExpression, error) {
+	value, err := buildJSONBPathExpression([]string{n.field})
+	if err != nil {
+		return compiledExpression{}, err
+	}
+	return compiledExpression{
+		sql:  fmt.Sprintf("(jsonb_typeof(%s) = ? AND btrim(%s #>> '{}', ?) = '')", value, value),
+		args: []any{"string", accountBlankRunes},
+	}, nil
+}
+
+func (n *blankTextMatch) matches(node memorynodes.MemoryNode, cache map[string]map[string]any) (bool, error) {
+	payload, err := cachedPayloadMap(node, cache)
+	if err != nil {
+		return false, err
+	}
+	return blankAccountString(payload[n.field]), nil
 }
 
 func sortAnyStrings(values []any) {

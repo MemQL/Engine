@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -120,8 +121,8 @@ func accountRoleForClusterRole(role string) auth.AccountRole {
 // the account a role inside it, which is exactly what the account never
 // consented to. For a client's own person the two answer alike.
 //
-// On the primary account cluster roles keep their meaning, and the answer is
-// rowRole.
+// On the primary account cluster roles keep their meaning while its ownership is
+// not separate, and the answer is rowRole.
 func (s *accountAccessState) role(userID string) auth.AccountRole {
 	if BareShortId(s.account.ID) != "self" {
 		return s.inAccount(userID)
@@ -131,10 +132,15 @@ func (s *accountAccessState) role(userID string) auth.AccountRole {
 
 // rowRole is what the account's rows say about a person without asking who
 // wrote them: the Owner by the account's owner reference, on the primary
-// account an operator's cluster role, and otherwise the role of any active
+// account the person's cluster role, and otherwise the role of any active
 // membership of the account's own group. It answers for the primary account
-// only: role() there, and the primary account's own transfer. A client
-// account's new owner is chosen by inAccount (ownerChangeRefusal).
+// only (role).
+//
+// A MEMBERSHIP OF THE PRIMARY ACCOUNT SAYS THAT SOMEBODY BELONGS, not what
+// they are. While its ownership is not separate a place there is the person's
+// cluster role, which the people page changes too, so the role is read from
+// their own row, an operator's with a membership or without. The role a
+// membership names there is the one that was given last with a place.
 func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 	userID = BareShortId(userID)
 	user, exists := s.users[userID]
@@ -145,17 +151,21 @@ func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 		return auth.AccountOwner
 	}
 	if !s.split() && BareShortId(s.account.ID) == "self" {
-		// Primary roles keep their existing cluster meaning. Client roles
-		// never change identity:user.role or acquire cluster capabilities.
-		if role := stringFromAny(accountRowPayload(user)["role"]); auth.IsClusterOperator(auth.Role(role)) {
-			return accountRoleForClusterRole(role)
+		// Client roles never change identity:user.role or acquire cluster
+		// capabilities.
+		role := stringFromAny(accountRowPayload(user)["role"])
+		if !auth.IsClusterOperator(auth.Role(role)) {
+			if _, belongs := s.member(userID); !belongs {
+				return ""
+			}
 		}
+		return accountRoleForClusterRole(role)
 	}
-	if s.split() && s.operator(userID) {
-		row, _ := s.member(userID)
+	row, ok := s.member(userID)
+	if s.split() && (s.operator(userID) || cameWithARole(accountRowPayload(s.account), accountRowPayload(row), userID)) {
 		return approvedPrimaryRole(accountRowPayload(row), userID)
 	}
-	if row, ok := s.member(userID); ok {
+	if ok {
 		role := auth.AccountRole(stringFromAny(accountRowPayload(row)["organizationRole"]))
 		if auth.ValidAccountRole(role) && role != auth.AccountOwner {
 			return role
@@ -259,6 +269,27 @@ func (s *accountAccessState) placesNewMembers(actor, target string) bool {
 		return false
 	}
 	return s.operator(target) || s.clusterOwner(actor) || s.staff(actor)
+}
+
+// asIfActive is the account as it stands with this person active in it. Being
+// suspended makes no difference to whose place is whose to take away, and every
+// answer about a person's place is one about active people.
+func (s *accountAccessState) asIfActive(userID string) (*accountAccessState, error) {
+	row := s.users[userID]
+	p := accountRowPayload(row)
+	if p == nil || activeAuthorityUser(p) {
+		return s, nil
+	}
+	p["active"], p["deleted"] = true, false
+	payload, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	row.Payload = payload
+	as := *s
+	as.users = maps.Clone(s.users)
+	as.users[userID] = row
+	return &as, nil
 }
 
 // assignsApps: a client account's app list (its ceiling) is cluster staff's
@@ -409,6 +440,8 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		if err != nil {
 			return err
 		}
+		// Which account this is, the row says, however its id was written.
+		accountID = BareShortId(s.account.ID)
 		actor := BareShortId(ac.UserId)
 		if !activeAuthorityUser(accountRowPayload(s.users[actor])) {
 			return errors.New("account_access_refused: this person is not active")
@@ -423,7 +456,8 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		}
 		// WHO MAY DO WHAT HERE. An account's managers (Admin and above by the
 		// role the account gave them) do everything; anybody may leave a group
-		// they are in. On the primary account that is all. A client account
+		// they are in. On the primary account that is all, but that nobody hands
+		// it on here, its owner included: errOwnershipPage. A client account
 		// also answers primary staff who are not its managers, for the powers
 		// kept outside it and nothing else: the primary owner sees its people
 		// and replaces its owner (who may become the owner is
@@ -436,6 +470,8 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		leaving := write && op == "leave"
 		manages := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
 		switch {
+		case write && op == "transfer" && accountID == "self":
+			return errOwnershipPage
 		case leaving, manages:
 		case accountID == "self":
 			return errors.New("account_access_refused: this account requires an owner, developer or admin")
@@ -503,9 +539,8 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 // canManageMembers (Admin and above), seesPeople, canTransfer and
 // canReplaceOwner. On a client account canTransfer is the account's owner or
 // the primary owner, the two ownerChangeRefusal accepts, and canReplaceOwner
-// the primary owner alone. On the primary account canTransfer keeps its own
-// transfer's rule (its owner, or a cluster owner) and nobody replaces its
-// owner.
+// the primary owner alone. On the primary account both are nobody's: it is
+// handed on at the ownership page.
 //
 // INVITATIONS NAMING A ROLE IN THE ACCOUNT. Each invitation listed carries
 // accountRole, "" for one that names none, and ownerInvitationPending says
@@ -528,10 +563,7 @@ func (s *accountAccessState) roster(actor, primary string) map[string]any {
 	client := BareShortId(s.account.ID) != "self"
 	replacesOwner := client && actor == primary
 	seesPeople := manages || replacesOwner
-	canTransfer := actor == s.owner() || s.clusterOwner(actor)
-	if client {
-		canTransfer = actor == s.owner() || replacesOwner
-	}
+	canTransfer := client && (actor == s.owner() || replacesOwner)
 	invitations := []map[string]any{}
 	groups := []map[string]any{}
 	people := []map[string]any{}
@@ -678,14 +710,7 @@ func (s *accountAccessState) invitationBelongs(row memorynodes.MemoryNode) bool 
 func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *accountAccessState, primary, actor string, role auth.AccountRole, args map[string]any) ([]memorynodes.Node, error) {
 	op := stringFromAny(args["operation"])
 	accountID := BareShortId(s.account.ID)
-	change := accountAuthorityMutation{}
-	if op == "transfer" && s.split() {
-		return nil, errOwnership
-	}
-	if op == "transfer" && accountID == "self" {
-		change.primaryOwner = BareShortId(stringFromAny(args["userId"]))
-	}
-	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, change, "accountAccessUpdate")
+	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, accountAuthorityMutation{}, "accountAccessUpdate")
 	account := accountRowPayload(s.account)
 	// Record the owner attribution, which a self row may lack, on the first
 	// authorized access change.
@@ -784,47 +809,17 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 		}
 		account["allowedApps"] = apps
 	case "transfer":
+		// A CLIENT ACCOUNT'S OWNER: handed on by its owner or replaced by the
+		// primary owner, to a person ownerChangeRefusal accepts (applyOwnerChange
+		// asks it), in one change that is recorded and announced
+		// (account_owner_change.go).
 		target := BareShortId(stringFromAny(args["userId"]))
-		if accountID != "self" {
-			// A CLIENT ACCOUNT'S OWNER: handed on by its owner or replaced by
-			// the primary owner, to a person ownerChangeRefusal accepts
-			// (applyOwnerChange asks it), in one change that is recorded and
-			// announced (account_owner_change.go).
-			if err := e.applyOwnerChange(ctx, tx, w, s, primary, ownerChange{accountID: accountID, previous: s.owner(), next: target, by: actor}); err != nil {
-				return nil, err
-			}
-			// applyOwnerChange appended the account's row, with the owner
-			// moved and the revision advanced, so it is not appended again.
-			return w.written, nil
-		}
-		// THE PRIMARY ACCOUNT'S OWNER, the cluster's own owner moving: its
-		// owner's or a cluster owner's to make, to anybody rowRole places,
-		// rewriting both cluster roles. It writes no account notice: the
-		// notices protect a client from a change made over its head, and here
-		// the cluster's own owner hands the cluster on.
-		if actor != s.owner() && !s.clusterOwner(actor) {
-			return nil, errors.New("account_transfer_refused: only an owner can transfer ownership")
-		}
-		if target == s.owner() || s.rowRole(target) == "" {
-			return nil, errors.New("account_transfer_refused: choose an active member of this account")
-		}
-		oldOwner := s.owner()
-		if accountID == "self" {
-			for uid, newRole := range map[string]string{oldOwner: "developer", target: "owner"} {
-				p := accountRowPayload(s.users[uid])
-				p["role"] = newRole
-				if err := w.appendRow(ctx, conceptIdentityUser, uid, p); err != nil {
-					return nil, err
-				}
-			}
-		}
-		if err := w.writeMember(ctx, "acct-"+accountID, oldOwner, auth.AccountDeveloper, false, nil, membershipOriginTransfer); err != nil {
+		if err := e.applyOwnerChange(ctx, tx, w, s, primary, ownerChange{accountID: accountID, previous: s.owner(), next: target, by: actor}); err != nil {
 			return nil, err
 		}
-		if err := w.writeMember(ctx, "acct-"+accountID, target, auth.AccountDeveloper, false, nil, "added"); err != nil {
-			return nil, err
-		}
-		account["ownerUserId"] = conceptIdentityUser + ":" + target
+		// applyOwnerChange appended the account's row, with the owner moved and
+		// the revision advanced, so it is not appended again.
+		return w.written, nil
 	case "members", "groupMembers":
 		users := accessStrings(args["userIds"])
 		if len(users) == 0 || len(users) > 100 {
@@ -861,6 +856,10 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			}
 			apps = selected
 		}
+		// While the primary account's ownership is not separate, the roles its
+		// people have are those they have on the cluster.
+		rolesOfTheCluster := accountID == "self" && !s.split()
+		actorRole := stringFromAny(accountRowPayload(s.users[actor])["role"])
 		seen := map[string]bool{}
 		for _, uid := range users {
 			uid = BareShortId(uid)
@@ -868,39 +867,56 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 				continue
 			}
 			seen[uid] = true
+			// Somebody suspended is taken out like somebody active, by the same
+			// people. A place is given to active people only.
 			u, exists := s.users[uid]
-			if !exists || !activeAuthorityUser(accountRowPayload(u)) {
+			if !exists || !remove && !activeAuthorityUser(accountRowPayload(u)) {
 				return nil, errors.New("account_member_unavailable: select an active person")
 			}
-			current := s.role(uid)
+			as, err := s.asIfActive(uid)
+			if err != nil {
+				return nil, err
+			}
+			held := stringFromAny(accountRowPayload(u)["role"])
+			current := as.role(uid)
 			memberNext := next
-			if op == "groupMembers" || (!remove && stringFromAny(args["role"]) == "" && current != "") {
+			// A group changes nobody's place. When no role is named, somebody who
+			// is in the account already keeps theirs, and somebody who is put into
+			// the primary account is there what their row says.
+			keepsPlace := op == "groupMembers" || (!remove && stringFromAny(args["role"]) == "" && (current != "" || rolesOfTheCluster))
+			if keepsPlace {
 				memberNext = current
+				if current == "" && rolesOfTheCluster {
+					memberNext = accountRoleForClusterRole(held)
+				}
 			}
 			// ON THE PRIMARY ACCOUNT a member's role there is their cluster
-			// role, so a membership change rewrites it: one staff developer
-			// must not change a fellow staff member's, whatever an older
-			// membership row says. The cluster owner still may. With separate
-			// owner roles a change there leaves the cluster role alone, and
-			// the rule of a client account holds.
+			// role, so a change of the place rewrites it: one staff developer
+			// must not change a fellow staff member's. The cluster owner still
+			// may. With separate owner roles a change there leaves the cluster
+			// role alone, and the rule of a client account holds.
 			//
 			// INSIDE A CLIENT ACCOUNT the role the account gave each of them
 			// is the whole rule (MayManageAccountMember), and a primary rank
 			// adds nothing on either side: a primary developer the
 			// account made its Developer gives a fellow primary developer a
 			// place below their own, as for anybody else.
-			staffPeer := accountID == "self" && !s.split() && s.staff(actor) && !s.clusterOwner(actor) && s.staff(uid)
-			if uid == actor || staffPeer || !auth.MayManageAccountMember(role, current, memberNext) {
+			staffPeer := rolesOfTheCluster && s.staff(actor) && !s.clusterOwner(actor) && as.staff(uid)
+			// WHO STANDS ABOVE WHOM there is the rank of the two cluster
+			// roles, as on the people page: the account role a person counts
+			// as says nothing of it when theirs is a role the instance made
+			// itself, or one this node does not know.
+			outOfReach := rolesOfTheCluster && !auth.GovernPrincipal(auth.PrincipalOf(actor, actorRole), auth.PrincipalOf(uid, held), auth.GovernUpdate)
+			if uid == actor || staffPeer || outOfReach || !auth.MayManageAccountMember(role, current, memberNext) {
 				return nil, errors.New("account_member_refused: you can manage only roles below your own; transfer ownership separately")
 			}
-			if current == "" && !s.placesNewMembers(actor, uid) {
+			if current == "" && !as.placesNewMembers(actor, uid) {
 				return nil, errors.New("account_member_refused: add people through an account invitation first")
 			}
 			if op == "groupMembers" && current == "" {
 				return nil, errors.New("account_member_refused: the person must belong to this account")
 			}
-			if accountID == "self" && !s.split() && op == "members" {
-				p := accountRowPayload(u)
+			if rolesOfTheCluster && !keepsPlace {
 				global := string(memberNext)
 				if memberNext == auth.AccountMember {
 					global = "user"
@@ -908,8 +924,12 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 				if remove {
 					global = "viewer"
 				}
-				p["role"] = global
-				if err := w.appendRow(ctx, conceptIdentityUser, uid, p); err != nil {
+				// The role this gives, or leaves them with, is given as the
+				// people page gives it.
+				if refusal := auth.MayAssignRole(auth.UserContext{ID: actor, Role: auth.Role(actorRole)}, auth.AssignOnReRole, uid, held, global, nil); refusal != auth.AssignAllowed {
+					return nil, errors.New("account_member_refused: " + auth.AssignRefusalSentence(refusal, auth.Role(actorRole), global))
+				}
+				if err := w.changeRole(ctx, uid, global); err != nil {
 					return nil, err
 				}
 			}

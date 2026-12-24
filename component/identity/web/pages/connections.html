@@ -1,0 +1,17 @@
+{{define "connections"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/connections.js" type="module"></script>
+</head>
+<body>
+<main id="connections">
+<h1>{{.Instance}}</h1>
+<p class="ask">Assistants that can act as you here.</p>
+<p class="actions">
+<button type="button">Show my connections with your passkey</button>
+</p>
+</main>
+</body>
+</html>
+{{end}}

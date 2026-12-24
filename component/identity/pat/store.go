@@ -25,6 +25,13 @@ const canonicalIdentityIdPrefix = "v1:identity:identity:"
 // Revoke, Lookup, BumpLastUsed, ListForUser. Mirrors the existing
 // identity.Store pattern -- thin wrappers around mutations / queries
 // that parse the returned graph bundles into typed Go structs.
+//
+// Create runs as the caller: a person makes their own token in their own
+// signed-in session, and the engine holds them to it
+// (component/memql/identity_credential_actor_validation.go). Revoke and
+// BumpLastUsed are the server's, and say so at their one write: whose token
+// may be ended is decided by component/identity/adminops, and the use of a
+// token is stamped by the verifier that has just checked it.
 type Store struct {
 	Engine identity.EngineExecutor
 	Logger *slog.Logger
@@ -107,7 +114,7 @@ func (s *Store) Revoke(ctx context.Context, identityId string) error {
 		`mutation revokePATIdentity(identityId:%s,userId:%s,label:%s,keyHash:%s,usableByAgents:%t)`,
 		langparser.QuoteString(bareSlug(row.ID)), langparser.QuoteString(row.UserId), langparser.QuoteString(row.Label), langparser.QuoteString(row.KeyHash), row.UsableByAgents,
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("pat.Store.Revoke: %w", err)
 	}
 	return nil
@@ -124,7 +131,7 @@ func (s *Store) LookupByKeyHash(ctx context.Context, keyHash string) (*PATRow, e
 		return nil, nil
 	}
 	q := fmt.Sprintf(`query patIdentityByKeyHash(keyHash:%s)`, langparser.QuoteString(keyHash))
-	rows, err := s.executeAndExtract(ctx, q)
+	rows, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), q)
 	if err != nil {
 		return nil, fmt.Errorf("pat.Store.LookupByKeyHash: %w", err)
 	}
@@ -135,13 +142,14 @@ func (s *Store) LookupByKeyHash(ctx context.Context, keyHash string) (*PATRow, e
 }
 
 // LookupById returns the PAT identity row by its canonical id (or
-// bare slug -- the helper canonicalizes either form).
+// bare slug -- the helper canonicalizes either form), whoever's it is. The
+// caller decides whose token may be acted on.
 func (s *Store) LookupById(ctx context.Context, identityId string) (*PATRow, error) {
 	if s == nil || s.Engine == nil {
 		return nil, errors.New("pat.Store: engine not wired")
 	}
-	q := fmt.Sprintf(`query patIdentityById(identityId:%s)`, langparser.QuoteString(CanonicalId(identityId)))
-	rows, err := s.executeAndExtract(ctx, q)
+	q := fmt.Sprintf(`query patIdentityByIdSystem(identityId:%s)`, langparser.QuoteString(CanonicalId(identityId)))
+	rows, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), q)
 	if err != nil {
 		return nil, fmt.Errorf("pat.Store.LookupById: %w", err)
 	}
@@ -175,7 +183,7 @@ func (s *Store) BumpLastUsed(ctx context.Context, identityId string) error {
 		`mutation bumpPATLastUsedAt(identityId:%s,userId:%s,label:%s,keyHash:%s,active:%t,usableByAgents:%t,lastUsedAt:%s)`,
 		langparser.QuoteString(bareSlug(row.ID)), langparser.QuoteString(row.UserId), langparser.QuoteString(row.Label), langparser.QuoteString(row.KeyHash), row.Active, row.UsableByAgents, langparser.QuoteString(now),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("pat.Store.BumpLastUsed: %w", err)
 	}
 	return nil
@@ -413,7 +421,7 @@ func bareSlug(id string) string {
 // Bundle.Nodes, and the original implementation only read the latter.
 // That silently returned zero matches for every PAT lookup
 // (patIdentityByKeyHash on the gRPC interceptor hot-path,
-// patIdentityById, and the per-user PAT listings), with no log --
+// patIdentityByIdSystem, and the per-user PAT listings), with no log --
 // "PAT not found" was indistinguishable from
 // "PAT actually missing." Mirroring the workertoken fix here.
 func (s *Store) executeAndExtract(ctx context.Context, query string) ([]*memqlv1.MemoryNode, error) {

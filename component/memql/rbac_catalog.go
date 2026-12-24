@@ -7,7 +7,10 @@ package memql
 // with the append-only collapse, resolves allow-minus-deny once, keeps the
 // result in memory, installs it into component/auth so every Capable call and
 // every Can* adapter resolves through it, and reloads on the two concepts'
-// graph events so a role created on one replica is real on all of them.
+// graph events so a role created on one replica is real on all of them. An event
+// reaches the replicas that are connected when it is sent, so the rows are read
+// again without one too: when this node's sweep of the seeds is through, and
+// every rbacCatalogRereadInterval.
 //
 // ===========================================================================
 // IT IS ALSO THE LADDER, AND THAT IS THE POINT RATHER THAN AN OPTIMISATION
@@ -33,6 +36,8 @@ package memql
 
 import (
 	"context"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -68,6 +73,13 @@ type rbacCatalog struct {
 	// are different facts and only one of them is fine.
 	roleCount       int
 	capabilityCount int
+	// unwrittenRoles and unwrittenCapabilities are the ids of what the program
+	// ships and the rows are without. swept says that this node's own sweep of
+	// the seeds was through when the rows were read, so that these are what it
+	// could not write. For the log: they count as shipped (rbac_catalog_shipped.go).
+	unwrittenRoles        []string
+	unwrittenCapabilities []string
+	swept                 bool
 }
 
 // Rank resolves a slug or alias to its rung.
@@ -168,14 +180,15 @@ func (c *rbacCatalog) ladder() roleLadder {
 	if c == nil {
 		return roleLadder{ranks: map[string]int{}}
 	}
-	ranks := make(map[string]int, len(c.ranks))
+	ranks, retired := make(map[string]int, len(c.ranks)), map[string]bool{}
 	for slug, rank := range c.ranks {
 		if !c.active[c.canonical[slug]] {
+			retired[slug] = true
 			continue
 		}
 		ranks[slug] = rank
 	}
-	return roleLadder{ranks: ranks}
+	return roleLadder{ranks: ranks, retired: retired}
 }
 
 // CanonicalSlug resolves a slug or alias to the slug that names its rung, or ""
@@ -392,12 +405,16 @@ func normalizeCatalogSlug(slug string) string {
 // loading and the reload
 // ---------------------------------------------------------------------
 
-// loadRbacCatalog reads both concepts and builds a snapshot.
+// loadRbacCatalog reads both concepts and builds a snapshot, completed with what
+// the program ships (rbac_catalog_shipped.go).
 func (e *MemQLEngine) loadRbacCatalog(ctx context.Context) (*rbacCatalog, error) {
 	db := e.database()
 	if db == nil {
 		return nil, errNoDatabaseForCatalog
 	}
+	// Asked before the rows are read: what a read that began during the sweep
+	// is without may be written by now.
+	swept := e.rbacSeedsSwept.Load()
 	var roles []memorynodes.MemoryNode
 	if err := db.NewSelect().
 		Model(&roles).
@@ -416,7 +433,7 @@ func (e *MemQLEngine) loadRbacCatalog(ctx context.Context) (*rbacCatalog, error)
 		Scan(ctx); err != nil {
 		return nil, err
 	}
-	return buildRbacCatalog(roles, capabilities), nil
+	return e.completedRbacCatalog(roles, capabilities, swept), nil
 }
 
 // errNoDatabaseForCatalog is what a node with no database reports. It is a
@@ -441,12 +458,32 @@ func (e catalogError) Error() string { return string(e) }
 // ReloadCapabilityCatalog re-reads both concepts and republishes the snapshot.
 //
 // On failure it keeps the snapshot it has -- see the header. Returns the error
-// so a caller that wants to report it can; the event handler logs and continues.
+// so a caller that wants to act on it can; the log has it already.
+//
+// ONE READ AT A TIME, whoever asks: of two in flight the one that read first can
+// finish last, and would put an older catalog over a newer one.
 func (e *MemQLEngine) ReloadCapabilityCatalog(ctx context.Context) error {
-	cat, err := e.loadRbacCatalog(ctx)
-	if err != nil {
-		return err
+	e.rbacReading.Lock()
+	defer e.rbacReading.Unlock()
+	reading, done := context.WithTimeout(ctx, rbacCatalogReadLimit)
+	defer done()
+	cat, err := e.loadRbacCatalog(reading)
+	if err == nil {
+		err = e.installCapabilityCatalog(cat)
 	}
+	// A node that is stopping says nothing about the rows.
+	if ctx.Err() == nil {
+		e.noteCatalogRead(cat, err)
+	}
+	return err
+}
+
+// installCapabilityCatalog publishes a snapshot, or refuses it.
+//
+// Split out of ReloadCapabilityCatalog so the refusals are reachable in a test
+// without a database: loadRbacCatalog needs one, and the guard is the half worth
+// pinning.
+func (e *MemQLEngine) installCapabilityCatalog(cat *rbacCatalog) error {
 	// A CATALOG CARRYING NO ROLES IS NOT A CLUSTER WITH NO ROLES -- it is the
 	// rows not being readable yet, and installing it is a cluster-wide
 	// authoring lockout for as long as that window lasts.
@@ -470,29 +507,82 @@ func (e *MemQLEngine) ReloadCapabilityCatalog(ctx context.Context) error {
 	// DEACTIVATED. "A deactivated role answers nothing, everywhere" is the
 	// intended semantics component/auth's Active() states, and deactivating a
 	// base role is a deliberate act rather than a boot-order accident.
-	return e.installCapabilityCatalog(cat)
-}
-
-// installCapabilityCatalog publishes a snapshot, or refuses it.
-//
-// Split out of ReloadCapabilityCatalog so the refusal above is reachable in a
-// test without a database: loadRbacCatalog needs one, and the guard is the
-// half worth pinning.
-func (e *MemQLEngine) installCapabilityCatalog(cat *rbacCatalog) error {
+	//
 	// capabilityCount is guarded for the SAME reason as roleCount, and it is
 	// the likelier of the two: a reload is requested on FOUR topics -- role
 	// and capability, created and updated -- so the first role row to land
 	// can start a reload that reads the roles it can see and NO capability
 	// rows at all (the settle in rbac_catalog_reload.go makes that rarer, not
-	// impossible). A role-only snapshot installs cleanly and then answers
-	// false for every (verb, resource) pair of every role, which is the
-	// authoring lockout again wearing a different number.
+	// impossible). What the program ships is in such a snapshot all the same
+	// (rbac_catalog_shipped.go). What the instance gave its own roles, and what
+	// it took from a shipped one, is not, and the last good snapshot has it.
 	if cat == nil || cat.roleCount == 0 || cat.capabilityCount == 0 {
 		return errCatalogHasNoRoles
 	}
-	e.rbacCatalog.Store(cat)
+	last := e.rbacCatalog.Swap(cat)
 	auth.SetCapabilityCatalog(cat)
+	// The event that says a row has changed drops this node's cached reads of
+	// its concept as well, and a change found without one has to.
+	if !reflect.DeepEqual(last, cat) {
+		e.cache.evictConcept(conceptRbacRole)
+		e.cache.evictConcept(conceptRbacCapability)
+	}
 	return nil
+}
+
+// noteCatalogRead says in the log what a read came to, when that is not what the
+// read before it came to: the rows are read several times a minute, and a
+// database that is away for an hour is one line when it goes and one when it is
+// back. The first read says something in any case, and THAT IS THE BOOT LINE. It
+// names which mode is in force rather than only that something failed: "the
+// catalog is unreadable" and "the catalog is readable and empty" produce
+// identical behaviour for a custom role and completely different behaviour for a
+// base one, so an operator reading this needs to be told which they have.
+func (e *MemQLEngine) noteCatalogRead(cat *rbacCatalog, err error) {
+	reason := "installed"
+	var missing []string
+	switch {
+	case err == errCatalogHasNoRoles:
+		reason = "empty"
+	case err != nil:
+		reason = "unreadable"
+	case cat.swept:
+		missing = slices.Concat(cat.unwrittenRoles, cat.unwrittenCapabilities)
+	}
+	said := reason + " " + strings.Join(missing, " ")
+	if said == e.rbacCatalogSaid {
+		return
+	}
+	e.rbacCatalogSaid = said
+	if e.Component == nil || e.Logger == nil {
+		return
+	}
+	switch {
+	case err != nil:
+		mode, answers := "mirror", "base roles answer from the compiled mirror and custom roles hold nothing until the rows load"
+		if e.rbacCatalog.Load() != nil {
+			mode, answers = "last good", "the last good snapshot goes on answering"
+		}
+		e.Logger.Warn("rbac catalog "+reason+" -- "+answers,
+			"component", "memql.engine",
+			"mode", mode,
+			"reason", reason,
+			"err", err.Error())
+	case len(missing) > 0:
+		e.Logger.Warn("rbac catalog installed without a row for each of its seeds -- those answer as the program ships them",
+			"component", "memql.engine",
+			"mode", "rows",
+			"missing", missing,
+			"roles", cat.roleCount,
+			"capabilities", cat.capabilityCount)
+	default:
+		e.Logger.Info("rbac catalog installed -- every capability decision now resolves through the rows",
+			"component", "memql.engine",
+			"mode", "rows",
+			"roles", cat.roleCount,
+			"capabilities", cat.capabilityCount,
+			"stillToBeWritten", len(cat.unwrittenRoles)+len(cat.unwrittenCapabilities))
+	}
 }
 
 // rbacCatalogTopics are the four events that change the catalog.
@@ -517,6 +607,9 @@ var rbacCatalogTopics = []string{
 // work on one page and refuse on the next, with both replicas reporting healthy
 // -- the same shape as the provider-auth split that rule exists for.
 //
+// AN EVENT IS NOT ENOUGH TO GO BY, because a node that is not connected when it
+// is sent never gets it: so the rows are read again at a steady pace as well.
+//
 // Scoped to the engine lifecycle context: when ctx is cancelled the
 // subscriptions are torn down and no further reload starts.
 func (e *MemQLEngine) StartCapabilityCatalog(ctx context.Context) {
@@ -529,45 +622,34 @@ func (e *MemQLEngine) StartCapabilityCatalog(ctx context.Context) {
 	// reader is the whole of it.
 	e.InstallGrantResolution()
 
-	if err := e.ReloadCapabilityCatalog(ctx); err != nil {
-		// THE BOOT LINE, and it says which mode is in force rather than only
-		// that something failed. "The catalog is unreadable" and "the catalog
-		// is readable and empty" produce identical behaviour for a custom role
-		// and completely different behaviour for a base one, so an operator
-		// reading this needs to be told which they have.
-		if e.Component != nil && e.Logger != nil {
-			reason := "unreadable"
-			if err == errCatalogHasNoRoles {
-				reason = "empty"
-			}
-			e.Logger.Warn("rbac catalog "+reason+" -- base roles answer from the compiled mirror "+
-				"and custom roles hold nothing until the rows load",
-				"component", "memql.engine",
-				"mode", "mirror",
-				"reason", reason,
-				"err", err.Error())
-		}
-	} else if e.Component != nil && e.Logger != nil {
-		cat := e.rbacCatalog.Load()
-		e.Logger.Info("rbac catalog installed -- every capability decision now resolves through the rows",
-			"component", "memql.engine",
-			"mode", "rows",
-			"roles", cat.roleCount,
-			"capabilities", cat.capabilityCount)
-	}
-
-	if e.eventBus == nil {
-		return
-	}
 	// COALESCED, NOT PER EVENT: an event marks the catalog
 	// dirty and at most one reload runs at a time, with the one after the
 	// last event never skipped. rbac_catalog_reload.go says why each half of
 	// that matters.
 	reloads := newCoalescedReloader(ctx, rbacCatalogReloadSettle, func(ctx context.Context) {
-		if err := e.ReloadCapabilityCatalog(ctx); err != nil && e.Component != nil && e.Logger != nil {
-			e.Logger.Warn("rbac catalog reload failed -- keeping the last good snapshot",
-				"component", "memql.engine", "err", err.Error())
-		}
+		_ = e.ReloadCapabilityCatalog(ctx) // it keeps the last good snapshot, and has said so
 	})
+	// Both before the first read, so that a change which that read is too early
+	// for is not lost.
+	e.rbacReloads.Store(reloads)
 	subscribeCoalescedReloads(e.eventBus, rbacCatalogTopics, "memql:rbacCatalog", reloads)
+
+	_ = e.ReloadCapabilityCatalog(ctx)
+
+	interval := e.rbacRereadInterval
+	if interval <= 0 {
+		interval = rbacCatalogRereadInterval
+	}
+	go requestReloadsEvery(ctx, interval, reloads)
+}
+
+// globalSeedsSwept is told by the seed materializer that it has been through
+// every global seed, and after each round of what it tries again. The rows are
+// read again whether or not it wrote one: where another node wrote them all, no
+// event need ever have reached this one.
+func (e *MemQLEngine) globalSeedsSwept() {
+	e.rbacSeedsSwept.Store(true)
+	if reloads := e.rbacReloads.Load(); reloads != nil {
+		reloads.request()
+	}
 }

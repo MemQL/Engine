@@ -293,7 +293,8 @@ func (m *phasedMigrator) Migrate(ctx context.Context, _ *bun.DB) error {
 }
 
 // startedRetryTestDB is newRetryTestDB started over a pool whose ping
-// succeeds, with a monitor tick short enough to watch.
+// succeeds. Its monitor does not tick until the test resets the ticker, so what
+// a test finds before that happened without a tick, however late it looks.
 func startedRetryTestDB(t *testing.T, m Migrator) *Database {
 	t.Helper()
 	cfg := &Database{}
@@ -303,7 +304,7 @@ func startedRetryTestDB(t *testing.T, m Migrator) *Database {
 		cfg.WithMigrator(m),
 		cfg.WithSQLOpener(func(string, string) (*sql.DB, error) { return sql.OpenDB(pingableConnector{}), nil }),
 		// The constructor builds the monitor's ticker, so the interval is set here.
-		cfg.WithTickerInterval(20),
+		cfg.WithTickerInterval(int(time.Hour/time.Millisecond)),
 	)
 	if err != nil {
 		t.Fatalf("NewDatabase: %v", err)
@@ -337,11 +338,15 @@ func TestReadinessDoesNotWaitForASecondMigrationAttempt(t *testing.T) {
 		t.Fatalf("the database was not ready 5 s after an attempt that reached it deferred: readiness is waiting on a "+
 			"second attempt (migrator calls %d), which the engine's deadline would end mid-migration", m.calls.Load())
 	}
+	// No tick comes before the reset below, so this can look late: an attempt
+	// that did not wait for one has begun by now.
+	time.Sleep(50 * time.Millisecond)
 	if calls := m.calls.Load(); calls != 1 {
-		t.Fatalf("readiness came after %d migration attempts, want only Start's", calls)
+		t.Fatalf("%d migration attempts before the first tick, want only Start's", calls)
 	}
 
 	// The deferred work resumes on a tick, after ready.
+	d.currentTicker().Reset(20 * time.Millisecond)
 	deadline := time.Now().Add(5 * time.Second)
 	for m.calls.Load() < 2 {
 		if time.Now().After(deadline) {

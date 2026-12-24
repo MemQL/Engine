@@ -57,6 +57,12 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 	if in.UserId == "" {
 		return out, fmt.Errorf("issueSessionForUser: userId required")
 	}
+	// The callers have refused an assistant already, or sent it to
+	// startConnection. This is the person's own session, so none gets it here
+	// whatever a caller does.
+	if s.isAssistant(in.ClientId) {
+		return out, fmt.Errorf("issueSessionForUser: the client is an assistant, which gets a session of its own")
+	}
 	now := in.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -112,8 +118,8 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 	// session only for its first token, which is why nothing checks
 	// revocation by it any more; every token carries the row's id as `sid`
 	// and the check reads the row by that (verifier/standing.go). The
-	// refresh-token hash rolls forward via rotateAuthSession on every
-	// /auth/refresh.
+	// refresh-token hash starts with this session's first one and rolls
+	// forward via rotateAuthSession on every /auth/refresh.
 	expiresAt := now.Add(live.RefreshTokenTTL).Format(time.RFC3339Nano)
 	if err := s.createSessionRow(r.Context(), r, sessionRowInput{
 		SessionId:   sessionId,
@@ -121,6 +127,7 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 		UserId:      in.UserId,
 		IdentityId:  in.IdentityId,
 		TokenHash:   hashCode(access),
+		RefreshHash: refreshHash,
 		Source:      source,
 		ClientLabel: r.Header.Get("User-Agent"),
 		ExpiresAt:   expiresAt,
@@ -129,19 +136,6 @@ func (s *Server) issueSessionForUser(w http.ResponseWriter, r *http.Request, in 
 		ClientId:    in.ClientId,
 	}); err != nil {
 		return out, fmt.Errorf("session persist: %w", err)
-	}
-
-	// Stamp the freshly minted refresh-token hash so the first refresh
-	// call has something to compare against. previousRefreshTokenHash
-	// is empty on the initial mint -- there's no prior hash to keep in
-	// the grace window yet. The first /auth/refresh will populate it.
-	if err := s.Store.RotateAuthSession(r.Context(), sessionId, refreshHash, "", expiresAt); err != nil {
-		// Non-fatal: the session is already there; the user can still
-		// use the access token. The first /auth/refresh will mint a new
-		// pair and the session row catches up at that point.
-		if s.Logger != nil {
-			s.Logger.Warn("token_session_initial_rotate_failed", "error", err.Error())
-		}
 	}
 
 	s.audit(r, identity.AuditEvent{

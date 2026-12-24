@@ -43,7 +43,8 @@ import (
 // An unparseable or empty query reports auth.VerbRead. That is deliberate and
 // is not a hole: such a query cannot execute either, and Execute is about to
 // return the parse error. Reporting a write here would replace a precise
-// syntax error with a misleading permission error.
+// syntax error with a misleading permission error. A caller that has to know
+// asks DataVerb.
 //
 // What it recognises, all four of the plan shapes the executor dispatches as
 // writes (see executeWith + resolvePlanFunctionsWithAmbient):
@@ -59,8 +60,20 @@ import (
 // a side effect. Builtins declare no verb anywhere in the model, so there is
 // nothing to classify them by. Stated rather than papered over.
 func (e *MemQLEngine) DataVerbFor(ctx context.Context, query string) string {
-	if e == nil {
+	verb, err := e.DataVerb(ctx, query)
+	if err != nil {
 		return auth.VerbRead
+	}
+	return verb
+}
+
+// DataVerb is DataVerbFor for a caller that answers a query it cannot read
+// itself. The error is the one Execute would return for it, and nothing has run:
+// ErrFunctionNotFound when it names no function, ErrEngineNotInitialized when
+// there is no engine to read it, and otherwise what is wrong as it is written.
+func (e *MemQLEngine) DataVerb(ctx context.Context, query string) (string, error) {
+	if e == nil {
+		return "", ErrEngineNotInitialized
 	}
 	plan, err := e.parseWithFunctionsAmbient(
 		query,
@@ -68,10 +81,10 @@ func (e *MemQLEngine) DataVerbFor(ctx context.Context, query string) string {
 		auth.OriginFromContext(ctx),
 		buildAmbientEnvelope(ctx, e),
 	)
-	if err != nil || plan == nil {
-		return auth.VerbRead
+	if err != nil {
+		return "", err
 	}
-	return planDataVerb(plan, e.functions)
+	return planDataVerb(plan, e.functions), nil
 }
 
 // planDataVerb is DataVerbFor over an already-parsed plan.

@@ -819,3 +819,57 @@ func TestRowAuthzRequiresIdentityRefusals(t *testing.T) {
 		t.Errorf("the refusal does not offer the correct spelling: %v", err)
 	}
 }
+
+// The public tier's reason: why these rows may be read by everybody, written
+// where the declaration is.
+func TestParseRowAuthzPublicReason(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want RowAuthzDecl
+	}{
+		{`@rowAuthz(public, reason="A price list is for everybody.")`,
+			RowAuthzDecl{Tier: RowAuthzPublic, Reason: "A price list is for everybody."}},
+		{`@rowAuthz(public, requiresIdentity, reason="Everybody signed in reads the settings, \"on\" and \"off\" alike.")`,
+			RowAuthzDecl{Tier: RowAuthzPublic, RequiresIdentity: true, Reason: `Everybody signed in reads the settings, "on" and "off" alike.`}},
+	} {
+		got, err := ParseRowAuthz(rowAuthzAttr(t, tc.line))
+		if err != nil {
+			t.Errorf("ParseRowAuthz(%s): %v", tc.line, err)
+			continue
+		}
+		if *got != tc.want {
+			t.Errorf("ParseRowAuthz(%s) = %+v, want %+v", tc.line, *got, tc.want)
+		}
+		rendered, err := FormatRowAuthz(tc.want)
+		if err != nil || rendered != tc.line {
+			t.Errorf("FormatRowAuthz(%+v) = %q, %v, want %q", tc.want, rendered, err, tc.line)
+		}
+	}
+}
+
+func TestRowAuthzReasonRefusals(t *testing.T) {
+	for _, line := range []string{
+		`@rowAuthz(public, reason)`,
+		`@rowAuthz(public, reason="  ")`,
+		`@rowAuthz(public, reason=true)`,
+		`@rowAuthz(clusterOwner, reason="x")`,
+		`@rowAuthz(owner="ownerUserId", reason="x")`,
+		`@rowAuthz(reason="x")`,
+	} {
+		if got, err := ParseRowAuthz(rowAuthzAttr(t, line)); err == nil {
+			t.Errorf("ParseRowAuthz(%s) = %+v, want a refusal", line, *got)
+		} else if !strings.Contains(err.Error(), "reason") {
+			t.Errorf("ParseRowAuthz(%s): the refusal does not name the argument: %v", line, err)
+		}
+	}
+	for _, d := range []RowAuthzDecl{
+		{Tier: RowAuthzClusterOwner, Reason: "x"},
+		{Tier: RowAuthzOwned, Owner: "ownerUserId", Reason: "x"},
+		{Tier: RowAuthzGranted, Spec: "spaceMember", Reason: "x"},
+		{Tier: RowAuthzGatedQueries, Reason: "x"},
+	} {
+		if line, err := FormatRowAuthz(d); err == nil {
+			t.Errorf("FormatRowAuthz(%+v) = %q, want a refusal: the reason is the public tier's", d, line)
+		}
+	}
+}

@@ -179,8 +179,9 @@ func TestATypedGuardRefusalThroughStartedNodes(t *testing.T) {
 	)
 	memqldsl.RegisterTree(domain, fstest.MapFS{
 		dslfs.ManifestFile: {Data: []byte(dslfs.Manifest{Language: langparser.LanguageVersion, Edition: langparser.Edition}.Render())},
-		"concepts.memql":   {Data: []byte("concept record {\n  value string\n}\n")},
+		"concepts.memql":   {Data: []byte("@rowAuthz(owner=\"ownerUserId\")\nconcept record {\n  ownerUserId string @serverSet\n  value string\n}\n")},
 		"mutations.memql": {Data: []byte(`use guardtest.concepts.{ record }
+@actor
 mutation record addRecord {
   args {
     recordId string!
@@ -190,6 +191,7 @@ mutation record addRecord {
     accept { value }
     stamp {
       id: args.recordId
+      ownerUserId: actor.userId
     }
   }
 }

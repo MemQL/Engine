@@ -78,10 +78,14 @@ func TestAssignmentCrossProduct(t *testing.T) {
 			"no-such-role": allCells(granted, AssignNotAUserManager),
 		},
 	}
+	// Adding somebody with the role already on them hands the same authority over
+	// at once, so it is answered as a re-role is, cell by cell.
+	want[AssignOnCreation] = want[AssignOnReRole]
 
 	for kind, label := range map[AssignKind]string{
 		AssignOnInvitation: "invitation",
 		AssignOnReRole:     "re-role",
+		AssignOnCreation:   "creation",
 	} {
 		targetId, targetCurrent := "", ""
 		if kind == AssignOnReRole {
@@ -104,7 +108,8 @@ func TestAssignmentCrossProduct(t *testing.T) {
 	}
 }
 
-// THE CLAUSE STILL RUNS ON RE-ROLING, and this is the only test that proves it.
+// THE CLAUSE STILL RUNS ON RE-ROLING AND ON ADDING SOMEBODY, and this is the
+// only test that proves it.
 //
 // The cross product above cannot: in that fixture the one caller lacking a
 // principal verb is `developer`, which the capability half refuses on the
@@ -114,9 +119,9 @@ func TestAssignmentCrossProduct(t *testing.T) {
 //
 // This installs a caller that DOES hold update-on-principal and still lacks a
 // verb the granted role holds, and asserts the same pair answers differently
-// per kind. Delete the `kind == AssignOnReRole` guard and the invitation half
-// fails; delete the clause and the re-role half fails.
-func TestPeopleAuthorityClauseRunsOnReRoleOnly(t *testing.T) {
+// per kind. Delete the `kind != AssignOnInvitation` guard and the invitation
+// half fails. Delete the clause and the other two fail.
+func TestPeopleAuthorityClauseRunsOnEveryKindButAnInvitation(t *testing.T) {
 	installFake(t, &fakeCatalog{
 		ranks: map[string]int{"support-lead": 150, "purger": 60, "viewer": 50},
 		names: map[string]string{"support-lead": "Support Lead", "purger": "Purger", "viewer": "Viewer"},
@@ -139,6 +144,10 @@ func TestPeopleAuthorityClauseRunsOnReRoleOnly(t *testing.T) {
 
 	if got := MayAssignRole(caller, AssignOnReRole, "u-t", "viewer", "purger", nil); got != AssignAuthorityBeyond {
 		t.Errorf("re-roling somebody to a role holding delete-on-principal = %q, want %q",
+			got, AssignAuthorityBeyond)
+	}
+	if got := MayAssignRole(caller, AssignOnCreation, "", "", "purger", nil); got != AssignAuthorityBeyond {
+		t.Errorf("adding somebody with a role holding delete-on-principal = %q, want %q",
 			got, AssignAuthorityBeyond)
 	}
 	if got := MayAssignRole(caller, AssignOnInvitation, "", "", "purger", nil); got != AssignAllowed {

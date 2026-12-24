@@ -73,7 +73,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 				"actorIsOwner":   "bool - whether the actor holds the owner rank",
 				"targetUserId":   "string - target principal's user id",
 				"targetRank":     "int (required) - target principal's role rank",
-				"targetRoleSlug": "string - target principal's role slug (owner short-circuit)",
+				"targetRoleSlug": "string - target principal's role slug (an owner, and anybody whose role is not known, is an owner's to manage)",
 				"verb":           "string (required) - read | create | update | delete",
 			},
 		},
@@ -190,6 +190,8 @@ func (i *Integration) handleGovernPrincipal(_ context.Context, args map[string]a
 		UserId:  stringArg(args, "targetUserId"),
 		Rank:    intArg(args, "targetRank"),
 		IsOwner: ownerFromArgs(args),
+		// The rank of a role that has no row arrives as 0.
+		RoleUnknown: componentAuth.PrincipalOf("", stringArg(args, "targetRoleSlug")).RoleUnknown,
 	}
 
 	allowed := componentAuth.GovernPrincipal(actor, target, componentAuth.GovernVerb(verb))

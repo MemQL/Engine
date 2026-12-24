@@ -17,7 +17,7 @@ package app
 // reordering the call during a refactor. It asserts WIRING, not behaviour: it
 // cannot tell you the gate works, only that it is still connected. The
 // behavioural half lives in
-// component/automations/strict_automation_boot_test.go, which proves LoadAll
+// component/automations/strict_automation_boot_gate_test.go, which proves LoadAll
 // returns the error this call site consumes.
 
 import (

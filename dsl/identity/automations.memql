@@ -54,8 +54,10 @@ automation accountDeletionReminder25Days {
 //
 // Daily 09:00 UTC sweep that emits a reminder event for each user
 // roughly 7 days into their deletion cooldown so the user has a
-// clear chance to cancel before the cooldown elapses (typically a
-// 30-day window, configurable via MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS).
+// clear chance to call it off (cancelMyScheduledDeletion) before the
+// cooldown elapses (typically a 30-day window, configurable via
+// MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS). An administrator calls it off
+// for them with cancelUserDeletion.
 //
 // The 7-day window is bracketed [P7D, P8D) on deletionScheduledAt:
 // a row whose deletionScheduledAt was approximately 7 days ago lands
@@ -79,7 +81,7 @@ automation accountDeletionReminder25Days {
 @trigger(schedule="0 0 9 * * *")
 automation accountDeletionReminder7Days {
   // Daily 09:00 UTC sweep that emits an 'identity.deletion.reminder' event for each user 7-8 days
-  // into their deletion cooldown so they can cancel before the cooldown elapses. The one-day window
+  // into their deletion cooldown so they can call it off before the cooldown elapses. The one-day window
   // fired daily means exactly one reminder per user at this milestone. The event's subscriber
   // delivers the email. Which users are due is logic usersDueDeletionReminder's decision; the
   // publishing is here because a logic may not publish.
@@ -102,12 +104,9 @@ automation accountDeletionReminder7Days {
 //
 // Daily 03:00 UTC sweep. For each active user with deletionScheduledAt
 // set whose cooldown (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, default 30) has
-// elapsed:
-//
-//   1. Soft-delete the user row + scrub PII (deleteUserHard).
-//   2. Revoke every active auth session for the user's JWT subject so
-//      any in-flight tokens stop authorizing -- NOT done yet: see the
-//      revocation gap in the accountDeletionSweep logic.
+// elapsed, it soft-deletes the user row and scrubs its PII (deleteUserHard).
+// Their sessions need no step of their own: a node accepts a session's token
+// only while its person is active.
 //
 // What this cron does NOT touch (intentional gaps):
 //
@@ -125,20 +124,37 @@ automation accountDeletionReminder7Days {
 //     tokens, key hashes, etc.), and one written without a
 //     concept-side @scrub annotation would risk leaving stale
 //     credential data on disk.
+//   - The versions of the user row from before the scrub: they stay in
+//     the store, as every version of a row does. No client reads them:
+//     a query that shows people to others speaks for the row as it
+//     stands now, and the person can no longer sign in.
 //
 // The cooldown cutoff (now minus the cooldown, addDuration with a
 // negative ISO-8601 duration) is computed in the accountDeletionSweep
 // logic and passed to usersScheduledForDeletion as `scheduledBefore`,
 // so the comparison runs in the query's filter. There's no
 // batch-update path; the `for` loop deletes one user at a time.
+//
+// ONE PERSON AT A TIME, AND EACH BY THEMSELVES. A deletion that fails
+// is logged with the person's id and leaves the others to be done. The
+// engine refuses the last owner's (last_owner_deletion_validation.go)
+// and that of whoever owns a client account that is active
+// (account_authority_store.go), every night until they have handed it
+// on. And the person is read again right before theirs, because a
+// request can be called off after the list was read.
 /// Daily 03:00 UTC sweep: hard-delete users past MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS. `decide`
 /// (pure) returns the users whose cooldown has elapsed; the `for` loop over them hard-deletes each
-/// via deleteUserHard. Auth-session revocation is the documented gap noted in the decide logic.
+/// via deleteUserHard, unless the request has been called off meanwhile. One that fails is logged
+/// with the person's id, and the others are done. It ends no session: a session's token is accepted
+/// only while its person is active.
 @trigger(schedule="0 0 3 * * *")
 automation accountDeletionSweep {
   decide := logic accountDeletionSweep(event: event)
   for item in decide {
-    mutation deleteUserHard(userId: item.id)
+    person := query userByIdSystem(userId: item.id)
+    if person.first().deletionScheduledAt == item.deletionScheduledAt {
+      mutation deleteUserHard(userId: item.id) on error continue
+    }
   }
 }
 

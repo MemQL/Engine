@@ -630,9 +630,9 @@ func tryParseFunctionSliceInNamespace(expectedName, expectedKind, content, origi
 
 				// Temporal-access visibility. A query that reads
 				// `asOf latest` returns clock-dependent (non-reproducible)
-				// data, so its loaded contract is marked time-dependent. An
-				// `asOf <explicit timestamp>` is deterministic and is
-				// NOT marked. The flag is derived from the clause
+				// data, so its loaded contract is marked time-dependent. The
+				// time of an `asOf <explicit timestamp>` does not move, and it
+				// is NOT marked. The flag is derived from the clause
 				// (authoritative -- cannot drift from the body).
 				if funcDef.Type == languageParser.FunctionTypeQuery {
 					// DERIVED from the body alone. An `@latestMode`
@@ -1168,8 +1168,12 @@ func markSecretArgsFields(schema *ArgsSchemaConfig, boundConcept string, registr
 	if err != nil || concept == nil {
 		return
 	}
-	secret := concept.SecretFields()
-	if len(secret) == 0 {
+	markSecretArgs(schema, concept.SecretFields())
+}
+
+// markSecretArgs stamps the args fields that have one of these names.
+func markSecretArgs(schema *ArgsSchemaConfig, secret []string) {
+	if schema == nil || len(secret) == 0 {
 		return
 	}
 	names := make(map[string]struct{}, len(secret))

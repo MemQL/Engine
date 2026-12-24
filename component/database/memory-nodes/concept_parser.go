@@ -158,21 +158,23 @@ func BuildConceptFromDecl(decl *parser.ConceptDecl, conceptName string) (*Concep
 		version = "v1"
 	}
 	return &Concept{
-		Name:          conceptName,
-		SchemaId:      conceptName,
-		Schemas:       schemas,
-		NodeType:      nodeType,
-		Description:   parsed.description,
-		Version:       version,
-		Relationships: parsed.relationships,
-		DisplayCard:   parsed.displayCard,
-		Composable:    parsed.composable,
-		Retention:     parsed.retention,
-		RowAuthz:      parsed.rowAuthz,
-		ServerWritten: parsed.serverWritten,
-		Origin:        parsed.origin,
-		MirroredTo:    parsed.mirroredTo,
-		BelongsTo:     parsed.belongsTo,
+		Name:                conceptName,
+		SchemaId:            conceptName,
+		Schemas:             schemas,
+		NodeType:            nodeType,
+		Description:         parsed.description,
+		Version:             version,
+		Relationships:       parsed.relationships,
+		DisplayCard:         parsed.displayCard,
+		Composable:          parsed.composable,
+		Retention:           parsed.retention,
+		RowAuthz:            parsed.rowAuthz,
+		ServerWritten:       parsed.serverWritten,
+		ClusterOwnerWritten: parsed.clusterOwnerWritten,
+		WrittenThrough:      parsed.writtenThrough,
+		Origin:              parsed.origin,
+		MirroredTo:          parsed.mirroredTo,
+		BelongsTo:           parsed.belongsTo,
 	}, nil
 }
 
@@ -584,8 +586,9 @@ type parsedConcept struct {
 	// `@rowAuthz(...)`. Like displayCard, the `owner="<field>"` form
 	// is validated against the property list AFTER the property pass,
 	// because attributes are folded before properties on this path.
-	// Nil means the concept declared no tier -- a warning in Phase 1
-	// and nothing more. See memql#2920.
+	// Nil means the concept declared no tier, and the loader refuses it unless
+	// a mounted bundle brought it (component/memql/rowauthz_stated.go).
+	// See memql#2920.
 	rowAuthz *parser.RowAuthzDecl
 
 	// origin / mirroredTo are the data-origins declaration (epic
@@ -595,9 +598,15 @@ type parsedConcept struct {
 	// only true once the attribute loop has finished. A SECOND @origin is
 	// refused by the annotation registry's repeat rule (memql#5359), the
 	// same rule that holds @rowAuthz to one declaration.
-	serverWritten bool
-	origin        string
-	mirroredTo    []string
+	origin     string
+	mirroredTo []string
+
+	// serverWritten, clusterOwnerWritten and writtenThrough are the concept's
+	// write rule, `@serverWritten(...)`. Whether the mutations it names are
+	// loaded is the engine's to check, once it has them all.
+	serverWritten       bool
+	clusterOwnerWritten bool
+	writtenThrough      []string
 
 	// belongsTo is the optional `@belongsTo(...)` declaration. Like rowAuthz,
 	// the fields it names are checked against the property list AFTER the
@@ -1317,6 +1326,18 @@ func applyConceptAttribute(c *parsedConcept, attr *parser.Attribute) error {
 		c.retention = p
 	case "serverWritten":
 		c.serverWritten = true
+		for key, value := range attr.Args {
+			switch key {
+			case "clusterOwner":
+				c.clusterOwnerWritten = true
+			case "through":
+				names, err := parser.ConstructNames("serverWritten", key, asString(value))
+				if err != nil {
+					return err
+				}
+				c.writtenThrough = names
+			}
+		}
 	case "description":
 		c.description = attrString(attr)
 	case "type":

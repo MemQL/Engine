@@ -47,6 +47,10 @@ package http
 //     cloned-authenticator signal. A zero counter from an authenticator
 //     that does not implement one is not that case; see
 //     webauthn.ErrSignCountRegression.
+//
+// An ASSISTANT's touch is begun and verified here like any other, and is
+// neither a sign-in nor the same auth code: assistant_connect.go. Nor is the
+// touch that shows a person their connections: assistant_connections.go.
 
 import (
 	"bytes"
@@ -108,6 +112,15 @@ type WebAuthnLoginBeginRequest struct {
 	// why it is opt-in, and for why it is not a widening of what a passkey
 	// assertion authorizes, is at the branch in handleWebAuthnLoginBegin.
 	FirstParty bool `json:"firstParty,omitempty"`
+
+	// Resource is the address an assistant asks to work at. An assistant must
+	// name one (assistant_connect.go); it is not read from any other client.
+	Resource string `json:"resource,omitempty"`
+
+	// Purpose names what the touch is for when it is not a sign-in for a
+	// client. "connections" shows the person what their assistants hold
+	// (assistant_connections.go). Any other is refused.
+	Purpose string `json:"purpose,omitempty"`
 }
 
 // WebAuthnLoginBeginResponse carries the browser-ready request options
@@ -137,17 +150,31 @@ type WebAuthnLoginFinishRequest struct {
 
 // WebAuthnLoginFinishResponse reports where the browser should go next.
 //
-// RedirectTo is the client callback target -- the same URL
-// buildClientCallback produces for a magic-link consume, carrying `code`
-// and the echoed `state`. The auth code is NOT surfaced as its own
-// field: one delivery channel means a client cannot accidentally use the
-// code for anything but the redirect it was minted for.
+// RedirectTo is the client callback target -- the URL buildClientCallback
+// makes, carrying `code`, the echoed `state` and, with assistants on, the issuer
+// as `iss`. The auth code is NOT surfaced as its own field: one delivery channel
+// means a client cannot accidentally use the code for anything but the redirect
+// it was minted for.
 type WebAuthnLoginFinishResponse struct {
 	Success    bool   `json:"success"`
 	RedirectTo string `json:"redirectTo,omitempty"`
 	Error      string `json:"error,omitempty"`
 	ErrorCode  string `json:"errorCode,omitempty"`
 	ErrorId    string `json:"errorId,omitempty"` // the reference of the failure's log line
+
+	// Ticket, Person and Accounts come instead of RedirectTo when the touch
+	// approved an assistant and the person is in several accounts. There is no
+	// code yet: the page asks Person which of Accounts it is for, and trades the
+	// ticket for a code in that one (POST /authorize/approve).
+	Ticket   string                   `json:"ticket,omitempty"`
+	Person   string                   `json:"person,omitempty"`
+	Accounts []identity.AccountChoice `json:"accounts,omitempty"`
+
+	// Connections comes instead when the touch was begun for them: what the
+	// person's assistants hold, the latest connected first. It is an empty list
+	// when they hold nothing, and absent from every other answer. Ticket then ends
+	// any of them (POST /connections/end).
+	Connections []ConnectionView `json:"connections,omitzero"`
 }
 
 // passkeyLoginLimiter returns this Server's per-IP login limiter, built
@@ -204,7 +231,15 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		CodeChallengeMethod: strings.TrimSpace(body.CodeChallengeMethod),
 	}
 
-	// TWO ARMS, AND ONLY TWO.
+	if body.Purpose != "" && (body.Purpose != forConnections || !s.Cfg.AssistantsOn()) {
+		// Refused and not ignored: a page that asked for something else than a
+		// sign-in must not be handed one.
+		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "unknown_purpose", nil)
+		s.writeCodedError(w, r, http.StatusBadRequest, "unknown_purpose", "no passkey ceremony is served for this purpose")
+		return
+	}
+
+	// FOUR ARMS, AND ONLY FOUR.
 	//
 	//  1. A RELYING-PARTY ceremony (memql#3407), the original one. A client
 	//     is named, validated here, and held on the challenge; the assertion
@@ -220,6 +255,12 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	//     told to go and sign in with the credential they produced ten
 	//     seconds earlier (memql#4610, and the friction memql#4601 exists to
 	//     remove).
+	//  3. An ASSISTANT's, for a client the settings call one. It is held to
+	//     more than arm 1 and ends in an approval, not in a sign-in:
+	//     assistant_connect.go.
+	//  4. A person's CONNECTIONS, asked for by its purpose. It is for no
+	//     client and ends in a list, with neither code nor session:
+	//     assistant_connections.go.
 	//
 	// ARM 2 GRANTS STRICTLY LESS THAN ARM 1, which is why it is not a new
 	// boundary. The proof it demands is identical: a user-verified assertion
@@ -244,6 +285,24 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	// with a relying party in scope, so it remains a progressive enhancement
 	// beside the magic-link form rather than a second front door.
 	switch {
+	case body.Purpose != "":
+		if oauth.ClientId != "" || oauth.RedirectURI != "" || body.FirstParty {
+			s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "ambiguous_ceremony", map[string]any{
+				"clientId": oauth.ClientId, "purpose": body.Purpose,
+			})
+			s.writeCodedError(w, r, http.StatusBadRequest, "ambiguous_ceremony", "a purpose cannot be combined with clientId, redirectUri or firstParty")
+			return
+		}
+		oauth = webauthn.OAuthContext{Purpose: body.Purpose} // and no state or PKCE value, as below
+
+	case s.isAssistant(oauth.ClientId):
+		// Both are the assistant's own words and are kept as they came: it
+		// compares the state it gets back, and the address is matched as written.
+		oauth.State, oauth.Resource = body.State, body.Resource
+		if !s.admitAssistantBegin(w, r, oauth, body.FirstParty) {
+			return
+		}
+
 	case body.FirstParty:
 		if oauth.ClientId != "" || oauth.RedirectURI != "" {
 			// One ceremony, one product. A request asking for the first-party
@@ -292,6 +351,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		"challengeExpiresAt": challenge.ExpiresAt.Format(time.RFC3339Nano),
 		"clientId":           oauth.ClientId,
 		"firstParty":         body.FirstParty,
+		"purpose":            oauth.Purpose,
 		"relyingPartyId":     ceremony.RPID(),
 	})
 
@@ -367,6 +427,31 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	// A touch that was begun for the person's connections shows them those, and
+	// is never the sign-in below. A node of another release may have begun one for
+	// a purpose that this node does not know. That is refused: whatever it was
+	// taken for here, the page told the person something else.
+	switch asserted.OAuth.Purpose {
+	case "":
+	case forConnections:
+		s.finishConnections(w, r, store, asserted)
+		return
+	default:
+		s.auditPasskey(r, "passkey_login_denied", strings.TrimSpace(asserted.Row.UserId), asserted.Row.ID,
+			identity.AuditOutcomeBlocked, "unknown_purpose", map[string]any{"purpose": asserted.OAuth.Purpose})
+		s.writeCodedError(w, r, http.StatusBadRequest, "unknown_purpose", "the touch was begun for a purpose that this node does not know")
+		return
+	}
+
+	// A touch that was begun for an assistant is its approval, and never the
+	// sign-in below. The resource on the challenge says so as well as the client:
+	// one the settings have since stopped calling an assistant must not get a
+	// person's code and session out of it.
+	if s.isAssistant(asserted.OAuth.ClientId) || asserted.OAuth.Resource != "" {
+		s.finishAssistantConnect(w, r, store, asserted)
+		return
+	}
+
 	// THE PAGE THAT ASKED IS HANDED THE ANSWER, SO IT GETS ONLY WHAT IT MAY
 	// HOLD.
 	//
@@ -423,15 +508,8 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	userId := strings.TrimSpace(asserted.Row.UserId)
-	if userId == "" {
-		s.auditPasskey(r, "passkey_login_denied", "", asserted.Row.ID, identity.AuditOutcomeFailure, "credential_unowned", nil)
-		s.writeCodedError(w, r, http.StatusInternalServerError, "credential_unowned", "passkey row carries no owner")
-		return
-	}
-
-	if err := s.resumeBootstrapAfterAssertion(ctx, userId); err != nil {
-		s.bootstrapError(w, r, err)
+	userId, ok := s.personOfTouch(w, r, asserted)
+	if !ok {
 		return
 	}
 	now := time.Now().UTC()
@@ -499,7 +577,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			return
 		}
 
-		target, err = buildClientCallback(asserted.OAuth.RedirectURI, plainCode, asserted.OAuth.State)
+		target, err = s.buildClientCallback(asserted.OAuth.RedirectURI, plainCode, asserted.OAuth.State)
 		if err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "redirect_build_failed", nil)
 			s.writeCodedError(w, r, http.StatusInternalServerError, "internal", "could not build the client callback target")
@@ -555,17 +633,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	// Best-effort bookkeeping, AFTER the code is minted so a failure here
-	// cannot cost the user their login. The passkey row is a credential
-	// row, so the write is gated by the memql#2513 credential-actor guard
-	// and needs the system actor: this handler has no authenticated actor
-	// at all, because authenticating is what it just did.
-	if err := store.RecordAssertion(
-		identity.ContextWithSystemCredentialActor(ctx),
-		&asserted.Row, asserted.SignCount, asserted.BackupState, now,
-	); err != nil {
-		s.logErr("webauthn: passkey assertion bookkeeping failed", err)
-	}
+	s.recordTouch(r, store, asserted, now)
 
 	s.auditPasskey(r, "passkey_login_succeeded", userId, asserted.Row.ID, identity.AuditOutcomeSuccess, "", map[string]any{
 		"clientId":       asserted.OAuth.ClientId,
@@ -580,6 +648,42 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		Success:    true,
 		RedirectTo: target,
 	})
+}
+
+// personOfTouch is the person a verified touch is of. It answers the request
+// itself when there is none to go on with: the passkey names nobody, or it is a
+// first owner's whose claim of the instance could not be finished.
+func (s *Server) personOfTouch(w http.ResponseWriter, r *http.Request, asserted *webauthn.AssertedLogin) (userId string, ok bool) {
+	userId = strings.TrimSpace(asserted.Row.UserId)
+	if userId == "" {
+		s.auditPasskey(r, "passkey_login_denied", "", asserted.Row.ID, identity.AuditOutcomeFailure, "credential_unowned", nil)
+		s.writeCodedError(w, r, http.StatusInternalServerError, "credential_unowned", "passkey row carries no owner")
+		return "", false
+	}
+	if err := s.resumeBootstrapAfterAssertion(r.Context(), userId); err != nil {
+		s.bootstrapError(w, r, err)
+		return "", false
+	}
+	return userId, true
+}
+
+// recordTouch is best-effort bookkeeping, AFTER the code is minted so a
+// failure here cannot cost the user their login. The passkey row is a
+// credential row, so the write is gated by the memql#2513 credential-actor
+// guard and needs the system actor: the handler has no authenticated actor at
+// all, because authenticating is what it just did.
+//
+// The passkey was used, whether or not anybody still waits to hear what for. So
+// this goes to its end (toItsEnd).
+func (s *Server) recordTouch(r *http.Request, store *webauthn.Store, asserted *webauthn.AssertedLogin, now time.Time) {
+	r, cancel := toItsEnd(r)
+	defer cancel()
+	if err := store.RecordAssertion(
+		identity.ContextWithSystemCredentialActor(r.Context()),
+		&asserted.Row, asserted.SignCount, asserted.BackupState, now,
+	); err != nil {
+		s.logErr("webauthn: passkey assertion bookkeeping failed", err)
+	}
 }
 
 // signInPageRefusal is the rule in handleWebAuthnLoginFinish as a function of
@@ -638,11 +742,7 @@ func callbackOrigin(redirectURI string) string {
 // caller-named target to validate, because the only target is the one this
 // server derives from the cluster domain it was configured with.
 //
-// A three-line copy of component/identity/web's postLoginLanding rather than a
-// shared helper, for the reason buildClientCallback in complete.go already
-// records: web cannot import this package without closing a cycle. The policy
-// itself is not duplicated -- both call identity.DefaultPostLoginLanding, which
-// is the one place it lives.
+// The policy itself lives in identity.DefaultPostLoginLanding.
 func (s *Server) postLoginLanding(ctx context.Context) string {
 	if s == nil {
 		return "/me"

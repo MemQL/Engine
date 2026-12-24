@@ -188,7 +188,7 @@ func TestQueryUsersScheduledForDeletion_OnlyScheduled(t *testing.T) {
 		})
 	}
 	// Only the first gets a pending deletion.
-	runMutation(t, ctx, eng, "scheduleAccountDeletion", map[string]any{"userId": scheduledID})
+	runServerMutation(t, ctx, eng, "scheduleAccountDeletion", map[string]any{"userId": scheduledID})
 
 	// Both queries are @serverOnly: they take no required args and project
 	// userFull, so a client-originated call would return every cooling-off
@@ -220,7 +220,8 @@ func TestQueryUsersScheduledForDeletion_OnlyScheduled(t *testing.T) {
 
 func TestQueryExpiredConsumedAuthCodes_OnlyConsumed(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
-	ctx := clusterOwnerCtx("u-authcode")
+	// Codes are written and read by the server alone.
+	ctx := auth.ContextWithInternalOrigin(clusterOwnerCtx("u-authcode"))
 	sfx := uniqueSuffix("authcode")
 
 	consumedID := fmt.Sprintf("v1:identity:authCode:consumed-%s", sfx)

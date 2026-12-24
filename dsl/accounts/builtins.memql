@@ -202,6 +202,18 @@ builtin accountSwitch {
 /// Atomically change account roles, membership, app ceilings or ownership.
 /// The engine resolves the caller's current account authority in the write
 /// transaction; global principal capabilities are neither required nor granted.
+/// members and groupMembers give a place to active people only. With remove they take
+/// somebody out, and whether that person is suspended makes no difference to who may.
+/// In the primary account, unless its ownership is separate, a place is the person's role on
+/// the instance: both are about people who rank below the caller, and members gives no role
+/// that the caller may not give on the people page. Whoever is put into it with no role named
+/// keeps the role they have. Each role that members changes there is audited as
+/// user_role_changed, as on the people page, and is not changed when that cannot be written.
+/// transfer hands a client account on. The primary account is refused whoever asks
+/// (ownership_page_required): it is handed on at the ownership page, with the passkey of whoever
+/// gives it and of whoever gets it.
+/// Whoever came with a badge is refused (person_session_required), here and by every operation
+/// that changes who may do what.
 @executor("accountAccessUpdate")
 builtin accountAccessUpdate {
   name string
@@ -229,7 +241,8 @@ builtin accountAccessUpdate {
 /// row {allowed, refusal, rendered, notices}. refusal is the sentence the change would be refused
 /// with, "" when allowed. notices is each email the change would send, {to: {name, email}, kind,
 /// subject, text}, in the words it would be sent with; rendered is false, and the words empty, on a
-/// node that has none. Only the account's owner and the primary owner are answered. Writes nothing.
+/// node that has none. Only the account's owner and the primary owner are answered, and nobody about
+/// the primary account (ownership_page_required). Writes nothing.
 @executor("integration.accounts.ownerChangePreview")
 builtin accountOwnerChangePreview {
   accountId  string!  @description("The client account, as its bare id or v1:accounts:account:<bare>.")

@@ -78,9 +78,9 @@ func (e *MemQLEngine) ResolveOrganizationDecisionsFor(ctx context.Context, userI
 //     the person's memberships are read anew rather than served from whatever
 //     the request read before. That is what a read about somebody needs: it
 //     refuses when any read behind the answer failed
-//     (auth.ContextWithReadFailures), and a membership answer memoised before
-//     that holder was listening could rest on a failure it never heard. The
-//     cost is the person's membership read once per context built.
+//     (auth.ContextWithReadFailures), and a membership read that failed earlier
+//     in the request would have it refuse without asking again. The cost is the
+//     person's membership read once per context built.
 //
 // The grant memo is not replaced here: the read that refuses on a failure
 // brings a fresh one with its holder, and without a holder a memo keyed by

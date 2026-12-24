@@ -67,6 +67,14 @@ func measureDeclaredReads(registry *FunctionRegistry) (measured []gateRow, undec
 			continue
 		}
 		verdict, reason := analyzeImplication(fn.Expr, concept.RowAuthz)
+		switch {
+		case decidedByItsGate(fn, concept):
+			// The concept leaves this read to the query's own gate, and
+			// enforcement injects nothing into it (rowauthz_gated_queries.go).
+			verdict, reason = verdictImplied, ""
+		case theFloorAdmitsEveryCaller(fn, concept.RowAuthz):
+			verdict, reason = verdictImplied, ""
+		}
 		measured = append(measured, gateRow{
 			construct:    fn.Name,
 			concept:      bound,
@@ -85,6 +93,26 @@ func measureDeclaredReads(registry *FunctionRegistry) (measured []gateRow, undec
 		return measured[i].construct < measured[j].construct
 	})
 	return measured, undeclared, queries
+}
+
+func TestTheFloorAdmitsEveryCallerFromItsRankUp(t *testing.T) {
+	for _, tc := range []struct {
+		asks, floor string
+		want        bool
+	}{
+		{"admin", "admin", true},
+		{"owner", "admin", true},
+		{"admin", "developer", false}, // a developer outranks an administrator
+		{"admin", "writer", true},
+		{"writer", "writer", false}, // a role of one organization passes the rank, and no floor
+		{"", "admin", false},
+		{"admin", "", false},
+	} {
+		decl := &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner, RankFloor: tc.floor}
+		if got := theFloorAdmitsEveryCaller(&Function{RequiresRank: tc.asks}, decl); got != tc.want {
+			t.Errorf("a query for %q over a floor of %q: every caller admitted is %v, want %v", tc.asks, tc.floor, got, tc.want)
+		}
+	}
 }
 
 func loadedTreeRegistry(t *testing.T) *FunctionRegistry {
@@ -153,14 +181,6 @@ var tierDecidesTheRead = map[string]string{
 	"groupsForAccount": "As groupsAll, narrowed to one account's groups.",
 	"membersOfGroup":   "As groupsAll, over v1:identity:groupMembership -- whose ownerUserId is empty for the sharper reason that the natural owner field would be `userId`, and an owned row admits its owner's inserts.",
 	"groupsForUser":    "As membersOfGroup, behind @requiresRank(\"admin\"): naming an arbitrary person's memberships is an administrative read.",
-
-	// The grant reads. v1:rbac:grant has no owner field, its tier's arms are
-	// clusterOwner OR rankFloor="admin", and @requiresRank("admin") bounds the
-	// callers to exactly the second -- so the tier decides every row for every
-	// admitted caller.
-	"grantsForSubject":  "An ownerless clusterOwner-tier concept read at exactly its rankFloor: @requiresRank(\"admin\") bounds the callers to the set the floor admits every row for.",
-	"grantsForResource": "As grantsForSubject -- the same concept, tier and annotation.",
-	"grantById":         "As grantsForSubject -- the same concept, tier and annotation; what grantRevoke reads before it acts.",
 }
 
 // organizationBoundaryReason starts the reason of an entry that rests on the

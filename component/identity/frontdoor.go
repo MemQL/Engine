@@ -57,6 +57,9 @@ import (
 // on the sign-in path, which is the one path that must not get slower.
 const doorCacheTTL = time.Minute
 
+// openDoorsQuery is the query that lists the front doors with their status.
+const openDoorsQuery = "accountFrontDoorsOpen"
+
 // systemFrontDoorActor is the synthetic cluster-owner identity this read runs
 // under. v1:platform:accountFrontDoor is clusterOwner tier and the identity
 // service is a service rather than a person -- the precedent, and the
@@ -65,12 +68,14 @@ const doorCacheTTL = time.Minute
 const systemFrontDoorActor = "system:accountFrontDoor"
 
 // DoorResolver answers "is this host an account's live front door, and under
-// what reserved name".
+// what reserved name", and which account a live door is of.
 type DoorResolver struct {
 	engine EngineExecutor
 
-	mu     sync.RWMutex
-	names  map[string]bool
+	mu sync.RWMutex
+	// doors is the live set: each reserved name with the bare id of its
+	// account, "" where the row names none.
+	doors  map[string]string
 	loaded time.Time
 }
 
@@ -86,7 +91,7 @@ type DoorResolver struct {
 // value before constructing, which is where that knowledge belongs; there is
 // no check possible here that would not be a reflection trick.
 func NewDoorResolver(engine EngineExecutor) *DoorResolver {
-	return &DoorResolver{engine: engine, names: map[string]bool{}}
+	return &DoorResolver{engine: engine, doors: map[string]string{}}
 }
 
 // ReservedNameFor returns the reserved name a request Host belongs to, and
@@ -103,17 +108,55 @@ func NewDoorResolver(engine EngineExecutor) *DoorResolver {
 // that name is looked up against a live row. What the narrowing buys is that a
 // forged `app.` Host cannot even reach the lookup.
 func (d *DoorResolver) ReservedNameFor(ctx context.Context, host string) (string, bool) {
-	if d == nil {
-		return "", false
-	}
+	name, _ := d.NameAt(ctx, host)
+	return name, name != ""
+}
+
+// NameAt is ReservedNameFor for a caller that turns people away from a host that is
+// no live door's, for which the name is "". An error is no answer: the host would be
+// a door's that is not on the list this process has, and the list could not be read
+// again.
+func (d *DoorResolver) NameAt(ctx context.Context, host string) (reservedName string, err error) {
 	name, ok := reservedNameFromDoorHost(host, frontdoor.AccountRoleID)
 	if !ok {
-		return "", false
+		return "", nil
 	}
-	if !d.isLive(ctx, name) {
-		return "", false
+	if _, live, unread := d.lookup(ctx, name); !live {
+		return "", unread
 	}
-	return name, true
+	return name, nil
+}
+
+// LiveDoor returns the bare id of the account whose live front door has this
+// reserved name. The name is matched as written, against the set
+// ReservedNameFor reads.
+//
+// A LIVE DOOR WHOSE ROW NAMES NO ACCOUNT IS NOT OK HERE, though it still
+// scopes a ceremony: a caller asks this to know the account it will act in, and
+// has nothing to fall back to.
+func (d *DoorResolver) LiveDoor(ctx context.Context, reservedName string) (account string, ok bool) {
+	account, _, _ = d.lookup(ctx, reservedName)
+	return account, account != ""
+}
+
+// Load reads the live set again when it is older than doorCacheTTL, and says why
+// when it cannot. This resolver then goes on with the set it had, which is empty
+// before the first read, and answers as if that were the set of now. A caller that
+// would refuse somebody for a door that is not in it goes by that error first, so that
+// a failure of this node is not told to them as an answer (NameAt and
+// Config.AssistantResource). Where a refusal is for good, it then reads the list to its
+// end (Config.AssistantDoorOpen).
+func (d *DoorResolver) Load(ctx context.Context) error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	fresh := time.Since(d.loaded) < doorCacheTTL
+	d.mu.RUnlock()
+	if fresh {
+		return nil
+	}
+	return d.refresh(ctx)
 }
 
 // reservedNameFromDoorHost strips ONE named door label off a host.
@@ -143,33 +186,41 @@ func reservedNameFromDoorHost(host string, role frontdoor.AccountRole) (string, 
 	return rest, true
 }
 
-// isLive answers from the cache, refreshing the whole live set when it is
-// stale.
+// lookup answers from the cache, refreshing the whole live set when it is
+// stale: whether a name is a live door's, and of which account. unread says why
+// that refresh failed. The last good set answers then: a door on it is live, and one
+// that is not on it may be.
 //
 // THE WHOLE SET, not the one name. A per-name read would be a database round
 // trip on every sign-in attempt for every host, including the ones that are
 // not doors at all -- which is a lookup an unauthenticated caller can drive by
 // choosing a Host header. One read of a set bounded by the number of accounts
 // an operator typed, once a minute, cannot be driven by anybody.
-func (d *DoorResolver) isLive(ctx context.Context, name string) bool {
-	d.mu.RLock()
-	fresh := time.Since(d.loaded) < doorCacheTTL
-	live := d.names[name]
-	d.mu.RUnlock()
-	if fresh {
-		return live
+func (d *DoorResolver) lookup(ctx context.Context, name string) (account string, live bool, unread error) {
+	if d == nil {
+		return "", false, nil
 	}
-	d.refresh(ctx)
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.names[name]
+	unread = d.Load(ctx)
+	account, live = d.known(name)
+	return account, live, unread
 }
 
-func (d *DoorResolver) refresh(ctx context.Context) {
+// known answers from the set as it is, without reading it again.
+func (d *DoorResolver) known(name string) (account string, live bool) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	account, live = d.doors[name]
+	return account, live
+}
+
+func (d *DoorResolver) refresh(ctx context.Context) error {
 	if d.engine == nil {
-		return
+		return nil
 	}
-	res, err := d.engine.Execute(doorActorContext(ctx), "query accountFrontDoorsOpen()")
+	res, err := d.engine.Execute(doorActorContext(ctx), "query "+openDoorsQuery+"()")
+	if err != nil && d.undeclared() {
+		err = nil // nothing that could be read, now or later: an empty set
+	}
 	if err != nil {
 		// A FAILED REFRESH KEEPS THE LAST GOOD SET AND DOES NOT EXTEND ITS
 		// LIFETIME. Clearing it would take every client's sign-in down for as
@@ -177,22 +228,70 @@ func (d *DoorResolver) refresh(ctx context.Context) {
 		// permanent failure behind a set that never changes again. Keeping the
 		// values and leaving `loaded` alone means the next request tries
 		// again, which is what a transient failure deserves.
-		return
+		return err
 	}
-	names := map[string]bool{}
+	doors := map[string]string{}
+	addLiveDoors(doors, res)
+	d.keep(doors)
+	return nil
+}
+
+// readAll reads the live set now and to its end, whatever this process or the engine
+// still has of it, and keeps it. A list that the engine cuts and cannot go on with is
+// an error, and leaves the set as it was.
+//
+// The set of a minute, which every other question is answered from, may be older than
+// a door and shorter than the list. That is good enough to find a door on it, and not
+// to say that there is none (AssistantDoorOpen).
+func (d *DoorResolver) readAll(ctx context.Context) (map[string]string, error) {
+	doors := map[string]string{}
+	if d.engine == nil {
+		return doors, nil
+	}
+	err := memql.WalkQueryPages(doorActorContext(ctx), d.engine.Execute, "query "+openDoorsQuery+"()", everyPageBudget,
+		func(page *memql.ExecuteResult) error {
+			addLiveDoors(doors, page)
+			return nil
+		})
+	if err != nil && !d.undeclared() {
+		return nil, err
+	}
+	d.keep(doors)
+	return doors, nil
+}
+
+// addLiveDoors adds the live doors among a result's rows to a set.
+func addLiveDoors(doors map[string]string, res *memql.ExecuteResult) {
 	for _, row := range memql.MaterializeRows(res) {
 		status, _ := row["status"].(string)
 		if status != "live" {
 			continue
 		}
 		if n, _ := row["reservedName"].(string); n != "" {
-			names[n] = true
+			account, _ := row["accountId"].(string)
+			doors[n] = memql.BareShortId(account)
 		}
 	}
+}
+
+func (d *DoorResolver) keep(doors map[string]string) {
 	d.mu.Lock()
-	d.names = names
+	d.doors = doors
 	d.loaded = time.Now()
 	d.mu.Unlock()
+}
+
+// undeclared reports whether the engine says that no part of this instance
+// declares the query of the live doors. An app declares it. Without one there are
+// no front doors, and a node that took this for a failure would never get past it.
+func (d *DoorResolver) undeclared() bool {
+	engine, ok := d.engine.(interface {
+		Functions() *memql.FunctionRegistry
+	})
+	if !ok || engine.Functions() == nil {
+		return false // it cannot be told
+	}
+	return !engine.Functions().Declares(openDoorsQuery)
 }
 
 func doorActorContext(ctx context.Context) context.Context {
@@ -214,7 +313,7 @@ func (d *DoorResolver) String() string {
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return fmt.Sprintf("account front doors: %d live", len(d.names))
+	return fmt.Sprintf("account front doors: %d live", len(d.doors))
 }
 
 // ---------------------------------------------------------------------------

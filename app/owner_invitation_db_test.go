@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/memql"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -195,6 +198,29 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 	_, err := node.BunDB().ExecContext(ctx, `UPDATE identity_ownership SET state = jsonb_set(state, '{LastSent}', '"2020-01-01T00:00:00Z"')`)
 	require.NoError(t, err)
 
+	// The address of somebody who is suspended is still theirs, so nobody new is made for
+	// it: neither whom the owner invites, nor who accepts an invitation sent before that.
+	server := auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(ctx))
+	store := &identity.Store{Engine: node.engine, Logger: node.Logger}
+	suspends := func(person, address string) {
+		t.Helper()
+		require.NoError(t, store.CreateUserOnFirstLogin(server, person, "Suspended", address, "viewer", false, identity.UserProfileSeed{}))
+		_, err := node.engine.Execute(server, rendered("mutation", "updateUser", map[string]any{"userId": person,
+			"payload": map[string]any{"active": false, "suspendedAt": time.Now().UTC().Format(time.RFC3339Nano)}}))
+		require.NoError(t, err)
+	}
+	refused := func(code, token string, request map[string]any) {
+		t.Helper()
+		status, body := ownershipOnNode(t, addresses[1], token, request)
+		assert.Equal(t, http.StatusForbidden, status, string(body))
+		assert.Contains(t, string(body), `"errorCode":"`+code+`"`)
+	}
+	suspends("suspended-before", "Suspended@example.test")
+	refused("account_suspended", owner.AccessToken, map[string]any{"action": "invite", "scope": "organization", "email": "suspended@example.test"})
+	// So it is with the address of somebody active who has it in other letters.
+	require.NoError(t, store.CreateUserOnFirstLogin(server, "in-other-letters", "Somebody", "Somebody@example.test", "viewer", false, identity.UserProfileSeed{}))
+	refused("address_in_use", owner.AccessToken, map[string]any{"action": "invite", "scope": "organization", "email": "somebody@example.test"})
+
 	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, invite())
 	var invitation magiclink.OwnerInvitation
 	select {
@@ -208,6 +234,18 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 	require.Equal(t, magiclink.OwnerInvitation{
 		From: "signin@example.test", To: "next@example.test", Role: "Organization Owner", Lifetime: 24 * time.Hour,
 	}, invitation)
+
+	var passkeys, still int
+	const countPasskeys = `SELECT count(*) FROM "MemoryNodes" WHERE concept = 'v1:identity:identity'`
+	require.NoError(t, node.BunDB().QueryRowContext(ctx, countPasskeys).Scan(&passkeys))
+	suspends("suspended-since", "next@example.test")
+	for _, action := range []string{"review", "accept"} {
+		refused("account_suspended", "", map[string]any{"action": action, "proof": proof, "name": "Next Owner"})
+	}
+	require.NoError(t, node.BunDB().QueryRowContext(ctx, countPasskeys).Scan(&still))
+	require.Equal(t, passkeys, still, "a refused acceptance left a passkey")
+	_, err = node.engine.Execute(server, rendered("mutation", "deleteUserHard", map[string]any{"userId": "suspended-since"}))
+	require.NoError(t, err, "a deleted account leaves its address to whoever comes next")
 
 	next := newNodesPasskey(t)
 	nextHandle := confirmOwnership(t, addresses[1], "", next, "", map[string]any{

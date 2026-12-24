@@ -287,19 +287,10 @@ func TestEnforcementIsIndependentOfFilterSpelling(t *testing.T) {
 
 // An UNDECLARED concept is untouched. Enforcement covers the declared
 // population only: enforcing a tier nobody declared would be inventing an
-// authorization decision rather than applying one.
+// authorization decision rather than applying one. No concept of the tree is
+// one, so the test brings its own.
 func TestUndeclaredConceptIsNotEnforced(t *testing.T) {
-	const undeclared = "v1:identity:user"
-	if _, err := LoadUnifiedConcepts(nil); err != nil {
-		t.Fatalf("LoadUnifiedConcepts: %v", err)
-	}
-	c, err := memorynodes.Get(undeclared)
-	if err != nil || c == nil {
-		t.Fatalf("concept %q is not loaded: %v", undeclared, err)
-	}
-	if c.RowAuthz != nil {
-		t.Skipf("%s now declares a tier; pick another undeclared fixture", undeclared)
-	}
+	undeclared := registerProbeConcept(t, "v1:fixture:undeclaredRow", nil)
 
 	filter := `concept=="` + undeclared + `"`
 	e := probeEngine(t, undeclared, map[string]string{"probeUndeclared": filter})

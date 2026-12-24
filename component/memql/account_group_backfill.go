@@ -1,35 +1,40 @@
 package memql
 
-// THE ACCOUNT GROUP BACKFILL.
+// THE ACCOUNTS' GROUPS, AT A NODE'S START.
 //
-// Every account gets its group. An automation covers an account as it is
-// created; this covers the ones already there, the self account included.
+// Every active account gets its group, and the groups of every archived one end.
+// Automations cover an account as it is created, renamed and archived
+// (dsl/accounts/automations.memql); this covers the ones already there, the self
+// account included.
 //
 // # Why it is here and not an automation
 //
 // An automation fires on an EVENT. There is no event for an account that
-// already exists, so without this a registry could hold accounts whose people
-// can reach nothing, with every screen looking correct. The boot sweep is the
-// only thing that closes that.
+// already exists, and none again for one that was written while no node was
+// there to hear it, so without this a registry could hold accounts whose people
+// can reach nothing, and archived ones whose groups go on, with every screen
+// looking correct. The boot sweep is the only thing that closes that.
 //
-// # Idempotency is the derived id, not this loop
+// # Idempotency is the builtins', not this loop's
 //
 // `groupEnsureForAccount` writes at acct-<accountShortId> and returns without
-// writing when an active group is already there, so running this on every boot
-// of every replica costs one read per account and writes nothing. That
-// property belongs to the builtin rather than to any of its three callers --
-// which is what makes it true for the automation and the sweep alike.
+// writing when an active group is already there, and `groupArchiveForAccount`
+// writes nothing where no group is active, so running this on every boot of
+// every replica costs a few reads per account and writes nothing. That property
+// belongs to the builtins rather than to any of their callers -- which is what
+// makes it true for the automations and the sweep alike.
 //
 // # Best-effort, per row
 //
-// A failure on one account is logged and the sweep continues: one malformed
-// row must not stop every other account from getting its group, and a boot
-// that refuses to finish because a client's name is odd is a worse failure
-// than a missing group.
+// A failure on one account does not end the sweep: one malformed row must not
+// stop every other account from getting its group, and a boot that refuses to
+// finish because a client's name is odd is a worse failure than a missing
+// group. What failed is tried again (SeedMaterializer.tryAgain).
 
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -39,15 +44,33 @@ import (
 type AccountGroupBackfillReport struct {
 	// Scanned is the number of active accounts the sweep saw.
 	Scanned int
-	// Created is the number that gained a group. Zero on every boot after
-	// the first, which is the expected steady state rather than a problem.
-	Created int
+	// Created is the number that gained a group, and Ended how many groups
+	// of archived accounts were still active. Both are zero on every boot
+	// after the first, which is the expected steady state rather than a
+	// problem.
+	Created, Ended int
 	// Errors is one entry per account that failed, and never aborts the
 	// pass.
 	Errors []string
+	// left is what failed, to be tried again.
+	left []undone
 }
 
-// reconcileAccountGroups gives every active account its group.
+// sweepAccounts is reconcileAccountGroups as a part of the start-up sweep.
+func (m *SeedMaterializer) sweepAccounts(ctx context.Context) []undone {
+	report, err := m.reconcileAccountGroups(ctx)
+	if err != nil {
+		return []undone{{"the accounts' groups", err, m.sweepAccounts}}
+	}
+	if report.Created+report.Ended > 0 && m.engine.Component != nil && m.engine.Logger != nil {
+		m.engine.Logger.Info("seed materializer: account group backfill",
+			"scanned", report.Scanned, "created", report.Created, "ended", report.Ended)
+	}
+	return report.left
+}
+
+// reconcileAccountGroups gives every active account its group, and ends the groups
+// of every archived one.
 func (m *SeedMaterializer) reconcileAccountGroups(ctx context.Context) (AccountGroupBackfillReport, error) {
 	var report AccountGroupBackfillReport
 	if m == nil || m.engine == nil {
@@ -56,33 +79,50 @@ func (m *SeedMaterializer) reconcileAccountGroups(ctx context.Context) (AccountG
 	// @serverOnly, so the origin stamp is what makes it run at all -- and
 	// the system actor is what gives it an identity to run under. The two
 	// are separate questions and both have to be answered here.
-	sweepCtx := auth.ContextWithInternalOrigin(systemActorContext(ctx))
-	result, err := m.engine.Execute(sweepCtx, `query accountsForGroupSweep()`)
-	if err != nil {
-		return report, fmt.Errorf("accountsForGroupSweep: %w", err)
+	asSweep := func(ctx context.Context) context.Context {
+		return auth.ContextWithInternalOrigin(systemActorContext(ctx))
 	}
-	ids := extractRowIds(result)
+	sweepCtx := asSweep(ctx)
+	ids, err := m.everyId(sweepCtx, "accountsForGroupSweep")
+	if err != nil {
+		return report, err
+	}
+	archived, err := m.everyId(sweepCtx, "archivedAccountsForGroupSweep")
+	if err != nil {
+		return report, err
+	}
 	report.Scanned = len(ids)
 
 	for _, accountId := range ids {
-		created, err := m.ensureGroupForAccount(sweepCtx, accountId)
-		if err != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("%s: %v", accountId, err))
-			continue
-		}
+		created := false
+		report.left = append(report.left, attempt(ctx, "group of "+accountId, func(ctx context.Context) (err error) {
+			created, err = m.ensureGroupForAccount(asSweep(ctx), accountId)
+			return err
+		})...)
 		if created {
 			report.Created++
 		}
+	}
+	for _, accountId := range archived {
+		ended := 0
+		report.left = append(report.left, attempt(ctx, "groups of "+accountId, func(ctx context.Context) (err error) {
+			ended, err = m.endGroupsOfAccount(asSweep(ctx), accountId)
+			return err
+		})...)
+		report.Ended += ended
 	}
 	users, err := m.listUserIds(sweepCtx)
 	if err != nil {
 		return report, err
 	}
 	for _, userID := range users {
-		_, err := m.engine.Execute(sweepCtx, fmt.Sprintf(`builtin groupEnsureOperatorMembership(userId: %s)`, langparser.QuoteString(userID)))
-		if err != nil {
-			report.Errors = append(report.Errors, fmt.Sprintf("operator %s: %v", userID, err))
-		}
+		report.left = append(report.left, attempt(ctx, "operator "+userID, func(ctx context.Context) error {
+			_, err := m.engine.Execute(asSweep(ctx), fmt.Sprintf(`builtin groupEnsureOperatorMembership(userId: %s)`, langparser.QuoteString(userID)))
+			return err
+		})...)
+	}
+	for _, failed := range report.left {
+		report.Errors = append(report.Errors, fmt.Sprintf("%s: %v", failed.what, failed.why))
 	}
 	return report, nil
 }
@@ -108,4 +148,25 @@ func (m *SeedMaterializer) ensureGroupForAccount(ctx context.Context, accountId 
 	// guessed at: the count is a report, and a report that inflates itself
 	// on an unrecognised reply is worse than one that undercounts.
 	return false, nil
+}
+
+// endGroupsOfAccount calls the builtin and reads back how many groups it ended.
+//
+// The builtin asks for the account's status itself, and an account that is active
+// again since the sweep read its list has nothing to end: that is no failure, and
+// nothing to try again.
+func (m *SeedMaterializer) endGroupsOfAccount(ctx context.Context, accountId string) (ended int, err error) {
+	result, err := m.engine.Execute(ctx, fmt.Sprintf(`builtin groupArchiveForAccount(accountId: %s)`, langparser.QuoteString(accountId)))
+	if err != nil {
+		if strings.Contains(err.Error(), "group_account_active") {
+			return 0, nil
+		}
+		return 0, err
+	}
+	for _, row := range MaterializeRows(result) {
+		if n, ok := row["groupsArchived"].(float64); ok {
+			ended += int(n)
+		}
+	}
+	return ended, nil
 }

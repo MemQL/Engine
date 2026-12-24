@@ -29,6 +29,7 @@ import (
 
 func TestGraphWriteEventsCarryTheContextCause(t *testing.T) {
 	eng, _, ctx := readMergeTestEngine(t)
+	ctx = theDeployment(ctx)
 	bus := events.NewBus()
 	eng.SetEventBus(bus)
 	t.Cleanup(bus.Close)

@@ -59,6 +59,10 @@ func (e *oidcArrivalEngine) Execute(_ context.Context, q string) (*memqlengine.E
 		e.writes = append(e.writes, q)
 		return memqlengine.NewResultWithOutput([]any{}), nil
 	}
+	if strings.HasPrefix(q, "query usersByEmailIncludingInactive(") {
+		// Nobody has an address here yet: everybody arrives for the first time.
+		return memqlengine.NewResultWithOutput([]any{}), nil
+	}
 	if strings.HasPrefix(q, "query pendingAccessRequestsForEmail(") {
 		// No address here is already waiting: each test files its first
 		// request (an address's later attempts are the store's and the

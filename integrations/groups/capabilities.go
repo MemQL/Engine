@@ -113,13 +113,13 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "groupEnsureForAccount",
-			Description: "Ensure the account-kind group for one account exists. Idempotent.",
+			Description: "Ensure the account-kind group for one account exists. Idempotent. Internal lifecycle only.",
 			Handler:     i.handleGroupEnsureForAccount,
 			ArgsSchema:  map[string]string{"accountId": "string (required)"},
 		},
 		{
 			Name:        "groupArchiveForAccount",
-			Description: "Archive every group tied to one account and remove their memberships.",
+			Description: "Archive every group tied to one archived account and remove their memberships. Internal lifecycle only.",
 			Handler:     i.handleGroupArchiveForAccount,
 			ArgsSchema:  map[string]string{"accountId": "string (required)"},
 		},
@@ -374,7 +374,7 @@ func (i *Integration) handleGroupMemberRemove(ctx context.Context, args map[stri
 	// it. Leaving a group grants nobody anything, and the alternative is
 	// somebody who cannot get out of a group they were placed in.
 	if !self {
-		role, err := i.store.UserRole(ctx, target)
+		role, err := i.store.UserRoleIncludingInactive(ctx, target)
 		if err != nil {
 			return nil, err
 		}
@@ -457,31 +457,34 @@ func (i *Integration) requireActiveAccount(ctx context.Context, accountID string
 	return nil
 }
 
-// archiveGroup archives one group and removes every active membership on it.
+// archiveGroup archives one group and removes every active membership on it. It
+// asks for them until none is left, because one answer has so many of them and no
+// more.
 //
 // Returns the count removed, which the archive cascade reports too -- an
 // operator archiving an account wants to know how many people that moved.
 func (i *Integration) archiveGroup(ctx context.Context, g Group, actingUserID string) (int, error) {
-	members, err := i.store.MembersOfGroup(ctx, g.ID)
-	if err != nil {
-		return 0, err
-	}
-	removed := 0
-	for _, m := range members {
-		if m.Status != StatusActive {
-			continue
+	for removed := map[string]bool{}; ; {
+		members, err := i.store.MembersOfGroup(ctx, g.ID)
+		if err != nil {
+			return len(removed), err
 		}
-		m.Status = StatusRemoved
-		if err := i.store.WriteMembership(ctx, m, "", actingUserID); err != nil {
-			return removed, err
+		before := len(removed)
+		for _, m := range members {
+			if m.Status != StatusActive || removed[m.ID] {
+				continue
+			}
+			m.Status = StatusRemoved
+			if err := i.store.WriteMembership(ctx, m, "", actingUserID); err != nil {
+				return len(removed), err
+			}
+			removed[m.ID] = true
 		}
-		removed++
+		if len(removed) == before {
+			g.Status = StatusArchived
+			return before, i.store.WriteGroup(ctx, g)
+		}
 	}
-	g.Status = StatusArchived
-	if err := i.store.WriteGroup(ctx, g); err != nil {
-		return removed, err
-	}
-	return removed, nil
 }
 
 // MembershipID derives the one id a (group, user) pair ever has.

@@ -36,13 +36,13 @@ query account accounts {
 /// Fetch a single account by id, gated to the caller. Owned: `row.ownerUserId == actor.userId` is
 /// the load-bearing guard, so an operator can never read another operator's customer even holding
 /// its id. Backs the account detail read and the pre-write existence check.
-@unbounded("account by id (guarded) gated to the owning operator -- bounded to a single row")
+@unbounded("account by id gated to the owning operator -- bounded to a single row")
 @actor
 query account accountById {
   args {
     accountId  string!
   }
-  filter  row => (args.accountId == nil || row.id == args.accountId) && row.ownerUserId == actor.userId
+  filter  row => row.id == args.accountId && row.ownerUserId == actor.userId
   shape   accountFull
 }
 
@@ -90,13 +90,13 @@ query identity accountTokensForAccount {
 /// Fetch one account-token identity by id, gated to the calling user. Owned:
 /// `row.userId == actor.userId`, so an operator can never read (or, via the revoke handler that
 /// calls this, revoke) a credential another operator issued. Backs the pre-revoke ownership check.
-@unbounded("account token by id (guarded) gated to the issuing operator -- bounded to a single row")
+@unbounded("account token by id gated to the issuing operator -- bounded to a single row")
 @actor
 query identity accountTokenById {
   args {
     identityId  string!
   }
-  filter  row => (args.identityId == nil || row.id == args.identityId)
+  filter  row => row.id == args.identityId
               && row.identityType == "account_token"
               && row.userId == actor.userId
   shape   accountTokenSummary
@@ -118,13 +118,13 @@ query identity accountTokenById {
 //
 
 /// Returns the access request with the given id. Zero or one result.
-@unbounded("access request by id (guarded) -- bounded to a single row")
+@unbounded("access request by id -- bounded to a single row")
 @requiresRank("admin")
 query accessRequest accessRequestById {
   args {
     requestId  string!
   }
-  filter  row => args.requestId == nil || row.id == args.requestId
+  filter  row => row.id == args.requestId
   shape   accessRequestFull
 }
 
@@ -138,7 +138,7 @@ query accessRequest accessRequestById {
 /// so there is no ownership column for actor.userId to match; such a filter would reduce every
 /// caller to their own row and delete the construct's reason to exist.
 ///
-/// A role gate -- the kind searchUsers takes -- is also wrong here, for the same circularity that
+/// A gate on the role -- as searchUsers has -- is also wrong here, for the same circularity that
 /// keeps userByIdSystem server-only rather than actor.userId-scoped: some callers run BEFORE an
 /// actor exists. The identity service asks "has this cluster been bootstrapped / does it have an
 /// owner yet" during first-run setup, so a role predicate would evaluate against an empty role,
@@ -195,32 +195,23 @@ query user usersForSeedSweep {
 // audit while leaving the single window to the caller.
 /// Search users, optionally gated by active status. Omit `active` to list active and deactivated
 /// users alike; pass true to return only active users or false for only deactivated ones.
-/// Developer-or-above only.
+/// For a caller holding `read` on `principal`.
 ///
 /// The `args.active == nil || ...` guard folds away when the arg is unset, so with no arguments
 /// the filter applies no predicate at all and returns every user in the cluster in userFull --
-/// every @pii field plus the cluster-wide auth role. The rank floor is what bounds who may ask.
+/// every @pii field plus the cluster-wide auth role. The capability is what bounds who may ask.
 ///
-/// A ROLE GATE rather than @serverOnly, because unlike its three siblings this one is meant to be
-/// called by clients: gating by origin would refuse every one of them, gating by role keeps it
-/// working for the people it serves.
+/// A CAPABILITY rather than @serverOnly, because unlike its three siblings this one is meant to be
+/// called by clients: gating by origin would refuse every one of them.
 ///
-/// Developer and above, which is what the capability catalog says: dsl/rbac/seeds.memql grants
-/// developer `read` on `principal`, described as "see the user list; no management". Developers
-/// can also invite people (auth.CanAdmitPeople), and a cluster whose roster they could not see is
-/// not one they could invite anybody into.
+/// `read` ON `principal` is what the role catalog calls seeing the user list
+/// (dsl/rbac/seeds.memql), and userById asks for the same of whoever reads one person. The owner,
+/// developers and admins hold it. A role that a cluster authored for itself holds it when it was
+/// granted.
 ///
-/// A FLOOR RATHER THAN A GRANT. This is `@requiresRank("developer")` and not
-/// `@requiresCapability("read", "principal")`, and the two are genuinely different questions
-/// here: the read is bounded by "who works on this cluster", which is a rung, rather than by a
-/// permission a role was given. The three credential-adjacent siblings below go the other way,
-/// because what excludes a developer from those is a GRANT it does not hold. A floor also admits
-/// a custom role a cluster authored for itself at that rung, which a list of role names never
-/// could.
-///
-/// The MANAGEMENT verbs are untouched: a developer reading this list still cannot edit, re-role,
-/// suspend or delete anybody on it.
-@requiresRank("developer")
+/// The MANAGEMENT verbs are others: a role that holds `read` alone sees this list and cannot edit,
+/// re-role, suspend or delete anybody on it.
+@requiresCapability("read", "principal")
 query user searchUsers {
   args {
     active boolean
@@ -355,6 +346,9 @@ query auditEvent auditEventsByTarget {
 //
 
 /// Returns the auth code whose codeHash matches the argument. Zero or one result.
+///
+/// Scoping it to actor.userId is not the fix: the exchange presents the code and has no actor yet.
+@serverOnly
 @unbounded("auth code by unique codeHash -- a credential lookup bounded to a single row")
 query authCode authCodeByCodeHash {
   args {
@@ -362,6 +356,46 @@ query authCode authCodeByCodeHash {
   }
   filter  row => row.codeHash == args.codeHash
   shape   authCodeFull
+}
+
+// connectTicketByHash, connectTicketById - Read one ticket of an assistant page
+// ============================================================================
+//
+// The two reads of v1:identity:connectTicket, and there is no other. The page's
+// next request carries the plain ticket, which the handler hashes to find the
+// row; the by-id read is the one that uses a ticket up, and answers its state
+// at that moment.
+//
+// Neither filters on consumedAt or expiresAt: a spent or expired ticket is a
+// different refusal from one that never existed, and the reader tells them
+// apart.
+//
+
+/// Returns the ticket whose ticketHash matches the argument, in any state -- SERVER-SIDE ONLY. Zero
+/// or one result.
+///
+/// Scoping it to actor.userId is not the fix: the page starts no session, so its requests have no
+/// actor, and the ticket is what says whom they act for.
+@serverOnly
+@unbounded("connect ticket by unique ticketHash -- a credential lookup bounded to a single row")
+query connectTicket connectTicketByHash {
+  args {
+    ticketHash  string!
+  }
+  filter  row => row.ticketHash == args.ticketHash
+  shape   connectTicketFull
+}
+
+/// Returns the ticket with this id, in any state -- SERVER-SIDE ONLY, read to use the ticket up.
+///
+/// Scoping it to actor.userId is not the fix, for connectTicketByHash's reason.
+@serverOnly
+query connectTicket connectTicketById {
+  args {
+    ticketId  string!
+  }
+  filter  row => row.id == args.ticketId
+  shape   connectTicketFull
 }
 
 // oauthClientByClientId - Look up a dynamically-registered OAuth client
@@ -387,9 +421,9 @@ query authCode authCodeByCodeHash {
 // The clientId payload field is still written: oauthClientFull projects it
 // and the discovery / client-resolver paths read it off the payload.
 //
-// No caller scope -- registration + token redemption are unauthenticated,
-// so there is nothing to bind to (classifies as 'other' in the per-row-authz
-// audit, same as authCodeByCodeHash).
+// @serverOnly, because there is no caller to bind to: registration + token
+// redemption are unauthenticated, so the identity service asks for itself
+// (same as authCodeByCodeHash).
 //
 // Arguments:
 //   clientId (string, required) - the public client_id issued at registration
@@ -400,6 +434,7 @@ query authCode authCodeByCodeHash {
 
 /// Returns the dynamically-registered OAuth client whose clientId matches the argument. Zero or one
 /// result.
+@serverOnly
 @unbounded("oauth client by unique clientId -- bounded to a single row")
 query oauthClient oAuthClientByClientId {
   args {
@@ -443,9 +478,9 @@ query oauthClient oAuthClientByClientId {
 // exists because an owner or admin performed one gated write and has not undone
 // it.
 //
-// No caller scope -- the read runs on an UNAUTHENTICATED preflight, before any
-// caller exists to bind to (classifies as 'other' in the per-row-authz audit,
-// same as oAuthClientByClientId above).
+// @serverOnly, because the read runs on an UNAUTHENTICATED preflight, before any
+// caller exists to bind to: the identity service asks for itself, same as
+// oAuthClientByClientId above.
 //
 // Arguments:
 //   none
@@ -456,10 +491,28 @@ query oauthClient oAuthClientByClientId {
 //
 
 /// Returns every registered OAuth client carrying a non-empty granted CORS origin list.
+@serverOnly
 @unbounded("the admin-granted CORS allowlist -- bounded by owner/admin action, and truncating it would silently un-allow a granted origin")
 query oauthClient oAuthClientCORSGrants {
   filter  row => row.corsOriginsJSON != ""
   shape   oauthClientCORSGrant
+}
+
+/// Every registered OAuth client, the newest first: its name, where its sign-ins are sent and which
+/// origins it was allowed.
+///
+/// Whoever allows an origin or takes the allowance back names a client by its clientId
+/// (IdentityAdmin.set_oauth_client_cors_origins), so this asks for what that operation asks for,
+/// `create` on `principal` (auth.AtLeastAdmin). A client registers itself with nobody signed in, so
+/// its name and its addresses are what a program says of itself.
+///
+/// Clients configured in MEMQL_IDENTITY_REGISTERED_CLIENTS or MEMQL_ASSISTANT_CLIENTS have no row and
+/// are not here.
+@requiresCapability("create", "principal")
+query oauthClient registeredOAuthClients {
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape    oauthClientFull
 }
 
 // authSessionByPreviousRefreshTokenHash - Look up a session by the
@@ -488,6 +541,9 @@ query oauthClient oAuthClientCORSGrants {
 
 /// Returns the auth session whose previousRefreshTokenHash matches the argument. Used by the
 /// rotator's grace-window fallback. Zero or one result.
+///
+/// Scoping it to actor.userId is not the fix, for authSessionByRefreshTokenHash's reason.
+@serverOnly
 @unbounded("auth session by unique previousRefreshTokenHash -- a credential lookup bounded to a single row")
 query authSession authSessionByPreviousRefreshTokenHash {
   args {
@@ -526,6 +582,9 @@ query authSession authSessionByPreviousRefreshTokenHash {
 //
 
 /// Returns the auth session whose refreshTokenHash matches the argument. Zero or one result.
+///
+/// Scoping it to actor.userId is not the fix: a refresh presents its token and has no actor.
+@serverOnly
 @unbounded("auth session by unique refreshTokenHash -- a credential lookup bounded to a single row")
 query authSession authSessionByRefreshTokenHash {
   args {
@@ -622,6 +681,10 @@ query authSession authSessionByIdSystem {
 //
 
 /// Returns the auth session whose tokenHash matches the argument. Zero or one result.
+///
+/// Scoping it to actor.userId is not the fix: a logout has to find the session of a cookie whose
+/// token may have expired, and such a request has no actor.
+@serverOnly
 @unbounded("auth session by unique tokenHash -- a credential lookup bounded to a single row")
 query authSession authSessionByTokenHash {
   args {
@@ -634,66 +697,36 @@ query authSession authSessionByTokenHash {
 // authSessionsForSelfIncludingRevoked - the caller's sessions, dead ones too
 // ==========================================================================
 //
-// Backs the two revoke handlers: revoke-all fans out over this set, and
-// revoke-one resolves a supplied session id against it before writing
-// anything (`revokeAuthSession` carries no owner predicate of its own, so
-// that resolution IS the ownership check).
+// Backs the revoke handlers: revoke-all fans out over this set, and
+// revoke-one and revoke-current resolve a session id against it before
+// anything is written.
 //
 // # IT TAKES NO ARGUMENT, AND THAT IS THE POINT
 //
-// A read keyed on a caller-supplied subject and NOTHING else -- no role gate,
-// not @serverOnly -- would let any signed-in caller pass any user id and read
-// that person's sessions: device labels, sign-in source, activity and expiry
-// times. Both callers only ever need the caller's own verified JWT `sub`, so
-// an argument would buy nothing and cost everything.
+// The handlers only ever need the caller's own sessions, and the concept's tier
+// answers a caller with no others. An id to pass would say nothing: the caller
+// is the scope.
 //
-// Caller-scoping removes the enumeration surface rather than gating it: a
-// caller-supplied id standing in for a caller check the read already has is
-// not an argument, it is an attack surface. There is nothing here to
-// enumerate.
+// # THE PERSON, IN EITHER SPELLING
 //
-// `subject` rather than `userId` is the key: the concept populates it
-// unconditionally and documents `userId` as optional, and a revoke fan-out
-// must not depend on the optional field.
-//
-// # BOTH SPELLINGS OF THE PERSON
-//
-// `subject` is a plain string -- no @relationship, so the engine stores it as
-// written -- and a person's id reaches it in two spellings. A sign-in by
-// somebody who already has a user row stores the canonical
-// `v1:identity:user:<id>`, read back from that row. The sign-in that CREATES
-// the person stores the bare `<id>`: the magic-link verifier and OIDC
-// registration mint the new id bare and hand it to the session seam, which
-// writes it as the token's `sub` and the row's `subject`. That sign-in writes
-// a row too, so a person holds one bare row, their first, and canonical rows
-// after it.
-//
-// actor.userId comes in both spellings as well. IdentityResolver.LoadFromClaims
-// answers canonical; FallbackFromClaims answers the bare `sub` of a first
-// session's first access token, until its first refresh mints `sub` from the
-// row's canonical userId.
-//
-// Comparing `row.subject == actor.userId`, one spelling against the other,
-// would miss rows both ways: a signed-in person's "sign out everywhere" would
-// leave their FIRST session live (up to the session's maximum age after
-// sign-up), and a first-session caller would see none of their other rows.
-// So the filter asks for both spellings of whichever one the actor holds:
-// canonicalId() composes the canonical id from a bare one and passes a
-// canonical one through, and shortId() strips it back to bare. canonicalId()
-// refuses only an id under ANOTHER versioned concept, which no actor carries;
-// a service account's `system:...` subject has no version segment, so both
-// return it unchanged and it matches only itself.
+// `userId` rather than `subject` is the key. Every sign-in writes the same
+// person to both, `userId` is the row's owner under the concept's tier, and a
+// person's id has two spellings. The sign-in that CREATES the person holds the
+// bare `<id>` it minted, and every later one the canonical
+// `v1:identity:user:<id>`; actor.userId comes in both as well
+// (IdentityResolver.LoadFromClaims answers canonical, FallbackFromClaims the
+// bare `sub` of a first session's first access token). `subject` keeps the
+// spelling it was written in, so a comparison with it would miss rows both
+// ways: "sign out everywhere" would leave a person's FIRST session live.
+// `userId` is a relationship to the user, which the engine stores in one
+// spelling and compares with either.
 // component/memql/session_subject_spellings_db_test.go pins both directions.
 //
 // # WHY NOT @serverOnly, WHICH IS WHAT A SERVER READ USUALLY WANTS
 //
-// Because it is unreachable here. @serverOnly is enforced by call origin, and
-// both callers sit in the request-serving layer, which may not stamp internal
-// origin UNCONDITIONALLY: every context there descends from an inbound
-// request, and stamping would launder client origin into internal. Moving the
-// call to a package allowed to stamp, to get around that, is the same
-// laundering with an extra hop. Caller-scoping needs no origin signal at all,
-// so it is the fix that does not depend on the gap.
+// Its callers sit in the request-serving layer, which may not stamp internal
+// origin, and they need none: the read is about the caller, and the tier
+// answers a caller with their own rows.
 //
 // Intentionally does NOT filter on isActiveRecord -- both callers want to SEE
 // revoked rows, to skip them rather than revoke them twice. The authSession
@@ -703,7 +736,7 @@ query authSession authSessionByTokenHash {
 // reach their account.
 //
 // NO TOKEN HASHES. authSessionFull carries tokenHash, refreshTokenHash and
-// previousRefreshTokenHash and NOTHING on either caller's path reads one --
+// previousRefreshTokenHash and NOTHING on a caller's path reads one --
 // the revoke write takes a session id, and the list is filtered on revokedAt
 // and expiresAt. A query a client can still reach has no business projecting
 // the digests the auth hot path looks rows up by, so it projects
@@ -715,12 +748,40 @@ query authSession authSessionByTokenHash {
 /// expired ones. No argument: the caller is the scope. No token hashes.
 @actor
 query authSession authSessionsForSelfIncludingRevoked {
-  filter  row => row.subject == canonicalId(actor.userId, "user") || row.subject == shortId(actor.userId)
+  filter  row => row.userId == actor.userId
   // Pagination: bounded first page + keyset cursor over (createdAt, id)
   // instead of a full-table pull. Literal page size -- the struct-query
   // paginate directive only accepts an integer literal. The revoke handlers
   // walk EVERY page: this set holds dead rows too, so a first page of 50 can
   // be all dead rows while an older live session sits on the next one.
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape   authSessionAdminSummary
+}
+
+// authSessionsForSelfBySubject - the caller's sessions that name them by subject
+// ==============================================================================
+//
+// The schema keeps `userId` optional, and an older engine wrote a session
+// without it whenever the sign-in named the person by `subject` alone. Under
+// the concept's tier such a row has no owner, so no list of a person's shows
+// it, and the session it stands for enters their account like any other.
+// Signing out has to reach it, so the revoke handlers get these rows beside
+// authSessionsForSelfIncludingRevoked, read for the caller by the identity
+// service (identity.Store.OwnSessionsBySubject).
+//
+// BOTH SPELLINGS of the person, because `subject` keeps the one it was written
+// in. Every page, dead rows too, for that query's reasons.
+
+/// The CALLER's auth sessions whose rows name them by `subject` alone, revoked and expired ones
+/// included. No argument: the caller is the scope. No token hashes.
+///
+/// @serverOnly, although it is scoped to actor.userId: a session without an owner is the server's
+/// alone to read, and what it is read for is ending it.
+@serverOnly
+@actor
+query authSession authSessionsForSelfBySubject {
+  filter  row => (row.userId == nil || row.userId == "") && (row.subject == canonicalId(actor.userId, "user") || row.subject == shortId(actor.userId))
   sort     "row.createdAt", "desc"
   paginate 50
   shape   authSessionAdminSummary
@@ -739,29 +800,76 @@ query authSession authSessionsForSelfIncludingRevoked {
 // anybody's sessions by a caller-supplied person must not be on the wire.
 // Its one caller stamps internal origin for this read alone.
 //
-// BOTH SPELLINGS of the person, as authSessionsForSelfIncludingRevoked asks
-// for them: the sign-in that creates a person writes the bare id and later
-// ones the canonical id, and counting one spelling would give a person a
-// second set of slots.
+// BOTH SPELLINGS of the person, as sessionsForSubjectAdmin asks for them: the
+// sign-in that creates a person writes the bare id and later ones the
+// canonical id, and counting one spelling would give a person a second set of
+// slots.
 //
 // LIVE ONLY, as authSessionsForSelf counts live: not revoked and not past
 // expiresAt. A session that has ended holds no slot.
+//
+// SIGN-INS ONLY. An assistant's session is not the person signing in, and it
+// has a limit of its own that ends the oldest instead of refusing the newest
+// (assistantSessionsForUser below). Counted here, a person's connections would
+// refuse them their own sign-in.
 //
 // Arguments:
 //   clientId  (string) - the registered client
 //   subject   (string) - the person, in either spelling
 //
 
-/// One registered client's live auth sessions of one person, either spelling of the person. No
-/// token hashes. @serverOnly: the issuer's session limit counts them before any actor exists.
+/// One registered client's live auth sessions of one person, either spelling of the person, an
+/// assistant's left out. No token hashes. @serverOnly: the issuer's session limit counts them before
+/// any actor exists.
 @serverOnly
 query authSession liveAuthSessionsForClientSystem {
   args {
     clientId  string!
     subject   string!
   }
-  filter   row => row.clientId == args.clientId && (row.subject == canonicalId(args.subject, "user") || row.subject == shortId(args.subject)) && row.revokedAt == "" && row.expiresAt > now
+  filter   row => row.clientId == args.clientId && (row.subject == canonicalId(args.subject, "user") || row.subject == shortId(args.subject)) && row.source != "assistant" && row.revokedAt == "" && row.expiresAt > now
   sort     "row.createdAt", "desc"
+  paginate 50
+  shape    authSessionAdminSummary
+}
+
+// assistantSessionsForUser - the live connections of one person
+// =============================================================
+//
+// What a person's assistants hold, of every client. Two readers: the issuer
+// ends the oldest of one client's before it writes one too many
+// (component/identity/assistant_store.go), and a person who is shown their
+// connections picks which to end.
+//
+// @serverOnly, for liveAuthSessionsForClientSystem's reason: a connection is
+// made, and listed, on a page that starts no session, so there is no actor to
+// scope it to, and a read of anybody's sessions by a caller-supplied person
+// must not be on the wire. A signed-in person finds the same rows among their
+// own (authSessionsForSelf).
+//
+// NEWEST BY WHEN THE PERSON CONNECTED, not by row.createdAt, which is when the
+// row was last written: every refresh would make the connection it belongs to
+// the newest one, and move it between two pages of this read.
+//
+// LIVE ONLY, as authSessionsForSelf counts live. userId is a relationship to
+// the user, so the engine compares either spelling of the person.
+//
+// Arguments:
+//   userId  (string) - the person, in either spelling
+//
+
+/// One person's live sessions of assistants, the latest connected first. No token hashes.
+/// @serverOnly: it is read before any actor exists.
+///
+/// Scoping it to actor.userId is not the fix: a connection is made and listed on a page that starts
+/// no session, so its requests have no actor, and that term would list nothing and hold no limit.
+@serverOnly
+query authSession assistantSessionsForUser {
+  args {
+    userId  string!
+  }
+  filter   row => row.source == "assistant" && row.userId == args.userId && row.revokedAt == "" && row.expiresAt > now
+  sort     "firstAuthenticatedAt", "desc"
   paginate 50
   shape    authSessionAdminSummary
 }
@@ -771,9 +879,10 @@ query authSession liveAuthSessionsForClientSystem {
 // sessionsForSubjectAdmin - another person's sessions, for an operator
 // ====================================================================
 //
-// The read behind an operator's view of somebody's recent sessions. It is a
-// SECOND query over the same rows as authSessionsForSelfIncludingRevoked
-// rather than a reuse of it, and the difference is the point.
+// The read behind an operator's view of somebody's recent sessions, one of
+// which they may end (the builtin revokeUserSession). It is a SECOND query over
+// the same rows as authSessionsForSelfIncludingRevoked rather than a reuse of
+// it, and the difference is the point.
 //
 // THE GATE. Its sibling answers about the CALLER and takes no argument at all
 // -- exactly right for the revoke handlers it backs, and useless to an
@@ -781,9 +890,9 @@ query authSession liveAuthSessionsForClientSystem {
 // @requiresCapability("update", "principal"): the engine refuses the call
 // below that grant.
 //
-// Those are the only two shapes a session read may take. What must never come
-// back is the third: an argument with no gate, which would let any signed-in
-// caller read anyone's sessions.
+// Those are the only two shapes a client's session read may take. One with an
+// argument and no gate would be held to the concept's tier, and answer with the
+// caller's own rows whoever it was asked about.
 //
 // THE SHAPE. authSessionFull carries tokenHash, refreshTokenHash and
 // previousRefreshTokenHash. An operator reading somebody's sessions does not
@@ -799,14 +908,15 @@ query authSession liveAuthSessionsForClientSystem {
 // operator is by definition asking about somebody else. Two scopes, two
 // reads, each stating its own.
 //
-// v1:identity:authSession declares no @rowAuthz tier, which is why this query
-// has to carry its own gate rather than inheriting one. That is a known gap,
-// not an oversight here -- see the concept and
-// component/memql/rowauthz_undeclared_gate_test.go.
+// The gate decides the whole answer: the concept's tier answers a person with
+// their own sessions, and its `gatedQueries` leaves a query that states who may
+// call it to that statement. It is so for this query called by itself. Under a
+// refine or a sort of the caller's own, which would judge fields the shape
+// leaves out, the tier decides again.
 //
 // BOTH SPELLINGS. A client sends the BARE id, as every client must (clients
 // never compose a canonical id), and a session row stores its person in one
-// of two spellings: "Both spellings of the person" on
+// of two spellings: "The person, in either spelling" on
 // authSessionsForSelfIncludingRevoked above says which sign-in writes which.
 // Compared literally, the bare argument would find only the person's first
 // session. So the filter asks for both spellings of the id it is given, bare
@@ -830,26 +940,15 @@ query authSession sessionsForSubjectAdmin {
 // authSessionsForSelf - The caller's own live sessions
 // =====================================================
 //
-// The self-service read of a person's own live sessions.
-// Every other authSession query in this file is a SERVER read: by token
-// hash for the auth hot path, by refresh hash for rotation, by subject for
-// the revoke fan-out. This one is a PERSON read, and it is shaped and
-// filtered differently for that reason.
+// The self-service read of a person's own live sessions. The other authSession
+// queries in this file serve the server or an administrator. This one is a
+// PERSON read, and it is shaped and filtered differently for that reason.
 //
-// OWNED TIER. `row.userId == actor.userId`, so the query answers about the caller
-// and nobody else -- there is no argument to point it at another person,
-// which is what makes it safe to reach from a client at all.
-//
-// WHY userId AND NOT subject. authSessionsForSelfIncludingRevoked keys on
-// `subject` because it runs BEFORE anything is certain about the user row: a session
-// is written at token-issuance time, which can race ahead of the first-login
-// user insert. This query runs for a signed-in caller, so actor.userId is
-// populated by definition. The concept's own description says subject is the
-// canonical key and userId is "optional because rows are written at
-// token-issuance time" -- so a row whose userId never landed is invisible
-// here. That is the honest trade: showing rows this caller might not own,
-// by matching a subject that is not gated by the row-authz tier, would be
-// the worse failure.
+// OWNED TIER. `row.userId == actor.userId`, which is the concept's own rule, so
+// the query answers about the caller and nobody else -- there is no argument to
+// point it at another person, which is what makes it safe to reach from a
+// client at all. In either spelling of the person: see
+// authSessionsForSelfIncludingRevoked.
 //
 // LIVE ONLY. Revoked and expired rows are excluded -- the read's purpose is
 // "what can currently enter my account", and a list padded with dead rows
@@ -882,6 +981,9 @@ query authSession authSessionsForSelf {
 // Backs the identity service's live settings, which override env
 // defaults without redeploying.
 //
+// Whoever may change a setting reads them all: the capability is the one the
+// identity service asks for before it writes one (auth.AtLeastAdmin).
+//
 // Returns:
 //   Array with 0 or 1 cluster-settings record in clusterSettingsFull shape.
 //   Empty until first-run setup has written the row -- callers fall
@@ -898,7 +1000,8 @@ query authSession authSessionsForSelf {
 // before the SQL WHERE clause is built, so it correctly matches the
 // row the writer inserted via createClusterSettings(id: "cluster", ...).
 
-/// Latest singleton cluster-settings row, pinned to id=cluster.
+/// Latest singleton cluster-settings row, pinned to id=cluster. For whoever may change one.
+@requiresCapability("create", "principal")
 query clusterSettings clusterSettingsCurrent {
   filter  row => row.id == "cluster"
   shape   clusterSettingsFull
@@ -967,6 +1070,9 @@ query auditEvent expiredAuditEvents {
 /// load-bearing: the name says `Consumed`, so the consumedAt gate keeps the result set
 /// to spent-then-expired codes and never sweeps an unspent-but-expired code that a redemption is
 /// still racing against.
+///
+/// Scoping it to actor.userId is not the fix: a sweep is about everybody's codes.
+@serverOnly
 @unbounded("expired consumed auth-code GC sweep -- an internal sweep that must see all")
 query authCode expiredConsumedAuthCodes {
   args {
@@ -995,7 +1101,8 @@ query authCode expiredConsumedAuthCodes {
 //   Zero or more magic-link request rows in magicLinkRequestFull shape.
 //
 
-/// Magic-link requests whose expiresAt is before the supplied cutoff.
+/// Magic-link requests whose expiresAt is before the supplied cutoff. The expiry sweep's own.
+@serverOnly
 @unbounded("expired magic-link GC sweep -- an internal sweep that must see all")
 query magicLinkRequest expiredMagicLinkRequests {
   args {
@@ -1024,8 +1131,9 @@ query magicLinkRequest expiredMagicLinkRequests {
 //   Zero or more access-request rows in accessRequestFull shape.
 //
 
-/// Pending access requests, created before createdBefore when it is supplied; the expiry sweep
-/// expires each one it returns.
+/// Pending access requests, created before createdBefore when it is supplied. The expiry sweep's
+/// own: it expires each one it returns.
+@serverOnly
 @unbounded("expired pending access-request sweep -- an internal sweep that must see all")
 query accessRequest expiredPendingAccessRequests {
   args {
@@ -1035,25 +1143,43 @@ query accessRequest expiredPendingAccessRequests {
   shape   accessRequestFull
 }
 
-// invitationById - Look Up an Invitation by ID
-// ============================================
+// invitationById / invitationByIdSystem - Look Up an Invitation by ID
+// ===================================================================
 //
-// Returns a single invitation record by its full node ID. Zero or one
-// result. Used by handlers that already hold an invitation ID (e.g. the
-// resend/cancel flow) to read the current version before writing an
-// update.
+// Each returns a single invitation record by its full node ID. Zero or one
+// result. They differ in who asks and in what is shown.
+//
+// invitationById is for whoever may invite (auth.CanAdmitPeople), in the shape
+// that pendingUserInvitations and invitationsForAccount have, without the hashes.
+//
+// invitationByIdSystem is the identity service's own: the handlers that already
+// hold an invitation ID (the redeem and withdraw flows) read the current version
+// before writing an update, and they need the hashes, so it is @serverOnly.
 //
 // Arguments:
 //   invitationId (string) - Full node ID, e.g. v1:identity:invitation:<uuid>
 //
 
-/// Returns the invitation with the given id. Zero or one result.
-@unbounded("invitation by id (guarded) -- bounded to a single row")
+/// Returns the invitation with the given id, without its hashes. For whoever may invite. Zero or
+/// one result.
+@requiresCapability("create", "admission")
+@unbounded("invitation by id -- bounded to a single row")
 query invitation invitationById {
   args {
     invitationId  string!
   }
-  filter  row => args.invitationId == nil || row.id == args.invitationId
+  filter  row => row.id == args.invitationId
+  shape   invitationAdminSummary
+}
+
+/// Returns the invitation with the given id, hashes included. Zero or one result.
+@serverOnly
+@unbounded("invitation by id -- bounded to a single row")
+query invitation invitationByIdSystem {
+  args {
+    invitationId  string!
+  }
+  filter  row => row.id == args.invitationId
   shape   invitationFull
 }
 
@@ -1072,6 +1198,7 @@ query invitation invitationById {
 // makes an invitation flow impossible to support.
 
 /// Returns the kind="user" invitation whose tokenHash matches the argument. Zero or one result.
+@serverOnly
 @unbounded("invitation by unique tokenHash -- a credential lookup bounded to a single row")
 query invitation userInvitationByTokenHash {
   args {
@@ -1104,6 +1231,7 @@ query invitation userInvitationByTokenHash {
 //
 
 /// Returns the magic-link request whose tokenHash matches the argument. Zero or one result.
+@serverOnly
 @unbounded("magic-link request by unique tokenHash -- a credential lookup bounded to a single row")
 query magicLinkRequest magicLinkRequestByTokenHash {
   args {
@@ -1247,28 +1375,40 @@ query identity patIdentitiesForSelf {
   shape   patSummary
 }
 
-// patIdentityById - Lookup PAT row by id (full shape, includes keyHash)
-// ==========================================================================
+// patIdentityById / patIdentityByIdSystem - Lookup PAT row by id
+// ==============================================================
 //
-// Returns the PAT identity row in identityFull shape -- includes the
-// credentials.keyHash field. Used by the revoke / bump-lastUsedAt
-// paths which need to re-stamp the keyHash on the new version row
-// (MemQL is append-only; updates write a new version that must
-// preserve every variant-discriminator field).
+// patIdentityById is the administrators' look at one of a person's tokens,
+// behind the capability patIdentitiesForUser asks for and in its shape, which
+// leaves the credentials out.
 //
-// NEVER hand this to a client -- it carries the SHA-256 hash of the
-// token, which while not the plaintext should still stay server-side.
+// patIdentityByIdSystem returns the row in identityFull shape -- includes the
+// credentials.keyHash field. The revoke / bump-lastUsedAt paths need it to
+// re-stamp the keyHash on the new version row (MemQL is append-only; updates
+// write a new version that must preserve every variant-discriminator field).
+// It is @serverOnly: the SHA-256 hash of a token, while not the plaintext,
+// stays server-side.
 //
 // Arguments:
 //   identityId (string, required) - the v1:identity:identity id
 //
 // Returns:
-//   Zero or one identity row in identityFull shape.
+//   Zero or one identity row.
 //
 
-/// Lookup a PAT identity by id (full shape, includes keyHash). Server-side only -- never hand it to
-/// a client.
+/// Lookup a PAT identity by id, without its credentials.
+@requiresCapability("update", "principal")
 query identity patIdentityById {
+  args {
+    identityId  string!
+  }
+  filter  row => identityIsApiKey(row) && row.id == args.identityId
+  shape   patSummary
+}
+
+/// Lookup a PAT identity by id (full shape, includes keyHash).
+@serverOnly
+query identity patIdentityByIdSystem {
   args {
     identityId  string!
   }
@@ -1300,6 +1440,7 @@ query identity patIdentityById {
 //
 
 /// Hot-path PAT lookup by keyHash for the gRPC interceptor. Returns active + inactive rows.
+@serverOnly
 @unbounded("PAT identity by unique credential keyHash -- bounded to a single row")
 query identity patIdentityByKeyHash {
   args {
@@ -1358,34 +1499,28 @@ query accessRequest pendingAccessRequestsForEmail {
 // v1:identity:authActivity -- the routine-mechanics log
 // ===================================================================
 //
-// The concept declares @rowAuthz(owner="actorUserId", clusterOwner), so
-// the engine ANDs `(actorUserId==actor.userId)||(actor.isClusterOwner==true)`
-// (the injected predicate, in the internal query form's spelling) into every
-// read below whether the author wrote it or not.
+// The concept declares @rowAuthz(owner="actorUserId", gatedQueries), so a
+// person reads their own rows and a query that states who may call it answers
+// for itself.
 //
-// WHY THE ROLL-UP IS CLUSTER-OWNER-GATED AND NOT OWNER-OR-ADMIN.
-// The composite tier's escape is `isClusterOwner`, which is the `owner`
-// ROLE alone. A read gated to owner-or-admin would pass for an admin
-// and then be narrowed by the tier to that admin's OWN rows -- the same
-// confidently-wrong answer dsl/identity/concepts.memql records for
-// searchUsers over a self-scoped tier. So the two reads split by what
-// the tier can actually express: recentAuthActivity is the operator
-// roll-up (cluster owner, every user's rows) and authActivityForSelf is
-// the per-user read (anyone, their own rows). A non-owner admin uses the
-// second one, and sees exactly what it says.
+// WHY THE ROLL-UP IS THE CLUSTER OWNER'S AND NOT AN ADMINISTRATOR'S. When and
+// where from everybody signs in is the operator's to look at, as the audit log
+// is (v1:identity:auditEvent, `clusterOwner`). So the two reads split:
+// recentAuthActivity is the operator roll-up (cluster owner, every user's rows)
+// and authActivityForSelf is the per-user read (anyone, their own rows). An
+// administrator who is not the owner uses the second one, and sees exactly what
+// it says.
 
 /// Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: cluster
-/// owner only, because that is the one role the concept's composite tier lets past the
-/// per-user narrowing (see the block above). Optional sessionId narrows to one device's story;
+/// owner only (see the block above). Optional sessionId narrows to one device's story;
 /// optional actorUserId narrows to one person's.
-@actor
+@requiresRank("owner")
 query authActivity recentAuthActivity {
   args {
     sessionId    string
     actorUserId  string
   }
-  filter  row => actor.isClusterOwner == true
-              && (args.sessionId == nil || row.sessionId == args.sessionId)
+  filter  row => (args.sessionId == nil || row.sessionId == args.sessionId)
               && (args.actorUserId == nil || row.actorUserId == args.actorUserId)
   sort     "occurredAt", "desc"
   paginate 50
@@ -1393,8 +1528,8 @@ query authActivity recentAuthActivity {
 }
 
 /// The caller's OWN authentication mechanics, newest first -- which devices refreshed their
-/// session and when. Available to every authenticated user, which is the point of the composite
-/// tier: a person can see the activity on their own account without an operator's help, and
+/// session and when. Available to every authenticated user, which is the point of the row's
+/// owner: a person can see the activity on their own account without an operator's help, and
 /// "a device I do not recognise refreshed my session" is the signal they are best placed to spot.
 @actor
 query authActivity authActivityForSelf {
@@ -1419,21 +1554,15 @@ query authActivity authActivityForSelf {
 /// question is "did ANY session retire this hash", asked precisely because the presenter is not the
 /// person who owns it.
 ///
-/// It reads under actor.isClusterOwner==true because its only caller is the identity service
-/// running it under its OWN operator identity. The alternative would be a read-path escape hatch
-/// in the enforcement layer, which is strictly worse: a bypass is available to every caller that
-/// can reach it, whereas an identity is only as powerful as the queries it is used for.
-///
 /// Detection reaches back exactly as far as MEMQL_IDENTITY_AUTH_ACTIVITY_RETENTION_DAYS (default
 /// 30). The default exceeds both the 14-day idle timeout and the 30-day refresh TTL, so a token
 /// older than the window is already dead on its own account.
 @serverOnly
-@actor
 query authActivity authActivityByRetiredHash {
   args {
     retiredTokenHash  string!
   }
-  filter  row => actor.isClusterOwner == true && row.retiredTokenHash == args.retiredTokenHash
+  filter  row => row.retiredTokenHash == args.retiredTokenHash
   sort     "occurredAt", "desc"
   paginate 10
   shape   authActivityFull
@@ -1501,6 +1630,29 @@ query user userByEmail {
   shape   userFull
 }
 
+/// The people whose address contains this one, in any letter case, suspended or not -- SERVER-SIDE
+/// ONLY, full row.
+///
+/// An address belongs to somebody while they are suspended as well: nobody new is made for it, and
+/// lifting the suspension lets them in again as who they are. The identity service reads this
+/// before it makes somebody new for an address, and an administrator's operation does before it
+/// lifts a suspension. includes() narrows what is read. The caller reads every page and compares
+/// the address whole, in any letter case. An account that was deleted has no address any more, so
+/// it is never here. Whoever signs in is found with userByEmail.
+///
+/// @serverOnly for userByEmail's reasons: it is asked while nobody is signed in yet, so there is no
+/// actor to scope it to, and it projects userFull for an address that anybody can name.
+@serverOnly
+query user usersByEmailIncludingInactive {
+  args {
+    primaryEmail  string!
+  }
+  filter   row => row.primaryEmail.includes(args.primaryEmail, true)
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape    userFull
+}
+
 // userById - Get user by id
 // ==============================
 //
@@ -1554,13 +1706,35 @@ query user userById {
 /// client-originated call reaching this name is refused by name.
 ///
 /// Callers must stamp auth.ContextWithInternalOrigin: the identity resolver
-/// and the identity service.
+/// and the identity service. The accountDeletionSweep automation, which reads a
+/// person again before it deletes them, runs with it.
 @serverOnly
 query user userByIdSystem {
   args {
     userId  string!
   }
   filter  row => row.id == args.userId && isActiveRecord(row)
+  shape   userFull
+}
+
+/// Get a user by id, suspended or not -- SERVER-SIDE ONLY, full row, no caller scoping.
+///
+/// The administrators' operations read it to learn whose session, personal access token or badge
+/// they are asked to end, whom they are asked to take out of a group, whose grant they are asked
+/// to take back, whose suspension they are asked to lift, or the deletion of whose account they
+/// are asked to call off, and so who may: a person's role decides that, and a suspension does not
+/// change it. Scoping it to actor.userId is not the fix: it names somebody else, and the operation
+/// has asked who the caller is before it reads. Whatever lets a person in reads userByIdSystem,
+/// which finds active people only.
+///
+/// Callers must stamp auth.ContextWithInternalOrigin (component/identity/adminops,
+/// integrations/groups and integrations/rbac).
+@serverOnly
+query user userByIdIncludingInactive {
+  args {
+    userId  string!
+  }
+  filter  row => row.id == args.userId
   shape   userFull
 }
 
@@ -1596,7 +1770,12 @@ query user userLegalAcceptanceById {
 /// above, and its whole value is that a caller can resolve a name WITHOUT
 /// reaching userFull. The pairing is the point: the wide read is @serverOnly,
 /// the narrow one is open.
+///
+/// The capability is what every role that reads anything holds. It says to the
+/// tier of v1:identity:user, which answers a person with their own row, that
+/// this query states who may call it.
 @public
+@requiresCapability("read", "data")
 query user userDisplayById {
   args {
     userId  string!
@@ -1633,7 +1812,8 @@ query user currentUser {
 // Returns the cardinality of the active-user set as a self-describing
 // {count, atLeast} aggregate, computed server-side via the `count` query
 // directive. Mirrors activeUsers' filter without the optional role
-// filter, for callers that need only the count.
+// filter, for callers that need only the count. An administrator's: how many
+// people there are is not a member's to know.
 //
 // Returns:
 //   {count: N, atLeast: B} -- N is the number of active v1:identity:user
@@ -1642,6 +1822,7 @@ query user currentUser {
 
 /// Count of active v1:identity:user rows. Returns a {count, atLeast} aggregate: past the engine's
 /// window, `count` is the window and `atLeast` is true.
+@requiresRank("admin")
 query user userCount {
   filter  row => isActiveRecord(row)
   count
@@ -1695,7 +1876,7 @@ query user usersInDeletionCooldown {
 // before `scheduledBefore` when it is supplied. The
 // accountDeletionSweep logic supplies the cutoff
 // (now - MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS), and the cron's `for`
-// loop calls deleteUserHard for each row.
+// loop calls deleteUserHard for each row whose request still stands.
 //
 // Active-only: a user already hard-deleted (active=false, PII
 // scrubbed) is filtered out so a re-run of the sweep doesn't churn
@@ -1758,6 +1939,7 @@ query user usersScheduledForDeletion {
 
 /// Device-grant polling lookup by deviceCodeHash. Returns rows in every status so the token
 /// endpoint can emit the RFC-specified error rather than a generic invalid_grant.
+@serverOnly
 @unbounded("device code by unique deviceCodeHash -- a credential lookup bounded to a single row")
 query deviceCode deviceCodeByDeviceCodeHash {
   args {
@@ -1769,6 +1951,7 @@ query deviceCode deviceCodeByDeviceCodeHash {
 
 /// Verification lookup by userCodeHash. Returns rows in every status so /device can tell the person
 /// "already approved" / "denied" / "expired" apart from "no such code".
+@serverOnly
 @unbounded("device code by unique userCodeHash -- a credential lookup bounded to a single row")
 query deviceCode deviceCodeByUserCodeHash {
   args {
@@ -1797,6 +1980,7 @@ query deviceCode deviceCodeByUserCodeHash {
 
 /// Hot-path badge lookup by keyHash for the operator grant exchange. Returns active + inactive
 /// rows.
+@serverOnly
 @unbounded("badge identity by unique credential keyHash -- bounded to a single row")
 query identity badgeByKeyHash {
   args {
@@ -1806,19 +1990,28 @@ query identity badgeByKeyHash {
   shape   identityFull
 }
 
+/// One badge by its id, whoever's it is. The operations that end a badge read it to know whose it
+/// is before they write (component/identity/adminops, badges.go).
+///
+/// Scoping it to actor.userId is not the fix: an owner or admin ends the badges of the people they
+/// manage. Who may is decided by those operations, under internal origin.
+@serverOnly
+query identity badgeById {
+  args {
+    identityId  string!
+  }
+  filter  row => identityIsBadge(row) && row.id == args.identityId
+  shape   identityFull
+}
+
 // badgesForSelf
 // =============
 //
 // Lists every badge identity owned by the CALLER (who registered what
 // badge, when) without exposing the keyHash as a credential.
 //
-// There is no userId argument BY DESIGN -- see patIdentitiesForSelf above.
-// It follows the SELF half of the PAT split rather than getting an admin
-// arm: the revoke path uses it to check that the caller owns the badge
-// being revoked, and nothing needs to read another user's badges. An admin
-// badge read, if one is ever needed, gets its OWN gated query mirroring
-// patIdentitiesForUser -- rather than a userId argument being added back
-// here.
+// There is no userId argument BY DESIGN -- see patIdentitiesForSelf above. The
+// badges of somebody else are badgeIdentitiesForUser's, which is gated.
 //
 /// List the CALLING user's own badge identities. Projects identitySummary
 /// (id / userId / label / active) -- NEVER credentials, so the badge keyHash
@@ -1826,6 +2019,26 @@ query identity badgeByKeyHash {
 @actor
 query identity badgesForSelf {
   filter  row => identityIsBadge(row) && row.userId == actor.userId
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape    identitySummary
+}
+
+/// List the badge identities of ANOTHER user, active and ended, the newest first. The operator arm
+/// of the split, as patIdentitiesForUser is for tokens: use badgesForSelf for one's own.
+///
+/// Whoever ends a badge names it by its id (RevokeBadgeMsg), and this is where the id of somebody
+/// else's comes from. `update` on `principal`, as the other reads about what a person signs in
+/// with ask for. Who may end whose is decided by the operation (component/identity/adminops,
+/// badges.go), which compares the two.
+///
+/// Projects identitySummary, NEVER credentials: a badge's keyHash is the hash of a short number.
+@requiresCapability("update", "principal")
+query identity badgeIdentitiesForUser {
+  args {
+    userId  string!
+  }
+  filter  row => identityIsBadge(row) && row.userId == args.userId
   sort     "row.createdAt", "desc"
   paginate 50
   shape    identitySummary
@@ -1863,6 +2076,7 @@ query identity badgesForSelf {
 //   Zero or one identity row in identityFull shape.
 
 /// Look up a passkey identity by its base64url credential id. Returns active + inactive rows.
+@serverOnly
 @unbounded("passkey identity by unique credential id -- bounded to a single row")
 query identity passkeyByCredentialId {
   args {
@@ -1889,13 +2103,15 @@ query identity passkeyByCredentialId {
 // at a second one -- could match a subject from one directory against a row
 // created by another.
 //
-// @serverOnly is NOT needed: this reads a row that stores no secret. The oidc
-// variant's credentials are the (issuer, subject) pair the provider asserted,
-// which is public in the sense that matters -- possession of it authenticates
-// nobody, exactly as a passkey's COSE public key does not.
+// @serverOnly although the row stores no secret: the (issuer, subject) pair is
+// the provider's assertion, and possession of it authenticates nobody, exactly
+// as a passkey's COSE public key does not. What the row does say is which person
+// here is which person there, and only the callback, which holds a verified id
+// token for the pair, has a reason to ask.
 
 /// Resolve the upstream-provider link for one (issuer, subject) pair. Empty when this person has
 /// never signed in through the provider on this cluster.
+@serverOnly
 @unbounded("upstream identity by unique (issuer, subject) -- bounded to a single row")
 query identity oidcIdentityBySubject {
   args {
@@ -2207,6 +2423,7 @@ query identity nodeTokenIdentityById {
 }
 
 /// Enrolment-token lookup by tokenHash for the enrolment redeem path.
+@serverOnly
 @unbounded("enrolment token by unique tokenHash -- a credential lookup bounded to a single row")
 query enrolmentToken enrolmentTokenByHash {
   args {
@@ -2216,23 +2433,39 @@ query enrolmentToken enrolmentTokenByHash {
   shape   enrolmentTokenFull
 }
 
+/// Every enrolment link that can still be used -- for whom, issued by whom, and until when. The
+/// newest first.
+///
+/// The list a revoke acts on (IdentityAdmin.revoke_enrolment_link takes the id), so it asks for
+/// what issuing and revoking a link ask for, `create` on `admission` (auth.CanAdmitPeople). A link
+/// that went to the wrong person has to be revoked before it is used, and whoever revokes it is not
+/// always who issued it.
+///
+/// A link that was used, revoked or has expired is over, so it is not here. The audit trail has it.
+@requiresCapability("create", "admission")
+query enrolmentToken pendingEnrolmentLinks {
+  filter  row => (row.consumedAt == nil || row.consumedAt == "")
+    && (row.revokedAt == nil || row.revokedAt == "")
+    && row.expiresAt > now
+  sort     "row.createdAt", "desc"
+  paginate 50
+  shape    enrolmentLinkSummary
+}
+
 // recoveryKeyByHash
 // =================
 //
 // The redeem path's one lookup: hash the presented `Authorization: Recovery`
 // bearer and find the row.
 //
-// IT DECLARES NO @rowAuthz TIER, AND THAT IS THE SAME ARGUMENT
-// enrolmentTokenByHash RECORDS, not an oversight. This read runs PRE-ACTOR by
-// construction: the key IS the credential, and it exists precisely so a person
-// holding no other credential can obtain one. At lookup time `actor.userId` is
-// the empty string, so ANY owner tier would compare the row's userId against
-// "" , match nothing, and turn every redemption into a silent "invalid" -- a
-// break-glass credential that never works, failing in the one direction nobody
-// tests.
-//
-// It is registered in component/memql/rowauthz_undeclared_gate_test.go with
-// this reason, so the position is stated rather than merely occupied.
+// @serverOnly, AND THAT IS THE SAME ARGUMENT enrolmentTokenByHash RECORDS.
+// This read runs PRE-ACTOR by construction: the key IS the credential, and it
+// exists precisely so a person holding no other credential can obtain one. At
+// lookup time `actor.userId` is the empty string, so held to the row's owner it
+// would compare the row's userId against "" , match nothing, and turn every
+// redemption into a silent "invalid" -- a break-glass credential that never
+// works, failing in the one direction nobody tests. The concept's
+// `gatedQueries` leaves a @serverOnly query to that.
 //
 // The compensating controls are the ones the enrolment token uses: the lookup
 // is by a 256-bit digest, a per-IP limiter guards both ceremony halves, and
@@ -2252,7 +2485,7 @@ query enrolmentToken enrolmentTokenByHash {
 /// at lookup time actor.userId is the empty string. A self-scoped filter would compare the row's
 /// userId against "", match nothing, and turn every redemption into a silent "invalid" -- a
 /// break-glass credential that never works, failing in the one direction nobody tests. Same
-/// circularity enrolmentTokenByHash records; registered in rowauthz_undeclared_gate_test.go.
+/// circularity enrolmentTokenByHash records.
 @unbounded("recovery key by unique keyHash -- a credential lookup bounded to a single row")
 @serverOnly
 query identity recoveryKeyByHash {
@@ -2300,21 +2533,18 @@ query identity activeRecoveryKeys {
 
 /// Every pending user invitation on this cluster -- who was invited, by whom, and until when.
 ///
-/// The "who is still outstanding" read, and the list a revoke acts on.
-/// Developer and above: an invitation names an address somebody chose to
-/// invite, which is not a fact every authenticated reader is owed -- but it is
-/// one every caller who can ISSUE an invitation needs, and developer can
-/// (auth.CanAdmitPeople). A FLOOR rather than a grant: the three roles that
-/// can issue are a contiguous top of the ladder, which is what `@requiresRank`
-/// says, and a floor also admits a custom role at that rung, which a list of
-/// role names never could. A caller able to send invitations and unable to see
-/// the outstanding ones cannot revoke a link sent to the wrong address, which
-/// is the one repair this list exists for.
+/// The "who is still outstanding" read, and the list a revoke acts on. An
+/// invitation names an address somebody chose to invite, which is not a fact
+/// every authenticated reader is owed. It is one every caller who can ISSUE an
+/// invitation needs, so this asks for what issuing and revoking one ask for,
+/// `create` on `admission` (auth.CanAdmitPeople). A caller able to send
+/// invitations and unable to see the outstanding ones cannot revoke a link sent
+/// to the wrong address, which is the one repair this list exists for.
 ///
 /// `row.kind == "user"` is load-bearing rather than decorative: the concept's
 /// `guest` kind is not an invitation to this cluster, and its rows must not
 /// appear here.
-@requiresRank("developer")
+@requiresCapability("create", "admission")
 query invitation pendingUserInvitations {
   args {
     search string
@@ -2406,12 +2636,17 @@ query group groupById {
   shape   groupFull
 }
 
+// BOTH SPELLINGS of the account's id, as the call has it and as the row does: an
+// account's own group is stored with the bare one, and a group that somebody
+// makes in the account with the full one. The concept is written out because the
+// name `account` is another concept in this folder.
+
 /// The active groups tied to one account.
 query group groupsForAccount {
   args {
     accountId  string!
   }
-  filter  row => row.accountId == args.accountId && statusIsActive(row)
+  filter  row => (row.accountId == canonicalId(args.accountId, "v1:accounts:account") || row.accountId == shortId(args.accountId)) && statusIsActive(row)
   shape   groupFull
   sort    "name", "asc"
 }

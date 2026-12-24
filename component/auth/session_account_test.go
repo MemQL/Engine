@@ -104,3 +104,13 @@ func TestAnEmptyActorOrAnUnknownSetByBindsNothing(t *testing.T) {
 		}
 	}
 }
+
+// An assistant works in the one account its connection was made for, and says
+// so in a word of its own: no person chose it for this session.
+func TestAConnectionBindsTheAccountItWasMadeFor(t *testing.T) {
+	ctx := ContextWithSessionAccount(ContextWithUserActor(context.Background(), "a"), "a",
+		SessionAccount{Account: "v1:accounts:account:a2", SetBy: SessionAccountConnection})
+	if got, ok := SessionAccountFromContext(ctx); !ok || got != (SessionAccount{Account: "a2", SetBy: "connection"}) {
+		t.Fatalf("got (%+v, %v)", got, ok)
+	}
+}

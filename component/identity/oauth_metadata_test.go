@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestOAuthServerMetadataHandler(t *testing.T) {
@@ -156,4 +158,91 @@ func hasDoubleSlash(s string) bool {
 		}
 	}
 	return false
+}
+
+// An instance that accepts an assistant known by the address of its metadata
+// document says that it accepts such client ids, to clients that hold no
+// secret and without opening self-registration. Any other instance says
+// nothing about it.
+func TestMetadataSaysClientAddressesAreAccepted(t *testing.T) {
+	named := helper
+	named.ClientId = "helper-app"
+	for name, tc := range map[string]struct {
+		door    string
+		clients []RegisteredClient
+		want    bool
+	}{
+		"an assistant with an address":    {helperDoor, []RegisteredClient{helper}, true},
+		"an assistant without an address": {helperDoor, []RegisteredClient{named}, false},
+		"no door":                         {"", []RegisteredClient{helper}, false},
+		"no assistant":                    {helperDoor, nil, false},
+	} {
+		h := OAuthServerMetadataHandler(Config{BaseURL: "https://identity.example.test",
+			AssistantDoorURL: tc.door, RegisteredClients: tc.clients})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+
+		var raw map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatalf("%s: body not JSON: %v; body=%s", name, err, rec.Body.String())
+		}
+		got, present := raw["client_id_metadata_document_supported"]
+		if tc.want && got != true {
+			t.Errorf("%s: client_id_metadata_document_supported = %v, want true", name, got)
+		}
+		if !tc.want && present {
+			t.Errorf("%s: client_id_metadata_document_supported is present (%v)", name, got)
+		}
+		methods, _ := raw["token_endpoint_auth_methods_supported"].([]any)
+		if len(methods) != 1 || methods[0] != "none" {
+			t.Errorf("%s: token_endpoint_auth_methods_supported = %v, want none", name, methods)
+		}
+		if v, present := raw["registration_endpoint"]; present {
+			t.Errorf("%s: registration_endpoint is present (%v)", name, v)
+		}
+	}
+}
+
+// An instance that accepts an assistant names itself as iss in every answer that
+// goes back to a callback, and its metadata says so (RFC 9207): a client that has
+// read this may refuse an answer without it. The metadata of any other instance
+// says nothing about iss, because a client there gets an answer without it, and
+// may know of no other. The whole document is compared, so that nothing comes or
+// goes unnoticed in either state.
+func TestMetadataSaysThatAnAnswerNamesItsIssuerWithAssistantsOn(t *testing.T) {
+	board := RegisteredClient{ClientId: "board", RedirectURIs: []string{"https://board.example.test/callback"}}
+	named := helper
+	named.ClientId = "helper-app"
+	for name, tc := range map[string]struct {
+		door    string
+		clients []RegisteredClient
+		more    string
+	}{
+		"assistants on": {helperDoor, []RegisteredClient{board, helper},
+			`, "authorization_response_iss_parameter_supported": true, "client_id_metadata_document_supported": true`},
+		"assistants on, by a name": {helperDoor, []RegisteredClient{board, named},
+			`, "authorization_response_iss_parameter_supported": true`},
+		"assistants off": {"", []RegisteredClient{board}, ""},
+		"no assistant":   {helperDoor, []RegisteredClient{board}, ""},
+		"no door":        {"", []RegisteredClient{board, helper}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			OAuthServerMetadataHandler(Config{BaseURL: "https://identity.example.test", OAuthDCREnabled: true,
+				AssistantDoorURL: tc.door, RegisteredClients: tc.clients,
+			}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+			require.JSONEq(t, `{
+				"issuer": "https://identity.example.test",
+				"authorization_endpoint": "https://identity.example.test/authorize",
+				"token_endpoint": "https://identity.example.test/oauth/token",
+				"registration_endpoint": "https://identity.example.test/register",
+				"device_authorization_endpoint": "https://identity.example.test/device/code",
+				"jwks_uri": "https://identity.example.test/.well-known/jwks.json",
+				"response_types_supported": ["code"],
+				"grant_types_supported": ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
+				"code_challenge_methods_supported": ["S256"],
+				"token_endpoint_auth_methods_supported": ["none"]`+tc.more+`
+			}`, rec.Body.String())
+		})
+	}
 }

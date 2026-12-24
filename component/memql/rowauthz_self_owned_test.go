@@ -22,15 +22,15 @@ import (
 // that reads as a payload property named `id` and compiles to an entirely
 // different SQL path.
 //
-// The renderer may DECLINE this form. What it must never do is silently emit
-// a wrong predicate, which is exactly what the concatenation would do.
+// What it must never do is silently emit a wrong predicate, which is exactly
+// what the concatenation would do.
 func TestInjectedPredicate_SelfOwnedUsesRowNamespace(t *testing.T) {
 	got := InjectedPredicate(&langparser.RowAuthzDecl{
 		Tier:  langparser.RowAuthzOwned,
 		Owner: langparser.RowAuthzSelfOwnedField,
 	})
 	if got == "" {
-		t.Skip("InjectedPredicate declines to render the self-owned form, which is permitted")
+		t.Fatal("InjectedPredicate declines to render the self-owned form, so a read over such a concept carries no term of its tier")
 	}
 	if !strings.Contains(got, "row.id") {
 		t.Errorf("the self-owned predicate must name the row intrinsic as `row.id`. A bare `id` "+

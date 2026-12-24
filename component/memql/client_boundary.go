@@ -39,12 +39,13 @@ package memql
 // the account their work is marked for and nothing else, the primary account
 // included (approvedOperatorAccounts).
 //
-// WHERE IT IS ENFORCED. A read is cut where its plan carries the boundary node
+// WHERE IT IS ENFORCED. A read is cut where it carries the boundary node
 // (AccountScopeExpression.ContentConcept), which enforceRowAuthzOnPlan ANDs
-// onto every bound read of a boundary kind and accountScopeComparison in
+// onto every bound read of a boundary kind, readableCondition puts into every
+// other read that can reach one, and accountScopeComparison in
 // rowauthz_account.go lowers to contentPredicate. A row is refused where a gate
 // asks contentRowAllowed, which rowAuthzAdmitsMode does first for every row on
-// its way out, the unbound reads, graph expansion and the subscription gate
+// its way out, graph expansion and the subscription gate
 // included. A judged person's account scope is their allowed set
 // (resolveAccountScope), and the result cache keys their reads by
 // clientBoundaryFingerprint (planCacheSignature). An event hands an authored
@@ -422,10 +423,10 @@ type contentIdentityEntry struct {
 // the person is placed (clientAccountRoles). Every reader of the set reads the
 // one memoised here, however late it was first asked.
 type judgedActorEntry struct {
-	once   sync.Once
+	once   answerOnce
 	judged bool
 
-	setOnce sync.Once
+	setOnce answerOnce
 	set     allowedSet
 
 	// ownerOnce and owner are a third answer of the same kind: whether the
@@ -434,8 +435,29 @@ type judgedActorEntry struct {
 	// (primaryOwnerActs, client_boundary_cluster_owner.go). Fixed at its
 	// first ask, so the predicates, the row gate and the cache key built from
 	// it in one request agree.
-	ownerOnce sync.Once
+	ownerOnce answerOnce
 	owner     bool
+}
+
+// answerOnce works out one answer of a request at its first ask, and keeps it
+// with the first read that failed behind it. EVERY ASK IS TOLD OF THAT READ
+// (auth.NoteReadFailure), not the first alone: the list of failed reads belongs
+// to the context that asks, and one that was put on after the answer was worked
+// out would take a refusal nobody could work out for a right that is missing.
+//
+// Do is for an answer that is known without a read.
+type answerOnce struct {
+	sync.Once
+	failed error
+}
+
+func (a *answerOnce) read(ctx context.Context, work func(context.Context)) {
+	a.Do(func() {
+		reading, failures := auth.ContextHearingReadFailures(ctx)
+		work(reading)
+		a.failed = failures.Err()
+	})
+	auth.NoteReadFailure(ctx, a.failed)
 }
 
 // allowedSet is a judged actor's allowed set WITHOUT the unattended mark. The
@@ -451,7 +473,7 @@ type allowedSet struct {
 }
 
 type contentPredicateEntry struct {
-	once sync.Once
+	once answerOnce
 	expr ExpressionNode
 }
 
@@ -468,15 +490,18 @@ type contentPredicateEntry struct {
 // judged test and the allowed set built from it cannot split when a read
 // fails once and succeeds the next time, nor between the contexts of the
 // request, the person's own session included (storedRoleReadFailed).
+//
+// It is noted for whoever asks (auth.NoteReadFailure), also when the memo
+// answers: most callers refuse on it, as they refuse somebody with no role, and
+// a context that lists the failed reads can tell the two apart.
 func (e *MemQLEngine) contentIdentityRole(ctx context.Context, userID string) (role auth.Role, found bool, err error) {
-	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
-	if memo == nil {
-		return e.storedUserRole(ctx, userID)
-	}
 	entry := &contentIdentityEntry{}
-	cached, _ := memo.access.LoadOrStore(contentIdentityKey(BareShortId(userID)), entry)
-	entry = cached.(*contentIdentityEntry)
+	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
+		cached, _ := memo.access.LoadOrStore(contentIdentityKey(BareShortId(userID)), entry)
+		entry = cached.(*contentIdentityEntry)
+	}
 	entry.once.Do(func() { entry.role, entry.found, entry.err = e.storedUserRole(ctx, userID) })
+	auth.NoteReadFailure(ctx, entry.err)
 	return entry.role, entry.found, entry.err
 }
 
@@ -575,7 +600,7 @@ func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
 	if entry == nil {
 		return e.judgesPerson(ctx, ac)
 	}
-	entry.once.Do(func() { entry.judged = e.judgesPerson(ctx, ac) })
+	entry.once.read(ctx, func(ctx context.Context) { entry.judged = e.judgesPerson(ctx, ac) })
 	return entry.judged
 }
 
@@ -604,7 +629,7 @@ func (e *MemQLEngine) allowedSetFor(ctx context.Context) (allowedSet, bool) {
 	if entry == nil {
 		return e.resolveAllowedSet(ctx, ac), true
 	}
-	entry.setOnce.Do(func() { entry.set = e.resolveAllowedSet(ctx, ac) })
+	entry.setOnce.read(ctx, func(ctx context.Context) { entry.set = e.resolveAllowedSet(ctx, ac) })
 	return entry.set, true
 }
 
@@ -949,7 +974,7 @@ func (e *MemQLEngine) scopedContentPredicate(ctx context.Context, concept string
 	entry := &contentPredicateEntry{}
 	cached, _ := memo.access.LoadOrStore(contentPredicateKey{actor: ac, concept: concept, unattended: unattended}, entry)
 	entry = cached.(*contentPredicateEntry)
-	entry.once.Do(func() { entry.expr = e.contentPredicate(ctx, concept) })
+	entry.once.read(ctx, func(ctx context.Context) { entry.expr = e.contentPredicate(ctx, concept) })
 	return entry.expr
 }
 
@@ -1527,6 +1552,10 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 //     is enough to refuse: a credential minted for the person opens that
 //     account too.
 //
+// Somebody who is suspended is answered for as when they were active. They are
+// still in the accounts that placed them, and what they were given reaches them
+// again when the suspension is lifted.
+//
 // A FAILED READ ANSWERS FALSE WITH THE ERROR, never "in no client account".
 // The tolerant reader (clientAccountRoles) answers an empty set when a read
 // fails, which here would say the target belongs to nobody and let the caller
@@ -1541,13 +1570,16 @@ func (e *MemQLEngine) MayManageClientPerson(ctx context.Context, targetUserID st
 		return false, nil
 	}
 	role, found, err := e.contentIdentityRole(ctx, target)
+	if err == nil && !found {
+		role, found, err = e.storedRoleOf(ctx, target, true)
+	}
 	if err != nil {
 		return false, err
 	}
 	if found && auth.IsClusterOperator(role) {
 		return true, nil
 	}
-	theirs, err := e.readClientAccountRoles(ctx, target)
+	theirs, err := e.readAccountRoles(ctx, target, nil, true)
 	if err != nil {
 		return false, err
 	}

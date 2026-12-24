@@ -26,6 +26,9 @@ package memql
 //   - and in no active group tied to an account through an active membership:
 //     the answer the membership read a call makes gives (membershipsFor,
 //     len(accountIds) == 0), for every shape a membership and its group take.
+//     With separate ownership a membership of the primary account that came
+//     with a role on the instance alone (cameWithARole) is in neither answer,
+//     and a role scoped to that account is no place in it.
 //
 // An account's owner is in that account by the owner reference (inAccount),
 // but that reference reaches none of the account's rows: the account scope a
@@ -57,7 +60,8 @@ package memql
 // rule and writes at their first sign-in. It places nobody:
 //   - in the primary account. A role scoped to it is that person's account by
 //     rule, as primary staff are in it by rule, and the pass puts nobody there
-//     by itself;
+//     by itself. With separate ownership a role on the instance puts nobody in
+//     the organization, so there the holder is its owner's to take in;
 //   - in an account that is not active, whatever its group row says;
 //   - who has a membership row of that group in any status. A removed row is
 //     the account's decision, which placeAccountCreator leaves alone too, and
@@ -150,7 +154,8 @@ type AccountlessPerson struct {
 // directory, which keys rows the same way. It answers bare user ids, sorted.
 //
 // It reads only the state's users, groups and memberships, so which account
-// the state was loaded for does not matter. Each membership and group payload
+// the state was loaded for does not matter; primary is the primary account's
+// newest row. Each membership and group payload
 // is decoded once: asked person by person, the state would decode every
 // membership of the cluster for each person, and the pass asks while it holds
 // the authority lock.
@@ -165,12 +170,13 @@ type AccountlessPerson struct {
 // BOTH spellings of its id is one entry here (the one authorityRowsByBareID
 // keeps) and two rows to membershipsFor. The engine writes only the canonical
 // spelling.
-func accountlessFrom(s *accountAccessState) []string {
+func accountlessFrom(s *accountAccessState, primary memorynodes.MemoryNode) []string {
 	if s == nil {
 		return nil
 	}
-	groups := decodedGroups(s)
-	placed := map[string]bool{}
+	groups, organization := decodedGroups(s), accountRowPayload(primary)
+	separate := boolFromAny(organization["separateOwnership"])
+	placed, inPrimary, byARole := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, row := range s.members {
 		p := accountRowPayload(row)
 		if p == nil || strings.TrimSpace(stringFromAny(p["status"])) != "active" {
@@ -180,18 +186,30 @@ func accountlessFrom(s *accountAccessState) []string {
 		if user == "" || group == "" {
 			continue
 		}
-		if g := groups[group]; g != nil && strings.TrimSpace(stringFromAny(g["status"])) == "active" && strings.TrimSpace(stringFromAny(g["accountId"])) != "" {
-			placed[user] = true
+		if group == "acct-"+primaryAccountBareId() && cameWithARole(organization, p, user) {
+			byARole[user] = true
+		}
+		if g := groups[group]; g != nil && strings.TrimSpace(stringFromAny(g["status"])) == "active" {
+			switch BareShortId(strings.TrimSpace(stringFromAny(g["accountId"]))) {
+			case "":
+			case primaryAccountBareId():
+				inPrimary[user] = true
+			default:
+				placed[user] = true
+			}
 		}
 	}
 	out := []string{}
 	for uid, row := range s.users {
 		p := accountRowPayload(row)
-		if !activeAuthorityUser(p) || auth.IsRoleTestUser(uid) || placed[uid] {
+		if !activeAuthorityUser(p) || auth.IsRoleTestUser(uid) || placed[uid] || inPrimary[uid] && !byARole[uid] {
 			continue
 		}
 		role := auth.Role(stringFromAny(p["role"]))
-		if auth.IsClusterOperator(role) || standingAccountOfRole(groups, role) != "" {
+		if auth.IsClusterOperator(role) {
+			continue
+		}
+		if account := standingAccountOfRole(groups, role); account != "" && !(separate && account == primaryAccountBareId()) {
 			continue
 		}
 		out = append(out, uid)
@@ -291,7 +309,7 @@ func (e *MemQLEngine) recordAccountRequiredList(ctx context.Context, db *bun.DB)
 		// Over the state as the writer left it. Nobody the places were written
 		// for is listed either way: their role names an account whose own
 		// group stands, which keeps them off the list before they are placed.
-		accountless := accountlessFrom(self)
+		accountless := accountlessFrom(self, self.account)
 		if len(accountless) > 0 {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO account_required_list (user_id) SELECT unnest(?::text[])
 				ON CONFLICT (user_id) DO NOTHING`, pq.Array(accountless)); err != nil {
@@ -473,7 +491,11 @@ func (e *MemQLEngine) accountlessPeopleAfter(ctx context.Context, check func(con
 			return err
 		}
 		s := &accountAccessState{users: dir.users, groups: dir.groups, members: dir.members, invitations: dir.invitations, grants: dir.grants}
-		ids := accountlessFrom(s)
+		primary, _, err := authorityRow(ctx, tx, conceptAccount, primaryAccountBareId())
+		if err != nil {
+			return err
+		}
+		ids := accountlessFrom(s, primary)
 		if len(ids) == 0 {
 			return nil
 		}

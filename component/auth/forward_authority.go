@@ -82,6 +82,7 @@ const (
 	ForwardedClassPat            = "pat"
 	ForwardedClassServiceAccount = "service_account"
 	ForwardedClassAppSession     = "app_session"
+	ForwardedClassAssistant      = "assistant"
 	ForwardedClassNode           = "node"
 	ForwardedClassLocalDev       = "local_dev"
 	ForwardedClassOperator       = "operator"
@@ -90,7 +91,7 @@ const (
 
 func knownForwardedClass(class string) bool {
 	switch class {
-	case ForwardedClassUser, ForwardedClassBadge, ForwardedClassPat, ForwardedClassAppSession, RoleTestClass,
+	case ForwardedClassUser, ForwardedClassBadge, ForwardedClassPat, ForwardedClassAppSession, ForwardedClassAssistant, RoleTestClass,
 		ForwardedClassLocalDev, ForwardedClassOperator, ForwardedClassSystem:
 		return true
 	default:

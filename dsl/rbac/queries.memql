@@ -1,13 +1,12 @@
 // rbac domain -- role + capability catalog reads.
 //
-// Authz tier: PUBLIC reference data. The role + capability catalog is global,
-// immutable, deployment-wide configuration -- it carries no per-user
-// ownership, so every authenticated principal may read it. That is what
-// lets ANY node resolve "does role R hold capability (verb,resourceType)?"
-// locally without a per-row owner check (the cross-node enforcement
-// requirement). None of these queries reference a user-scope payload
-// field, so the per-row-authz classifier does not flag them; they are
-// nonetheless explicitly @public to document the intent.
+// WHO READS IT: everybody signed in, as v1:rbac:role and v1:rbac:capability
+// declare. The role + capability catalog is global, immutable, deployment-wide
+// configuration, and no row of it is anybody's own. That is what lets ANY node
+// resolve "does role R hold capability (verb,resourceType)?" locally without a
+// per-row owner check (the cross-node enforcement requirement). The queries
+// over the two say @public to document the intent. The ones over
+// v1:rbac:grant, which names people, are the administrators'.
 //
 // The catalog is a small registry consumed whole, so the list reads are
 // @unbounded + @cache.

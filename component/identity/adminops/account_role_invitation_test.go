@@ -91,7 +91,7 @@ func (e *rosterEngine) Execute(ctx context.Context, q string) (*memqlengine.Exec
 			return shapedRows(map[string]any{"id": "somebody", "primaryEmail": address, "active": true}), nil
 		}
 		return shapedRows(), nil
-	case strings.HasPrefix(q, "query invitationById("):
+	case strings.HasPrefix(q, "query invitationByIdSystem("):
 		if e.readErr != nil {
 			return nil, e.readErr
 		}
@@ -711,7 +711,7 @@ func TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation(t *testing.T) {
 		require.True(t, res.OK, "code=%d %s", res.Code, res.ErrorMessage)
 		require.True(t, revoked(eng))
 		require.Empty(t, eng.asked, "an ordinary invitation asks nothing about its account")
-		require.True(t, eng.originOf(t, "query invitationById(").IsInternal())
+		require.True(t, eng.originOf(t, "query invitationByIdSystem(").IsInternal())
 	})
 	t.Run("the invitation could not be read", func(t *testing.T) {
 		eng := &rosterEngine{readErr: errors.New("database unavailable")}
@@ -770,7 +770,7 @@ func TestAnOwnerInvitationIsFiledAndWithdrawnByTheDeployment(t *testing.T) {
 		res := svc.RevokeUserInvitation(ctxAs(auth.RoleOwner), "inv-owner")
 
 		require.True(t, res.OK, "code=%d %s", res.Code, res.ErrorMessage)
-		requireTheDeployment(t, eng, "query invitationById(")
+		requireTheDeployment(t, eng, "query invitationByIdSystem(")
 		requireTheDeployment(t, eng, "mutation revokeUserInvitation(")
 	})
 	t.Run("withdrawing any other invitation", func(t *testing.T) {
@@ -780,7 +780,7 @@ func TestAnOwnerInvitationIsFiledAndWithdrawnByTheDeployment(t *testing.T) {
 		res := svc.RevokeUserInvitation(ctxAs(auth.RoleOwner), "inv-plain")
 
 		require.True(t, res.OK, "code=%d %s", res.Code, res.ErrorMessage)
-		requireTheDeployment(t, eng, "query invitationById(")
+		requireTheDeployment(t, eng, "query invitationByIdSystem(")
 		requireTheCaller(t, eng, "mutation revokeUserInvitation(")
 	})
 }

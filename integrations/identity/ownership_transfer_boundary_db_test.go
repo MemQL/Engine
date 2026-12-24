@@ -542,6 +542,32 @@ func TestARowStampedAtBirthKeepsItsOwnerWhileTheOtherRowsMove(t *testing.T) {
 	require.Empty(t, answer.Skipped, "a row stamped at birth was listed as left")
 }
 
+// A SIGN-IN SESSION STAYS WITH THE PERSON IT SIGNS IN, and the other rows move.
+// Its owner is not somebody who has it, but who its tokens answer for, so it is
+// no more the heir's for the leaver having gone. Naming the kind hands it over
+// no more than a whole-user transfer does.
+func TestASessionStaysWithThePersonItSignsIn(t *testing.T) {
+	c := newTransferCast(t)
+	const sessionConcept = "v1:identity:authSession"
+	leaver := "v1:identity:user:" + c.leaver
+	selfSheet := c.sheet(t, "self-sheet", "self")
+	session := c.row(t, sessionConcept, "self-session-"+c.s, map[string]any{
+		"userId": leaver, "subject": leaver, "tokenHash": "hash-" + c.s, "source": "bff_exchange",
+		"expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	})
+
+	answer, err := c.transfer(t, c.eng, personCall(c.owner, componentAuth.RoleOwner))
+	require.NoError(t, err)
+
+	versions, err := c.db.NewSelect().Table("MemoryNodes").Where("id = ?", session).Count(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 1, versions, "the leaver's session was written by the transfer")
+	require.Equal(t, c.heir, c.storedOwner(t, selfSheet))
+	require.ElementsMatch(t, []transferRow{moved(sheetConcept, selfSheet)}, answer.Rows)
+	require.Empty(t, answer.Skipped, "a session was listed as left")
+	require.Empty(t, transferableConcepts(sessionConcept), "naming the kind hands sessions over")
+}
+
 // unplacedRuleEngine is the real engine with the rule for rows with no account
 // in force for one row, leftover, as it is once the assignment job has judged a
 // row that records no account (component/memql unplaced_rows_write.go). Asked

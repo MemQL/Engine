@@ -57,12 +57,14 @@ func TestSessionStandingOnANode(t *testing.T) {
 	}
 }
 
-// carriers is every way a request can present a bearer, the set the
-// verifier's extraction walks.
-var carriers = []struct {
+// carrier is a way a request can present a bearer.
+type carrier struct {
 	name  string
 	carry func(*http.Request, string)
-}{
+}
+
+// carriers is every one of them, the set the verifier's extraction walks.
+var carriers = []carrier{
 	{"authorization header", carryInHeader},
 	{"websocket subprotocol", func(r *http.Request, token string) { r.Header.Set("Sec-WebSocket-Protocol", "bearer, "+token) }},
 	{"auth cookie", func(r *http.Request, token string) { r.AddCookie(&http.Cookie{Name: "memql_auth", Value: token}) }},

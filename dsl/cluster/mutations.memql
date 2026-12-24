@@ -1,4 +1,8 @@
-/// Create the cluster record
+/// Create the cluster record.
+///
+/// @serverOnly. Scoping it to actor.userId is not the fix: the row is the deployment's own. The
+/// bootstrapCluster automation writes it when the first node starts.
+@serverOnly
 mutation cluster createCluster {
   args {
     /// The singleton row id. Deterministic on purpose -- see the note in bootstrapCluster.
@@ -81,7 +85,9 @@ mutation identityProvider createIdentityProvider {
 // share the same time-series timeline -- one concept row per real node,
 // not one per observer.
 
-/// Register a node in the cluster
+/// Register a node in the cluster. The concept's row tier judges the write: it is the registerNode
+/// automation's, and the node runtime's for a node whose row is missing, both acting as the
+/// deployment.
 mutation node createNode {
   args {
     id            string
@@ -118,7 +124,11 @@ mutation node createNode {
 
 // Record a node lifecycle event (spawned, stopped, failed).
 
-/// Record a node lifecycle event
+/// Record a node lifecycle event.
+///
+/// @serverOnly. Scoping it to actor.userId is not the fix: a node is no person. registerNode and
+/// deregisterNode write it when a node starts and stops.
+@serverOnly
 mutation spawnEvent createSpawnEvent {
   args {
     nodeId       string!
@@ -149,7 +159,7 @@ mutation spawnEvent createSpawnEvent {
 /// nodeType/address/parentId/capabilities/labels inherit from the persisted row instead of being
 /// wiped when a caller omits them. `mesh` is the node's own delivery report, sent only by the node
 /// about itself on its heartbeat; a write that omits it -- another node recording this one's
-/// health -- keeps the stored report.
+/// health -- keeps the stored report. The concept's row tier judges the write, as for createNode.
 mutation node updateNodeHealth {
   args {
     id        string!

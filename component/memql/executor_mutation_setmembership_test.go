@@ -132,6 +132,25 @@ func TestSetMembership_MembersCompareByRenderedForm(t *testing.T) {
 	require.Len(t, partial["ids"], 3, "1 and \"1\" are one member: %v", partial["ids"])
 }
 
+// A stored value that is not an array is the set's one member, as a written one is. It
+// stays beside the first member added, and is taken out like any other.
+func TestSetMembership_AStoredScalarIsOneMember(t *testing.T) {
+	for _, tc := range []struct {
+		dir     membershipDirection
+		written any
+		want    []any
+	}{
+		{membershipAdd, []any{"docs"}, []any{"web", "docs"}},
+		{membershipAdd, "web", []any{"web"}},
+		{membershipRemove, []any{"docs"}, []any{"web"}},
+		{membershipRemove, "web", []any{}},
+	} {
+		partial := map[string]any{"disabledDeployables": tc.written}
+		setMembershipFields(map[string]any{"disabledDeployables": "web"}, partial, []string{"disabledDeployables"}, tc.dir)
+		require.Equal(t, tc.want, partial["disabledDeployables"], "%v, %v", tc.dir, tc.written)
+	}
+}
+
 // The annotations reach the runtime node. Parsed from source, through the
 // loader, through the renderer -- the same end-to-end shape
 // TestMutationTemplate_MergeFieldsAnnotationPlumbing pins for @mergeFields,

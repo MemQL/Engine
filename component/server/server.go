@@ -71,6 +71,13 @@ func (s *Server) SetMemoryEngine(engine *memql.MemQLEngine) {
 	s.memoryEngine = engine
 }
 
+// AllowsOrigin reports whether the server's CORS rule lets a page of this origin
+// read its answers. A browser keeps to the rule by itself. A route that must
+// not answer other pages at all asks here.
+func (s *Server) AllowsOrigin(origin string) bool {
+	return s != nil && s.NetHTTP != nil && originAllowed(s.config.allowedOrigins, origin)
+}
+
 func (s *Server) Order() int {
 	if s == nil || s.NetHTTP == nil {
 		return 100

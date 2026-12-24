@@ -2,6 +2,7 @@ package http
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -61,7 +62,9 @@ type bootstrapEngine struct {
 	consumed          bool
 	organization      string
 	organizationOwner string
+	somebody          map[string]any // somebody besides the owner, whom the claim's reads of active people do not find
 	fail              string
+	lost              string // what holds this is done, and nobody hears of it
 }
 
 func (e *bootstrapEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
@@ -98,10 +101,19 @@ func (e *bootstrapEngine) Execute(ctx context.Context, q string) (*memqlengine.E
 		}
 		return e.nodes(e.settings)
 	case strings.Contains(q, "activeUsers(") || strings.Contains(q, "userByEmail("):
-		if e.user == nil {
+		// An address is compared as it is written.
+		if e.user == nil || strings.Contains(q, "userByEmail(") && extractField(q, "primaryEmail") != e.user["primaryEmail"] {
 			return e.nodes()
 		}
 		return e.nodes(e.user)
+	case strings.HasPrefix(q, "query usersByEmailIncludingInactive("):
+		var people []map[string]any
+		for _, person := range []map[string]any{e.user, e.somebody} {
+			if person != nil {
+				people = append(people, person)
+			}
+		}
+		return e.nodes(people...)
 	case strings.HasPrefix(q, "mutation createUserOnFirstLogin("):
 		e.users++
 		e.user = map[string]any{"id": extractField(q, "userId"), "primaryEmail": extractField(q, "primaryEmail"), "role": "owner", "internal": true, "active": true}
@@ -117,13 +129,16 @@ func (e *bootstrapEngine) Execute(ctx context.Context, q string) (*memqlengine.E
 			e.settings[key] = extractField(q, key)
 		}
 	case strings.Contains(q, "magicLinkRequestById("):
-		row := map[string]any{"id": "request", "email": "owner@example.test", "oauthCtxJSON": `{"bootstrap":true,"adminSession":true}`, "expiresAt": time.Now().Add(time.Hour).Format(time.RFC3339)}
+		row := map[string]any{"id": "request", "email": cmp.Or(e.settings["bootstrapEmail"], any("owner@example.test")), "oauthCtxJSON": `{"bootstrap":true,"adminSession":true}`, "expiresAt": time.Now().Add(time.Hour).Format(time.RFC3339)}
 		if e.consumed {
 			row["consumedAt"] = time.Now().Format(time.RFC3339)
 		}
 		return e.nodes(row)
 	case strings.HasPrefix(q, "mutation consumeMagicLinkRequest("):
 		e.consumed = true
+	}
+	if e.lost != "" && strings.Contains(q, e.lost) {
+		return nil, errors.New("injected loss of an answer")
 	}
 	return e.passkeyStubEngine.Execute(ctx, q)
 }
@@ -144,10 +159,16 @@ func bootstrapServers(t *testing.T, provider string) (*Server, *Server, *bootstr
 }
 func beginBootstrap(t *testing.T, s *Server, verified bool) string {
 	t.Helper()
+	return beginBootstrapFor(t, s, "owner@example.test", verified)
+}
+
+// beginBootstrapFor begins the claim of an instance whose settings write its owner's address so.
+func beginBootstrapFor(t *testing.T, s *Server, address string, verified bool) string {
+	t.Helper()
 	release, err := s.Store.AcquireBootstrapGate(context.Background())
 	require.NoError(t, err)
 	defer release()
-	token, err := s.Store.BeginBootstrapEnrollmentLocked(context.Background(), s.Cfg, identity.ClusterSettingsRow{ClusterDomain: "test", BrandName: "Example Organization", BootstrapEmail: "owner@example.test", BootstrapFirstName: "Ada", BootstrapLastName: "Owner"}, nil, verified)
+	token, err := s.Store.BeginBootstrapEnrollmentLocked(context.Background(), s.Cfg, identity.ClusterSettingsRow{ClusterDomain: "test", BrandName: "Example Organization", BootstrapEmail: address, BootstrapFirstName: "Ada", BootstrapLastName: "Owner"}, nil, verified)
 	require.NoError(t, err)
 	return token
 }
@@ -166,6 +187,20 @@ func bootstrapRegister(t *testing.T, s *Server, token string, finish bool, body 
 	w := httptest.NewRecorder()
 	handler(w, r)
 	return w
+}
+
+// signsInItsOwner checks that a claim which this server has finished has signed its owner in as
+// who they are, and that the instance's settings have the same address for them.
+func signsInItsOwner(t *testing.T, s *Server, done *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, done.Code, done.Body.String())
+	cookie := setCookies(done)[adminCookieName]
+	require.NotNil(t, cookie, "the claim has signed nobody in")
+	claims, err := s.Issuer.VerifyAccessToken(cookie.Value, time.Now().UTC())
+	require.NoError(t, err)
+	e := s.Store.Engine.(*bootstrapEngine)
+	require.Equal(t, []any{e.user["id"], e.user["primaryEmail"], "owner"}, []any{claims.Subject, claims.Email, claims.Role})
+	require.Equal(t, e.user["primaryEmail"], e.settings["bootstrapEmail"])
 }
 
 func TestBootstrapPasskeySignsInAgainWithoutTheEnrollmentSession(t *testing.T) {

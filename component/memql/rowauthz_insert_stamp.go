@@ -36,12 +36,14 @@ package memql
 //     `public` has no owner, `clusterOwner` and `granted` have no owner
 //     field, and the self-owned form (`owner="id"`) has no field to
 //     stamp -- the row's identity IS the owner and rewriting an id
-//     changes which row is written. Zero concepts declare self-owned
-//     today; TestSelfOwnedConceptsHaveNoFieldToStamp fails the day one
-//     does.
+//     changes which row is written. A concept that declares self-owned
+//     is therefore the server's to write (@serverWritten), so no raw
+//     insert of a client reaches it. The load asks it to say so
+//     (RuleWritersUnstated).
 //   - Writes: those that did NOT come from a rendered mutation template
 //     (MutationNode.FromTemplate). A named mutation states its own
-//     answer in `stamp { }`, and overruling it here would silently
+//     answer in `stamp { }`, which the load holds it to
+//     (owned_writers.go), and overruling it here would silently
 //     rewrite the legitimate cases where a handler runs the write under
 //     another user's actor. The raw surface is the one with no body to
 //     state an answer.
@@ -51,7 +53,9 @@ package memql
 // and the caller identity comes from rowAuthzActorUserId, the same
 // envelope reader the read path uses. Two spellings of one rule is how a
 // reader and a writer drift into disagreeing about the very thing they
-// both exist to describe.
+// both exist to describe. A cluster owner who comes with a badge does not
+// have that escape here: whose a row is says who may do what with it
+// (keepsWhoseItIs, authority_changes.go).
 //
 // ID SPELLING, and the ORDERING it rests on. This stamps
 // the caller id exactly as the actor envelope carries it -- normally the
@@ -118,8 +122,9 @@ func stampRowAuthzOwner(ctx context.Context, conceptName string, payload map[str
 	// cluster owner. Both write the owner they supply, because both are
 	// already trusted to write a row that is not theirs -- and refusing
 	// them here would break every server-side provisioning path that
-	// creates a row FOR a user. `admin` is deliberately not among them.
-	if _, escaped := rowAuthzWriteEscape(ctx); escaped {
+	// creates a row FOR a user. `admin` is deliberately not among them,
+	// nor is a cluster owner who changes nothing about who may do what.
+	if _, escaped := rowAuthzWriteEscape(ctx); escaped && !keepsWhoseItIs(ctx) {
 		return nil
 	}
 

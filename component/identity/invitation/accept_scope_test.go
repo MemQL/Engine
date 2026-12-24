@@ -54,6 +54,9 @@ type pendingInvitationEngine struct {
 
 func (e *pendingInvitationEngine) Execute(_ context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	e.queries = append(e.queries, q)
+	if strings.HasPrefix(q, "query usersByEmailIncludingInactive(") {
+		return &memqlengine.ExecuteResult{}, nil // nobody has the address yet
+	}
 	if !strings.HasPrefix(q, "query userInvitationByTokenHash") {
 		return nil, errors.New("test engine: no database")
 	}

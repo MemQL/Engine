@@ -47,9 +47,19 @@ type NewAuthSession struct {
 	IdentityId  string
 	ClientLabel string
 	ExpiresAt   string
+	// RefreshTokenHash is the digest of the session's first refresh token. It
+	// is written with the session, so a session is never there without the
+	// token that goes on with it.
+	RefreshTokenHash string
 	// ClientId is the registered client a token grant issued the session
 	// to. Empty for the first-party cookie, which no client holds.
 	ClientId string
+	// Assistant, Account and Resource make the session a connection: the
+	// assistant's label, the one account it works in and the address its
+	// tokens are good for. Only CreateAssistantSession writes them.
+	Assistant string
+	Account   string
+	Resource  string
 }
 
 // sessionLimitLockClass is the first key of the gate's two-key advisory lock,
@@ -174,6 +184,7 @@ func (s *Store) createAuthSessionRow(ctx context.Context, in NewAuthSession) err
 	writeKVString(&b, "sessionId", in.SessionId, true)
 	writeKVString(&b, "subject", in.Subject, false)
 	writeKVString(&b, "tokenHash", in.TokenHash, false)
+	writeKVString(&b, "refreshTokenHash", in.RefreshTokenHash, false)
 	writeKVString(&b, "source", in.Source, false)
 	writeKVString(&b, "userId", in.UserId, false)
 	writeKVString(&b, "identityId", in.IdentityId, false)
@@ -181,7 +192,7 @@ func (s *Store) createAuthSessionRow(ctx context.Context, in NewAuthSession) err
 	writeKVString(&b, "expiresAt", in.ExpiresAt, false)
 	writeKVString(&b, "clientId", in.ClientId, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create auth session: %w", err)
 	}
 	return nil

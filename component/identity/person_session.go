@@ -24,7 +24,7 @@ import (
 //
 // The other nodes never had this hole. Their verifier pins each class to its
 // surfaces (component/grpc, component/identity/verifier), and their standing
-// check covers a person's session only (verifier.CarriesSession). On the
+// check covers the tokens that name a session (verifier.CarriesSession). On the
 // identity node the same check used to answer "stands" for every other class,
 // "whether such a class may use a given route is that route's own decision",
 // and most routes never made that decision. Found 2026-12-06: an app session
@@ -35,9 +35,9 @@ import (
 //
 // A token is a person's own session when its class is empty or "user" and its
 // subject is not a role-test persona. Everything else is refused: node,
-// service_account, app_session, badge, role_test, and any class this file
-// does not name. That is fail-closed on purpose: a class added later is not a
-// person's session until somebody writes it here.
+// service_account, app_session, badge, role_test, assistant, and any class
+// this file does not name. That is fail-closed on purpose: a class added later
+// is not a person's session until somebody writes it here.
 //
 // An empty class is a person's because every token minted for a person omits
 // the claim (IssueAccessToken writes none for ClassUser, and no caller passes

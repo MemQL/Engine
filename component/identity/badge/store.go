@@ -8,15 +8,21 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
-	memqlengine "github.com/MemQL/Engine/component/memql"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// Store wraps the MemQL engine with typed badge operations. Mirrors
-// the workertoken.Store pattern: create, revoke, lookup, list, touch.
+// Store wraps the MemQL engine with typed badge operations: create, revoke,
+// look up, touch.
+//
+// THE ROWS IT WRITES ARE THE SERVER'S (@serverWritten on
+// v1:identity:identity), so each write stamps internal origin, for that one
+// call. Whose badge is registered or ended is decided before it is called, by
+// component/identity/adminops (badges.go), and the touch follows a grant the
+// exchange has already made.
 type Store struct {
 	Engine identity.EngineExecutor
 	Logger *slog.Logger
@@ -52,7 +58,7 @@ func (s *Store) Create(ctx context.Context, identityId, userId, label, keyHash, 
 		`mutation createBadgeIdentity(identityId:%s,userId:%s,label:%s,keyHash:%s,registeredBy:%s)`,
 		langparser.QuoteString(identityId), langparser.QuoteString(userId), langparser.QuoteString(label), langparser.QuoteString(keyHash), langparser.QuoteString(registeredBy),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("badge.Store.Create: %w", err)
 	}
 	return nil
@@ -66,7 +72,7 @@ func (s *Store) Revoke(ctx context.Context, identityId string) error {
 		return errors.New("badge.Store: engine not wired")
 	}
 	q := fmt.Sprintf(`mutation revokeBadgeIdentity(identityId:%s)`, langparser.QuoteString(bareSlug(identityId)))
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("badge.Store.Revoke: %w", err)
 	}
 	return nil
@@ -84,7 +90,7 @@ func (s *Store) LookupByKeyHash(ctx context.Context, keyHash string) (*Row, erro
 		return nil, nil
 	}
 	q := fmt.Sprintf(`query badgeByKeyHash(keyHash:%s)`, langparser.QuoteString(keyHash))
-	rows, err := s.executeAndExtract(ctx, q)
+	rows, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), q)
 	if err != nil {
 		return nil, fmt.Errorf("badge.Store.LookupByKeyHash: %w", err)
 	}
@@ -94,40 +100,22 @@ func (s *Store) LookupByKeyHash(ctx context.Context, keyHash string) (*Row, erro
 	return rowFromNode(rows[0]), nil
 }
 
-// ListForSelf returns every badge identity owned by the CALLER (active
-// + inactive). badgesForSelf is `paginate 50`, so the keyset cursor
-// is walked to assemble the complete set (mirrors workertoken).
-//
-// SELF-SCOPED (memql#3178). There is no userId parameter: the row set
-// comes from `userId==actor.userId`, so this cannot be pointed at
-// another user's badges. ctx MUST carry an AccessContext for the caller
-// -- claims alone resolve actor.userId to "" and yield zero rows. The
-// one production caller (component/grpc/badge_handlers.go) was already
-// passing the caller's own id; it now passes the caller's own CONTEXT
-// instead, which is the same intent expressed so the engine enforces it.
-func (s *Store) ListForSelf(ctx context.Context) ([]Row, error) {
+// LookupById returns the badge with an id, whoever's it is, or nil when no
+// badge has it -- another credential's id included. The caller decides whose
+// badge may be acted on (component/identity/adminops, badges.go).
+func (s *Store) LookupById(ctx context.Context, identityId string) (*Row, error) {
 	if s == nil || s.Engine == nil {
 		return nil, errors.New("badge.Store: engine not wired")
 	}
-	const q = `query badgesForSelf()`
-	out := []Row{}
-	cursor := ""
-	for i := 0; i < maxPageWalk; i++ {
-		nodes, next, err := s.executeAndExtractPage(ctx, q, cursor)
-		if err != nil {
-			return nil, fmt.Errorf("badge.Store.ListForSelf: %w", err)
-		}
-		for _, n := range nodes {
-			if r := rowFromNode(n); r != nil {
-				out = append(out, *r)
-			}
-		}
-		if next == "" {
-			break
-		}
-		cursor = next
+	q := fmt.Sprintf(`query badgeById(identityId:%s)`, langparser.QuoteString(identityId))
+	rows, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), q)
+	if err != nil {
+		return nil, fmt.Errorf("badge.Store.LookupById: %w", err)
 	}
-	return out, nil
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rowFromNode(rows[0]), nil
 }
 
 // TouchLastUsed stamps credentials.lastUsedAt after a successful grant
@@ -145,45 +133,29 @@ func (s *Store) TouchLastUsed(ctx context.Context, row *Row, at time.Time) error
 	creds := fmt.Sprintf(`{keyHash:%q,registeredBy:%q,lastUsedAt:%q}`,
 		row.KeyHash, row.RegisteredBy, at.UTC().Format(time.RFC3339Nano))
 	q := fmt.Sprintf(`mutation touchBadgeLastUsed(identityId:%s,credentials:%s)`, langparser.QuoteString(bareSlug(row.ID)), creds)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("badge.Store.TouchLastUsed: %w", err)
 	}
 	return nil
 }
 
-// maxPageWalk bounds the keyset walk (mirrors workertoken.maxPageWalk).
-const maxPageWalk = 1000
-
-// executeAndExtract / executeAndExtractPage mirror workertoken.Store:
-// raw queries return Bundle nodes; shape-wrapped queries (identityFull)
-// return Data structs that get synthesized into MemoryNodes so one
-// rowFromNode covers both paths.
+// executeAndExtract reads the nodes of an answer: raw queries return Bundle
+// nodes; shape-wrapped queries (identityFull) return Data structs that get
+// synthesized into MemoryNodes so one rowFromNode covers both paths.
 func (s *Store) executeAndExtract(ctx context.Context, query string) ([]*memqlv1.MemoryNode, error) {
-	nodes, _, err := s.executeAndExtractPage(ctx, query, "")
-	return nodes, err
-}
-
-func (s *Store) executeAndExtractPage(ctx context.Context, query, cursor string) ([]*memqlv1.MemoryNode, string, error) {
-	res, err := s.Engine.Execute(memqlengine.ContextWithCursor(ctx, cursor), query)
+	res, err := s.Engine.Execute(ctx, query)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if res == nil {
-		return nil, "", nil
-	}
-	next := ""
-	if res.Meta != nil {
-		next = res.Meta.Cursor
+		return nil, nil
 	}
 	if res.Bundle != nil && len(res.Bundle.Nodes) > 0 {
-		return res.Bundle.Nodes, next, nil
+		return res.Bundle.Nodes, nil
 	}
 	_, data, err := res.ToAPIResult()
 	if err != nil {
-		return nil, "", fmt.Errorf("badge.Store: extract shape result: %w", err)
-	}
-	if len(data) == 0 {
-		return nil, next, nil
+		return nil, fmt.Errorf("badge.Store: extract shape result: %w", err)
 	}
 	out := make([]*memqlv1.MemoryNode, 0, len(data))
 	for _, v := range data {
@@ -202,7 +174,7 @@ func (s *Store) executeAndExtractPage(ctx context.Context, query, cursor string)
 		}
 		out = append(out, node)
 	}
-	return out, next, nil
+	return out, nil
 }
 
 func rowFromNode(n *memqlv1.MemoryNode) *Row {

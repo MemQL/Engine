@@ -81,6 +81,25 @@ func TestDeriveGRPCEndpoint_Defaults(t *testing.T) {
 	}
 }
 
+// The document names the client a person's own program signs in as. An
+// assistant is not one, wherever the settings list it.
+func TestDeriveClientId_SkipsAssistants(t *testing.T) {
+	cockpit := RegisteredClient{ClientId: "cockpit", RedirectURIs: []string{"http://127.0.0.1/cockpit/callback"}}
+	unset := func(string) string { return "" }
+	for name, tc := range map[string]struct {
+		clients []RegisteredClient
+		want    string
+	}{
+		"an assistant first": {[]RegisteredClient{helper, cockpit}, "cockpit"},
+		"an assistant last":  {[]RegisteredClient{cockpit, helper}, "cockpit"},
+		"only an assistant":  {[]RegisteredClient{helper}, ""},
+	} {
+		if got := deriveClientId(Config{RegisteredClients: tc.clients}, unset); got != tc.want {
+			t.Errorf("%s: deriveClientId = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
 func TestDiscoveryHandler_DevDefaults(t *testing.T) {
 	cfg := Config{
 		BaseURL: "http://localhost:8081",

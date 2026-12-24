@@ -377,6 +377,54 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 		}
 	}
 
+	// The mutations a server-written concept names as its writers, and those
+	// over it that it does not name (server_written.go). Checked here because
+	// the concept is parsed before any mutation is, and landed on the report as
+	// strict-boot problems like the gates above, over the registries THIS Init
+	// was handed.
+	//
+	// ONE EXCEPTION, for a bundle mounted from MEMQL_DSL_PATH: it was not built
+	// with this engine, and a mutation of it that no client can call is refused
+	// at every call whatever the load says. So the node starts, and says once
+	// which ones they are.
+	mountedWriters := e.reportUnlessMounted(report, tree, "serverWritten", "contract-gate:serverWritten", "@serverWritten and the mutations over its concept do not agree",
+		append(writtenThroughProblems(all, functionRegistry), unstatedWriterProblems(all, functionRegistry)...))
+	if len(mountedWriters) > 0 && e.Component != nil && e.Logger != nil {
+		e.Logger.Warn("DSL mutations write a concept the server writes and do not say so: no client can call them",
+			"component", "memql.engine",
+			"count", len(mountedWriters),
+			"mutations", strings.Join(mountedWriters, ", "),
+			"hint", "mark each @serverOnly, or name it in the concept's @serverWritten(through=\"...\") if a client may call it")
+	}
+
+	// The mutations that store a row of an owned concept, and say neither whose it
+	// is nor who may call them (owned_writers.go). On the report like the ones
+	// above, with the same exception for a mounted bundle.
+	mountedOwners := e.reportUnlessMounted(report, tree, "rowAuthz", "contract-gate:rowAuthzOwner", "a mutation over an owned concept does not say whose the row is",
+		unstatedOwnerProblems(all, functionRegistry))
+	if len(mountedOwners) > 0 && e.Component != nil && e.Logger != nil {
+		e.Logger.Warn("DSL mutations of a mounted bundle store a row that belongs to somebody, and say neither whose it is nor who may call them",
+			"component", "memql.engine",
+			"count", len(mountedOwners),
+			"mutations", strings.Join(mountedOwners, ", "),
+			"hint", "whoever may write data can store a row in another person's name with one of these. In the folder of MEMQL_DSL_PATH, let each write its caller "+
+				"into the field the concept's @rowAuthz(owner=) names (actor.userId), or give it @requiresRank above the lowest role, or @requiresCapability, or mark it @serverOnly")
+	}
+
+	// The gated queries over a concept of another tree (rowauthz_gated_queries.go).
+	// On the report like the ones above, with the same exception for a mounted
+	// bundle.
+	mountedGates := e.reportUnlessMounted(report, tree, "rowAuthz", "contract-gate:rowAuthzGatedQueries", "a query states who may call it over a concept of another tree, which leaves its rows to its own",
+		gatedElsewhereProblems(all, functionRegistry))
+	if len(mountedGates) > 0 && e.Component != nil && e.Logger != nil {
+		e.Logger.Warn("DSL queries of a mounted bundle say who may call them over a concept of another tree: each caller reads there what they read without the query, or nothing",
+			"component", "memql.engine",
+			"count", len(mountedGates),
+			"queries", strings.Join(mountedGates, ", "),
+			"hint", "@rowAuthz(gatedQueries) leaves the rows of a concept to the gated queries of its own tree. In the folder of MEMQL_DSL_PATH, call one of those, "+
+				"or keep each query to its caller's own rows")
+	}
+
 	// `@belongsTo` across concepts (belongs_to.go). One concept's declaration
 	// is checked where that concept is built; what is left needs every concept
 	// at once -- the concept a `via` follows has to exist, has to be one whose
@@ -394,7 +442,17 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 	// default registry: a candidate validation (a deploy's analysis) builds its
 	// concepts into a registry of its own, and judging the live one instead
 	// would report the node's chains for the candidate's.
+	//
+	// ONE EXCEPTION, for the concepts of bundles mounted from MEMQL_DSL_PATH: where
+	// one of them declares an id that has a declaration already, its own is left out
+	// (one_declaration.go), and a concept that followed it may follow one without an
+	// account now. The node starts, and says once which ones do.
+	var unfollowed []string
 	for _, problem := range belongsToProblems(all) {
+		if c, err := concepts.Get(problem.concept); err == nil && followsWhatWasLeftOut(concepts, c) {
+			unfollowed = append(unfollowed, c.Name+" in "+c.DeclaredIn)
+			continue
+		}
 		report.AddSkip(baseloader.Skip{
 			Component: "memql.engine",
 			Keyword:   "belongsTo",
@@ -409,6 +467,14 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 				"concept", problem.concept,
 				"detail", problem.err.Error())
 		}
+	}
+	if len(unfollowed) > 0 && e.Component != nil && e.Logger != nil {
+		e.Logger.Warn("DSL concepts take their account from a concept that has none: a row of theirs gets the account of the call that writes it",
+			"component", "memql.engine",
+			"count", len(unfollowed),
+			"concepts", strings.Join(unfollowed, ", "),
+			"hint", "a folder of MEMQL_DSL_PATH declares what they follow with an account, under an id that is declared already, and that declaration is left out. "+
+				"Follow a concept whose rows belong to an account, or declare @belongsTo(account)")
 	}
 
 	// The concepts that declared no `@belongsTo` at all, read through that
@@ -472,6 +538,37 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 	e.initialized = true
 
 	return nil
+}
+
+// reportUnlessMounted puts each problem on the load report, and returns the constructs
+// whose problem is not there, each with its file: those of a bundle mounted from
+// MEMQL_DSL_PATH. It was not built with this engine, so the node starts with it, and
+// the caller says once in the log which ones they are. The file says whose one is: a
+// directory inside a bundle can be named like a domain of the engine's.
+func (e *MemQLEngine) reportUnlessMounted(report *LoadReport, tree fs.FS, keyword, phase, says string, problems []constructProblem) []string {
+	var mounted []string
+	for _, problem := range problems {
+		if problem.construct != "" && memqldsl.SourceOf(tree, problem.file) == memqldsl.SourceRuntime {
+			mounted = append(mounted, problem.construct+" in "+problem.file)
+			continue
+		}
+		report.AddSkip(baseloader.Skip{
+			Component: "memql.engine",
+			Keyword:   keyword,
+			Name:      problem.concept,
+			File:      problem.file,
+			Phase:     phase,
+			Err:       problem.err.Error(),
+			Code:      problem.err.code,
+		})
+		if e.Component != nil && e.Logger != nil {
+			e.Logger.Error(says,
+				"component", "memql.engine",
+				"concept", problem.concept,
+				"detail", problem.err.Error())
+		}
+	}
+	return mounted
 }
 
 // deriveConceptRegistryState is THE derivation the engine performs over a
@@ -781,6 +878,11 @@ func checkRelationshipFieldDeclared(def RelationshipDefinition, declaring, targe
 	}
 
 	declared := owner.DeclaredFields()
+	if owner == target {
+		// A mounted folder's edge may name a field only a declaration of the target
+		// that was left out has (one_declaration.go).
+		declared = fieldsKnownIn(target, declaring.DeclaredIn)
+	}
 	for _, name := range declared {
 		if name == root {
 			return nil

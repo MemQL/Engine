@@ -74,3 +74,44 @@ func TestCORS_DisallowedOriginGetsNothing(t *testing.T) {
 		t.Errorf("Allow-Credentials = %q, want absent", got)
 	}
 }
+
+// TestAllowsOriginIsTheMiddlewaresRule: a route that has to know whether a page
+// may ask gets the answer the middleware gives that page's browser.
+func TestAllowsOriginIsTheMiddlewaresRule(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for _, tc := range []struct {
+		name, origin string
+		listed       []string
+		allowed      bool
+	}{
+		{"every origin, with no list", "https://app.example.com", nil, true},
+		{"the opaque origin, with no list", "null", nil, true},
+		{"no origin, with no list", "", nil, false},
+		{"one on the list", "https://app.example.com", []string{"https://app.example.com"}, true},
+		{"one on the list, in another case", "https://APP.example.com", []string{"https://app.example.com"}, true},
+		{"one that is not", "https://evil.example.com", []string{"https://app.example.com"}, false},
+		{"the opaque origin, with a list", "null", []string{"https://app.example.com"}, false},
+		{"no origin, with a list", "", []string{"https://app.example.com"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, err := NewServer(WithAllowedOrigins(tc.listed...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.Header.Set("Origin", tc.origin)
+			rec := httptest.NewRecorder()
+			corsMiddleware(srv.config.allowedOrigins, inner, nil).ServeHTTP(rec, req)
+
+			if got := rec.Header().Get("Access-Control-Allow-Origin") != ""; got != tc.allowed {
+				t.Errorf("the middleware allows it: %v, want %v", got, tc.allowed)
+			}
+			if got := srv.AllowsOrigin(tc.origin); got != tc.allowed {
+				t.Errorf("AllowsOrigin = %v, want %v", got, tc.allowed)
+			}
+		})
+	}
+	if (*Server)(nil).AllowsOrigin("https://app.example.com") {
+		t.Error("no server allows an origin")
+	}
+}

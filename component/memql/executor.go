@@ -263,6 +263,12 @@ func (e *MemQLEngine) evaluateExpressionSet(ctx context.Context, expr Expression
 	// canonical, the engine handles both transparently per the
 	// concept's @relationship metadata.
 	resolved = e.canonicalizeRelationshipComparisons(ctx, resolved, conceptContext)
+	if carriesItsRule(ctx, expr) {
+		ctx = contextWithRuledTree(ctx, resolved)
+	}
+	if sorter.goesByWhoMade() {
+		ctx = contextAskingWhoMade(ctx)
+	}
 	set, err := e.evaluateExpressionSetWithContext(ctx, resolved, timestamp, target, sorter, conceptContext)
 	if err != nil {
 		return nil, err
@@ -280,9 +286,10 @@ func (e *MemQLEngine) evaluateExpressionSet(ctx context.Context, expr Expression
 	//
 	// It is a near-total no-op: every construct over a declared concept
 	// already carries the tier's term as a top-level conjunct (the gate
-	// in rowauthz_enforce_gate_test.go re-derives that), so the only rows
-	// it can drop are ones an unbound read reached around the
-	// declaration.
+	// in rowauthz_enforce_gate_test.go re-derives that), and every other
+	// read gets the rule of each kind it can reach where it is built
+	// (forItsReader). What it decides alone is a row that no condition of
+	// a read was asked about, as one a builtin hands back.
 	return filterRowAuthzSet(ctx, set), nil
 }
 
@@ -292,6 +299,9 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 			noteCountWindow(ctx, len(result), target)
 		}
 	}()
+	// Asked of the condition as it was handed in: the lowering below makes a
+	// new one of it.
+	ruled := carriesItsRule(ctx, expr)
 	// RANK LOWERING, and the POSITION is the design.
 	//
 	// A rank term is symbolic in the plan -- it names the rule, not the
@@ -332,6 +342,14 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 		if err != nil {
 			return nil, err
 		}
+		if combined.goesByWhoMade() {
+			ctx = contextAskingWhoMade(ctx)
+		}
+		// The rule in a plan says nothing about who made a row, so a read that
+		// goes by that is asked for the rule again.
+		if !ruled || asksWhoMade(ctx) {
+			resolvedExpr, combined = e.forItsReader(ctx, resolvedExpr, combined)
+		}
 		nodes, err := e.executeCombinedFilterQuery(ctx, resolvedExpr, combined, timestamp, target, sorter)
 		if err != nil {
 			return nil, err
@@ -341,6 +359,8 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 
 	switch node := expr.(type) {
 	case *LogicalExpression:
+		// Each half is a read, and a place among the rows of both is one in neither.
+		ctx = contextWithoutKeyset(ctx)
 		leftSet, err := e.evaluateExpressionSetWithContext(ctx, node.Left, timestamp, target, sorter, conceptContext)
 		if err != nil {
 			return nil, err
@@ -359,22 +379,12 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 			return nil, fmt.Errorf("unsupported logical operator %q", node.Op)
 		}
 	case *ComparisonExpression:
-		filter, err := e.compileComparisonExpressionWithContext(node, conceptContext)
-		if err != nil {
+		// Every comparison that compiles was read above. Compile this one
+		// again to say why it does not.
+		if _, err := e.compileComparisonExpressionWithContext(node, conceptContext); err != nil {
 			return nil, err
 		}
-		// Resolve short IDs to full IDs for post-filter comparison.
-		// This ensures all internal operations use full IDs while short IDs
-		// remain syntactic sugar at the query boundary.
-		resolvedNode, err := resolveComparisonForExecution(node, conceptContext)
-		if err != nil {
-			return nil, err
-		}
-		nodes, err := e.executeFilterQuery(ctx, resolvedNode, filter, timestamp, target, sorter)
-		if err != nil {
-			return nil, err
-		}
-		return nodesToMap(nodes), nil
+		return nil, fmt.Errorf("comparison %s compiled but was not combined; this is a bug", canonicalExpression(node))
 	case *RelationshipExpression:
 		nodes, err := e.evaluateRelationshipExpression(ctx, node, timestamp, target)
 		if err != nil {
@@ -721,8 +731,13 @@ func mapToSortedSlice(nodes map[string]memorynodes.MemoryNode, sorter *compiledS
 		result = append(result, node)
 	}
 	if sorter == nil {
+		// Newest first, and rows of one moment by id: the order of a scan with
+		// no sort of its own (combinedFilterOrderExprs).
 		sort.Slice(result, func(i, j int) bool {
-			return result[i].CreatedAt.After(result[j].CreatedAt)
+			if !result[i].CreatedAt.Equal(result[j].CreatedAt) {
+				return result[i].CreatedAt.After(result[j].CreatedAt)
+			}
+			return result[i].ID < result[j].ID
 		})
 		return result, nil
 	}
@@ -1161,6 +1176,8 @@ func (e *MemQLEngine) expandGraph(ctx context.Context, node memorynodes.MemoryNo
 	if !admitRowAuthzTraversal(ctx, node) {
 		return nil
 	}
+	// A gated query decided the row above, and decides none it leads to.
+	ctx = contextWithoutGatedRead(ctx)
 
 	builder.addNode(apiNode)
 

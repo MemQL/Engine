@@ -17,8 +17,10 @@ package memql
 //     them, and a cluster-wide concept has no account at all.
 //   - Only the NEWEST version of a row, in place. Older versions keep the
 //     account they were written with. Rewriting every version would roughly
-//     double the touched chunks until they are vacuumed, and no reader
-//     takes an account off an old version: a read takes a row at its newest.
+//     double the touched chunks until they are vacuumed, and a read needs none
+//     of them rewritten: it takes a row at its newest, and a read of an earlier
+//     time shows what the row held then to whoever both versions are for, each
+//     judged by the account that it names itself (shownAsItStands).
 //     The one exception is the list of accounts on a kind that carries one: on
 //     a row that has an account, every version's list is held to that account
 //     (trimAccountLists, account_assignment_write.go), because every version
@@ -242,10 +244,10 @@ func (e *MemQLEngine) runAccountAssignmentBatch(ctx context.Context) error {
 	// primary account and rule 1 keep them there. The engine installs the
 	// catalog from the role rows when it starts and never withdraws it, so this
 	// waits out the first moments of a first boot. A node whose load at start
-	// failed has none until a role or capability row changes
-	// (StartCapabilityCatalog does not retry) and assigns nothing meanwhile;
-	// every other node's runner claims the same progress rows (FOR UPDATE SKIP
-	// LOCKED), so the work goes on there.
+	// failed has none until a later one succeeds (StartCapabilityCatalog reads
+	// the rows again every rbacCatalogRereadInterval) and assigns nothing
+	// meanwhile; every other node's runner claims the same progress rows (FOR
+	// UPDATE SKIP LOCKED), so the work goes on there.
 	if auth.InstalledCapabilityCatalog() == nil {
 		return nil
 	}

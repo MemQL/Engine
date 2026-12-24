@@ -23,12 +23,12 @@ import (
 // # The load-bearing rule
 //
 // An anonymous actor is admitted to concepts declaring @rowAuthz(public),
-// and to NOTHING ELSE -- including the roughly 88 concepts that declare no
-// tier at all and therefore admit every caller today.
+// and to NOTHING ELSE -- including a concept that declares no tier at all
+// and therefore admits every other caller.
 //
 // That exception is the entire point and it is easy to get backwards. An
-// undeclared concept is not "safe by default"; it is UNMEASURED, in the
-// undeclared gate's own words. Letting an anonymous visitor inherit
+// undeclared concept is not "safe by default"; it is UNMEASURED: nobody has
+// said who reads it. Letting an anonymous visitor inherit
 // undeclared-admits-everyone would mean shipping a public tier whose first
 // act is to publish most of the graph, and it would do so silently, since
 // every gate involved would report exactly what it was asked. So the
@@ -134,9 +134,9 @@ const PublicReadsEnabledEnv = "MEMQL_PUBLIC_READS_ENABLED"
 // every cluster that exists today: with it off, a dial with no credential is
 // refused byte-for-byte as it always has been, no anonymous actor is ever
 // constructed, and nothing in this file runs. Enabling it does not publish
-// anything either -- it opens a door into a graph where no concept declares
-// the public tier, so every read through it refuses until an author declares
-// one.
+// anything either -- it opens a door into a graph where every concept with the
+// public tier asks for an identity too (`requiresIdentity`), so every read
+// through it refuses until an author declares one that does not.
 //
 // It is a VALUE, not an architecture branch: the same binary, the same
 // topology, the same code path, configured differently (env-parity rules).

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -32,6 +33,12 @@ const (
 
 // Store wraps the engine with typed device-authorization operations.
 // Mirrors the workerpairing.Store / workertoken.Store patterns.
+//
+// THE ROWS IT WRITES ARE THE SERVER'S (@serverWritten on
+// v1:identity:deviceCode), so each write stamps internal origin, for that one
+// call. The device that asks has nobody signed in, and whatever serves the page
+// a person answers on has found the row by the code they typed, and seen that it
+// still waits, before it calls Approve or Deny.
 type Store struct {
 	Engine identity.EngineExecutor
 	Logger *slog.Logger
@@ -130,7 +137,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) error {
 		langparser.QuoteString(in.Scope), langparser.QuoteString(in.CodeChallenge), langparser.QuoteString(in.CodeChallengeMethod),
 		langparser.QuoteString(in.SourceIP), langparser.QuoteString(truncateUserAgent(in.UserAgent)),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("devicecode.Store.Create: %w", err)
 	}
 	return nil
@@ -151,7 +158,7 @@ func (s *Store) TouchPoll(ctx context.Context, id string, at time.Time, interval
 		`mutation touchDeviceCodePoll(deviceCodeId:%s,lastPolledAt:%s,intervalSeconds:%d)`,
 		langparser.QuoteString(BareSlug(id)), langparser.QuoteString(at.UTC().Format(time.RFC3339Nano)), intervalSeconds,
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("devicecode.Store.TouchPoll: %w", err)
 	}
 	return nil
@@ -175,7 +182,7 @@ func (s *Store) transition(ctx context.Context, mutation, id string) error {
 		return errors.New("devicecode.Store: engine not wired")
 	}
 	q := fmt.Sprintf(`mutation %s(deviceCodeId:%s)`, mutation, langparser.QuoteString(BareSlug(id)))
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("devicecode.Store.%s: %w", mutation, err)
 	}
 	return nil
@@ -193,7 +200,7 @@ func (s *Store) Redeem(ctx context.Context, id string, at time.Time) error {
 		`mutation redeemDeviceCode(deviceCodeId:%s,redeemedAt:%s)`,
 		langparser.QuoteString(BareSlug(id)), langparser.QuoteString(at.UTC().Format(time.RFC3339Nano)),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("devicecode.Store.Redeem: %w", err)
 	}
 	return nil
@@ -218,7 +225,7 @@ func (s *Store) lookup(ctx context.Context, query, arg, hash string) (*Row, erro
 	if hash == "" {
 		return nil, nil
 	}
-	res, err := s.Engine.Execute(ctx, fmt.Sprintf(`query %s(%s:%s)`, query, arg, langparser.QuoteString(hash)))
+	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), fmt.Sprintf(`query %s(%s:%s)`, query, arg, langparser.QuoteString(hash)))
 	if err != nil {
 		return nil, fmt.Errorf("devicecode.Store.%s: %w", query, err)
 	}

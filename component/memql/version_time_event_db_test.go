@@ -33,6 +33,7 @@ import (
 
 func TestGraphWriteEventsCarryTheVersionTimeTheRowKeeps(t *testing.T) {
 	eng, db, ctx := readMergeTestEngine(t)
+	ctx = theDeployment(ctx)
 	bus := events.NewBus()
 	eng.SetEventBus(bus)
 	t.Cleanup(bus.Close)

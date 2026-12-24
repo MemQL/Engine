@@ -91,12 +91,11 @@ type NodeBootstrapRequest struct {
 	// ACTS AS. Required when TokenClass="app_session"; ignored
 	// otherwise. It becomes the JWT `sub`, which is what makes row
 	// authz apply to a delegated app exactly as it does to that
-	// user's browser -- the credential reads what they could read and
-	// nothing more.
+	// user's browser, with their own role.
 	OwnerUserId string `json:"ownerUserId,omitempty"`
 	// SessionId is the app session this credential belongs
 	// to. Required when TokenClass="app_session". It becomes the
-	// token label, so every audit line names the session, and it is
+	// token label, and the audit line of the mint names it, which is
 	// how a leaked bearer is traced back to the run that was given it.
 	SessionId string `json:"sessionId,omitempty"`
 	// TTLSeconds is the requested credential lifetime. Clamped to
@@ -109,7 +108,7 @@ type NodeBootstrapRequest struct {
 // outlives it is handed a REPLACEMENT rather than being given a longer-lived
 // bearer up front: the file the cockpit writes it into lives on somebody's
 // laptop, so shortening the window it is worth anything is the only mitigation
-// that does not depend on that file being deleted.
+// that needs nobody to act.
 const appSessionCredentialMaxTTL = 8 * time.Hour
 
 // appSessionCredentialDefaultTTL is used when the caller asks for
@@ -426,28 +425,31 @@ func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Re
 // their subjects name a binary, and no user's rows follow from
 // holding one. This path mints a credential whose `sub` is a HUMAN
 // USER's id, because that is what makes row authz apply to the
-// delegated app -- it reads what that user could read and nothing
-// more, which is the entire security story of the back-channel.
+// delegated app as it does to that person, with their own role.
 //
-// That means the bootstrap secret, which previously bought only
-// machine identities, now also buys a user-scoped one. Four things
-// narrow that:
+// So the bootstrap secret buys a person's authority here, where the
+// `node` path gives a machine's. Four things narrow that:
 //
-//  1. The named user must EXIST. A forged or mistyped id mints
-//     nothing, so the credential is always attributable to a real
-//     account rather than to an invented subject.
+//  1. The named user must EXIST and be ACTIVE. A forged or mistyped id
+//     mints nothing, so the credential is always attributable to a
+//     real account rather than to an invented subject. Once its person
+//     is no longer active, no node lets it in and its open streams end.
 //  2. The lifetime is CAPPED at appSessionCredentialMaxTTL whatever
 //     the caller asks for. The bearer ends up in a file on somebody's
 //     laptop; shortening the window it is worth anything is the only
-//     mitigation that does not depend on that file being deleted.
-//  3. The surface is pinned by the machine-credential interceptor to
-//     the read/query path -- every credential and admin mutation is
-//     refused -- and the role is `system`, not `owner`, so the
-//     credential cannot reach a cluster-owner gate. Over HTTP the token
-//     carries no role claim at all and resolves to `reader` plus the
-//     real user id, which is "act on your own rows, reach no admin
-//     gate" -- the Library's byte routes gate on the actor resolving to
-//     a USER, never on a role.
+//     mitigation that needs nobody to act.
+//  3. The MESSAGES its stream may send are pinned by the
+//     machine-credential interceptor (component/grpc): a statement, a
+//     subscription, the list of concepts, the caller's own access, and
+//     the control frames. Any other message ends the stream, one that
+//     changes a person, a credential or the stream's own token
+//     included. The pin does not look into a statement. A statement
+//     acts with the person's own role, an administrator's included,
+//     and is refused by what takes a person's own session
+//     (auth.RequirePersonSession). Over HTTP, POST /memql/query and
+//     the WebSocket open such a stream with the token, and a route
+//     behind the sign-in check (verifier.HTTPMiddleware) finds the
+//     person's id and the class, and no role.
 //  4. Every mint is audited with the session id as the label, so a
 //     leaked bearer traces back to the run that was handed it.
 //
@@ -462,10 +464,10 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// The named user must exist. Without this the bootstrap secret
-	// could mint a credential for an invented subject, which would
-	// verify (the verify path is JWKS-only and DB-free) and then act
-	// as a user nobody can point at in an audit.
+	// The named user must exist and be active. Without this the
+	// bootstrap secret could mint a credential for an invented
+	// subject. No node lets one in whose person is not active
+	// (verifier.SessionStanding), and whoever asks for it is told here.
 	if s.Store == nil {
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, "store_unavailable", "app-session credentials require an engine-backed identity store")
 		return
@@ -498,8 +500,8 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 		// The subject IS the user: row authz then applies to the
 		// delegated app exactly as it does to that user's browser.
 		Subject: ownerUserId,
-		// The label is the session, so audit attributes every use of
-		// this bearer to the run it was minted for.
+		// The label is the session, so the bearer itself says which run
+		// it was minted for.
 		Label:       "app-session:" + sessionId,
 		TTLOverride: ttl,
 	}, now)

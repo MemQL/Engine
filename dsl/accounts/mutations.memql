@@ -1,11 +1,10 @@
-// The writes the registry takes. Apart from the two server-side writes
-// (configureClusterAccount, recordAccountDomainCheck), nothing here is
-// @serverOnly: an account carries no credential, gates no read and admits
-// nobody, so the authorization that matters is the concept's own composite
-// tier plus guardRowAuthzWrite -- which resolves the target row and admits its
-// owner, with the cluster-owner path as the separate explicit escape in
-// rowAuthzWriteEscape. A user edits their own accounts, an operator edits
-// any, and a cross-user write is refused before the merge.
+// The writes the registry takes. Two are the server's own
+// (configureClusterAccount, recordAccountDomainCheck). The other four are the
+// ones the concept's @serverWritten names: an operator calls them, and beside
+// the cluster owner nobody writes an account without them. Whose account one
+// may change is the concept's composite tier plus guardRowAuthzWrite, which
+// resolves the target row and admits its owner, with the cluster-owner path as
+// the separate explicit escape in rowAuthzWriteEscape.
 
 /// The claim coordinator names the existing cluster organization and records
 /// the real claiming principal. Only trusted ownership completion may choose
@@ -187,8 +186,8 @@ mutation account configureAccountDomains {
 ///
 /// There is no unarchive mutation and that is not an omission -- `updateClientAccount`
 /// cannot reach `status`, so bringing a client back is deliberately a second
-/// decision rather than a field on the ordinary edit. Restoring one means an
-/// operator write.
+/// decision rather than a field on the ordinary edit. Restoring one is a write
+/// of the cluster owner's.
 @requiresRank("admin")
 mutation account archiveClientAccount {
   args {

@@ -197,8 +197,12 @@ func (l *Loader) compileMemQLIn(sources functionSourceOf, authored, source, path
 	// An automation's expressions are parsed ONCE, here, and cached on the
 	// steps (memql#5367): a parse error or an expression over the M tier's
 	// static cost limit refuses the automation at load rather than at its
-	// first run. Before the name check, which reads the parsed nodes.
-	if err := prepareExpressions(&automation, l.registry); err != nil {
+	// first run. Before the name check, which reads the parsed nodes. A trigger
+	// filter names the fields of a concept, which a mounted folder's automation
+	// may know by a declaration that was left out.
+	if err := memql.JudgedInItsFolder(l.registry, path, func(concepts memoryNodes.Registry) error {
+		return prepareExpressions(&automation, concepts)
+	}); err != nil {
 		return nil, err
 	}
 	// @loop and @mode (epic memql#5380), judged against the trigger filter
@@ -238,7 +242,7 @@ func (l *Loader) compileMemQLIn(sources functionSourceOf, authored, source, path
 	// (the topic carries the concept binding) and it is the single choke point
 	// for every automation this loader produces.
 	// Fails open on a nil registry / non-concept trigger; see args_secret.go.
-	markSecretArgsFields(&automation, l.registry)
+	markSecretArgsFields(&automation, l.registry, path)
 
 	if l.logger != nil {
 		l.logger.Debug("automation compiled from .memql",
@@ -701,7 +705,7 @@ func (l *Loader) parseJSON(data []byte, path string) (*Automation, error) {
 	// body carries no graph trigger today, so this is a no-op in practice --
 	// present so the second construction path cannot silently become the
 	// unredacted one if a caller ever hands it a concept-scoped trigger.
-	markSecretArgsFields(&automation, l.registry)
+	markSecretArgsFields(&automation, l.registry, path)
 
 	if l.logger != nil {
 		l.logger.Debug("automation parsed from compiler JSON",

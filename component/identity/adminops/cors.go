@@ -91,12 +91,10 @@ func (s *Service) SetOAuthClientCORSOrigins(ctx context.Context, clientId string
 	detail["origins"] = canonical
 
 	store := &identity.Store{Engine: s.Engine, Logger: s.Logger}
-	// Internal origin: oAuthClientByClientId is an ordinary read, but this call
-	// is the existence check for a write, and stamping the pair identically
-	// keeps the read from being reachable on a looser footing than the write it
-	// guards. The write itself REQUIRES the stamp -- setOAuthClientCORSOrigins
-	// is @serverOnly -- and its safety argument is that authorize() above has
-	// already refused anyone below owner/admin.
+	// Internal origin: the read is the existence check for the write, and both
+	// are @serverOnly (oAuthClientByClientId, setOAuthClientCORSOrigins). The
+	// safety argument is that authorize() above has already refused anyone below
+	// owner/admin.
 	internal := auth.ContextWithInternalOrigin(ctx)
 
 	row, err := store.LookupOAuthClientByClientId(internal, target)

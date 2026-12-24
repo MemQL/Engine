@@ -8,16 +8,18 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
 // rowauthz_pii_unbound_test.go -- unbound-read PII admission.
 //
-// The hole: a generic keyset browse over v1:identity:user, which any client
-// may issue, would return every user row -- its @pii fields included -- to
-// any authenticated caller whatever their role, because the concept declares
-// no `@rowAuthz` tier and an undeclared concept is admitted unconditionally.
+// A bundle may bring a concept of people that declares @pii fields and no
+// `@rowAuthz` tier. An undeclared concept is admitted unconditionally, so a
+// generic keyset browse over it, which any client may issue, would return
+// every person's row -- the @pii fields included -- to any authenticated
+// caller whatever their role.
 //
-// A `reader` must not read another user's row through the GENERIC browse,
+// A `reader` must not read another person's row through the GENERIC browse,
 // not only through the named reads. The rest of this file exists so that
 // rule cannot hold for the wrong reason -- a browse that is accidentally
 // bound, a gate that also breaks the named reads, or a cache that serves an
@@ -30,6 +32,36 @@ func loadConcepts(t *testing.T) {
 	t.Helper()
 	if _, err := LoadUnifiedConcepts(nil); err != nil {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
+	}
+}
+
+// piiConcept is the concept of loadGuests.
+const piiConcept = "v1:guests:guest"
+
+// loadGuests loads the concepts of a node whose operator mounted a bundle: a
+// concept of people with @pii fields that does not say who reads it. Every
+// concept of the engine's own tree does (TestPIIBearingConceptPopulation).
+func loadGuests(t *testing.T) {
+	t.Helper()
+	loadConcepts(t)
+	before := memorynodes.All()
+	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
+	mountBundle(t, "guests", map[string]string{"concepts.memql": `/// Somebody who is expected, with how to reach them.
+@belongsTo(cluster)
+concept guest {
+  active        bool
+  displayName   string!  @pii
+  primaryEmail  string!  @pii
+  role          string
+}
+`})
+	loadConcepts(t)
+	c, err := memorynodes.Get(piiConcept)
+	if err != nil || c == nil {
+		t.Fatalf("the bundle's concept %s is not loaded: %v", piiConcept, err)
+	}
+	if c.RowAuthz != nil || len(c.PIIFields()) == 0 {
+		t.Fatalf("%s is here to declare @pii fields and no tier; it declares %v and %v", piiConcept, c.PIIFields(), c.RowAuthz)
 	}
 }
 
@@ -46,8 +78,8 @@ func piiActorCtx(userId string, role auth.Role) context.Context {
 // row. Asserted against rowAuthzAdmits -- the row gate the unbound path
 // actually runs -- rather than against a hand-rolled predicate.
 func TestReaderCannotBrowseAnotherUsersRow(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	ctx := unboundCtx(piiActorCtx("person-b", auth.RoleReader))
 
@@ -58,20 +90,18 @@ func TestReaderCannotBrowseAnotherUsersRow(t *testing.T) {
   caller:   person-b (role=reader)
   verdict:  %v, wanted rowAuthzDeny
 
-browseConceptPage sends a RAW query string, so it carries no declared
-binding, filter injection resolves nothing for it, and the row gate is
-the ONLY enforcement it gets. The named surface is gated --
-searchUsers and userById both carry requiresOwnerOrAdmin -- but the
-generic browse does not go through them, and it returns rawNodes():
-the full payload, including every @pii field.`, piiConcept, id, got)
+A browse sends a RAW query string, so it carries no declared binding,
+filter injection resolves nothing for it, and the row gate is the ONLY
+enforcement it gets. It projects no shape either: what comes back is the
+full payload, including every @pii field.`, piiConcept, id, got)
 	}
 }
 
 // The subject still reads their OWN row. A gate that denied this would
 // break every self-service read.
 func TestSubjectCanBrowseTheirOwnRow(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	ctx := unboundCtx(piiActorCtx("person-a", auth.RoleReader))
 
@@ -82,18 +112,17 @@ func TestSubjectCanBrowseTheirOwnRow(t *testing.T) {
 
 // The subject match survives the canonical-vs-bare id split.
 //
-// An owner field is an outgoing @relationship, so the stored spelling is
-// canonical (`v1:identity:user:person-a`) while the actor envelope carries
-// the BARE `person-a`. A raw `==` is false for every row. This gate
-// delegates to sameRowAuthzOwner for that reason; the test pins the
-// delegation.
+// A stored id is canonical (`v1:guests:guest:person-a`) while the actor
+// envelope carries the BARE `person-a`. A raw `==` is false for every row.
+// This gate delegates to sameRowAuthzOwner for that reason; the test pins
+// the delegation.
 func TestSubjectMatchNormalizesIdSpelling(t *testing.T) {
-	loadConcepts(t)
+	loadGuests(t)
 	_, payload := userRow(t, "")
 
 	for _, tc := range []struct{ name, rowId, caller string }{
-		{"canonical row, bare caller", "v1:identity:user:person-a", "person-a"},
-		{"canonical row, canonical caller", "v1:identity:user:person-a", "v1:identity:user:person-a"},
+		{"canonical row, bare caller", piiConcept + ":person-a", "person-a"},
+		{"canonical row, canonical caller", piiConcept + ":person-a", "v1:identity:user:person-a"},
 		{"bare row, bare caller", "person-a", "person-a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,32 +135,28 @@ func TestSubjectMatchNormalizesIdSpelling(t *testing.T) {
 	}
 }
 
-// Owner and admin keep the cross-user read. This is the audience
-// searchUsers already admits (`requiresOwnerOrAdmin`), and the
-// administrative reads of other people's rows depend on it. A gate that
-// denied them would replace a leak with an outage.
+// Owner and admin keep the cross-user read: whoever runs the node looks
+// after what its bundles hold.
 func TestOwnerAndAdminCanBrowseAnyUserRow(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	for _, role := range []auth.Role{auth.RoleOwner, auth.RoleAdmin} {
 		t.Run(string(role), func(t *testing.T) {
 			ctx := unboundCtx(piiActorCtx("operator", role))
 			if got := rowAuthzAdmits(ctx, piiConcept, id, payload); got != rowAuthzAdmit {
-				t.Fatalf("role %q was refused another user's row on the generic browse: %v.\n"+
-					"This is the audience requiresOwnerOrAdmin admits on searchUsers; the two "+
-					"must not disagree about who may see the full user row.", role, got)
+				t.Fatalf("role %q was refused another person's row on the generic browse: %v", role, got)
 			}
 		})
 	}
 }
 
-// The roles BELOW the owner/admin pair are all denied, not just reader.
-// `developer` is the interesting one: it is engineering power, ranks
-// alongside admin in RoleLevel, and is still not on the PII read.
+// Every role beside the owner/admin pair is denied, not just reader.
+// `developer` is the interesting one: it is engineering power, ranks above
+// admin, and is still not on the PII read.
 func TestNonAdminRolesAreAllDeniedAnotherUsersRow(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	for _, role := range []auth.Role{auth.RoleDeveloper, auth.RoleWriter, auth.RoleReader} {
 		t.Run(string(role), func(t *testing.T) {
@@ -148,8 +173,8 @@ func TestNonAdminRolesAreAllDeniedAnotherUsersRow(t *testing.T) {
 // (a missing AccessContext DENIES) has to hold here too -- an anonymous
 // browse is the worst case, not an exempt one.
 func TestAnonymousCallerIsDeniedPIIRows(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	ctx := unboundCtx(context.Background())
 	if got := rowAuthzAdmits(ctx, piiConcept, id, payload); got != rowAuthzDeny {
@@ -159,13 +184,13 @@ func TestAnonymousCallerIsDeniedPIIRows(t *testing.T) {
 
 // A BOUND read is untouched.
 //
-// This is the property that lets the gate exist at all. userDisplayById
-// is @public -- it is how one person's name reaches another. It goes
-// through a named construct, so it carries a binding, and this gate must
-// have no opinion about it.
+// This is the property that lets the gate exist at all. A query that
+// answers with a person's name is how one name reaches another. It is a
+// named construct, so it carries a binding, and this gate must have no
+// opinion about it.
 func TestBoundReadsAreUnaffected(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	ctx := boundCtx(piiActorCtx("person-b", auth.RoleReader), piiConcept)
 	if got := rowAuthzAdmits(ctx, piiConcept, id, payload); got != rowAuthzAdmit {
@@ -173,8 +198,8 @@ func TestBoundReadsAreUnaffected(t *testing.T) {
 
 The gate is scoped to unbound (raw-query) reads on purpose. A bound read
 went through a named construct with a filter and a shape chosen by an
-author; re-deciding it here would break userDisplayById (@public), and
-would be a second authorization opinion competing with the first.`, got)
+author; re-deciding it here would be a second authorization opinion
+competing with the first.`, got)
 	}
 }
 
@@ -185,8 +210,8 @@ would be a second authorization opinion competing with the first.`, got)
 // gate, or an in-process caller. Treating those as unbound would apply a
 // rule about the client browse to reads that are not it.
 func TestUnstampedContextIsNotTreatedAsUnbound(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	ctx := piiActorCtx("person-b", auth.RoleReader) // deliberately not stamped
 	if got := rowAuthzAdmits(ctx, piiConcept, id, payload); got != rowAuthzAdmit {
@@ -195,12 +220,11 @@ func TestUnstampedContextIsNotTreatedAsUnbound(t *testing.T) {
 }
 
 // Trusted server-side Go passes, mirroring clause 1 of
-// rowAuthzWriteEscape. The identity service, the seed materializer and
-// the admin handlers all read user rows this way, and every one of them
-// stamps internal origin from an allow-listed package.
+// rowAuthzWriteEscape: it stamps internal origin from an allow-listed
+// package.
 func TestInternalOriginIsNotGated(t *testing.T) {
-	loadConcepts(t)
-	id, payload := userRow(t, "v1:identity:user:person-a")
+	loadGuests(t)
+	id, payload := userRow(t, piiConcept+":person-a")
 
 	ctx := unboundCtx(auth.ContextWithInternalOrigin(piiActorCtx("person-b", auth.RoleReader)))
 	if got := rowAuthzAdmits(ctx, piiConcept, id, payload); got != rowAuthzAdmit {
@@ -212,12 +236,12 @@ func TestInternalOriginIsNotGated(t *testing.T) {
 // The gate is keyed off the annotation, not off a concept allow-list, so
 // browsing an ordinary concept must behave exactly as before.
 func TestNonPIIConceptIsUnaffectedOnUnboundReads(t *testing.T) {
-	loadConcepts(t)
+	mountCatalogKinds(t)
 
-	const plain = "v1:cluster:node"
+	const plain = catalogCategory
 	c, err := memorynodes.Get(plain)
 	if err != nil || c == nil {
-		t.Skipf("fixture concept %s not loaded", plain)
+		t.Fatalf("fixture concept %s not loaded", plain)
 	}
 	if len(c.PIIFields()) != 0 {
 		t.Fatalf("fixture %s now declares @pii fields (%v) -- pick a different plain concept",
@@ -255,12 +279,11 @@ func TestDeclaredTierTakesPrecedence(t *testing.T) {
 
 // THE POPULATION, pinned.
 //
-// Every concept in the tree that declares a @pii field is listed here,
-// each with its answer to the same question: what guards its rows on the
-// generic browse? That is a fact about the tree, not a claim, so it is
-// asserted rather than written down -- and because the gate is keyed off
-// the annotation, a concept that grows a @pii field is covered the
-// moment it does.
+// Every concept in the tree that declares a @pii field is listed here, and
+// each states who reads it. Its tier decides then, on every read, and this
+// gate never fires for it (TestDeclaredTierTakesPrecedence). Because the
+// answer is asked of the declaration, a concept that grows a @pii field is
+// asked the moment it does.
 //
 // This test fails when that population changes, which is the signal to
 // re-ask the question for the newcomer rather than to edit the constant.
@@ -269,17 +292,14 @@ func TestPIIBearingConceptPopulation(t *testing.T) {
 
 	// Each entry is an ANSWERED question, not a suppression.
 	//
-	// v1:identity:user is the concept this gate exists for: it declares no
-	// tier, so the unbound path is what protects it.
+	// v1:identity:user DECLARES @rowAuthz(owner="id", gatedQueries): a person
+	// reads their own row, and everything about another person is asked with a
+	// query that states who may call it.
 	//
-	// v1:identity:account DECLARES @rowAuthz(owner="ownerUserId"). Per
-	// TestDeclaredTierTakesPrecedence that is the complete answer: the tier
-	// decides, the engine ANDs the owner predicate into every read of it,
-	// and this gate never fires for it. It is LISTED rather than exempted so
-	// that dropping its tier re-opens the question here, instead of falling
-	// silently through to a gate that does not cover it.
+	// v1:identity:account DECLARES @rowAuthz(owner="ownerUserId"): the engine
+	// ANDs the owner predicate into every read of it.
 	want := map[string]bool{
-		piiConcept:            true,
+		"v1:identity:user":    true,
 		"v1:identity:account": true,
 	}
 
@@ -297,16 +317,13 @@ func TestPIIBearingConceptPopulation(t *testing.T) {
 		if !want[id] {
 			t.Errorf(`%s now declares @pii fields %v and is NOT accounted for here.
 
-Answer the same question for it, then add it here:
-  - Does it declare an @rowAuthz tier? If so the tier decides and this
-    gate never fires for it -- that is a complete answer.
-  - If not, it is now DENIED to non-subject, non-admin callers on the
-    generic browse by rowauthz_pii_unbound.go. Confirm that is right for
-    this concept: the subject key is the ROW ID, so a concept whose
-    subject is a payload field (ownerUserId, userId) will deny everyone
-    but an admin. That is fail-closed and safe, but if the concept needs
-    finer access the fix is to declare a tier, not to widen this gate.`,
+Read what its @rowAuthz says with those fields in mind, then add it here: who is
+shown a row is shown each of them.`,
 				id, fields)
+		}
+		if c, err := memorynodes.Get(id); err != nil || c.RowAuthz == nil || c.RowAuthz.Tier == langparser.RowAuthzPublic {
+			t.Errorf("%s holds personal data (%v) and its @rowAuthz holds nobody back: declare whose the rows are, "+
+				"or who may read them", id, fields)
 		}
 	}
 	for id := range want {
@@ -318,54 +335,52 @@ Answer the same question for it, then add it here:
 	}
 }
 
-// The @pii fields the gate's argument rests on are the ones actually
-// declared. If the set shrinks silently, the next reader cannot tell what
-// was protected.
+// The fields of a person that tell others who they are and how to reach them
+// are declared @pii. The hard-delete scrub erases by the same annotation. If
+// the set shrinks silently, the next reader cannot tell what was protected.
 func TestUserPIIFieldsAreDeclared(t *testing.T) {
 	loadConcepts(t)
 
-	c, err := memorynodes.Get(piiConcept)
+	const user = "v1:identity:user"
+	c, err := memorynodes.Get(user)
 	if err != nil || c == nil {
-		t.Fatalf("concept %q is not loaded: %v", piiConcept, err)
+		t.Fatalf("concept %q is not loaded: %v", user, err)
 	}
 	have := map[string]bool{}
 	for _, f := range c.PIIFields() {
 		have[f] = true
 	}
-	// The four the exposure is argued from by name.
 	for _, want := range []string{"displayName", "firstName", "lastName", "primaryEmail"} {
 		if !have[want] {
-			t.Errorf("%s.%s is not @pii; it is part of the exposure this gate closes",
-				piiConcept, want)
+			t.Errorf("%s.%s is not @pii, and it says who somebody is", user, want)
 		}
 	}
 }
 
-// The concept still declares NO tier.
-//
-// If someone declares one, this gate stops firing for v1:identity:user
-// (a declared tier wins) and the browse hole would silently reopen unless
-// the tier genuinely covers it. Fail here so that is a decision, not a
-// side effect.
-func TestUserConceptStillDeclaresNoTier(t *testing.T) {
+// A PERSON'S OWN ROW, AND NOBODY ELSE'S, on the generic browse of the people
+// of the node. The tier of v1:identity:user decides it, so no role is let in
+// for running the node: an administrator asks about others with a query that
+// states who may call it, and those rows come back.
+func TestAGenericBrowseOfPeopleAnswersTheCallerAlone(t *testing.T) {
 	loadConcepts(t)
+	const user = "v1:identity:user"
+	id, payload := userRow(t, user+":person-a")
 
-	c, err := memorynodes.Get(piiConcept)
-	if err != nil || c == nil {
-		t.Fatalf("concept %q is not loaded: %v", piiConcept, err)
+	for _, role := range []auth.Role{auth.RoleOwner, auth.RoleDeveloper, auth.RoleAdmin, auth.RoleWriter, auth.RoleReader} {
+		t.Run(string(role), func(t *testing.T) {
+			if got := rowAuthzAdmits(unboundCtx(piiActorCtx("person-b", role)), user, id, payload); got != rowAuthzDeny {
+				t.Errorf("another person's row: %v, wanted rowAuthzDeny", got)
+			}
+			if got := rowAuthzAdmits(unboundCtx(piiActorCtx("person-a", role)), user, id, payload); got != rowAuthzAdmit {
+				t.Errorf("one's own row: %v, wanted rowAuthzAdmit", got)
+			}
+			if got := rowAuthzAdmits(contextWithGatedRead(piiActorCtx("person-b", role), user), user, id, payload); got != rowAuthzAdmit {
+				t.Errorf("another person's row, from a query that states who may call it: %v, wanted rowAuthzAdmit", got)
+			}
+		})
 	}
-	if c.RowAuthz != nil {
-		t.Fatalf(`%s now declares @rowAuthz(%v).
-
-That is a real improvement, but it CHANGES WHAT GUARDS THE GENERIC
-BROWSE: rowAuthzAdmits consults the declared tier first, so
-rowauthz_pii_unbound.go stops firing for this concept. Confirm the
-new tier denies a reader another user's row on an UNBOUND read, then
-retire this test along with the @pii gate's dependence on the concept.
-
-Read the note above `+"`concept user`"+` in dsl/identity/concepts.memql first --
-it records the three measured reasons a tier was not declared
-(cross-user @public reads, pre-actor reads, the admin roll-up).`, piiConcept, c.RowAuthz)
+	if got := rowAuthzAdmits(unboundCtx(context.Background()), user, id, payload); got != rowAuthzDeny {
+		t.Errorf("a caller with no identity: %v, wanted rowAuthzDeny", got)
 	}
 }
 
@@ -375,13 +390,13 @@ it records the three measured reasons a tier was not declared
 // resolved a declared binding, the gate would silently stop applying and
 // every test here would still pass. Parse the exact string a client sends
 // and assert the plan carries no binding.
-func TestGenericBrowseOverUserIsStamped(t *testing.T) {
-	loadConcepts(t)
+func TestGenericBrowseIsStamped(t *testing.T) {
+	loadGuests(t)
 
 	e := &MemQLEngine{initialized: true, functions: newFunctionRegistry()}
 
 	// The string a generic browse sends.
-	const browse = `sort(paginate(concept==v1:identity:user, 200), "createdAt", "asc")`
+	const browse = `sort(paginate(concept==` + piiConcept + `, 200), "createdAt", "asc")`
 
 	plan, err := e.parseWithFunctions(browse, e.functions)
 	if err != nil {
@@ -406,14 +421,13 @@ before assuming it is guarded.`, plan.BoundConcept)
 // The row gate drops rows per caller, so an unbound read is
 // actor-dependent. Neither of the other cache-key conditions catches it:
 // an unbound plan never sets RowAuthzInjected, and the raw browse string
-// references no actor. Without the boundness term an admin's full user
-// list would be cached and handed to the next reader -- the hole the gate
-// closes, reopened one layer up.
+// references no actor. Without the boundness term an admin's full list of
+// people would be cached and handed to the next reader.
 func TestUnboundPlansAreActorKeyedInTheCache(t *testing.T) {
-	loadConcepts(t)
+	loadGuests(t)
 
 	e := &MemQLEngine{initialized: true, functions: newFunctionRegistry()}
-	const browse = `sort(paginate(concept==v1:identity:user, 200), "createdAt", "asc")`
+	const browse = `sort(paginate(concept==` + piiConcept + `, 200), "createdAt", "asc")`
 
 	plan, err := e.parseWithFunctions(browse, e.functions)
 	if err != nil {
@@ -429,16 +443,15 @@ func TestUnboundPlansAreActorKeyedInTheCache(t *testing.T) {
   %q
 
 The row gate drops rows per caller, so the cached result is the FIRST
-caller's view. An admin browsing v1:identity:user would populate the
-entry and a reader would then be served every user row from cache,
-bypassing the gate entirely.`, admin)
+caller's view. An admin's browse would populate the entry and a reader
+would then be served every person's row from cache, past the gate.`, admin)
 	}
 	if !strings.Contains(admin, "actor:operator|") {
 		t.Fatalf("unbound plan signature is not actor-keyed: %q", admin)
 	}
 }
 
-// userRow builds a stored v1:identity:user row for the row gate.
+// userRow builds a stored row about a person for the row gate.
 func userRow(t *testing.T, id string) (string, []byte) {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
@@ -458,8 +471,6 @@ func userRow(t *testing.T, id string) (string, []byte) {
 func unboundCtx(ctx context.Context) context.Context {
 	return contextWithRowAuthzBinding(ctx, "")
 }
-
-const piiConcept = "v1:identity:user"
 
 // boundCtx is a read through a named construct bound to conceptName.
 func boundCtx(ctx context.Context, conceptName string) context.Context {

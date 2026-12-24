@@ -15,10 +15,13 @@ import (
 //     (RFC 7591 dynamic client registration) -- a connector that
 //     self-registers a public client_id it can't pre-configure.
 //
-// Every OAuth client-validation call site (/authorize, /oauth/token, /device/code,
-// the magic-link issue + verify paths) MUST resolve through ResolveClient /
+// Every OAuth client-validation call site (/oauth/token, /device/code, the
+// magic-link issue + verify paths) MUST resolve through ResolveClient /
 // ClientAllowsRedirectURI so both sources work identically: static first
 // (cheap, no DB hit, and operator config always wins), then the store.
+//
+// /authorize is the exception and reads the static slice alone. It answers
+// assistants, and a client that registered itself is never one.
 
 // ResolveClient returns the RegisteredClient for clientId, checking the
 // static config FIRST, then the DB-backed oauthClient store. Returns nil when

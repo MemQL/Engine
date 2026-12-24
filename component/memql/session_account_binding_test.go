@@ -93,6 +93,41 @@ func TestAFailedDoorRefreshKeepsTheLastSet(t *testing.T) {
 	require.Equal(t, 4, reads, "a good read is believed for a minute again")
 }
 
+// A caller that turns a request away from a host that is no door's is told when nobody
+// can say that: the host is not in the set, and the set could not be read. A host that
+// could be no door's is told so whatever the set says.
+func TestAHostIsNoDoorsOnlyByASetThatWasRead(t *testing.T) {
+	unread := errors.New("database unreachable")
+	failure := unread
+	e, clock := newDoorEngine(func(context.Context) (map[string]string, error) {
+		return map[string]string{"memql.acme.test": "acme"}, failure
+	})
+	told := func(host, account string, err error) {
+		t.Helper()
+		got, gotErr := e.DoorAccountAt(context.Background(), host)
+		require.Equal(t, account, got, host)
+		require.Equal(t, err, gotErr, host)
+	}
+	const acme, ghost = "api.memql.acme.test", "api.memql.ghost.test"
+	told(acme, "", unread)
+	told("app.memql.acme.test", "", unread)
+	for _, host := range []string{"", "example.com", "id.memql.acme.test", "memql.acme.test"} {
+		told(host, "", nil)
+	}
+
+	failure = nil
+	told(acme, "acme", nil)
+	told(ghost, "", nil)
+
+	failure = unread
+	clock.advance(2 * time.Minute)
+	told(acme, "acme", nil) // the last good set still answers
+	told(ghost, "", unread)
+
+	e = nil
+	told(acme, "", nil)
+}
+
 // The memo does not grow without limit.
 func TestTheBoundSessionCacheIsBounded(t *testing.T) {
 	c := &boundSessionCache{}

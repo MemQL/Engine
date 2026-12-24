@@ -82,6 +82,7 @@ mutation gizmo suspendGizmoOwnerKeep {
   }
 }
 
+@serverOnly
 mutation cog createCogWithoutOwner {
   args {
     cogId string!
@@ -177,7 +178,7 @@ func TestASystemActorsWriteNeverChangesWhoOwnsAnExistingRow(t *testing.T) {
 
 	t.Run("an absent owner stays absent", func(t *testing.T) {
 		id := "c-" + unique("absent")
-		stored := runMutation(t, auth.ContextWithUserActor(ctx, "owner-absent"), eng, "createCogWithoutOwner", map[string]any{"cogId": id})
+		stored := runMutation(t, auth.ContextWithInternalOrigin(auth.ContextWithUserActor(ctx, "owner-absent")), eng, "createCogWithoutOwner", map[string]any{"cogId": id})
 		_, had := latestPayload(t, ctx, db, ownerKeepCog, stored)["ownerUserId"]
 		require.False(t, had, "fixture: the row must be stored with no owner key")
 

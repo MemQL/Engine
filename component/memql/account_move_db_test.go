@@ -3,12 +3,10 @@ package memql
 import (
 	"context"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
-	memqldsl "github.com/MemQL/Engine/dsl"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -27,6 +25,7 @@ import (
 //   - item: a person's root row, carrying the list of accounts;
 //   - entry and part: rows that follow an item, one and two links down;
 //   - comment: a row that follows an item and declares no tier;
+//   - attachment: a root row that declares no tier;
 //   - sheet: a person's own root row, private to them, with the mutations
 //     createSheet and updateSheet;
 //   - bin: a person's own root row the cluster owner reaches as well;
@@ -48,6 +47,7 @@ const (
 	catalogEntry          = "v1:catalog:entry"
 	catalogPart           = "v1:catalog:part"
 	catalogComment        = "v1:catalog:comment"
+	catalogAttachment     = "v1:catalog:attachment"
 	catalogSheet          = "v1:catalog:sheet"
 	catalogBin            = "v1:catalog:bin"
 	catalogSupplier       = "v1:catalog:supplier"
@@ -114,6 +114,18 @@ concept comment {
   accountId string
 
   @relationship(type="parent", field="itemId", target=item, direction="outgoing")
+}
+
+/// A root row that declares no tier. uploadedBy records who sent the file, and names no owner.
+@belongsTo(account)
+concept attachment {
+  fileName   string!
+  fileSize   int
+  blobUrl    string!
+  mimeType   string!
+  status     enum("processing", "ready", "error")!
+  uploadedBy string!
+  accountId  string
 }
 
 /// A person's own row, private to its owner.
@@ -290,7 +302,11 @@ mutation sheet updateSheet {
 // mountCatalogKinds mounts the catalog kinds for one test, loads them into the
 // registry, and takes both away when the test ends. What reads a kind's
 // declarations off the registry sees them at once; an engine serves their
-// mutations only when it boots after this (readMergeTestEngine).
+// mutations only when it boots after this (readMergeTestEngine). They are
+// mounted as a node mounts a bundle it finds in MEMQL_DSL_PATH, because some of
+// them say nothing about who reads or writes their rows and tests ask what
+// happens to those: a kind like that is loaded from there and from nowhere else
+// (rowauthz_stated.go).
 func mountCatalogKinds(t *testing.T) {
 	t.Helper()
 	// The tree is loaded first, so the registry put back at the end holds it
@@ -299,13 +315,10 @@ func mountCatalogKinds(t *testing.T) {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
 	}
 	before := memorynodes.All()
-	memqldsl.RegisterTree(catalogKindsDomain, withLanguageLine(fstest.MapFS{
-		"concepts.memql":  {Data: []byte(catalogKindsConcepts)},
-		"mutations.memql": {Data: []byte(catalogKindsMutations)},
-	}))
-	t.Cleanup(func() {
-		memqldsl.UnregisterTree(catalogKindsDomain)
-		memorynodes.ReplaceAll(before)
+	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
+	mountBundle(t, catalogKindsDomain, map[string]string{
+		"concepts.memql":  catalogKindsConcepts,
+		"mutations.memql": catalogKindsMutations,
 	})
 	_, skips, err := LoadUnifiedConceptsWithSkips(nil)
 	require.NoError(t, err)

@@ -34,7 +34,7 @@ func AccessRequestExpirySweepBuild(args AccessRequestExpirySweepArgs) string {
 	return b.String()
 }
 
-// AccountDeletionSweep -- Pure decide for the account-deletion sweep (the cluster's sweep pattern): reads MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS (default 30), computes cutoff = now - cooldown via addDuration with a negative ISO duration, reads `query usersScheduledForDeletion(scheduledBefore: cutoff)` and returns its nodes() -- users whose cooldown has elapsed, filtered by QUERY PUSHDOWN; the automation's `for` loop hard-deletes each unconditionally. Audit-event rows, invitations the user issued, and access-request rows are intentionally retained for the trail.
+// AccountDeletionSweep -- Pure decide for the account-deletion sweep (the cluster's sweep pattern): reads MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS (default 30), computes cutoff = now - cooldown via addDuration with a negative ISO duration, reads `query usersScheduledForDeletion(scheduledBefore: cutoff)` and returns its nodes() -- users whose cooldown has elapsed, filtered by QUERY PUSHDOWN; the automation's `for` loop hard-deletes each one whose request still stands. Audit-event rows, invitations the user issued, and access-request rows are intentionally retained for the trail.
 type AccountDeletionSweepArgs struct {
 	Event map[string]any
 }

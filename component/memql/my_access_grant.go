@@ -77,7 +77,9 @@ type AccessGrant struct {
 // BEST-EFFORT BY CONSTRUCTION: every failure answers an empty grant rather
 // than an error. This is one section of an identity reply that already
 // succeeded, and failing the whole reply because a membership read stumbled
-// would sign somebody out over a detail their session does not depend on.
+// would sign somebody out over a detail their session does not depend on. A
+// caller that needs the whole of it is told of each read that failed
+// (auth.NoteReadFailure).
 func (e *MemQLEngine) ResolveAccessGrant(ctx context.Context) AccessGrant {
 	var out AccessGrant
 	if e == nil {
@@ -156,7 +158,7 @@ func (e *MemQLEngine) accessGrantGroups(ctx context.Context, userId string, with
 	if db == nil {
 		return nil
 	}
-	groupIds := activeGroupIdsForUser(ctx, db, userId)
+	groupIds := e.membershipsFor(ctx, userId).groupIds
 	if len(groupIds) == 0 {
 		return nil
 	}
@@ -175,6 +177,7 @@ func (e *MemQLEngine) accessGrantGroups(ctx context.Context, userId string, with
 		Where("concept = ?", conceptIdentityGroup).
 		OrderExpr(`id ASC, "createdAt" DESC`).
 		Scan(ctx); err != nil {
+		auth.NoteReadFailure(ctx, err)
 		return nil
 	}
 
@@ -243,6 +246,7 @@ func (e *MemQLEngine) accountNames(ctx context.Context, db *bun.DB, wanted map[s
 		Where("concept = ?", conceptAccountsAccount).
 		OrderExpr(`id ASC, "createdAt" DESC`).
 		Scan(ctx); err != nil {
+		auth.NoteReadFailure(ctx, err)
 		return out
 	}
 	for i := range nodes {

@@ -1,11 +1,13 @@
 package http
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -53,6 +55,16 @@ func arrivalOriginOf(r *http.Request) arrivalOrigin {
 
 // DefaultOIDCLookup resolves what this cluster already knows about an upstream
 // identity: the established (issuer, subject) link, then the verified email.
+//
+// The address finds whoever has it as the directory writes it, and otherwise
+// whoever has it in small letters: it is one mailbox, and the directory vouches
+// for it. It stays theirs while they are suspended, so nobody who has it in
+// other letters is taken for them. Where neither finds anybody it may still be
+// somebody's in other letters. DecideLink refuses those, and whoever is
+// suspended, by name. When the read fails the sign-in goes on like somebody
+// new's, and the address is asked about once more before anybody is made for it
+// (CreateUserOnFirstLogin) or a request is filed for it (awaitPlacement).
+// Neither happens without an answer.
 func (s *Server) DefaultOIDCLookup(ctx context.Context, c oidc.Claims) oidc.LinkLookup {
 	out := oidc.LinkLookup{}
 	if s == nil || s.Store == nil {
@@ -65,12 +77,18 @@ func (s *Server) DefaultOIDCLookup(ctx context.Context, c oidc.Claims) oidc.Link
 	// refuses to act on it. Splitting the lookup from the decision is what
 	// keeps the security rule in one readable place instead of implied by
 	// which query ran.
-	email := strings.TrimSpace(c.Email)
-	if email != "" {
-		if user, err := s.Store.LookupUserByEmail(ctx, email); err == nil && user != nil {
-			out.UserIdByEmail = user.ID
-			out.EmailBelongsToActiveUser = user.Active
-		}
+	people, err := s.Store.UsersByEmailIncludingInactive(ctx, c.Email)
+	if err != nil {
+		return out
+	}
+	email, small := strings.TrimSpace(c.Email), identity.InSmallLetters(c.Email)
+	written := func(address string) *identity.UserRow {
+		return identity.HolderAmong(slices.DeleteFunc(slices.Clone(people), func(user *identity.UserRow) bool { return user.PrimaryEmail != address }))
+	}
+	if holder := cmp.Or(written(email), written(small), identity.HolderAmong(people)); holder != nil {
+		out.UserIdByEmail = holder.ID
+		out.EmailBelongsToActiveUser = holder.Active
+		out.EmailInOtherLetters = holder.PrimaryEmail != email && holder.PrimaryEmail != small
 	}
 	return out
 }
@@ -160,7 +178,7 @@ func (s *Server) DefaultOIDCSignIn(
 // nothing but the request. So directory mode is no longer self-service for
 // people it does not place (open question 3, the default the owner was told).
 func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims, from arrivalOrigin) (string, error) {
-	email := strings.TrimSpace(c.Email)
+	email := identity.InSmallLetters(c.Email) // a sign-in letter is asked for in those
 	if email == "" {
 		// No address means no way to reach them, no way to match them later,
 		// and nothing to put in the audit trail that a human can read.
@@ -234,13 +252,26 @@ func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims, from arri
 // reviewers' notice and audit, reason awaiting_placement), and answers
 // ErrAwaitingPlacement once it is filed.
 //
+// WHOEVER HAS AN ACCOUNT WAITS FOR NONE. When DefaultOIDCLookup's read failed,
+// somebody who has one comes here like somebody new, so the address is asked
+// about once more. Whoever has it is refused, and found when they try again.
+// While nobody can say whose it is, nothing is filed for anybody.
+//
 // With no issuer wired there is no queue to wait in, and the person is refused
 // outright: a user row in no account is the one outcome worse than a refusal.
 func (s *Server) awaitPlacement(ctx context.Context, email, name string, from arrivalOrigin) error {
+	holder, err := s.Store.HolderOfAddress(ctx, email)
+	if err != nil {
+		return fmt.Errorf("oidc sign-in: could not tell whether somebody has this address: %w", err)
+	}
+	if holder != nil {
+		_, refusal := holder.AddressRefusal()
+		return fmt.Errorf("oidc sign-in: %w", refusal)
+	}
 	if s.MLIssuer == nil {
 		return errors.New("oidc sign-in: nothing places this person in an account, and no access-request queue is wired to hold them")
 	}
-	err := s.MLIssuer.AwaitPlacement(ctx, magiclink.IssueInput{
+	err = s.MLIssuer.AwaitPlacement(ctx, magiclink.IssueInput{
 		Email:        email,
 		WaitlistName: strings.TrimSpace(name),
 		SourceIP:     from.sourceIP,

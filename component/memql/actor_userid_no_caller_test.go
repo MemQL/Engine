@@ -232,6 +232,7 @@ const seedTargetDomain = "catalog"
 const seedTargetConcepts = `use identity.concepts.{ user }
 
 /// A per-user row: its owner is the seed's target user.
+@rowAuthz(owner="ownerUserId", clusterOwner)
 concept item {
   ownerUserId string
   name        string!

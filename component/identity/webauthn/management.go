@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -77,7 +78,7 @@ func (s *Store) Rename(ctx context.Context, identityId, label string) error {
 	}
 	q := fmt.Sprintf(`mutation renamePasskeyIdentity(identityId:%s,label:%s)`,
 		dslString(bareSlug(identityId)), dslString(label))
-	if _, err := s.Engine.Execute(identity.ContextWithSystemCredentialActor(ctx), q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(ctx)), q); err != nil {
 		return fmt.Errorf("webauthn.Store.Rename: %w", err)
 	}
 	return nil
@@ -108,7 +109,7 @@ func (s *Store) Revoke(ctx context.Context, identityId string) error {
 		return errors.New("webauthn.Store.Revoke: identityId is required")
 	}
 	q := fmt.Sprintf(`mutation revokePasskeyIdentity(identityId:%s)`, dslString(bareSlug(identityId)))
-	if _, err := s.Engine.Execute(identity.ContextWithSystemCredentialActor(ctx), q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(ctx)), q); err != nil {
 		return fmt.Errorf("webauthn.Store.Revoke: %w", err)
 	}
 	return nil

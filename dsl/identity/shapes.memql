@@ -61,10 +61,9 @@ shape auditEvent auditEventFull {
   row.createdAt
 }
 
-/// Full projection of v1:identity:authActivity -- the routine authentication mechanics log.
-/// retiredTokenHash IS projected: it is the digest of a token that can no longer be
-/// used, so it discloses nothing a live credential would, and an operator investigating a replay
-/// needs to see which rotation retired the hash the security signal names.
+/// Projection of v1:identity:authActivity, the routine authentication mechanics log: every field but
+/// retiredTokenHash. That one is what the refresh path looks a replay up by, and no reader needs it:
+/// the audit event a replay leaves names the session and when its token was retired.
 @row
 shape authActivity authActivityFull {
   row.id
@@ -80,7 +79,6 @@ shape authActivity authActivityFull {
   clientLabel
   outcome
   failureReason
-  retiredTokenHash
   detail
   row.createdAt
 }
@@ -97,9 +95,31 @@ shape authCode authCodeFull {
   userId
   identityId
   magicLinkRequestId
+  account
+  resource
   expiresAt
   consumedAt
   consumedFromIP
+  row.createdAt
+}
+
+/// Full projection of v1:identity:connectTicket. Only the SHA-256 hash exists to project, as on
+/// v1:identity:authCode.
+@row
+shape connectTicket connectTicketFull {
+  row.id
+  ticketHash
+  purpose
+  clientId
+  redirectURI
+  state
+  codeChallenge
+  codeChallengeMethod
+  resource
+  userId
+  identityId
+  expiresAt
+  consumedAt
   row.createdAt
 }
 
@@ -143,6 +163,10 @@ shape authSession authSessionFull {
   previousRotatedAt
   source
   clientLabel
+  clientId
+  assistant
+  account
+  resource
   expiresAt
   lastRefreshedAt
   firstAuthenticatedAt
@@ -160,11 +184,16 @@ shape authSession authSessionFull {
 /// carries tokenHash, refreshTokenHash and previousRefreshTokenHash, and a projection that reaches a
 /// client must not carry the digests the auth hot path looks rows up BY. They are not the plaintext
 /// -- but they are the lookup key, and there is no reason for a session list to know them.
+///
+/// An assistant's session is in the list beside the person's own. `assistant` and `clientId` say
+/// which one it is, so that it does not read as a device of theirs.
 @row
 shape authSession authSessionSelf {
   row.id
   source
   clientLabel
+  clientId
+  assistant
   firstAuthenticatedAt
   lastActivityAt
   lastRefreshedAt
@@ -183,6 +212,9 @@ shape authSession authSessionSelf {
 /// `revokedReason` -- because the reader is looking at somebody else: a row has to name whose it is,
 /// and a session list that cannot show revoked state cannot tell "signed in on three devices" from
 /// "signed in once and revoked twice".
+///
+/// An assistant's session names its client and the assistant's label. It leaves out the account and
+/// the address: which accounts a person belongs to is not part of managing their sessions.
 @row
 shape authSession authSessionAdminSummary {
   row.id
@@ -190,6 +222,8 @@ shape authSession authSessionAdminSummary {
   subject
   source
   clientLabel
+  clientId
+  assistant
   firstAuthenticatedAt
   lastActivityAt
   lastRefreshedAt
@@ -353,8 +387,8 @@ shape identity patSummary {
 /// wholesale, which is the whole difference between this shape and identityFull: a shape keys each
 /// projected path by its terminal segment, so credentials.accountId arrives as accountId and
 /// keyHash is simply never named. That is load-bearing rather than tidy -- identityFull projects
-/// the whole object, keyHash included, and the reads over this shape are wire-reachable by
-/// design, so the projection is the boundary rather than the call origin.
+/// the whole object, keyHash included, so it is for queries that are @serverOnly, and the reads over
+/// this shape are for clients.
 @row
 shape identity accountTokenSummary {
   row.id
@@ -439,6 +473,7 @@ shape user userFull {
   revocationEpoch
   sharedMailbox
   signInPolicy
+  deletionScheduledAt
   row.createdAt
 }
 
@@ -530,6 +565,19 @@ shape enrolmentToken enrolmentTokenFull {
   consumedFromIP
   revokedAt
   sourceIP
+  row.createdAt
+}
+
+/// An enrolment link as whoever may revoke it sees it: for whom it is, who issued it, the
+/// invitation it came from and until when it can be used. NEVER `tokenHash`: it is the key the
+/// redeem path looks the link up BY.
+@row
+shape enrolmentToken enrolmentLinkSummary {
+  row.id
+  userId
+  issuedBy
+  invitationId
+  expiresAt
   row.createdAt
 }
 

@@ -23,7 +23,7 @@ import (
 // borrow. A test that MUTATES engine or registry state must keep booting
 // privately, and several deliberately do: a test that mounts overlay domains
 // and restores the registry, one that loads deliberately-broken fixtures
-// (strict_boot_test.go), one that feeds Init a violating bundle. Each of those
+// (strict_boot_gate_test.go), one that feeds Init a violating bundle. Each of those
 // is a test ABOUT booting, so sharing one would remove the thing under test.
 //
 // NO DATABASE, DELIBERATELY. This engine is `New(nil)`. Nothing that borrows it

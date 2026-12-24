@@ -167,6 +167,22 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
+	if user == nil {
+		// The passkey of somebody new is written before the person, so this is
+		// where somebody's address is refused: they are suspended, or have it in
+		// other letters. Whoever asks is the owner, or holds what was mailed to
+		// that address.
+		holder, err := s.Store.HolderOfAddress(ctx, email)
+		if err != nil {
+			deny()
+			return
+		}
+		if holder != nil {
+			code, refusal := holder.AddressRefusal()
+			s.writeCodedError(w, r, http.StatusForbidden, code, refusal.Error())
+			return
+		}
+	}
 	if in.Action == "review" {
 		writeJSON(w, 200, map[string]any{"scope": scope, "create": user == nil})
 		return

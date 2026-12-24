@@ -48,7 +48,7 @@ func TestCachedResultReportsThisCallNotTheEntrysAge(t *testing.T) {
 	// a @cache(300) window and not an edge case.
 	res.startTime = time.Now().Add(-3 * time.Minute)
 	cache.set("activeRoles", res, time.Minute, []string{"v1:rbac:role"})
-	time.Sleep(50 * time.Millisecond) // ristretto's set is buffered
+	cache.cache.Wait() // ristretto's set is buffered
 
 	got, ok := cache.get("activeRoles")
 	if !ok {

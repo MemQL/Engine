@@ -43,3 +43,33 @@ func TestSourceOfAnswersFromTheLayerThatServesThePath(t *testing.T) {
 		t.Errorf("SourceOf(a test map, accounts/...) = %s, want unknown", got)
 	}
 }
+
+// The engine's own domains are one tree, and each domain directory beside them is
+// one. A directory goes by the name it was mounted under, also where that is one a
+// namespace leaves out.
+func TestSameTreeTellsTheEnginesDomainsFromEveryOther(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"accounts/queries.memql", "accounts/concepts.memql", true},
+		{"accounts/queries.memql", "identity/concepts.memql", true},
+		{"./accounts/nested/queries.memql", "identity/concepts.memql", true},
+		{"library/queries.memql", "library/desk/concepts.memql", true},
+		{"library/queries.memql", "annex/concepts.memql", false},
+		{"library/queries.memql", "identity/concepts.memql", false},
+		{"library/identity/queries.memql", "identity/concepts.memql", false},
+		{"v1/identity/queries.memql", "identity/concepts.memql", false},
+		{"v1/identity/queries.memql", "v1/library/concepts.memql", true},
+		{"identity", "identity/concepts.memql", false},
+		{"queries.memql", "queries.memql", false},
+		{"", "", false},
+	} {
+		if got := SameTree(tc.a, tc.b); got != tc.want {
+			t.Errorf("SameTree(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+		if got := SameTree(tc.b, tc.a); got != tc.want {
+			t.Errorf("SameTree(%q, %q) = %v, want %v", tc.b, tc.a, got, tc.want)
+		}
+	}
+}

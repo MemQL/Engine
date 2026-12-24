@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -911,8 +912,8 @@ func (e *Executor) publishEvent(ctx context.Context, topic string, kind events.K
 //
 // The payload carries what a listener needs to see why: the automation +
 // precondition identity, the deterministic check that failed, the asserted
-// machine-specific literal, and the triggering event payload (the concrete
-// value that did not satisfy the check on THIS machine).
+// machine-specific literal, and which row triggered the run (rowOf). The value
+// that did not satisfy the check on THIS machine is in that row.
 func (e *Executor) emitPreconditionMiss(ctx context.Context, automation *Automation, exec *AutomationExecution, triggeringEvent *events.Event, missed *Precondition) {
 	if missed == nil {
 		return
@@ -932,12 +933,31 @@ func (e *Executor) emitPreconditionMiss(ctx context.Context, automation *Automat
 	}
 	if triggeringEvent != nil {
 		payload["triggerTopic"] = triggeringEvent.Topic
-		payload["triggerPayload"] = triggeringEvent.Payload
+		if row := rowOf(triggeringEvent); row != nil {
+			payload["triggerPayload"] = row
+		}
 		if triggeringEvent.Partition != "" {
 			payload["partition"] = triggeringEvent.Partition
 		}
 	}
 	e.publishEvent(ctx, events.TopicPreconditionMissed, events.KindPreconditionMissed, payload)
+}
+
+// rowOf names the row an event is about by its concept and id, and holds nothing of
+// what is in it. What a row holds is told by the row's own event, to those its concept
+// lets read it. The executor's events are no rows, and go to others. It is nil for an
+// event that is about no row.
+func rowOf(event *events.Event) map[string]any {
+	if !strings.HasPrefix(event.Topic, events.TopicGraphNode+".") {
+		return nil
+	}
+	row := map[string]any{}
+	for _, key := range []string{"concept", "id"} {
+		if name, isText := event.Payload[key].(string); isText {
+			row[key] = name
+		}
+	}
+	return row
 }
 
 // createVariableResolver returns a resolver that delegates to

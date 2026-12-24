@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,6 +66,14 @@ type writeMeta struct {
 	// `deleteUserHard` writes `active: false` and nothing else, so without
 	// this the guard would see no role at all and pass every deletion.
 	priorUserRole string
+	// priorUserAddress is the prior row's `primaryEmail`, captured for the same
+	// reason: whether somebody else has an address is asked when a write puts it
+	// on a person, and not at each edit of their row (server_written.go).
+	priorUserAddress string
+	// asksForDeletion is whether the write puts a request for the deletion of
+	// their account on a person's row. It is read before the merge, after
+	// which every edit of the row carries a stored request along.
+	asksForDeletion bool
 }
 
 // eventVersionTime is a graph write event's `createdAt`: the time of the
@@ -141,15 +150,15 @@ func (e *MemQLEngine) executeUpdate(ctx context.Context, mutation MutationNode) 
 		eventPayload := map[string]any{
 			"id":       updatedNode.Id,
 			"nodeId":   updatedNode.Id,
-			"concept":  meta.conceptName,
 			"nodeType": updatedNode.Type,
 		}
 		// Flatten payload fields onto the event for direct filter access --
 		// mirrors the executeWrite publish shape so subscribers can use the
 		// same pattern across .created and .updated.
 		var payloadMap map[string]any
-		if err := json.Unmarshal([]byte(meta.finalPayloadJSON), &payloadMap); err == nil {
-			maps.Copy(eventPayload, payloadMap)
+		read := json.Unmarshal([]byte(meta.finalPayloadJSON), &payloadMap) == nil
+		flattenOnto(eventPayload, payloadMap, meta.conceptName)
+		if read {
 			eventPayload["payload"] = payloadMap
 		}
 		// Surface the prior status as `oldStatus` (top-level, after the
@@ -343,10 +352,9 @@ const (
 //     mutation idempotent and a retry safe.
 //   - A field ABSENT from the write is untouched, exactly as with append: the
 //     stored array survives through the read-merge's omitted-field inherit.
-//   - A prior value that is not an array is treated as empty, and a scalar
-//     written where an array is expected is one element. Both match
-//     @appendFields, so the two annotations do not disagree about what an
-//     array is.
+//   - A value that is not an array, stored or written, is one element, and
+//     an absent one is none (toAppendSlice). Both match @appendFields, so
+//     the two annotations do not disagree about what an array is.
 //   - Members are compared by their RENDERED form, so "1" and 1 are one
 //     member. A set whose members are strings is the only shape this has a
 //     caller for, and treating a JSON number and its string spelling as
@@ -621,8 +629,8 @@ func (e *MemQLEngine) executeInsert(ctx context.Context, mutation MutationNode) 
 // requirePrior gates the update() contract: when true (the update() path)
 // a missing prior row is an error pointing the caller at insert(); when
 // false (the insert() path) a missing prior row is a normal create.
-func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, requirePrior bool) (*ExecuteResult, writeMeta, error) {
-	var meta writeMeta
+func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, requirePrior bool) (_ *ExecuteResult, meta writeMeta, err error) {
+	defer func() { err = namingThePerson(meta.conceptName, mutation.ID, err) }()
 	if e.concepts == nil {
 		return nil, meta, fmt.Errorf("concept registry is not initialized")
 	}
@@ -680,20 +688,14 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	guard := writeGuardFor(conceptMeta.Name)
 	var guardSupplied, guardPrior map[string]any
 
-	// A concept can reserve its writes for validated server capabilities.
-	// Check before reading the stored row, covering raw and named writes alike;
-	// this is independent of the caller's role and the concept's read tier.
-	if conceptMeta.ServerWritten && !auth.OriginFromContext(ctx).IsInternal() {
-		return nil, meta, fmt.Errorf("%s: @serverWritten requires internal origin; use the concept's authorized capability", conceptMeta.Name)
+	// A concept can reserve its writes for validated server capabilities, and
+	// name who else writes it (server_written.go). Check before reading the
+	// stored row, covering raw and named writes alike. This is independent of
+	// the caller's role and the concept's read tier.
+	if err := refuseServerWrittenKind(ctx, conceptMeta, mutation); err != nil {
+		return nil, meta, err
 	}
-
-	// A CONFIGURATION VARIABLE'S ROW is the deployment's to write: a cluster
-	// owner, or server code stamped for the write (a settings save). Here,
-	// beside the check above and for its reasons: the answer is a property of
-	// the concept and the caller, so it covers the named mutation and the raw
-	// literal alike and a refused write reads nothing. Reads are not this
-	// rule's; see platform_variable_write_guard.go for why it is not a tier.
-	if err := guardPlatformVariableWrite(ctx, conceptMeta.Name); err != nil {
+	if err := refuseAuthorityWrite(ctx, conceptMeta, mutation); err != nil {
 		return nil, meta, err
 	}
 
@@ -749,8 +751,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	}
 	// THE STORED OWNER of the row this write lands on, captured before the
 	// read-merge: afterwards the stored owner and a freshly stamped
-	// `ownerUserId: actor.userId` are one map entry. Two restores below read it -- the organization boundary's
-	// and the non-principal undo's -- so it is captured once.
+	// `ownerUserId: actor.userId` are one map entry. Three restores below read it -- the organization boundary's,
+	// a badge's and the non-principal undo's -- so it is captured once.
 	// The zero value is a create.
 	var ownerBefore rowOwnerBefore
 	var organizationRestore bool
@@ -759,6 +761,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// hook may set a guarded field the delta never named. Copied because the
 	// read-merge below writes the delta into priorPayload itself.
 	var organizationPrior map[string]any
+	// What the stored row holds and this write does not name (undeclared_fields.go).
+	var unnamed map[string]any
 
 	id := strings.TrimSpace(mutation.ID)
 	// Identity's narrow admin edits serialize with the profile writers, so a
@@ -778,6 +782,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		meta.priorExisted = existed
+		if existed && !requirePrior {
+			if err := refuseInsertOverStored(ctx, conceptMeta, mutation, id); err != nil {
+				return nil, meta, err
+			}
+		}
 		if guard != nil && existed {
 			guardPrior = cloneMap(priorPayload)
 		}
@@ -845,6 +854,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			// so the last-owner deletion guard can tell an owner
 			// from anybody else on a partial `active: false` update.
 			meta.priorUserRole = stringFromAny(priorPayload["role"])
+			meta.priorUserAddress = stringFromAny(priorPayload["primaryEmail"])
+			// And whether it asks for a deletion, for the same guard.
+			meta.asksForDeletion = conceptMeta.Name == conceptIdentityUser && asksForDeletion(priorPayload, payload)
 			// @createOnly fields are written on create only: drop
 			// them from the delta BEFORE the merge so the stored value wins.
 			// A deterministic-id re-stage of a row another writer owns after
@@ -868,6 +880,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			// refused at load rather than decided by this order.
 			setMembershipFields(priorPayload, payload, mutation.AddToSet, membershipAdd)
 			setMembershipFields(priorPayload, payload, mutation.RemoveFromSet, membershipRemove)
+			unnamed = unnamedFields(priorPayload, payload, mutation)
 			mergePayloadFields(priorPayload, payload, mutation.MergeFields)
 			payload = priorPayload
 		}
@@ -930,7 +943,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// value is still the bare actor id the comparison expects -- and after
 	// the read-merge, which is what put the stamp over the stored owner.
 	undoNonPrincipalOwnerStamp(ctx, conceptMeta.Name, payload, ownerBefore)
-	if organizationRestore {
+	if organizationRestore || keepsWhoseItIs(ctx) {
 		ownerBefore.restore(payload)
 	}
 
@@ -972,6 +985,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// automatically -- the list cannot drift out of sync.
 	if mutation.ScrubPii {
 		scrubPIIFields(payload, conceptMeta.PIIFields())
+		payload = conceptMeta.WithoutUndeclared(payload)
 	}
 
 	// Auto-canonicalize @relationship payload fields. Every concept's
@@ -1093,17 +1107,24 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	}
 	// Last-owner deletion guard: a write that would leave the
 	// cluster with NO active owner is refused. accountDeletionSweep calls
-	// deleteUserHard unconditionally for every user whose cooldown elapsed, and
+	// deleteUserHard for every user whose cooldown elapsed, whoever they are, and
 	// nothing else counts owners -- so without this the last one could be
 	// swept away, after which nothing could promote a replacement (promoting
 	// an owner requires an owner) and any recovery key bound to them would
 	// become permanently unredeemable.
 	//
 	// Deliberately NOT actor-gated, unlike its neighbours above: the sweep is a
-	// system actor, and the sweep is the caller this exists to stop. See
-	// last_owner_deletion_validation.go.
+	// system actor, and the sweep is the caller this exists to stop. It refuses
+	// the request for such a deletion too, so the owner is told when they ask.
+	// See last_owner_deletion_validation.go.
 	if conceptMeta.Name == conceptIdentityUser {
-		if err := e.validateLastOwnerNotDeleted(ctx, payload, mutation.ID, meta.priorUserRole); err != nil {
+		if err := e.validateLastOwnerNotDeleted(ctx, payload, mutation.ID, meta); err != nil {
+			return nil, meta, err
+		}
+		if err := refuseRoleBeyondCaller(ctx, mutation.ID, payload, meta); err != nil {
+			return nil, meta, err
+		}
+		if err := e.refuseAddressOfSomebody(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err
 		}
 	}
@@ -1134,6 +1155,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		Actor:   actor,
 		ID:      strings.TrimSpace(mutation.ID),
 		Payload: payload,
+		Stored:  unnamed,
 	}
 
 	// Collect contextual metadata from the request context.
@@ -1209,17 +1231,15 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	eventPayload := map[string]any{
 		"id":       result.ID,
 		"nodeId":   result.ID, // Alias for backward compatibility
-		"concept":  conceptMeta.Name,
 		"actor":    actor,
 		"nodeType": result.Type,
 	}
 	// Unmarshal and flatten node payload fields for direct filter access
 	var payloadMap map[string]any
 	if len(result.Payload) > 0 {
-		if err := json.Unmarshal(result.Payload, &payloadMap); err == nil {
-			maps.Copy(eventPayload, payloadMap)
-		}
+		_ = json.Unmarshal(result.Payload, &payloadMap)
 	}
+	flattenOnto(eventPayload, payloadMap, conceptMeta.Name)
 	// Keep full payload for reference (nested access still works)
 	eventPayload["payload"] = payloadMap
 	// The version's own time (see eventVersionTime). After the flatten,
@@ -1236,14 +1256,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// closes that with a claim.
 	eventPayload["firstVersion"] = !meta.priorExisted
 
-	e.publishGraphWriteEvent(
-		ctx,
-		events.BuildTopicWithConcept(events.TopicGraphNodeCreated, conceptMeta.Name),
-		events.KindNodeCreated,
-		eventPayload,
-		actor,
-	)
-	// Also emit the dedicated cache-invalidation event
+	// What was kept of this concept goes BEFORE the write is announced:
+	// whoever hears of it asks at once, and must not be answered from before
+	// it, by a kept "there is no such row" least of all.
+	//
+	// That emits the dedicated cache-invalidation event
 	// on its own broadcast channel. ONLY the result-cache evictor
 	// subscribes, and a single cache.invalidate.* routing rule forwards
 	// it to every node -- so cross-node eviction needs no per-concept
@@ -1256,6 +1273,13 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// Publish delivers to subscribers in separate goroutines, so relying on
 	// the local subscriber alone would race a client's read-your-writes.
 	e.InvalidateCacheForConcept(conceptMeta.Name)
+	e.publishGraphWriteEvent(
+		ctx,
+		events.BuildTopicWithConcept(events.TopicGraphNodeCreated, conceptMeta.Name),
+		events.KindNodeCreated,
+		eventPayload,
+		actor,
+	)
 
 	// THE CREATOR OF A CLIENT ACCOUNT the primary owner stood in for gets a
 	// Developer place in it (account_stand_in.go). After the row is stored
@@ -1286,13 +1310,37 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	return newExecuteResult(bundle), meta, nil
 }
 
+// flattenOnto puts the fields of a row, each by its own name, onto the event of a write
+// to it, and says of which kind the row is. A field goes before a word of the event that
+// is called the same, but not before that one: whoever is told of the event is judged by
+// the rule of the kind that it names.
+func flattenOnto(event, fields map[string]any, kind string) {
+	maps.Copy(event, fields)
+	event["concept"] = kind
+}
+
+// namingThePerson puts whose row it was behind the error of a write to a
+// person's row, whatever failed. A sweep changes many people and goes on past
+// the one it cannot, so the error on the log line is all that says who was left
+// (accountDeletionSweep), and neither a rule of the store nor a full disk names
+// anybody.
+func namingThePerson(conceptName, id string, err error) error {
+	if err == nil || conceptName != conceptIdentityUser || strings.TrimSpace(id) == "" {
+		return err
+	}
+	person := conceptIdentityUser + ":" + BareShortId(id)
+	if strings.Contains(err.Error(), person) {
+		return err
+	}
+	return fmt.Errorf("%w (%s)", err, person)
+}
+
 // incomingLookupTarget is the row target for an INCOMING relationship lookup
 // -- "which rows point AT these ids".
 //
-// Deriving it from `len(values)`, the count of SOURCE ids, is right for
-// fetchNodesByIds, whose filter is `id IN (...)`: each id resolves to at most
-// one row, so the two counts coincide and asking for more than were named
-// would be waste. It is wrong here by construction. The answer to "which rows
+// Deriving it from `len(values)`, the count of SOURCE ids, is right for a
+// lookup by id: each id resolves to at most one row, so the two counts
+// coincide. It is wrong here by construction. The answer to "which rows
 // name this parent" is not bounded by how many parents were asked about --
 // one parent with ten children would resolve to exactly ONE, because
 // len(values) is 1, and the other nine would never be scanned. No error and no
@@ -1320,88 +1368,61 @@ func incomingLookupTarget(limit int) int {
 	return limit
 }
 
+// fetchNodesByIds answers an OUTGOING relationship question: the rows that these
+// ids name, the newest of them where there are more than limit. A row counts when
+// the reader is shown it, and for an earlier time when they are shown it as it
+// stands now as well (shownAsItStands). An id whose row they are not shown is left
+// out like an id that names none.
 func (e *MemQLEngine) fetchNodesByIds(ctx context.Context, ids []string, timestamp *time.Time, allowed map[string]map[string]struct{}, limit int) ([]memorynodes.MemoryNode, error) {
 	unique := uniqueStrings(ids)
-	if len(unique) == 0 {
-		return nil, nil
-	}
-
-	filter := compiledExpression{
-		sql:  "(id IN (?))",
-		args: []any{bun.In(unique)},
-	}
-
-	// OUTGOING: `id IN (...)` resolves each named id to at most one row, so
-	// len(unique) is a true upper bound -- see incomingLookupTarget for why
-	// the two sibling lookups below differ.
-	target := len(unique)
-	if limit > 0 && limit < target {
-		target = limit
-	}
-	nodes, err := e.executeFilterQuery(ctx, nil, filter, timestamp, target, nil)
-	if err != nil {
-		return nil, err
-	}
-
-	nodesMap := nodesToMap(nodes)
-	for _, id := range unique {
-		if _, ok := nodesMap[id]; ok {
-			continue
-		}
-
-		if timestamp != nil {
-			continue
-		}
-
-		if e.Component != nil && e.Logger != nil {
-			e.Logger.Log(ctx, missingReferenceLevel(missingReferenceKind(id, allowed[id])),
-				"memql reference missing; skipping node", "id", id, "concept_allowlist", allowed[id])
-		}
-		continue
-	}
-
-	if len(allowed) == 0 {
-		sorted, err := mapToSortedSlice(nodesMap, nil)
+	found := make([]memorynodes.MemoryNode, 0, len(unique))
+	for some := range slices.Chunk(unique, max(e.config.MaxWindow, 1)) {
+		latest, err := e.loadLatestNodes(ctx, some, timestamp)
 		if err != nil {
 			return nil, err
 		}
-		return sorted, nil
-	}
-
-	filtered := make(map[string]memorynodes.MemoryNode)
-	for id, node := range nodesMap {
-		expectedConcepts, ok := allowed[id]
-		if !ok || len(expectedConcepts) == 0 {
-			filtered[id] = node
-			continue
-		}
-
-		conceptMeta, err := e.conceptForNode(node)
+		shownNow, err := e.shownAsItStands(ctx, some, timestamp)
 		if err != nil {
 			return nil, err
 		}
-
-		match := false
-		for conceptName := range expectedConcepts {
-			if strings.EqualFold(conceptMeta.Name, strings.TrimSpace(conceptName)) {
-				match = true
-				break
+		for _, id := range some {
+			node, ok := latest[id]
+			if !ok {
+				if timestamp == nil && e.Component != nil && e.Logger != nil {
+					e.Logger.Log(ctx, missingReferenceLevel(missingReferenceKind(id, allowed[id])),
+						"memql reference missing; skipping node", "id", id, "concept_allowlist", allowed[id])
+				}
+				continue
 			}
+			conceptMeta, err := e.conceptForNode(node)
+			if err != nil || !readerIsShown(ctx, node) || !shownNow(id) {
+				continue
+			}
+			if !namesTheKind(allowed[id], conceptMeta.Name) {
+				return nil, fmt.Errorf("node %q resolved to concept %q which is not allowed for this relationship", id, conceptMeta.Name)
+			}
+			found = append(found, asTold(ctx, node))
 		}
-		if !match {
-			return nil, fmt.Errorf("node %q resolved to concept %q which is not allowed for this relationship", id, conceptMeta.Name)
-		}
-		filtered[id] = node
 	}
+	return newestOf(found, limit)
+}
 
-	result, err := mapToSortedSlice(filtered, nil)
-	if err != nil {
-		return nil, err
+// namesTheKind reports whether a relationship allows a row of the kind. No kinds
+// at all allow any.
+func namesTheKind(allowed map[string]struct{}, kind string) bool {
+	for name := range allowed {
+		if strings.EqualFold(kind, strings.TrimSpace(name)) {
+			return true
+		}
 	}
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
-	}
-	return result, nil
+	return len(allowed) == 0
+}
+
+// newestOf is each of these rows once, the newest first, and no more than limit
+// of them.
+func newestOf(nodes []memorynodes.MemoryNode, limit int) ([]memorynodes.MemoryNode, error) {
+	sorted, err := mapToSortedSlice(nodesToMap(nodes), nil)
+	return trimNodeResults(sorted, limit), err
 }
 
 // fetchNodesByJSONFieldValues answers an INCOMING relationship question:
@@ -1446,17 +1467,10 @@ func (e *MemQLEngine) fetchNodesByJSONFieldValues(ctx context.Context, conceptNa
 		"(concept = ? AND ((jsonb_typeof(%s) = 'array' AND jsonb_exists_any(%s, ?::text[])) OR (%s IN (?))))",
 		jsonbExpr, jsonbExpr, pathExpr,
 	)
-	args := []any{strings.TrimSpace(conceptName), pq.Array(unique), bun.In(unique)}
+	conceptName = strings.TrimSpace(conceptName)
+	args := []any{conceptName, pq.Array(unique), bun.In(unique)}
 
-	nodes, err := e.executeFilterQuery(ctx, nil, compiledExpression{sql: expr, args: args}, timestamp, incomingLookupTarget(limit), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	if limit > 0 && len(nodes) > limit {
-		nodes = nodes[:limit]
-	}
-	return nodes, nil
+	return e.executeFilterQuery(ctx, []string{conceptName}, compiledExpression{sql: expr, args: args}, timestamp, incomingLookupTarget(limit), nil)
 }
 
 // fetchNodesByNodeFieldValues is fetchNodesByJSONFieldValues over a table
@@ -1476,28 +1490,23 @@ func (e *MemQLEngine) fetchNodesByNodeFieldValues(ctx context.Context, conceptNa
 	}
 
 	expr := fmt.Sprintf("(concept = ? AND %s IN (?))", column)
-	args := []any{strings.TrimSpace(conceptName), bun.In(unique)}
+	conceptName = strings.TrimSpace(conceptName)
+	args := []any{conceptName, bun.In(unique)}
 
-	nodes, err := e.executeFilterQuery(ctx, nil, compiledExpression{sql: expr, args: args}, timestamp, incomingLookupTarget(limit), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	if limit > 0 && len(nodes) > limit {
-		nodes = nodes[:limit]
-	}
-	return nodes, nil
+	return e.executeFilterQuery(ctx, []string{conceptName}, compiledExpression{sql: expr, args: args}, timestamp, incomingLookupTarget(limit), nil)
 }
 
 // loadLatestNodes reads the latest version of each id, at or before timestamp
 // when one is given.
 //
 // It filters on `id IN (?)` and an optional `createdAt <= ?` and nothing else:
-// no concept, no filter, no authz. Its one caller, latestMatchingNodes, then
-// INSTALLS what comes back as the result row, overwriting the version the scan
-// selected. So a predicate that lives only in the scan's WHERE clause is a
-// predicate this function can hand a row straight around, and a gate proved
-// only against the emitted SQL is green while leaking.
+// no concept, no filter, no authz. latestMatchingNodes then decides by what comes
+// back, and in a read of the present INSTALLS it as the result row, overwriting
+// the version the scan selected. So a predicate that lives only in the scan's
+// WHERE clause says nothing about the version this returns. Its callers that
+// answer somebody, latestMatchingNodes, fetchNodesByIds and shownAsItStands, each
+// ask the row gate of that one. seedRowIsCurrent asks nobody's: it shows the row to
+// nobody.
 func (e *MemQLEngine) loadLatestNodes(ctx context.Context, ids []string, timestamp *time.Time) (map[string]memorynodes.MemoryNode, error) {
 	db := e.database()
 	if db == nil {

@@ -65,7 +65,7 @@ func (e *legalSessionEngine) Execute(_ context.Context, q string) (*memqlengine.
 			e.sessionIds = append(e.sessionIds, m[1])
 		}
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
-	case strings.HasPrefix(q, "mutation rotateAuthSession("), strings.HasPrefix(q, "mutation createAuditEvent("):
+	case strings.HasPrefix(q, "mutation createAuditEvent("):
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 	}
 	if m := fakeLegalReadRe.FindStringSubmatch(q); m != nil {

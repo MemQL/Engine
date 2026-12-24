@@ -126,6 +126,10 @@ func (s *Server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "client_id is required")
 		return
 	}
+	if s.refusesAssistant(r, req.ClientId) {
+		s.writeJSONError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
+		return
+	}
 	// Same client resolution the authorization_code grant uses, so a
 	// dynamically-registered (RFC 7591) client works here exactly as a
 	// statically-configured one does. There is no redirect_uri to check:

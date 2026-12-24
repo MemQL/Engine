@@ -109,13 +109,13 @@ package memql
 //
 //   - A kind with no owner arm (one that declares no tier, or a tier with no
 //     owner field) has leftovers that only the primary owner and the cluster
-//     read, their author included -- v1:common:attachment, say, or a
-//     connector's mirror kinds. Such a leftover is rare: the job assigns a
-//     root row of these kinds (rules 4 and 5) unless it is in conflict or an
-//     owner left it out, so most are rows that follow a parent nothing
-//     placed, such as a mirror row two accounts bind. The server's own
-//     readers act as the cluster: a sweep reads as its synthetic actor, and a
-//     connector reads the mirror rows it fills.
+//     read, their author included -- a connector's mirror kinds, say. Such a
+//     leftover is rare: the job assigns a root row of these kinds (rules 4
+//     and 5) unless it is in conflict or an owner left it out, so most are
+//     rows that follow a parent nothing placed, such as a mirror row two
+//     accounts bind. The server's own readers act as the cluster: a sweep
+//     reads as its synthetic actor, and a connector reads the mirror rows it
+//     fills.
 //   - A version is judged by itself. The job writes an account into a row's
 //     newest version only, so an older version of a row it placed records
 //     none, and a reader the rule binds who reads history (a read as of an

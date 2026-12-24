@@ -82,15 +82,20 @@ func readNaming(t *testing.T, eng *MemQLEngine, ctx context.Context, id, query s
 	log := &statementLog{}
 	result, err := eng.Execute(context.WithValue(ContextWithFreshRead(ctx), statementLogKey{}, log), query)
 	require.NoError(t, err, "read %s", query)
-	log.mu.Lock()
-	defer log.mu.Unlock()
+	return result, log.naming(id)
+}
+
+// naming returns the statements that name id, in the order issued.
+func (l *statementLog) naming(id string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	var naming []string
-	for _, statement := range log.statements {
+	for _, statement := range l.statements {
 		if strings.Contains(statement, "'"+id+"'") {
 			naming = append(naming, statement)
 		}
 	}
-	return result, naming
+	return naming
 }
 
 // requireFunctionScan holds a read's scan to the function: it reads the one id
@@ -215,9 +220,9 @@ func TestOnlyAMandatoryIdEqualityPinsARead(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, rows, 1, "every row of the concept but the negated one")
 		require.Contains(t, rows, b)
-		require.NotEmpty(t, log.statements)
-		require.Contains(t, log.statements[0], "'"+a+"'", "the scan is the statement that names the negated id")
-		require.NotContains(t, log.statements[0], "memql_latest_node", "a negated equality pins nothing")
+		scans := log.naming(a)
+		require.NotEmpty(t, scans, "the scan is the statement that names the negated id")
+		require.NotContains(t, scans[0], "memql_latest_node", "a negated equality pins nothing")
 	})
 }
 
@@ -767,10 +772,17 @@ func TestSingleIdReadReturnsTheLatestVersionThroughTheFunction(t *testing.T) {
 				asOf = at.UTC().Format("2006-01-02 15:04:05+00:00")
 			}
 			requireFunctionScan(t, pinnedStatements, tc.id, asOf)
-			if tc.recheck {
-				require.Len(t, pinnedStatements, 2, "a returned candidate is reloaded at its true latest version: %v", pinnedStatements)
-			} else {
+			switch {
+			case !tc.recheck:
 				require.Len(t, pinnedStatements, 1, "a row the filter refuses must be refused by the scan, before any recheck: %v", pinnedStatements)
+			case tc.asOf == "":
+				require.Len(t, pinnedStatements, 2, "a returned candidate is reloaded at its true latest version: %v", pinnedStatements)
+			default:
+				// The third reads the row as it stands now, which says whom its
+				// older versions are for.
+				require.Len(t, pinnedStatements, 3, "a returned candidate is reloaded at its version of that time, and read as it stands now: %v", pinnedStatements)
+				require.Contains(t, pinnedStatements[1], "memql_latest_node('"+tc.id+"'::text, '"+asOf+"'::timestamptz)")
+				require.Contains(t, pinnedStatements[2], "memql_latest_node('"+tc.id+"'::text, NULL::timestamptz)")
 			}
 		})
 	}

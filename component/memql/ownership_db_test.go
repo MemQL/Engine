@@ -3,11 +3,13 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/events"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,6 +32,20 @@ func ownerFixture(t *testing.T, client string) (*MemQLEngine, *MemQLEngine) {
 	e, other := claimedInstance(t)
 	require.NoError(t, e.StartOwnership(context.Background(), "operator", client))
 	return e, other
+}
+
+// handOn hands one of the two owner roles on, as the ownership page does once both people
+// have shown their passkeys.
+func handOn(t *testing.T, e *MemQLEngine, scope, from, to string) {
+	t.Helper()
+	email := stringFromAny(storedVersionOf(t, e, conceptIdentityUser, to)["primaryEmail"])
+	for _, step := range []OwnershipRequest{
+		{Actor: from, Action: "invite", Scope: scope, Email: email, Subject: to, Digest: "of-" + scope},
+		{Actor: to, Action: "accept", Digest: "of-" + scope},
+	} {
+		_, err := e.Ownership(context.Background(), step)
+		require.NoError(t, err, "%s: %s", scope, step.Action)
+	}
 }
 
 func TestIndependentOwnership(t *testing.T) {
@@ -306,4 +322,127 @@ func TestOwnershipPrimaryRowBoundary(t *testing.T) {
 	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
 	require.NoError(t, err)
 	check(false)
+}
+
+// asked is each way to write an account's id: as it is, and with its kind before it.
+func asked(account string) []string {
+	return []string{account, conceptAccount + ":" + account, conceptAccount + ":" + conceptAccount + ":" + account}
+}
+
+// TestTheAccountHandsThePrimaryAccountOnToNobody: an account's transfer refuses the
+// primary account and says that the ownership page hands it on, while one person has both
+// owner roles in one and when the two are separate. So does the preview, whoever is named.
+// The account's list tells nobody that they could, and none of it writes anything.
+func TestTheAccountHandsThePrimaryAccountOnToNobody(t *testing.T) {
+	e, other := claimedInstance(t)
+	seedMembership(t, e, "acct-self", "staff", "active")
+	for _, roles := range []string{"one", "separate"} {
+		if roles == "separate" {
+			require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
+		}
+		versions := allRowVersions(t, e)
+		for _, on := range []*MemQLEngine{e, other} {
+			for _, id := range asked("self") {
+				_, transfer := accessChange(t, on, "operator", auth.RoleOwner, id, map[string]any{"operation": "transfer", "userId": "staff"})
+				_, preview := on.PreviewAccountOwnerChange(rankActorCtx("operator", auth.RoleOwner), id, "staff")
+				for what, err := range map[string]error{"the transfer": transfer, "the preview": preview} {
+					var refusal *BuiltinRefusal
+					require.ErrorAs(t, err, &refusal, "the owner roles are %s: %s of %s", roles, what, id)
+					require.Equal(t, CodeOwnershipPageRequired, refusal.Code)
+					require.Contains(t, refusal.Sentence, "at the ownership page, with the passkey")
+				}
+			}
+			state, err := hierarchyCall(t, on, "operator", auth.RoleOwner, "self", nil)
+			require.NoError(t, err)
+			require.Equal(t, []any{true, false, false}, []any{state["canManageMembers"], state["canTransfer"], state["canReplaceOwner"]}, "the owner roles are %s", roles)
+		}
+		require.Equal(t, versions, allRowVersions(t, e), "the owner roles are %s: something was written", roles)
+	}
+}
+
+// TestAnOrganizationIsTheSameHoweverItsIdIsWritten: the instance's owner, whom the
+// organization has not taken in, reads nothing of it.
+func TestAnOrganizationIsTheSameHoweverItsIdIsWritten(t *testing.T) {
+	e, _ := ownerFixture(t, "recipient@example.test")
+	handOn(t, e, "organization", "operator", "recipient")
+	for _, id := range asked("self") {
+		_, err := hierarchyCall(t, e, "operator", auth.RoleOwner, id, nil)
+		require.ErrorContains(t, err, "account_access_refused: this account requires an owner, developer or admin", id)
+	}
+}
+
+// TestWhatHandingAnOwnerRoleOnLeaves: one entry in the trail, with who took the role over
+// and whose the two were before and are after, and word of each row that was written.
+// Whoever hears of one of them reads whose the two are now. A role that is good in one
+// account alone takes neither over, and nothing is written.
+func TestWhatHandingAnOwnerRoleOnLeaves(t *testing.T) {
+	for scope, after := range map[string][2]string{
+		"instance":     {"recipient", "operator"},
+		"organization": {"operator", "recipient"},
+	} {
+		t.Run(scope, func(t *testing.T) {
+			installSeededCatalog(t)
+			e, _ := claimedInstance(t)
+			writesSeeds(t, e, nil)
+			ctx := context.Background()
+			require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+			// Whose the instance and the organization are, as a query answers it.
+			whose := func() (are [2]string) {
+				for i, from := range []struct{ query, field string }{
+					{`activeUsers(role: "owner")`, "id"}, {`clientAccountById(accountId: "self")`, "ownerUserId"},
+				} {
+					res, err := e.Execute(auth.ContextWithInternalOrigin(systemActorContext(ctx)), "query "+from.query)
+					require.NoError(t, err)
+					rows := MaterializeRows(res)
+					require.Len(t, rows, 1, from.query)
+					are[i] = BareShortId(stringFromAny(rows[0][from.field]))
+				}
+				return are
+			}
+			require.Equal(t, [2]string{"operator", "operator"}, whose())
+
+			var heard [][2]string
+			bus := events.NewBus(events.WithLogger(slog.New(aboutToTell(func() { heard = append(heard, whose()) }))))
+			t.Cleanup(bus.Close)
+			e.SetEventBus(bus)
+			for _, kind := range []string{conceptIdentityUser, conceptIdentityGroupMembership, conceptAccount, conceptIdentityAuditEvent} {
+				bus.Subscribe(events.BuildTopicWithConcept(events.TopicGraphNodeCreated, kind), func(events.Event) {})
+			}
+			versions := allRowVersions(t, e)
+			handOn(t, e, scope, "operator", "recipient")
+			require.Len(t, heard, allRowVersions(t, e)-versions, "each row that was written is announced")
+			for _, are := range heard {
+				require.Equal(t, after, are)
+			}
+
+			rows, err := authorityRows(ctx, e.database(), conceptIdentityAuditEvent)
+			require.NoError(t, err)
+			var entries []map[string]any
+			for _, row := range rows {
+				if entry := accountRowPayload(row); entry["action"] == "ownership_accept" {
+					entries = append(entries, entry)
+				}
+			}
+			require.Len(t, entries, 1)
+			require.Equal(t, []any{"success", userRef("recipient"), "self"}, []any{entries[0]["outcome"], entries[0]["actorUserId"], entries[0]["targetId"]})
+			require.Equal(t, map[string]any{
+				"previousInstance": "operator", "previousOrganization": "operator", "instance": after[0], "organization": after[1],
+			}, entries[0]["detail"])
+
+			runServerMutation(t, systemActorContext(ctx), e, "createRole", map[string]any{"slug": "of-the-account", "name": "Of the account", "rank": 80, "aliases": []string{}, "accountId": "self"})
+			require.NoError(t, e.ReloadCapabilityCatalog(ctx))
+			seedPrincipal(t, e, "helper", auth.Role("of-the-account"))
+			_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "invite", Scope: scope, Email: "helper@example.test", Subject: "helper", Digest: "to-helper"})
+			require.NoError(t, err)
+			takes := OwnershipRequest{Actor: "helper", Action: "accept", Digest: "to-helper"}
+			versions = allRowVersions(t, e)
+			_, err = e.Ownership(ctx, takes)
+			require.ErrorIs(t, err, errOwnership)
+			require.Equal(t, versions, allRowVersions(t, e))
+			// It is their role alone: with another one they take it over.
+			seedPrincipal(t, e, "helper", auth.Role("viewer"))
+			_, err = e.Ownership(ctx, takes)
+			require.NoError(t, err)
+		})
+	}
 }

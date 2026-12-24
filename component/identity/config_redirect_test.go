@@ -18,6 +18,10 @@ func TestAllowsRedirectURI_LoopbackAnyPort(t *testing.T) {
 					"http://localhost:8080/auth/callback",
 				},
 			},
+			{
+				ClientId:     "desktop",
+				RedirectURIs: []string{"http://127.0.0.1/desktop/callback"},
+			},
 		},
 	}
 
@@ -62,6 +66,13 @@ func TestAllowsRedirectURI_LoopbackAnyPort(t *testing.T) {
 			clientId: "app",
 			uri:      "http://localhost:9090/auth/callback",
 			want:     false,
+		},
+		{
+			// Only an assistant is held to the host name its settings list.
+			name:     "loopback listed by number and asked for by name",
+			clientId: "desktop",
+			uri:      "http://localhost:53122/desktop/callback",
+			want:     true,
 		},
 		{
 			name:     "unknown client -- rejected",

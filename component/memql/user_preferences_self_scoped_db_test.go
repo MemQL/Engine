@@ -189,7 +189,7 @@ func TestUpdateMyPreferences_AcceptsTheDocumentedEdges(t *testing.T) {
 func newReader(t *testing.T, eng *MemQLEngine, ctx context.Context, suffix string) string {
 	t.Helper()
 	userId := "user-" + uniqueSuffix(suffix)
-	runMutation(t, ctx, eng, "createUserOnFirstLogin", map[string]any{
+	runServerMutation(t, ctx, eng, "createUserOnFirstLogin", map[string]any{
 		"userId":       userId,
 		"displayName":  "Reader " + suffix,
 		"primaryEmail": userId + "@example.com",

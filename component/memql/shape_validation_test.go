@@ -419,7 +419,8 @@ func mountPinnedNestedDomainFixture(t *testing.T) {
 	before := memoryNodes.All()
 	memqldsl.RegisterTree(pinnedNestedFixtureDomain, withLanguageLine(fstest.MapFS{
 		"generated/namespace.pin": {Data: []byte(pinnedNestedFixtureDomain + "\n")},
-		"generated/concepts.memql": {Data: []byte(`@belongsTo(cluster)
+		"generated/concepts.memql": {Data: []byte(`@rowAuthz(clusterOwner)
+@belongsTo(cluster)
 concept channel {
   gid    string!  @description("The channel's identifier upstream.")
   title  string   @description("A display name.")
@@ -427,7 +428,8 @@ concept channel {
 `)},
 	}))
 	memqldsl.RegisterTree(pinnedNestedRivalDomain, withLanguageLine(fstest.MapFS{
-		"concepts.memql": {Data: []byte(`@belongsTo(cluster)
+		"concepts.memql": {Data: []byte(`@rowAuthz(clusterOwner)
+@belongsTo(cluster)
 concept channel {
   kind   string!  @description("What kind of channel this is.")
   title  string   @description("A display name.")

@@ -418,6 +418,42 @@ func RelyingPartyForDoor(reservedName string) (rpID string, origin string, err e
 	return name, "https://" + frontdoor.AccountRoleHost(frontdoor.AccountRoleID, name), nil
 }
 
+// SignInOrigin is the origin of the sign-in node's own pages for the people of
+// one door: the issuer's for the instance's own door, "", and that of the id.
+// host for the front door an account has under a reserved name. It is "" when no
+// page can be there, and "" is no page's origin.
+//
+// A passkey belongs to one domain, and each door's people touch theirs at this
+// one origin. The pages are drawn at it, and a touch that approves something is
+// held to it. Both ask here, because two spellings of the rule would one day
+// draw a page whose touches count for nothing.
+//
+// It is stricter than Ceremony.IssuersOwnPage, which lets the shell in as well:
+// the shell may prompt for the same passkeys, and does not say what one of
+// these pages says.
+func SignInOrigin(baseURL, reservedName string) string {
+	if reservedName == "" {
+		_, origin, _ := RelyingParty(baseURL)
+		return origin
+	}
+	_, origin, _ := RelyingPartyForDoor(reservedName)
+	return origin
+}
+
+// OnHost reports whether an origin is on a host, as a request names it. The
+// names alone are compared: the proxy in front of the node has the port and the
+// scheme, and the settings may write the issuer's name in capitals.
+func OnHost(origin, host string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Host != "" && strings.EqualFold(hostname(u.Host), hostname(host))
+}
+
+// hostname is a host without its port and without the dot a full name may end in.
+func hostname(host string) string {
+	u := url.URL{Host: host}
+	return strings.TrimSuffix(u.Hostname(), ".")
+}
+
 // NewForDoor builds a relying party for one account's reserved front door.
 //
 // Its DisplayName is the cluster's, unchanged: a door serves a client's people

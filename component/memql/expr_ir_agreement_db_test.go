@@ -56,9 +56,10 @@ import (
 // The field names are prefixed so no other suite's rows on the shared database
 // carry them.
 
-// irAgreementConcept is tier-free and ungated, so nothing narrows the scan
-// before the predicate does, and it is written RAW, so no automation fires on
-// a seeded row -- the property keysetConcept documents for the same concept.
+// irAgreementConcept is read here as the cluster owner, to whom every row of it
+// belongs, so nothing narrows the scan before the predicate does, and it is
+// written RAW, so no automation fires on a seeded row -- the property
+// keysetConcept documents for the same concept.
 const irAgreementConcept = "v1:cluster:spawnEvent"
 
 type irAgreementFixture struct {
@@ -302,7 +303,7 @@ func irDifference(a, b []string) []string {
 
 func TestIRPushdownAgreesWithTheInProcessTwin(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
-	ctx := context.Background()
+	ctx := clusterOwnerCtx("u-ir-agreement")
 	owner, rows, names := irSeededRows(t, ctx, db)
 
 	scope := &LogicalExpression{Op: LogicalAnd,

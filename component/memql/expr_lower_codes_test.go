@@ -87,6 +87,7 @@ func TestInit_RefusesARowSpecReadingTheActor(t *testing.T) {
 	eng, err := bootLowerTree(t, map[string]string{
 		"concepts.memql": lowerInitConcepts + `
 /// A note the caller owns.
+@rowAuthz(owner="ownerUserId")
 concept note {
   ownerUserId  string   @description("Owner.")
   body         string   @description("Body.")

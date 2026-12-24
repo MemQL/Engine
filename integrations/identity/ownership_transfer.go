@@ -82,10 +82,10 @@ package identity
 // transfer's write (organization_required), so a leaver who owns one stops the
 // transfer there; rows with no account are outside client approval, and that
 // stop is for the owner to decide with how ownership should move. And an
-// account the leaver owns refuses it too (account_owner_transfer_required): an
-// account's owner moves only through the account ownership transfer, which is
-// to be run first. Accounts sort first, so that stop comes before anything has
-// moved.
+// account the leaver owns refuses it too (account_owner_transfer_required): a
+// client account is handed on by its transfer, and the primary account at the
+// ownership page, which is to be done first. Accounts sort first, so that stop
+// comes before anything has moved.
 //
 // The cluster acting for itself and the operator credential are bound by
 // neither the client boundary nor the rule for rows with no account, so
@@ -327,7 +327,7 @@ func transferableConcepts(only string) []string {
 		if field == "" || field == langparser.RowAuthzSelfOwnedField {
 			continue
 		}
-		if isEvidenceOwnerField(field) {
+		if isEvidenceOwnerField(field) || isSignedInPersonField(name, field) {
 			continue
 		}
 		names = append(names, name)
@@ -594,12 +594,11 @@ func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *compone
 		langparser.QuoteString(to),
 		langparser.QuoteString("success"),
 		string(detail))
-	// NO INTERNAL-ORIGIN STAMP HERE, deliberately. v1:identity:auditEvent
-	// declares @rowAuthz(clusterOwner), whose create admits a cluster owner or
-	// server code (memql#5624), and this caller is a cluster owner by the
-	// check above. Stamping anyway would widen a call that does not need
-	// widening, which is how an escape becomes ambient.
-	_, err = i.engine.Execute(ctx, query)
+	// Internal origin for this one write: v1:identity:auditEvent is written by
+	// the server alone, and not by the cluster owner this caller is. The
+	// statement is composed above with every value quoted, so the stamp reaches
+	// one createAuditEvent; the actor it records is still the caller.
+	_, err = i.engine.Execute(componentAuth.ContextWithInternalOrigin(ctx), query)
 	return err
 }
 
@@ -689,4 +688,18 @@ func auditEventId(from, to string) string {
 // has to move by hand, against silently falsifying an audit trail.
 func isEvidenceOwnerField(field string) bool {
 	return strings.TrimSpace(field) == "actorUserId"
+}
+
+// isSignedInPersonField reports whether a concept's declared owner field names
+// the person its rows sign in, which in the identity domain is what `userId`
+// says: v1:identity:authSession declares `@rowAuthz(owner="userId", ...)`.
+//
+// Such a row is about its person and is not theirs to leave to somebody. Its
+// tokens are the first person's, and moved to another they would answer for
+// the other. A person who has gone is signed out, not handed over.
+//
+// Keyed on the field and the domain that gives it this meaning. In an app's
+// domain `userId` is an ordinary owner, and its rows move.
+func isSignedInPersonField(concept, field string) bool {
+	return strings.HasPrefix(concept, "v1:identity:") && strings.TrimSpace(field) == "userId"
 }

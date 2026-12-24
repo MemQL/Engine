@@ -231,14 +231,15 @@ func (m RegistrationMode) IsValid() bool {
 
 // RegisteredClient describes a relying-party application allowed to
 // initiate the OAuth-style code flow against this identity service.
-// Loaded from the MEMQL_IDENTITY_REGISTERED_CLIENTS env var as a JSON array.
+// Loaded from the MEMQL_IDENTITY_REGISTERED_CLIENTS env var as a JSON array,
+// and an assistant from MEMQL_ASSISTANT_CLIENTS.
 type RegisteredClient struct {
 	ClientId     string   `json:"clientId"`
 	RedirectURIs []string `json:"redirectURIs"`
 	// Name is a human-friendly display name for consent UI (e.g. "Notes").
-	// Populated from the RFC 7591 client_name of a dynamically-registered
-	// client; empty for static config clients (the consent page falls back
-	// to the clientId).
+	// The settings give it to a configured client, and a
+	// dynamically-registered one has its RFC 7591 client_name. Empty when
+	// neither gave one: a page then calls an assistant by its label.
 	Name string `json:"name,omitempty"`
 	// MaxActiveSessions is how many live sessions one person may hold in
 	// this client; zero is no limit. Whoever registers the client sets it,
@@ -247,6 +248,9 @@ type RegisteredClient struct {
 	// the limit (session_limit.go). Dynamically-registered clients have
 	// none.
 	MaxActiveSessions int `json:"maxActiveSessions,omitempty"`
+	// Assistant is the label of an accepted assistant, and empty for every
+	// other client. Only MEMQL_ASSISTANT_CLIENTS gives one (assistant.go).
+	Assistant string `json:"assistant,omitempty"`
 }
 
 // Config is the runtime configuration for the identity service.
@@ -364,7 +368,8 @@ type Config struct {
 	// Env: MEMQL_IDENTITY_BASE_URL (e.g. "https://identity.example.com")
 	BaseURL string
 
-	// JWTAudience is the value placed in the JWT `aud` claim.
+	// JWTAudience is the value placed in the JWT `aud` claim, and what an
+	// assistant's is made from (AssistantAudience).
 	// Other nodes verify this matches their configured audience.
 	// Env: MEMQL_IDENTITY_JWT_AUDIENCE (default "memql")
 	JWTAudience string
@@ -560,11 +565,18 @@ type Config struct {
 	// RegisteredClients lists the relying-party applications allowed
 	// to initiate auth flows against this identity service. Each
 	// has a clientId and an explicit redirect-URI list (no
-	// wildcards). Loaded as a JSON array from the env var.
-	// Env: MEMQL_IDENTITY_REGISTERED_CLIENTS
+	// wildcards). Loaded as a JSON array from the env var. The
+	// assistants follow the others, from an env var of their own.
+	// Env: MEMQL_IDENTITY_REGISTERED_CLIENTS, MEMQL_ASSISTANT_CLIENTS
 	// Example:
 	//   [{"clientId":"app","redirectURIs":["https://app.example.com/auth/callback"]}]
 	RegisteredClients []RegisteredClient
+
+	// AssistantDoorURL is the one address an accepted assistant works at.
+	// Empty means the instance accepts none. The sign-in node and the API
+	// node read it alike.
+	// Env: MEMQL_ASSISTANT_DOOR_URL
+	AssistantDoorURL string
 
 	// OAuthDCREnabled gates the RFC 7591 dynamic client registration
 	// endpoint (POST /register). When true, unknown OAuth clients --
@@ -796,7 +808,11 @@ func LoadConfigFromEnv() (Config, error) {
 	cfg.RiskThreshold = envInt("MEMQL_IDENTITY_RISK_THRESHOLD", DefaultRiskThreshold)
 	cfg.RateLimitPerIPPerHour = envInt("MEMQL_IDENTITY_RATE_LIMIT_PER_IP_PER_HOUR", DefaultRateLimitPerIPPerHour)
 
-	clients, err := envRegisteredClients("MEMQL_IDENTITY_REGISTERED_CLIENTS")
+	assistants, err := envAssistants()
+	if err != nil {
+		return cfg, fmt.Errorf("%s: %w", assistantClientsEnv, err)
+	}
+	clients, err := envOrdinaryClients("MEMQL_IDENTITY_REGISTERED_CLIENTS", assistants)
 	if err != nil {
 		return cfg, fmt.Errorf("MEMQL_IDENTITY_REGISTERED_CLIENTS: %w", err)
 	}
@@ -806,7 +822,7 @@ func LoadConfigFromEnv() (Config, error) {
 	// present in both lists is one client with more redirect URIs. Two entries
 	// sharing an id would make FindClient's answer depend on list order, which
 	// is how a redirect URI silently stops being accepted.
-	extraClients, err := envRegisteredClients("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS")
+	extraClients, err := envOrdinaryClients("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS", assistants)
 	if err != nil {
 		return cfg, fmt.Errorf("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS: %w", err)
 	}
@@ -833,6 +849,12 @@ func LoadConfigFromEnv() (Config, error) {
 		if !merged {
 			cfg.RegisteredClients = append(cfg.RegisteredClients, extra)
 		}
+	}
+	cfg.RegisteredClients = append(cfg.RegisteredClients, assistants...)
+
+	cfg.AssistantDoorURL, err = AssistantDoorURLFromEnv()
+	if err != nil {
+		return cfg, err
 	}
 
 	if cfg.JWKSURL == "" && cfg.BaseURL != "" {
@@ -931,23 +953,27 @@ func (c Config) Validate() error {
 	}
 
 	for _, client := range c.RegisteredClients {
+		setting := "MEMQL_IDENTITY_REGISTERED_CLIENTS"
+		if client.Assistant != "" {
+			setting = assistantClientsEnv
+		}
 		if client.ClientId == "" {
-			return errors.New("MEMQL_IDENTITY_REGISTERED_CLIENTS: every entry must have a non-empty clientId")
+			return fmt.Errorf("%s: every entry must have a non-empty clientId", setting)
 		}
 		if len(client.RedirectURIs) == 0 {
-			return fmt.Errorf("MEMQL_IDENTITY_REGISTERED_CLIENTS: client %q has no redirectURIs", client.ClientId)
+			return fmt.Errorf("%s: client %q has no redirectURIs", setting, client.ClientId)
 		}
 		for _, uri := range client.RedirectURIs {
 			if strings.Contains(uri, "*") {
-				return fmt.Errorf("MEMQL_IDENTITY_REGISTERED_CLIENTS: client %q has wildcard in redirect URI %q (wildcards are forbidden — list every URI explicitly)", client.ClientId, uri)
+				return fmt.Errorf("%s: client %q has wildcard in redirect URI %q (wildcards are forbidden — list every URI explicitly)", setting, client.ClientId, uri)
 			}
 			if _, err := url.Parse(uri); err != nil {
-				return fmt.Errorf("MEMQL_IDENTITY_REGISTERED_CLIENTS: client %q has malformed redirect URI %q: %w", client.ClientId, uri, err)
+				return fmt.Errorf("%s: client %q has malformed redirect URI %q: %w", setting, client.ClientId, uri, err)
 			}
 		}
 	}
 
-	return nil
+	return c.ValidateAssistants()
 }
 
 // FindClient returns the RegisteredClient with the given clientId, or
@@ -996,7 +1022,12 @@ func clientAllowsRedirectURI(client *RegisteredClient, uri string) bool {
 		if registered == uri {
 			return true
 		}
-		if matchesLoopbackAnyPort(registered, candidate) {
+		if !matchesLoopbackAnyPort(registered, candidate) {
+			continue
+		}
+		// The exception compares a scheme and a path. An assistant's callback
+		// is the registered one to the letter, but for its port.
+		if client.Assistant == "" || strings.Replace(uri, ":"+candidate.Port(), "", 1) == registered {
 			return true
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"net/mail"
 	"strings"
 	"time"
@@ -139,6 +140,9 @@ func ValidateOwnerSetup(settings ClusterSettingsRow) error {
 // BeginBootstrapEnrollmentLocked requires AcquireBootstrapGate. Hosted callers
 // arrive only from the verified magic-link finisher. A retry of the same email
 // rotates enrollment authority without replacing the reserved profile or proof.
+// Somebody's address is refused (ErrPersonSuspended, ErrAddressInUse) with
+// nothing reserved, so another address still claims the instance. The owner whom
+// this same claim has made already has the address, and the claim goes on.
 func (s *Store) BeginBootstrapEnrollmentLocked(ctx context.Context, cfg Config, settings ClusterSettingsRow, oauth map[string]string, verified bool) (string, error) {
 	return s.beginEnrollmentLocked(ctx, cfg, settings, oauth, verified, "", time.Now().Add(24*time.Hour))
 }
@@ -161,6 +165,14 @@ func (s *Store) beginEnrollmentLocked(ctx context.Context, cfg Config, settings 
 	reserved, err := s.ReservedBootstrap(ctx)
 	if err != nil {
 		return "", err
+	}
+	holder, err := s.HolderOfAddress(ctx, settings.BootstrapEmail)
+	if err != nil {
+		return "", err
+	}
+	if holder != nil && (reserved == nil || memqlengine.BareShortId(holder.ID) != memqlengine.BareShortId(reserved.UserID)) {
+		_, refusal := holder.AddressRefusal()
+		return "", refusal
 	}
 	if reserved != nil && (reserved.FirstOwnerOrigin != origin || reserved.Complete || reserved.Local || !verified || !strings.EqualFold(reserved.Settings.BootstrapEmail, settings.BootstrapEmail)) {
 		return "", ErrBootstrapEnrollment

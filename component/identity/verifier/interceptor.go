@@ -12,16 +12,21 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/metrics"
 )
 
-// rejectReason maps a VerifyBearer error to the low-cardinality metrics
-// reason label. An unknown-kid failure (the JWKS-skew symptom, #1523)
-// gets its own bucket so the auth-reject-rate alert can name it;
-// everything else is invalid_token.
-func rejectReason(err error) string {
-	if errors.Is(err, ErrUnknownKID) {
+// RejectReason maps a VerifyBearer or VerifyAssistant error to the
+// low-cardinality metrics reason label. An unknown-kid failure (the JWKS-skew
+// symptom, #1523) gets its own bucket so the auth-reject-rate alert can name
+// it, and so does a good token of the wrong class; everything else is
+// invalid_token.
+func RejectReason(err error) string {
+	switch {
+	case errors.Is(err, ErrUnknownKID):
 		return metrics.ReasonUnknownKID
+	case errors.Is(err, errNotAnAssistant):
+		return metrics.ReasonWrongClass
 	}
 	return metrics.ReasonInvalidToken
 }
@@ -62,8 +67,9 @@ func RejectMessage(err error) string {
 // credential still stands, and stamps the verified claims onto the stream's
 // context.
 //
-// Rejects with codes.Unauthenticated when the token does not verify or its
-// session no longer stands, and with codes.Unavailable when the standing
+// Rejects with codes.Unauthenticated when the token does not verify, is of a
+// class that Verifier.VerifyBearer does not take (reason caller_class_rejected)
+// or its session no longer stands, and with codes.Unavailable when the standing
 // check could not be made (see standing.go for why those differ). On success,
 // downstream handlers can reach for auth.ClaimsFromContext,
 // auth.UserIdentityFromContext or VerifiedFromContext.
@@ -102,7 +108,11 @@ func StreamInterceptor(v *Verifier, logger *slog.Logger) grpc.StreamServerInterc
 			if logger != nil {
 				logger.Warn("grpc auth: token verification failed", "error", err, "method", info.FullMethod)
 			}
-			metrics.AuthReject(metrics.SurfaceGRPC, rejectReason(err), metrics.CodeUnauthenticated)
+			if errors.Is(err, identity.ErrNotAPersonsSession) {
+				RecordStandingReject(metrics.SurfaceGRPC, err)
+				return StandingStatus(err)
+			}
+			metrics.AuthReject(metrics.SurfaceGRPC, RejectReason(err), metrics.CodeUnauthenticated)
 			return status.Error(codes.Unauthenticated, RejectMessage(err))
 		}
 		// After the signature, before anything is attached: a credential that

@@ -26,6 +26,13 @@ import (
 // engine.Execute() with the right MemQL mutation / query strings and
 // parses the returned graph bundles into typed row structs the
 // magic-link / refresh / registration packages can consume directly.
+//
+// THE ROWS IT WRITES ARE THE SERVER'S (@serverWritten on each concept), so
+// every write says at its Execute that the server makes it. The caller has
+// proved who the row is about before it gets here: with a passkey, a link, a
+// code, a refresh token, or the check of the handler that calls. A method
+// that a request of a signed-in person reaches directly asks for itself whose
+// row it is (RevokeOwnAuthSession).
 type Store struct {
 	Engine EngineExecutor
 	Logger *slog.Logger
@@ -100,9 +107,13 @@ type AuthCodeRow struct {
 	UserId              string
 	IdentityId          string
 	MagicLinkRequestId  string
+	Account             string // the account an assistant was approved for; empty on any other code
+	Resource            string // the address it was approved to work at; empty on any other code
 	ExpiresAt           time.Time
 	ConsumedAt          time.Time // zero = not consumed
 	CreatedAt           time.Time
+
+	version time.Time // the version that was read, for ConsumeAuthCode to fence on
 }
 
 // OAuthClientRow projects a v1:identity:oauthClient row -- a public
@@ -139,6 +150,10 @@ type UserRow struct {
 	Internal        bool
 	RevocationEpoch int64
 	CreatedAt       time.Time
+
+	// SuspendedAt is when an administrator suspended the person, "" for
+	// somebody who is not suspended.
+	SuspendedAt string
 
 	// SharedMailbox is the "several people read this address" hint
 	// (memql#4304). Drives copy, gates nothing.
@@ -207,6 +222,10 @@ type AuthSessionRow struct {
 	TokenHash                string
 	Source                   string
 	ClientLabel              string
+	ClientId                 string // empty for the first-party cookie, which no client holds
+	Assistant                string // the assistant's label; empty on a person's own sign-in
+	Account                  string // the one account it works in; empty on a person's own sign-in
+	Resource                 string // the one address it works at; empty on a person's own sign-in
 	ExpiresAt                time.Time
 	LastActivityAt           time.Time
 	LastRefreshedAt          time.Time
@@ -217,7 +236,19 @@ type AuthSessionRow struct {
 	RevokedAt                time.Time
 	RevokedReason            string
 	CreatedAt                time.Time
+
+	version time.Time // the version that was read, for RotateAuthSessionIfUnchanged to fence on
 }
+
+// IsAssistant reports whether the session is an assistant's, made when a person
+// connected it, and not a sign-in of the person's own. Only an assistant's token
+// may ever be made from it.
+func (r *AuthSessionRow) IsAssistant() bool { return r.Source == "assistant" }
+
+// Person is who the session signs in: the row's user, or its subject when the
+// row names them by that alone, which the schema allows and an older engine
+// wrote. They are the same person on a row that has both.
+func (r *AuthSessionRow) Person() string { return firstNonEmpty(r.UserId, r.Subject) }
 
 // ---------------------------------------------------------------------------
 // Magic-link rows
@@ -247,7 +278,7 @@ func (s *Store) CreateMagicLinkRequest(
 	writeKVString(&b, "invitationId", invitationId, false)
 	writeKVString(&b, "bindingHash", bindingHash, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create magic link: %w", err)
 	}
 	return nil
@@ -300,7 +331,7 @@ func (s *Store) ConsumeMagicLinkRequest(ctx context.Context, requestId, consumed
 		writeKVString(&b, "requestId", requestId, true)
 		writeKVString(&b, "consumedFromIP", consumedFromIP, false)
 		b.WriteString(`)`)
-		if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+		if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 			return fmt.Errorf("identity.store: consume magic link: %w", err)
 		}
 		return nil
@@ -351,7 +382,7 @@ func (s *Store) ApproveMagicLinkRequest(ctx context.Context, requestId, approved
 // or nil if none exists.
 func (s *Store) LookupMagicLinkByTokenHash(ctx context.Context, tokenHash string) (*MagicLinkRow, error) {
 	query := fmt.Sprintf(`query magicLinkRequestByTokenHash(tokenHash: "%s")`, escapeMemQLString(tokenHash))
-	nodes, err := s.executeAndExtract(ctx, query)
+	nodes, err := s.executeAndExtractInternal(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: lookup magic link: %w", err)
 	}
@@ -437,7 +468,7 @@ func (s *Store) CreateAccessRequest(
 	writeKVString(&b, "sourceIP", sourceIP, false)
 	writeKVString(&b, "userAgent", userAgent, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create access request: %w", err)
 	}
 	return nil
@@ -446,6 +477,11 @@ func (s *Store) CreateAccessRequest(
 // ---------------------------------------------------------------------------
 // Auth codes (OAuth code flow)
 // ---------------------------------------------------------------------------
+//
+// A code and a session (below) are rows of the server's own: every construct
+// that writes one or finds one by a hash is @serverOnly, and each call here
+// says at its Execute that the server makes it. The caller has proved who the
+// row is about before it gets here: with a passkey, a link, a refresh token.
 
 // CreateAuthCode mints a one-time OAuth auth code.
 //
@@ -476,20 +512,37 @@ func (s *Store) CreateAuthCode(
 	writeKVString(&b, "magicLinkRequestId", magicLinkRequestId, false)
 	writeKVString(&b, "expiresAt", expiresAt, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create auth code: %w", err)
 	}
 	return nil
 }
 
-// ConsumeAuthCode stamps consumedAt on an auth-code row.
-func (s *Store) ConsumeAuthCode(ctx context.Context, codeId, consumedFromIP string) error {
+// ErrAuthCodeAlreadyConsumed means the code was used before it was read, or
+// since then by another request at the same moment.
+var ErrAuthCodeAlreadyConsumed = errors.New("identity.store: auth code already consumed")
+
+// ConsumeAuthCode marks the code that was read as used, EXACTLY ONCE. Of any
+// number of requests one gets nil; the others get ErrAuthCodeAlreadyConsumed.
+//
+// The fence is what makes it once, as for a ticket (ConsumeConnectTicket): using
+// a code is the only change a code ever sees, so a row that moved was used.
+func (s *Store) ConsumeAuthCode(ctx context.Context, read *AuthCodeRow, consumedFromIP string) error {
+	if !read.ConsumedAt.IsZero() {
+		return ErrAuthCodeAlreadyConsumed
+	}
 	var b strings.Builder
 	b.WriteString(`mutation consumeAuthCode(`)
-	writeKVString(&b, "codeId", codeId, true)
+	writeKVString(&b, "codeId", read.ID, true)
 	writeKVString(&b, "consumedFromIP", consumedFromIP, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	_, err := s.Engine.Execute(
+		auth.ContextWithInternalOrigin(memqlengine.ContextWithRowVersionFence(ctx, "v1:identity:authCode", read.ID, read.version)),
+		b.String())
+	if memqlengine.IsRowVersionChanged(err) {
+		return ErrAuthCodeAlreadyConsumed
+	}
+	if err != nil {
 		return fmt.Errorf("identity.store: consume auth code: %w", err)
 	}
 	return nil
@@ -499,7 +552,7 @@ func (s *Store) ConsumeAuthCode(ctx context.Context, codeId, consumedFromIP stri
 // hash, or nil if none exists.
 func (s *Store) LookupAuthCodeByCodeHash(ctx context.Context, codeHash string) (*AuthCodeRow, error) {
 	query := fmt.Sprintf(`query authCodeByCodeHash(codeHash: "%s")`, escapeMemQLString(codeHash))
-	nodes, err := s.executeAndExtract(ctx, query)
+	nodes, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), query)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: lookup auth code: %w", err)
 	}
@@ -522,9 +575,12 @@ func (s *Store) LookupAuthCodeByCodeHash(ctx context.Context, codeHash string) (
 		UserId:              g.str("userId"),
 		IdentityId:          g.str("identityId"),
 		MagicLinkRequestId:  g.str("magicLinkRequestId"),
+		Account:             g.str("account"),
+		Resource:            g.str("resource"),
 		ExpiresAt:           g.time("expiresAt"),
 		ConsumedAt:          g.time("consumedAt"),
 		CreatedAt:           g.time("createdAt"),
+		version:             rowVersion(node),
 	}, nil
 }
 
@@ -560,7 +616,7 @@ func (s *Store) CreateOAuthClient(
 	writeKVString(&b, "tokenEndpointAuthMethod", tokenEndpointAuthMethod, false)
 	writeKVString(&b, "registeredAt", registeredAt, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create oauth client: %w", err)
 	}
 	return nil
@@ -571,7 +627,7 @@ func (s *Store) CreateOAuthClient(
 // redirectURIsJSON array is unmarshaled back into RedirectURIs.
 func (s *Store) LookupOAuthClientByClientId(ctx context.Context, clientId string) (*OAuthClientRow, error) {
 	query := fmt.Sprintf(`query oAuthClientByClientId(clientId: "%s")`, escapeMemQLString(clientId))
-	nodes, err := s.executeAndExtract(ctx, query)
+	nodes, err := s.executeAndExtractInternal(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: lookup oauth client: %w", err)
 	}
@@ -646,20 +702,16 @@ func (s *Store) SetOAuthClientCORSOrigins(ctx context.Context, clientId string, 
 // entire point of memql#3716: a grant has to take effect without an identity
 // restart, and the grant may have been executed on a different node.
 //
-// NOT stamped with an internal origin, unlike its neighbour
-// SetOAuthClientCORSOrigins above. oAuthClientCORSGrants is an ordinary read and
-// the request context already carries the synthetic actor that
-// identity.SystemActorHandlerFunc stamps -- it wraps every route cors() sits
-// inside, outermost -- which is the same footing LookupOAuthClientByClientId
-// reads on from the same middleware chain. Stamping internal origin here would
-// widen what that stamp means: component/auth's call-origin allowlist admits
-// component/identity as "server-initiated", and a browser preflight is not that.
+// INTERNAL ORIGIN, as LookupOAuthClientByClientId is: oAuthClientCORSGrants is
+// @serverOnly. A browser's preflight starts it, but the browser neither names
+// what is read nor is shown it: the middleware asks which origins are granted
+// and answers with yes or no about one.
 //
 // Unparseable entries are dropped with a warning rather than failing the read;
 // see ParseCORSOriginsJSON for why the read path is lenient where the write path
 // is strict.
 func (s *Store) GrantedCORSOrigins(ctx context.Context) ([]string, error) {
-	nodes, err := s.executeAndExtract(ctx, `query oAuthClientCORSGrants()`)
+	nodes, err := s.executeAndExtractInternal(ctx, `query oAuthClientCORSGrants()`)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: granted cors origins: %w", err)
 	}
@@ -740,6 +792,103 @@ func (s *Store) LookupUserByEmail(ctx context.Context, email string) (*UserRow, 
 	return userRowFromNode(nodes[0]), nil
 }
 
+// ErrPersonSuspended refuses to make somebody new for the address of somebody
+// who is suspended. The address is still theirs. They come back as who they are
+// when an administrator lifts the suspension (adminops.SetUserSuspended), while
+// somebody new would leave two people behind one address and the first one's
+// records with nobody.
+//
+// Its sentence is for whoever has shown that the address is theirs, and for
+// whoever administers people. Somebody who only asks for a sign-in link is
+// answered as for any address.
+var ErrPersonSuspended = errors.New("identity: the account with this address is suspended, and an administrator can let its person in again")
+
+// ErrAddressInUse refuses to make somebody new for the address of somebody who
+// is active. Whoever signs in is found by the address as it is written
+// (LookupUserByEmail), and it is kept in small letters for whoever a letter or
+// the directory signs in. So what meets this is an address that is stored with a
+// capital, one that the directory writes with a capital besides A to Z, and one
+// whose person came in since that read, or was not found because it failed. A
+// letter finds neither of the first two, and an enrolment link from an
+// administrator signs them in. Its sentence is for the readers of
+// ErrPersonSuspended's.
+var ErrAddressInUse = errors.New("identity: there is an account with this address already, and an administrator can help its person sign in")
+
+// InSmallLetters is an address as it is kept for whoever the directory lets in
+// or a claim makes. Only A to Z are changed. A few other signs have one of a to z
+// as their small letter, a Kelvin sign for one, and the address with that letter
+// is another mailbox than the one that was vouched for.
+func InSmallLetters(address string) string {
+	return strings.Map(func(sign rune) rune {
+		if 'A' <= sign && sign <= 'Z' {
+			return sign + 'a' - 'A'
+		}
+		return sign
+	}, strings.TrimSpace(address))
+}
+
+// UsersByEmailIncludingInactive returns everybody who has the address,
+// suspended or not. The address is compared trimmed and in any letter case, so
+// a person is found however a directory or an administrator wrote it. The
+// letters are those that the database folds: a long s, a final sigma and the
+// micro sign are found only as they are written.
+func (s *Store) UsersByEmailIncludingInactive(ctx context.Context, email string) ([]*UserRow, error) {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return nil, nil
+	}
+	nodes, err := s.executeAndExtractEveryPage(auth.ContextWithInternalOrigin(memqlengine.ContextWithFreshRead(ctx)),
+		fmt.Sprintf(`query usersByEmailIncludingInactive(primaryEmail: %s)`, dslJSONString(email)))
+	if err != nil {
+		return nil, fmt.Errorf("identity.store: lookup everybody by email: %w", err)
+	}
+	var out []*UserRow
+	for _, node := range nodes {
+		if user := userRowFromNode(node); user != nil && strings.EqualFold(strings.TrimSpace(user.PrimaryEmail), email) {
+			out = append(out, user)
+		}
+	}
+	return out, nil
+}
+
+// HolderOfAddress returns the person whose address this is, or nil when somebody
+// new may have it: whoever is active, and else whoever is suspended.
+// CreateUserOnFirstLogin asks it for everybody it makes. Whatever writes,
+// reserves or spends something before it makes somebody asks it first, so that a
+// refusal leaves nothing behind. For a person whom a client writes, the engine
+// asks the same (component/memql/server_written.go).
+func (s *Store) HolderOfAddress(ctx context.Context, email string) (*UserRow, error) {
+	people, err := s.UsersByEmailIncludingInactive(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	return HolderAmong(people), nil
+}
+
+// HolderAmong is HolderOfAddress for people who all have the address. An account
+// that is closed has none.
+func HolderAmong(people []*UserRow) *UserRow {
+	var suspended *UserRow
+	for _, user := range people {
+		switch {
+		case user.Active:
+			return user
+		case user.SuspendedAt != "":
+			suspended = user
+		}
+	}
+	return suspended
+}
+
+// AddressRefusal is why nobody new is made for this person's address, and the
+// code that a client and the audit trail have for it.
+func (u *UserRow) AddressRefusal() (code string, refusal error) {
+	if u.Active {
+		return memqlengine.CodeAddressInUse, ErrAddressInUse
+	}
+	return memqlengine.CodeAccountSuspended, ErrPersonSuspended
+}
+
 // BumpUserRevocationEpoch reads the user's current revocationEpoch,
 // computes current+1, and persists it via
 // bumpUserRevocationEpoch. Returns the new value.
@@ -774,7 +923,7 @@ func (s *Store) BumpUserRevocationEpoch(ctx context.Context, userId string) (int
 	writeKVString(&b, "userId", userId, true)
 	writeKVInt(&b, "newEpoch", int(next), false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return 0, fmt.Errorf("identity.store: bump revocation epoch: %w", err)
 	}
 	return next, nil
@@ -804,6 +953,7 @@ func userRowFromNode(node *memqlv1.MemoryNode) *UserRow {
 		SharedMailbox:   g.boolField("sharedMailbox"),
 		SignInPolicy:    g.str("signInPolicy"),
 		CreatedAt:       g.time("createdAt"),
+		SuspendedAt:     g.str("suspendedAt"),
 	}
 }
 
@@ -947,6 +1097,11 @@ type UserProfileSeed struct {
 // magic-link consumption. `seed` lets the caller stamp directory
 // fields the wizard captured (firstName, lastName, phone, etc.); pass
 // the zero value when none are known.
+//
+// Everybody who comes in for the first time is made here: with a mailed link,
+// through the directory, with an invitation, as an invited owner and by the claim
+// of an instance. So this is where nobody new is made for somebody's address
+// (ErrPersonSuspended, ErrAddressInUse).
 func (s *Store) CreateUserOnFirstLogin(
 	ctx context.Context,
 	userId, displayName, email, role string,
@@ -955,6 +1110,14 @@ func (s *Store) CreateUserOnFirstLogin(
 ) error {
 	if role == "" {
 		role = "reader"
+	}
+	holder, err := s.HolderOfAddress(ctx, email)
+	if err != nil {
+		return fmt.Errorf("identity.store: create user on first login: %w", err)
+	}
+	if holder != nil {
+		_, refusal := holder.AddressRefusal()
+		return refusal
 	}
 	var b strings.Builder
 	b.WriteString(`mutation createUserOnFirstLogin(`)
@@ -979,7 +1142,7 @@ func (s *Store) CreateUserOnFirstLogin(
 		b.WriteString(`,sharedMailbox: false`)
 	}
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create user on first login: %w", err)
 	}
 	return nil
@@ -999,7 +1162,7 @@ func (s *Store) CreateIdentityMagicLink(ctx context.Context, identityId, userId,
 		escapeMemQLString(now), escapeMemQLString(now))
 	writeKVString(&b, "label", label, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create magic_link identity: %w", err)
 	}
 	return nil
@@ -1100,7 +1263,7 @@ func (s *Store) CreateNodeTokenIdentity(
 	writeKVString(&b, "bootstrappedAt", bootstrappedAt, false)
 	writeKVString(&b, "bootstrappedFrom", bootstrappedFrom, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: create node_token identity: %w", err)
 	}
 	return nil
@@ -1129,7 +1292,7 @@ func (s *Store) StampNodeTokenBootstrap(
 	writeKVString(&b, "bootstrappedAt", bootstrappedAt, false)
 	writeKVString(&b, "bootstrappedFrom", bootstrappedFrom, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: stamp node_token bootstrap audit: %w", err)
 	}
 	return nil
@@ -1239,7 +1402,7 @@ func (s *Store) RevokeNodeTokenIdentity(ctx context.Context, identityId string) 
 	writeKVString(&b, "bootstrappedAt", row.BootstrappedAt, false)
 	writeKVString(&b, "bootstrappedFrom", row.BootstrappedFrom, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: revoke node_token %q: %w", identityId, err)
 	}
 	return nil
@@ -1370,7 +1533,7 @@ func (s *Store) LookupAuthSessionByPreviousRefreshTokenHash(ctx context.Context,
 }
 
 func (s *Store) lookupAuthSession(ctx context.Context, query string) (*AuthSessionRow, error) {
-	nodes, err := s.executeAndExtract(ctx, query)
+	nodes, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), query)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: lookup auth session: %w", err)
 	}
@@ -1393,11 +1556,36 @@ func (s *Store) RotateAuthSession(ctx context.Context, sessionId, newRefreshToke
 	writeKVString(&b, "previousRefreshTokenHash", previousRefreshTokenHash, false)
 	writeKVString(&b, "newExpiresAt", newExpiresAt, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: rotate auth session: %w", err)
 	}
 	return nil
 }
+
+// ErrAuthSessionChanged means the session was written since it was read, by an
+// ending or by another refresh.
+var ErrAuthSessionChanged = errors.New("identity.store: the auth session changed since it was read")
+
+// RotateAuthSessionIfUnchanged is RotateAuthSession for a session that was read
+// and found good. It writes only while the row is still the one that was read.
+// Otherwise it writes nothing and returns ErrAuthSessionChanged: read the session
+// again, and decide again.
+//
+// A refresh needs it, because the newest version of a row is the row. Of a
+// refresh and an ending that write at the same moment, the refresh may come out
+// newer, with nothing on it of the ending, and the session is back.
+func (s *Store) RotateAuthSessionIfUnchanged(ctx context.Context, read *AuthSessionRow, newRefreshTokenHash, previousRefreshTokenHash, newExpiresAt string) error {
+	err := s.RotateAuthSession(memqlengine.ContextWithRowVersionFence(ctx, "v1:identity:authSession", read.ID, read.version),
+		read.ID, newRefreshTokenHash, previousRefreshTokenHash, newExpiresAt)
+	if memqlengine.IsRowVersionChanged(err) {
+		return ErrAuthSessionChanged
+	}
+	return err
+}
+
+// sessionEndingLimit is how long an ending goes on while refreshes keep coming
+// before it. The engine gives one fenced write as long.
+const sessionEndingLimit = 15 * time.Second
 
 // RevokeAuthSession stamps a session row as revoked.
 //
@@ -1407,16 +1595,90 @@ func (s *Store) RotateAuthSession(ctx context.Context, sessionId, newRefreshToke
 // with a read-merge: the mutation inherits every field it is not given, and
 // its declared args are `sessionId` and `revokedReason` alone, so the extras
 // were silently discarded on every call (memql#4258).
-func (s *Store) RevokeAuthSession(ctx context.Context, sessionId, reason string) error {
+//
+// IT TAKES ITS TURN WITH A REFRESH, under the same fence. A refresh's fence sees
+// what is committed: an ending without one, still on its way, would be passed by,
+// come out older than the refresh, and be lost. An ending that was overtaken reads
+// the session again and writes again, because it holds whatever was written
+// before it. It does so at once, and until its time is over: whoever holds the
+// session may refresh it many times at that very moment, and a number of rounds
+// is something they could win.
+//
+// A SESSION ENDS ONCE. One that has ended is left as it is, and that is no error:
+// written again, it would lose when it ended and why. ended says whether it ended by
+// this call. When it did not, somebody else ended it, before or at the same moment,
+// and it is theirs to record and to count.
+func (s *Store) RevokeAuthSession(ctx context.Context, sessionId, reason string) (ended bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, sessionEndingLimit)
+	defer cancel()
+	for {
+		row, err := s.LookupAuthSessionById(ctx, sessionId)
+		if err != nil {
+			return false, fmt.Errorf("identity.store: revoke auth session: %w", err)
+		}
+		if row != nil && !row.RevokedAt.IsZero() {
+			return false, nil
+		}
+		turn := ctx
+		if row != nil {
+			turn = memqlengine.ContextWithRowVersionFence(ctx, "v1:identity:authSession", row.ID, row.version)
+		}
+		err = s.writeRevocation(turn, sessionId, reason)
+		if !memqlengine.IsRowVersionChanged(err) || ctx.Err() != nil {
+			return err == nil, err
+		}
+	}
+}
+
+func (s *Store) writeRevocation(ctx context.Context, sessionId, reason string) error {
 	var b strings.Builder
 	b.WriteString(`mutation revokeAuthSession(`)
 	writeKVString(&b, "sessionId", sessionId, true)
 	writeKVString(&b, "revokedReason", reason, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: revoke auth session: %w", err)
 	}
 	return nil
+}
+
+// ErrSessionOfAnother refuses to end a session for somebody it does not sign
+// in. A session no row has is answered the same.
+var ErrSessionOfAnother = errors.New("identity: the session is not one of this person's")
+
+// RevokeOwnAuthSession ends one session for the person it signs in: a sign-out
+// that arrives as a request of theirs. The write is the server's, so whose
+// session it is gets read here, from the row, whatever the caller compared
+// before. Both ids resolve in either spelling. ended is RevokeAuthSession's.
+func (s *Store) RevokeOwnAuthSession(ctx context.Context, sessionId, person, reason string) (ended bool, err error) {
+	row, err := s.LookupAuthSessionById(ctx, sessionId)
+	if err != nil {
+		return false, err
+	}
+	person = memqlengine.BareShortId(person)
+	if row == nil || person == "" || memqlengine.BareShortId(row.Person()) != person {
+		return false, ErrSessionOfAnother
+	}
+	return s.RevokeAuthSession(ctx, row.ID, reason)
+}
+
+// OwnSessionsBySubject returns the sessions of the CALLER of ctx whose rows name
+// them by `subject` alone (AuthSessionRow.Person), ended ones included. Their own
+// lists leave these out, because such a row has no owner under the concept's
+// tier, so the read is the server's. It takes no id: ctx carries the caller, and
+// the caller is the scope.
+func (s *Store) OwnSessionsBySubject(ctx context.Context) ([]*AuthSessionRow, error) {
+	nodes, err := s.executeAndExtractEveryPage(auth.ContextWithInternalOrigin(ctx), `query authSessionsForSelfBySubject()`)
+	if err != nil {
+		return nil, fmt.Errorf("identity.store: list own auth sessions by subject: %w", err)
+	}
+	out := make([]*AuthSessionRow, 0, len(nodes))
+	for _, node := range nodes {
+		if row := authSessionRowFromNode(node); row != nil {
+			out = append(out, row)
+		}
+	}
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -1475,7 +1737,7 @@ func (s *Store) IsClusterBootstrapped(ctx context.Context) bool {
 // (memql#1864) uses this so a transient DB error at boot is treated as
 // "unknown -> do not send" rather than "unclaimed -> send".
 func (s *Store) IsClusterBootstrappedE(ctx context.Context) (bool, error) {
-	nodes, err := s.executeAndExtract(ctx, `query clusterSettingsCurrent()`)
+	nodes, err := s.executeAndExtractInternal(ctx, `query clusterSettingsCurrent()`)
 	if err != nil {
 		return false, fmt.Errorf("identity.store: is cluster bootstrapped: %w", err)
 	}
@@ -1705,7 +1967,7 @@ func (s *Store) executeAndExtractEveryPage(ctx context.Context, query string) ([
 	return out, nil
 }
 
-// everyPageBudget bounds executeAndExtractEveryPage's walk.
+// everyPageBudget bounds a walk over every page of a read.
 const everyPageBudget = 10000
 
 // resultNodes is the extraction half of executeAndExtract, for one result.
@@ -2034,7 +2296,7 @@ func (s *Store) PersistClusterSettings(ctx context.Context, in ClusterSettingsRo
 	writeKVInt(&b, "invitationTTLDays", in.InvitationTTLDays, false)
 	writeKVString(&b, "refreshCookieSameSite", in.RefreshCookieSameSite, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: persist cluster settings: %w", err)
 	}
 	return nil
@@ -2045,8 +2307,11 @@ func (s *Store) PersistClusterSettings(ctx context.Context, in ClusterSettingsRo
 // to read existing fields it needs to preserve (BootstrappedAt) and
 // by the magic-link verifier to copy fields forward when stamping
 // bootstrappedAt on bootstrap-link consumption.
+//
+// INTERNAL ORIGIN: a sign-in reads the settings before anybody is signed in, so
+// there is no role to hold against the capability the query asks a client for.
 func (s *Store) ReadClusterSettings(ctx context.Context) (*ClusterSettingsRow, error) {
-	nodes, err := s.executeAndExtract(ctx, `query clusterSettingsCurrent()`)
+	nodes, err := s.executeAndExtractInternal(ctx, `query clusterSettingsCurrent()`)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: read cluster settings: %w", err)
 	}
@@ -2121,7 +2386,7 @@ func (s *Store) StampClusterBootstrapped(ctx context.Context) error {
 	writeKVString(&b, "bootstrapBirthdate", row.BootstrapBirthdate, false)
 	writeKVString(&b, "bootstrappedAt", row.BootstrappedAt, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: stamp bootstrapped: %w", err)
 	}
 	return nil
@@ -2211,7 +2476,7 @@ func (s *Store) LookupInvitationByTokenHash(ctx context.Context, tokenHash strin
 	// it was: widening it would let a user invitation come back through the
 	// guest door, and the filter is what makes that impossible today.
 	query := fmt.Sprintf(`query userInvitationByTokenHash(tokenHash: "%s")`, escapeMemQLString(tokenHash))
-	nodes, err := s.executeAndExtract(ctx, query)
+	nodes, err := s.executeAndExtractInternal(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: lookup invitation: %w", err)
 	}
@@ -2222,16 +2487,15 @@ func (s *Store) LookupInvitationByTokenHash(ctx context.Context, tokenHash strin
 // caller that already resolved the row once and holds its id -- the binding
 // re-read below is the first of those.
 //
-// Not @serverOnly, so no internal origin: invitationById is client-reachable and
-// carries its own tracked caller-scope debt (see
-// test/dslconformance/caller_arg_selection_test.go). Stamping an origin it does
-// not require would claim a boundary that is not there.
+// INTERNAL ORIGIN: invitationByIdSystem is @serverOnly. It is not
+// invitationById, which is for whoever may invite and leaves the hashes out: the
+// binding re-read compares one.
 func (s *Store) LookupInvitationById(ctx context.Context, invitationId string) (*InvitationRow, error) {
 	if strings.TrimSpace(invitationId) == "" {
 		return nil, nil
 	}
-	query := fmt.Sprintf(`query invitationById(invitationId: %s)`, langparser.QuoteString(invitationId))
-	nodes, err := s.executeAndExtract(ctx, query)
+	query := fmt.Sprintf(`query invitationByIdSystem(invitationId: %s)`, langparser.QuoteString(invitationId))
+	nodes, err := s.executeAndExtractInternal(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: lookup invitation by id: %w", err)
 	}
@@ -2475,6 +2739,7 @@ type AuthActivityRow struct {
 	Action           string
 	SessionId        string
 	ActorUserId      string
+	ClientLabel      string // whose session it was: a device, or an assistant by name
 	RetiredTokenHash string
 }
 
@@ -2486,9 +2751,10 @@ type AuthActivityRow struct {
 // rotation retired is a REPLAY, not a stale cookie. Without the row the two are
 // indistinguishable, which is what they were before this existed.
 //
-// It runs under ContextWithActivityReadActor -- see that function for why an
-// identity rather than an enforcement bypass, and why the idempotent
-// system-actor helper would silently fail here.
+// The question is asked on /auth/refresh, before anybody is signed in, and it is
+// "did ANY session retire this hash", so there is no caller whose rows it could
+// be about. The query is @serverOnly, and the concept's `gatedQueries` leaves its
+// rows to that.
 //
 // Detection therefore reaches back exactly as far as
 // MEMQL_IDENTITY_AUTH_ACTIVITY_RETENTION_DAYS. Past the window the row is gone
@@ -2509,7 +2775,7 @@ func (s *Store) AuthActivityByRetiredHash(ctx context.Context, retiredTokenHash 
 	// @serverOnly and origin DEFAULTS to client, so the plain form is refused
 	// at execute -- and the refusal reads as "no rotation retired this hash",
 	// which is reuse detection failing OPEN on every call.
-	nodes, err := s.executeAndExtractInternal(ContextWithActivityReadActor(ctx), b.String())
+	nodes, err := s.executeAndExtractInternal(ctx, b.String())
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: auth activity by retired hash: %w", err)
 	}
@@ -2523,7 +2789,8 @@ func (s *Store) AuthActivityByRetiredHash(ctx context.Context, retiredTokenHash 
 		Action:           fields["action"].GetStringValue(),
 		SessionId:        fields["sessionId"].GetStringValue(),
 		ActorUserId:      fields["actorUserId"].GetStringValue(),
-		RetiredTokenHash: fields["retiredTokenHash"].GetStringValue(),
+		ClientLabel:      fields["clientLabel"].GetStringValue(),
+		RetiredTokenHash: hash, // the one it was asked by; no answer shows it
 	}
 	if raw := fields["occurredAt"].GetStringValue(); raw != "" {
 		if parsed, perr := time.Parse(time.RFC3339Nano, raw); perr == nil {

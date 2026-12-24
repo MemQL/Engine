@@ -37,7 +37,8 @@ type ChallengeEntry struct {
 	// because there is no known user yet.
 	UserId string
 
-	// Ceremony is CeremonyRegister or CeremonyLogin.
+	// Ceremony says what the challenge is for: CeremonyRegister, an ownership's
+	// consent (BeginOwnership), or what a touch is for (OAuthContext.ceremony).
 	Ceremony string
 
 	// Session is go-webauthn's server-side ceremony state: the
@@ -48,7 +49,7 @@ type ChallengeEntry struct {
 	// OAuth is the relying-party context a LOGIN challenge carries
 	// (memql#3407); zero for a registration challenge. It lives here
 	// rather than travelling back through the client for the same
-	// reason Session does: these five fields decide where the minted
+	// reason Session does: these fields decide where the minted
 	// auth code is delivered and what verifier can redeem it, so a
 	// client that could restate them at finish time could redirect
 	// someone else's code to itself.
@@ -140,6 +141,11 @@ func (s *ChallengeStore) put(entry ChallengeEntry) (string, time.Time, error) {
 // consuming would eventually be written as look-then-consume, and the
 // window between the two is exactly the replay window.
 func (s *ChallengeStore) Take(handle, ceremony string) (*ChallengeEntry, error) {
+	return s.take(handle, func(*ChallengeEntry) string { return ceremony })
+}
+
+// take is Take with the ceremony that the entry itself has to be of.
+func (s *ChallengeStore) take(handle string, ceremonyOf func(*ChallengeEntry) string) (*ChallengeEntry, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" {
 		return nil, ErrChallengeNotFound
@@ -151,7 +157,7 @@ func (s *ChallengeStore) Take(handle, ceremony string) (*ChallengeEntry, error) 
 	if entry == nil {
 		return nil, ErrChallengeNotFound
 	}
-	if entry.Ceremony != ceremony {
+	if entry.Ceremony != ceremonyOf(entry) {
 		// A registration challenge presented as a login assertion (or the
 		// reverse) is not a stale handle, it is a confused-deputy attempt.
 		// It reads as "not found" for the same reason the two cases above

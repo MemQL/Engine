@@ -34,11 +34,14 @@ concept probeCommentedConcept {
 }
 */
 
+@rowAuthz(clusterOwner)
 concept probeLiveConcept {
   b string
 }
 `)}}
 	const domain = "probecommentedkinds"
+	before := memoryNodes.All()
+	t.Cleanup(func() { memoryNodes.ReplaceAll(before) })
 	memqldsl.RegisterTree(domain, withLanguageLine(overlay))
 	t.Cleanup(func() { memqldsl.UnregisterTree(domain) })
 

@@ -33,7 +33,9 @@ const (
 	noticeConcept = "v1:bulletin:notice"
 )
 
-const boardConcepts = `/// A notice on the board.
+const boardConcepts = `/// A notice on the board. The board writes it and shows it to whoever asks, so its row is
+/// the instance's own.
+@rowAuthz(clusterOwner)
 concept notice {
   title   string
   body    string

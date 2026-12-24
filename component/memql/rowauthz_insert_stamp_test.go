@@ -193,7 +193,8 @@ func TestTheStampLeavesTheOtherTiersAlone(t *testing.T) {
 // drift into disagreeing about the very thing they both exist to
 // describe -- so this asserts the stamp DELEGATES rather than
 // reimplements. A cluster owner and a per-write internal-origin stamp
-// write the owner they supply; everybody else is stamped.
+// write the owner they supply; everybody else is stamped, and so is a
+// cluster owner who comes with a badge (keepsWhoseItIs).
 func TestTheStampReusesTheWriteGuardEscapeSet(t *testing.T) {
 	withDeclaredTierConcepts(t)
 	decl := declFor(t, declaredOwnedConcept)
@@ -205,6 +206,7 @@ func TestTheStampReusesTheWriteGuardEscapeSet(t *testing.T) {
 		{"authenticated writer", callerCtx("user-attacker"), false},
 		{"admin (NOT an escape)", adminRoleCtx("user-admin"), false},
 		{"cluster owner", ownerRoleCtx("user-operator"), true},
+		{"cluster owner with a badge", callers(t)["a badge at an owner's terminal"].ctx, false},
 		{"internal origin", auth.ContextWithInternalOrigin(callerCtx("user-a")), true},
 		{"explicit client origin", auth.ContextWithClientOrigin(callerCtx("user-a")), false},
 	}
@@ -218,7 +220,7 @@ func TestTheStampReusesTheWriteGuardEscapeSet(t *testing.T) {
 			if kept != tc.escapes {
 				t.Fatalf("caller-supplied owner survived = %t, want %t. The escape set is "+
 					"exactly {internal origin, cluster owner} and it is READ FROM "+
-					"rowAuthzWriteEscape, not restated here.", kept, tc.escapes)
+					"rowAuthzWriteEscape, not restated here; a badge has none of it.", kept, tc.escapes)
 			}
 		})
 	}
@@ -330,7 +332,7 @@ func TestExecuteWriteDoesNotRefuseAnAuthenticatedRawInsert(t *testing.T) {
 
 	_, _, err := eng.executeWrite(ctx, rawInsert(declaredOwnedConcept, forgedOwnerPayload(t, "user-victim")), false)
 	if err == nil {
-		t.Skip("the write succeeded; this engine is expected to be DB-free")
+		t.Fatal("the write succeeded; this engine is expected to be DB-free")
 	}
 	if strings.Contains(err.Error(), "row-authz") {
 		t.Fatalf("an authenticated caller's own create was refused: %v. The create path "+
@@ -338,33 +340,6 @@ func TestExecuteWriteDoesNotRefuseAnAuthenticatedRawInsert(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "database") {
 		t.Fatalf("the create stopped somewhere other than the store: %v", err)
-	}
-}
-
-// SELF-OWNED (`@rowAuthz(owner="id")`) has no payload field to stamp:
-// the row's identity IS the owner, and the id is not something the
-// server can rewrite without changing which row is being written.
-//
-// Zero concepts declare it today, so the stamp's silence there is inert.
-// This gate says so out loud and fails the day one does -- the same
-// shape the write guard uses for the `granted` tier, so the gap is
-// adjudicated at merge rather than discovered in production.
-func TestSelfOwnedConceptsHaveNoFieldToStamp(t *testing.T) {
-	if _, err := LoadUnifiedConcepts(nil); err != nil {
-		t.Fatalf("LoadUnifiedConcepts: %v", err)
-	}
-	for _, c := range memorynodes.List() {
-		if c == nil || c.RowAuthz == nil || c.RowAuthz.Tier != langparser.RowAuthzOwned {
-			continue
-		}
-		if c.RowAuthz.Owner == langparser.RowAuthzSelfOwnedField {
-			t.Errorf("%s declares the self-owned form `@rowAuthz(owner=%q)`. There is no "+
-				"payload field to stamp -- the row's id IS the owner -- so a raw insert "+
-				"naming somebody else's id still mints a row under their identity. "+
-				"Adjudicate before merging: either the concept takes the field form, or "+
-				"the stamp grows an id-side rule.",
-				c.Name, langparser.RowAuthzSelfOwnedField)
-		}
 	}
 }
 

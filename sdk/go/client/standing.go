@@ -57,8 +57,11 @@ func (e *StandingError) Error() string {
 // TokenRejected reports that the node did not accept the access token: none,
 // not a token, or an expired one. Refresh it and ask again. An expired token
 // is not a sign-out; a refresh of a sign-in that has ended fails on its own.
+//
+// It is false for a good token of a kind this route never takes, such as an
+// assistant's, which is answered 401 too: a refresh gives another of that kind.
 func (e *StandingError) TokenRejected() bool {
-	return e != nil && e.StatusCode == http.StatusUnauthorized
+	return e != nil && e.StatusCode == http.StatusUnauthorized && e.Code != "caller_class_rejected"
 }
 
 // maxStandingBody bounds what is read of an answer.

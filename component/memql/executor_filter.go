@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +73,8 @@ func nodeMatchesExpressionIn(node memorynodes.MemoryNode, expr ExpressionNode, e
 		// on an authorization disjunct would present as "my client's rows
 		// disappeared" rather than as an error anybody could act on.
 		return accountScopeMatchesNode(node, n, payloadCache), nil
+	case *blankTextMatch:
+		return n.matches(node, payloadCache)
 	case *LiteralValueNode:
 		// A literal in predicate position acts as a boolean constant via
 		// truthiness -- the post-filter counterpart to constantBoolExpression.
@@ -313,6 +316,10 @@ func (e *MemQLEngine) tryCompileCombinedFilterIn(ctx context.Context, expr Expre
 			args: []any{pq.Array(node.accounts)},
 		}, true
 
+	case *blankTextMatch:
+		filter, err := node.compile()
+		return filter, err == nil
+
 	case *SpecReferenceExpression:
 		// Expand the spec inline and try to compile its expression.
 		// This allows specs like specIsActiveRecord (payload.active==true) to be
@@ -469,8 +476,9 @@ func combinedFilterOrderExprs(sorter *compiledSort) []string {
 //
 // latestMatchingNodes reloads each scanned candidate's true latest version
 // through loadLatestNodes, which filters on id and an optional createdAt and
-// NOTHING ELSE, and then INSTALLS that version as the result, so an SQL-only
-// reading of this read is wrong. See the note on loadLatestNodes.
+// NOTHING ELSE, decides about the row by that version, and in a read of the
+// present INSTALLS it as the result, so an SQL-only reading of this read is
+// wrong. See the note on loadLatestNodes.
 func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr ExpressionNode, filter compiledExpression, timestamp *time.Time, target int, sorter *compiledSort) ([]memorynodes.MemoryNode, error) {
 	db := e.database()
 	if db == nil {
@@ -586,19 +594,6 @@ func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr Expre
 		return q.Limit(int64(limit))
 	}
 
-	fetchTarget := target
-	if fetchTarget <= 0 {
-		fetchTarget = e.config.MaxWindow
-	}
-	if fetchTarget <= 0 {
-		fetchTarget = e.config.MaxResults
-	}
-
-	maxWindow := e.config.MaxWindow
-	if maxWindow < fetchTarget {
-		maxWindow = fetchTarget
-	}
-
 	// Expand all spec references in the expression tree before post-filtering.
 	// This is necessary because nodeMatchesExpression doesn't have access to the specs registry.
 	expandedExpr, err := e.expandSpecReferences(expr)
@@ -619,62 +614,141 @@ func (e *MemQLEngine) executeCombinedFilterQuery(ctx context.Context, expr Expre
 		return nil, err
 	}
 
-	// THE WINDOW STILL WIDENS, FOR A NARROWER REASON.
-	//
-	// The DISTINCT ON collapse makes the LIMIT bound DISTINCT ids, so there is
-	// no raw / collapsed mismatch to widen against: `window` rows in means
-	// `window` candidates out. What remains is the in-memory post-filter below,
-	// which re-evaluates the predicate against each candidate's TRUE latest
-	// version. An id whose latest version no longer matches (it was renamed,
-	// archived, reassigned) is dropped there, and a page short of its limit is
-	// read as exhaustion by the nextCursor block in engine.go -- the cursor is
-	// withdrawn and everything past it becomes unreachable.
-	//
-	// So the loop measures what the caller actually receives: widen until
-	// the window yields `fetchTarget` RESULTS, or the database returns a short
-	// scan (genuine exhaustion), or the ceiling is reached. For data whose rows
-	// keep matching -- the overwhelming common case -- the first attempt at
-	// exactly `fetchTarget` fills the page and nothing widens.
-	window := fetchTarget
-	if window > maxWindow {
-		window = maxWindow
-	}
+	return e.readUntilFull(ctx, buildScan, expandedExpr, timestamp, target)
+}
 
-	var result []memorynodes.MemoryNode
+// readUntilFull runs a scan at a window that widens until the rows it leads to
+// are as many as the read asked for.
+//
+// THE WINDOW WIDENS FOR ONE REASON.
+//
+// The DISTINCT ON collapse makes the LIMIT bound DISTINCT ids, so there is
+// no raw / collapsed mismatch to widen against: `window` rows in means
+// `window` candidates out. What remains is latestMatchingNodes, which asks the
+// row gate and the predicate about each candidate's TRUE latest version. An id
+// whose latest version no longer matches (it was renamed, archived, reassigned)
+// is dropped there, and a page short of its limit is read as exhaustion by the
+// nextCursor block in engine.go -- the cursor is withdrawn and everything past
+// it becomes unreachable.
+//
+// So the loop measures what the caller actually receives: widen until
+// the window yields `fetchTarget` RESULTS, or the database returns a short
+// scan (genuine exhaustion), or the ceiling is reached. For data whose rows
+// keep matching -- the overwhelming common case -- the first attempt at
+// exactly `fetchTarget` fills the page and nothing widens.
+//
+// A READ OF AN EARLIER TIME goes on for as long as there are rows. The condition of
+// its scan is about the rows as they were, so it finds every row that was the
+// reader's then, and those that are somebody else's now can be more than the widest
+// window holds. None of them may show in the length of a page or in a count.
+//
+// It does not go on from where a window ended. An earlier time changes while it is
+// read: sweeps delete versions, the assignment of accounts writes the newest one in
+// place, and a client may name a time that is not over yet. Whatever leaves the scan
+// or comes into it moves the rows behind it, and one that is written again can come
+// first. So each scan begins at the front and leaves out, by their ids, the rows that
+// were found not to be for this read. Each of those is looked at once, however often
+// it is written. The answer is what the last scan led to, and it passes over no row in
+// between.
+func (e *MemQLEngine) readUntilFull(
+	ctx context.Context,
+	buildScan func(rows *[]memorynodes.MemoryNode, limit int) *bun.SelectQuery,
+	expr ExpressionNode,
+	timestamp *time.Time,
+	target int,
+) ([]memorynodes.MemoryNode, error) {
+	fetchTarget := target
+	if fetchTarget <= 0 {
+		fetchTarget = e.config.MaxWindow
+	}
+	if fetchTarget <= 0 {
+		fetchTarget = e.config.MaxResults
+	}
+	maxWindow := max(e.config.MaxWindow, fetchTarget)
+
+	window := fetchTarget
+	var others []string // the rows that are not for this read
 	for {
 		var nodes []memorynodes.MemoryNode
-		if err := buildScan(&nodes, window).Scan(ctx); err != nil {
+		scan := buildScan(&nodes, window)
+		if len(others) > 0 {
+			// The database hashes this list once and looks up in it each row that it finds,
+			// for as long as the list fits into the memory of one step: some 150,000 ids with
+			// the settings that PostgreSQL ships with. Not `id <> ALL (...)`: that is a
+			// condition of every chunk, planned and carried out there with the whole list.
+			// Nor `NOT EXISTS (...)`: that is a join, made for as many rows as the database
+			// expects. Behind conditions on the payload it expects one, and may then compare
+			// every row that it finds with the whole list.
+			scan = scan.Where("mn.id NOT IN (SELECT unnest(?::text[]))", pq.Array(others))
+		}
+		if err := scan.Scan(ctx); err != nil {
 			return nil, err
 		}
 
-		result, err = e.latestMatchingNodes(ctx, nodes, expandedExpr, timestamp, target)
+		result, err := e.latestMatchingNodes(ctx, nodes, expr, timestamp, fetchTarget)
 		if err != nil {
 			return nil, err
 		}
 
-		if len(result) >= fetchTarget || len(nodes) < window || window >= maxWindow {
+		if len(result) >= fetchTarget || len(nodes) < window || window >= maxWindow && timestamp == nil {
 			noteCountWindow(ctx, len(nodes), window)
-			break
+			return result, nil
+		}
+		widest := maxWindow
+		if timestamp != nil {
+			others = append(others, idsBeside(nodes, result)...)
+			widest = max(widest, widest+len(result)) // the next scan finds those again
 		}
 		next := window * 4
-		if next <= window || next > maxWindow {
-			next = maxWindow
+		if next <= window || next > widest {
+			next = widest
 		}
 		window = next
 	}
+}
 
-	return result, nil
+// idsBeside are the ids of the rows of a scan that are not among those it led to.
+func idsBeside(nodes, result []memorynodes.MemoryNode) []string {
+	taken := make(map[string]struct{}, len(result))
+	for _, node := range result {
+		taken[node.ID] = struct{}{}
+	}
+	var ids []string
+	for _, node := range nodes {
+		if _, ok := taken[node.ID]; !ok {
+			ids = append(ids, node.ID)
+		}
+	}
+	return ids
 }
 
 // latestMatchingNodes resolves each scanned candidate to its TRUE latest
-// version (respecting the asOf timestamp) and keeps the ones the expression
-// still matches, preserving the scan order and stopping at target.
+// version (respecting the asOf timestamp) and keeps the ones the reader is shown
+// and the expression still matches, preserving the scan order and stopping at
+// target.
 //
 // The scan already collapsed to one row per id, but that row is the newest
 // version matching the SQL filter, which is the latest version only while the
 // predicate still holds on it. Reloading is what makes "the latest row
 // satisfies the predicate" the semantics of the read rather than "some version
 // did".
+//
+// The row gate is asked HERE, and not only of the finished set, because target
+// counts what is kept: a row that has gone to somebody else since the version the
+// scan matched takes no place of the reader's. For an earlier time it is asked of
+// the row as it stands now as well (shownAsItStands), which costs one more load for
+// all of the candidates.
+//
+// A ROW OF AN EARLIER TIME IS TOLD AS THE SCAN FOUND IT, and the version that is
+// loaded for it says whether it is shown. Told as the loaded one, a row written since
+// the scan could stand last on its page, and the cursor would begin behind rows that
+// are on no page. In a statement that names one kind the two are the same, unless the
+// row was written or a version of it deleted since the scan. In one that names none or
+// several they differ for every row that matched once and no longer does. Such a row is
+// left out, unless it comes back to its reader between the scan and the load: then it
+// is told in the older version that the scan found, which is the reader's own too. A
+// lookup by what a row names has no predicate to ask of the loaded version and no
+// cursor, and tells the loaded one.
 func (e *MemQLEngine) latestMatchingNodes(
 	ctx context.Context,
 	nodes []memorynodes.MemoryNode,
@@ -703,6 +777,10 @@ func (e *MemQLEngine) latestMatchingNodes(
 		}
 		latest = loaded
 	}
+	shownNow, err := e.shownAsItStands(ctx, uniqueIds, timestamp)
+	if err != nil {
+		return nil, err
+	}
 
 	payloadCache := make(map[string]map[string]any)
 	seen := make(map[string]struct{})
@@ -721,6 +799,9 @@ func (e *MemQLEngine) latestMatchingNodes(
 		if latestNode, ok := latest[id]; ok {
 			candidate = latestNode
 		}
+		if !readerIsShown(ctx, candidate) || !shownNow(id) {
+			continue
+		}
 
 		match, err := nodeMatchesExpression(candidate, expr, payloadCache)
 		if err != nil {
@@ -730,8 +811,12 @@ func (e *MemQLEngine) latestMatchingNodes(
 			continue
 		}
 
+		told := candidate
+		if timestamp != nil && expr != nil {
+			told = node
+		}
 		seen[id] = struct{}{}
-		result = append(result, candidate)
+		result = append(result, asTold(ctx, told))
 		if target > 0 && len(result) >= target {
 			break
 		}
@@ -862,10 +947,8 @@ func (e *MemQLEngine) canonicalizeRelationshipComparisons(ctx context.Context, e
 		// it here, against the concept the DECLARATION names, so the two
 		// forms of one tier cannot disagree.
 		//
-		// Inert while no concept declares the self-owned form, and
-		// covered by TestSelfOwnedInjectedPredicateIsCanonicalised, which
-		// declares one synthetically rather than waiting for the day it
-		// bites.
+		// v1:identity:user declares the self-owned form.
+		// TestSelfOwnedInjectedPredicateIsCanonicalised covers it.
 		if concept := strings.TrimSpace(n.RowAuthzConcept); concept != "" && isRowIdName(n.Field) {
 			str, isStr := n.Value.(string)
 			if !isStr || strings.TrimSpace(str) == "" {
@@ -2390,6 +2473,17 @@ func normalizeCollectionValues(value any) (*normalizedCollection, error) {
 	return collection, nil
 }
 
+// listed is an in or a not-in on the kind, the id or the maker of a row. An empty list
+// finds nothing: in is false, not-in true (emptyListMembership is the SQL half).
+func listed(value string, cmp *ComparisonExpression) (bool, error) {
+	members, err := ensureStringSlice(cmp.Value)
+	if err != nil {
+		return false, err
+	}
+	found := slices.ContainsFunc(members, func(member string) bool { return strings.TrimSpace(member) == value })
+	return found == (cmp.Operator == OpIn), nil
+}
+
 func nodeMatchesComparison(node memorynodes.MemoryNode, cmp *ComparisonExpression, payloadCache map[string]map[string]any) (bool, error) {
 	if cmp == nil {
 		return true, nil
@@ -2428,6 +2522,9 @@ func nodeMatchesComparison(node memorynodes.MemoryNode, cmp *ComparisonExpressio
 		// nodeMatchesComparison rather than changing a comparison rule.
 		switch info.kind {
 		case intrinsicFieldConcept:
+			if cmp.Operator == OpIn || cmp.Operator == OpOut {
+				return listed(node.Concept, cmp)
+			}
 			want, err := ensureString(cmp.Value)
 			if err != nil {
 				return false, err
@@ -2435,22 +2532,7 @@ func nodeMatchesComparison(node memorynodes.MemoryNode, cmp *ComparisonExpressio
 			return compareStringValues(node.Concept, strings.TrimSpace(want), cmp.Operator)
 		case intrinsicFieldId:
 			if cmp.Operator == OpIn || cmp.Operator == OpOut {
-				values, err := ensureStringSlice(cmp.Value)
-				if err != nil {
-					return false, err
-				}
-				// An empty list finds nothing: in is false, not-in true
-				// (emptyListMembership is the SQL half).
-				found := false
-				for _, value := range values {
-					if node.ID == strings.TrimSpace(value) {
-						found = true
-					}
-				}
-				if cmp.Operator == OpOut {
-					return !found, nil
-				}
-				return found, nil
+				return listed(node.ID, cmp)
 			}
 			want, err := ensureString(cmp.Value)
 			if err != nil {
@@ -2464,6 +2546,9 @@ func nodeMatchesComparison(node memorynodes.MemoryNode, cmp *ComparisonExpressio
 			}
 			return compareStringValues(node.Type, strings.ToLower(strings.TrimSpace(want)), cmp.Operator)
 		case intrinsicFieldCreatedBy:
+			if cmp.Operator == OpIn || cmp.Operator == OpOut {
+				return listed(node.CreatedBy, cmp)
+			}
 			want, err := ensureString(cmp.Value)
 			if err != nil {
 				return false, err
@@ -2940,27 +3025,19 @@ func provenanceLeafFromJSON(raw json.RawMessage, leaf string) string {
 }
 
 // executeFilterQuery resolves a pre-compiled SQL filter to the latest row per
-// matching id. It is the RELATIONSHIP path's lookup: fetchNodesByIds /
+// matching id, for the reader. It is the RELATIONSHIP path's lookup:
 // fetchNodesByJSONFieldValues / fetchNodesByNodeFieldValues
-// (executor_mutation.go) each call it with an enumerated `id IN (...)` or
-// `<field> IN (...)` set on behalf of parentOf / childOf / contains / owns /
-// references / createdBy. Those three are its only live callers, and all
-// three pass a nil `cmp`.
+// (executor_mutation.go) call it with an enumerated `<field> IN (...)` set on
+// behalf of childOf / owns / references / createdBy, and name the kind whose rows
+// answer. kinds is nil for a lookup that any kind can answer.
 //
-// WHO DOES NOT CALL IT: the read path does not.
-// evaluateExpressionSetWithContext has a *ComparisonExpression branch that
-// calls this with a non-nil `cmp`, but
-// tryCompileCombinedFilter runs first and succeeds for every comparison whose
-// compile succeeds -- and when the compile fails, the branch's own
-// compileComparisonExpressionWithContext call fails identically and returns the
-// error before reaching here. So filter reads land in
-// executeCombinedFilterQuery, not here.
+// WHO DOES NOT CALL IT: the read path does not. A filter's own read lands in
+// executeCombinedFilterQuery, and an id that a row names is read by the id
+// (fetchNodesByIds).
 //
 // The consequence for pagination: nothing paginates this path, no keyset cursor
-// reaches it, and no caller reads a short result as exhaustion. What its
-// callers DO read is an id's absence, as a dangling reference -- see the scan
-// comment below.
-func (e *MemQLEngine) executeFilterQuery(ctx context.Context, cmp *ComparisonExpression, filter compiledExpression, timestamp *time.Time, target int, sorter *compiledSort) ([]memorynodes.MemoryNode, error) {
+// reaches it, and no caller reads a short result as exhaustion.
+func (e *MemQLEngine) executeFilterQuery(ctx context.Context, kinds []string, filter compiledExpression, timestamp *time.Time, target int, sorter *compiledSort) ([]memorynodes.MemoryNode, error) {
 	db := e.database()
 	if db == nil {
 		return nil, fmt.Errorf("memory engine database not configured")
@@ -2969,8 +3046,13 @@ func (e *MemQLEngine) executeFilterQuery(ctx context.Context, cmp *ComparisonExp
 	if ctx == nil {
 		ctx = context.Background()
 	}
-
-	var nodes []memorynodes.MemoryNode
+	if kinds == nil {
+		kinds = e.knownKinds()
+	}
+	if filter.goesByWhoMade() {
+		ctx = contextAskingWhoMade(ctx)
+	}
+	rule := e.readableKinds(ctx, kinds)
 
 	// THE SQL ENUMERATION HAS TO BE THE RESULT SET, the same way
 	// executeCombinedFilterQuery's does.
@@ -2981,16 +3063,6 @@ func (e *MemQLEngine) executeFilterQuery(ctx context.Context, cmp *ComparisonExp
 	// whose consecutive rows share an id yields fewer rows than were asked for,
 	// and no fixed multiple of the target can size it: the number of versions
 	// per id varies by concept.
-	//
-	// That matters more here than a short page does, because this path is what
-	// the RELATIONSHIP resolvers look ids up through (fetchNodesByIds /
-	// fetchNodesByJSONFieldValues / fetchNodesByNodeFieldValues, on behalf of
-	// parentOf / childOf / contains / owns / references / createdBy). Those
-	// callers enumerate the ids they want and read an id's ABSENCE from the
-	// result as a dangling reference -- fetchNodesByIds logs "memql reference
-	// missing; skipping node" and hands back a smaller graph bundle. So a
-	// collapsed window would turn into a traversal answering "no parent"
-	// about a parent that exists.
 	//
 	// So the collapse happens IN SQL -- `DISTINCT ON (id) ... ORDER BY id,
 	// "createdAt" DESC` in a subquery, re-sorted by the declared ordering
@@ -3003,70 +3075,47 @@ func (e *MemQLEngine) executeFilterQuery(ctx context.Context, cmp *ComparisonExp
 	// still have to be merged. So the outer sort differs from the inner
 	// ordering, and the LIMIT cannot short-circuit the inner scan -- but it is
 	// bounded here: every filter that reaches this function is an enumerated
-	// `id IN (...)` / `<field> IN (...)` set, so the inner scan reads the
-	// versions of rows the caller NAMED rather than a whole concept's.
+	// `<field> IN (...)` set, so the inner scan reads the versions of rows
+	// that name what the caller NAMED rather than a whole concept's.
 	//
 	// The filter and the asOf timestamp ride INSIDE the collapse: a bare
 	// collapse would read every row in the table, and asOf has to bound the
 	// versions the collapse picks FROM or it would resolve rows to versions
-	// that did not exist yet. The filter carries its per-row authz.
+	// that did not exist yet.
 	//
-	// NO WIDENING LOOP, unlike the combined path. The loop there exists for
-	// one reason: engine.go's nextCursor block reads a short page as
-	// exhaustion, so a row dropped by the in-memory post-filter costs the rest
-	// of the set. Nothing paginates this path -- it takes no cursor and its
-	// callers ask for a bounded, enumerated id set -- so with the LIMIT
-	// bounding ids, one scan returns every id that exists.
-	latest := db.NewSelect().
-		Model((*memorynodes.MemoryNode)(nil)).ModelTableExpr(`"MemoryNodes" AS mn`).
-		DistinctOn("id").
-		OrderExpr(`id ASC, "createdAt" DESC`)
+	// The rule of the rows' kind (rowauthz_readable.go) rides OUTSIDE it, over
+	// one version of each id, and before the LIMIT, which then bounds rows the
+	// reader is shown.
+	buildScan := func(rows *[]memorynodes.MemoryNode, limit int) *bun.SelectQuery {
+		latest := db.NewSelect().
+			Model((*memorynodes.MemoryNode)(nil)).ModelTableExpr(`"MemoryNodes" AS mn`).
+			DistinctOn("id").
+			OrderExpr(`id ASC, "createdAt" DESC`)
 
-	if filter.sql != "" {
-		latest = latest.Where(filter.sql, filter.args...)
-	}
-	if timestamp != nil {
-		latest = latest.Where(`"createdAt" <= ?`, timestamp.UTC())
-	}
-
-	query := db.NewSelect().Model(&nodes).ModelTableExpr("(?) AS mn", latest)
-
-	// Shared with the combined path so the two orderings cannot drift; the
-	// nil-sorter fallback there also carries the `id ASC` tie-break, which
-	// makes equal-createdAt rows deterministic here instead of arbitrary.
-	for _, expr := range combinedFilterOrderExprs(sorter) {
-		if strings.TrimSpace(expr) == "" {
-			continue
+		if filter.sql != "" {
+			latest = latest.Where(filter.sql, filter.args...)
 		}
-		query = query.OrderExpr(expr)
+		if timestamp != nil {
+			latest = latest.Where(`"createdAt" <= ?`, timestamp.UTC())
+		}
+
+		query := db.NewSelect().Model(rows).ModelTableExpr("(?) AS mn", latest).
+			Where(rule.sql, rule.args...)
+
+		// Shared with the combined path so the two orderings cannot drift; the
+		// nil-sorter fallback there also carries the `id ASC` tie-break, which
+		// makes equal-createdAt rows deterministic here instead of arbitrary.
+		for _, expr := range combinedFilterOrderExprs(sorter) {
+			if strings.TrimSpace(expr) == "" {
+				continue
+			}
+			query = query.OrderExpr(expr)
+		}
+		return query.Limit(int64(limit))
 	}
 
-	fetchTarget := target
-	if fetchTarget <= 0 {
-		fetchTarget = e.config.MaxWindow
-	}
-	if fetchTarget <= 0 {
-		fetchTarget = e.config.MaxResults
-	}
-
-	query = query.Limit(int64(fetchTarget))
-
-	if err := query.Scan(ctx); err != nil {
-		return nil, err
-	}
-
-	noteCountWindow(ctx, len(nodes), fetchTarget)
-
-	// The same post-filter the combined path runs, through the same helper:
-	// resolve each scanned candidate to its TRUE latest version and keep the
-	// ones the predicate still matches. A typed-nil *ComparisonExpression would
-	// make a non-nil ExpressionNode interface, so the nil case is spelled out --
-	// nil there means "no predicate", which is what every live caller passes.
-	var predicate ExpressionNode
-	if cmp != nil {
-		predicate = cmp
-	}
-	return e.latestMatchingNodes(ctx, nodes, predicate, timestamp, target)
+	// No predicate: the filter is asked once, of the version the scan matched.
+	return e.readUntilFull(ctx, buildScan, nil, timestamp, target)
 }
 
 // evaluateShapeTemplatesExpression lists available shape templates.

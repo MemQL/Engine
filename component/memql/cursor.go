@@ -28,6 +28,13 @@ import (
 // inbound cursor rides the gRPC ExecuteQueryMsg.cursor field (and the WS
 // bridge that tunnels to it), is threaded onto the context by the handler, and
 // the engine lifts it onto plan.After before execution.
+//
+// WHOSE IT IS. A cursor is for the one statement that it comes with, and the
+// position in it for the one scan that finds that statement's rows. What is read on
+// the way to them is another read, and what a builtin, a logic or a rule finds there
+// can decide who may do what: it begins at the front (contextOfStatement,
+// contextOfAnotherRead). Whoever wants a list of their own read on sets the cursor
+// for that one call.
 
 // ErrCursorMalformed is returned when an inbound cursor cannot be decoded.
 var ErrCursorMalformed = errors.New("pagination cursor is malformed")
@@ -125,15 +132,15 @@ func decodeCursor(token, sortSignature string) (keysetPosition, error) {
 type inboundCursorKey struct{}
 type keysetPositionKey struct{}
 
-// ContextWithCursor threads an opaque inbound pagination cursor from the
-// request onto the context. The engine lifts it onto plan.After at execution
-// time. An empty cursor clears an inherited continuation so a new traversal
-// starts at its first page.
+// ContextWithCursor threads an opaque inbound pagination cursor onto the context
+// of the one statement that is executed under it. The engine takes it off again and
+// lifts it onto that statement's plan.After, so no call made on the way inherits it.
+// An empty cursor asks for the first page.
 func ContextWithCursor(ctx context.Context, cursor string) context.Context {
 	return context.WithValue(ctx, inboundCursorKey{}, strings.TrimSpace(cursor))
 }
 
-// cursorFromContext returns the inbound cursor threaded by the request handler.
+// cursorFromContext returns the inbound cursor of the statement about to run.
 func cursorFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
@@ -144,11 +151,44 @@ func cursorFromContext(ctx context.Context) string {
 	return ""
 }
 
+// contextOfStatement is the context that a statement runs under, and the cursor that
+// came with it. A statement can be made on the way of another, by a builtin or by a
+// logic. What that one was asked for is about its own rows and not about these: where
+// they go on, how they are ordered, how many there are.
+func contextOfStatement(ctx context.Context) (context.Context, string) {
+	cursor := cursorFromContext(ctx)
+	if cursor != "" {
+		ctx = ContextWithCursor(ctx, "")
+	}
+	if ctx.Value(countCompletenessKey{}) != nil {
+		ctx = context.WithValue(ctx, countCompletenessKey{}, nil)
+	}
+	return contextOfAnotherRead(ctx), cursor
+}
+
+// contextOfAnotherRead is the context of a read whose rows are not the statement's: it
+// has no place among those, and their order says nothing about it.
+func contextOfAnotherRead(ctx context.Context) context.Context {
+	if asksWhoMade(ctx) {
+		ctx = context.WithValue(ctx, asksWhoMadeKey{}, nil)
+	}
+	return contextWithoutKeyset(ctx)
+}
+
 // contextWithKeyset stashes the resolved keyset position so the deep executor
 // path (executeCombinedFilterQuery) can push the keyset predicate into SQL
-// without threading a new parameter through every intermediate call.
+// without threading a new parameter through every intermediate call. It is the
+// context of the read of the statement's root, and of nothing else.
 func contextWithKeyset(ctx context.Context, pos keysetPosition) context.Context {
 	return context.WithValue(ctx, keysetPositionKey{}, pos)
+}
+
+// contextWithoutKeyset is the context of a read that begins at the front.
+func contextWithoutKeyset(ctx context.Context) context.Context {
+	if _, placed := keysetFromContext(ctx); !placed {
+		return ctx
+	}
+	return context.WithValue(ctx, keysetPositionKey{}, nil)
 }
 
 // keysetFromContext returns the resolved keyset position, if any.
@@ -220,4 +260,34 @@ func keysetEligibleSort(sorter *compiledSort) (eligible bool, createdAtDesc bool
 		}
 	}
 	return true, true
+}
+
+// goesOnFromACursor reports whether a cursor leads from a page of this read to the
+// next. The order has to take one, and one scan of the table has to have found the
+// rows, since that scan alone goes on from a cursor (executeCombinedFilterQuery).
+// ids() hands on the rows of its condition, which it reads the newest first, whatever
+// order the statement asks for.
+func (e *MemQLEngine) goesOnFromACursor(root ExpressionNode, sorter *compiledSort) bool {
+	eligible, newestFirst := keysetEligibleSort(sorter)
+	if ids, ok := root.(*RelationshipExpression); ok && ids.Function == RelIds && newestFirst {
+		root = ids.Target
+	}
+	return eligible && e.readByOneScan(root)
+}
+
+// readByOneScan reports whether one scan of the table finds the rows of a condition.
+// What a relation leads to and what a builtin hands back are read by themselves, and
+// a condition that one of them is a part of is read in halves
+// (evaluateExpressionSetWithContext).
+func (e *MemQLEngine) readByOneScan(expr ExpressionNode) bool {
+	switch node := expr.(type) {
+	case *RelationshipExpression, *BuiltinFunctionExpression:
+		return false
+	case *LogicalExpression:
+		return e.readByOneScan(node.Left) && e.readByOneScan(node.Right)
+	case *SpecReferenceExpression:
+		return e.readByOneScan(e.specBody(node.Name))
+	default:
+		return true
+	}
 }

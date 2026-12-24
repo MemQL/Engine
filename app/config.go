@@ -61,6 +61,18 @@ func (a *App) configAndAuth() {
 		return
 	}
 
+	// Where outside assistants call the API node, read here and never again.
+	// An address the node cannot use stops it, even with authentication
+	// switched off, when it would open no door. An app's own node has no door
+	// and does not read the setting.
+	door := ""
+	if !a.appNode {
+		var err error
+		if door, err = identity.AssistantDoorURLFromEnv(); err != nil {
+			a.fatal("invalid address of the door for assistants", "error", err)
+		}
+	}
+
 	// The master auth toggle (MEMQL_IDENTITY_ENABLED, default true). On a node
 	// that verifies bearers an explicit false DISABLES authentication for
 	// troubleshooting: the verifier is skipped and transportBase installs the
@@ -71,7 +83,8 @@ func (a *App) configAndAuth() {
 	// This takes the same early return as the sign-in node, so it has the
 	// same consequence: no HTTP auth middleware, and the HTTP surface is
 	// simply unauthenticated. createHTTPServer still asserts the contract
-	// routes as a floor.
+	// routes as a floor. There is no door for assistants either: nothing here
+	// could check who is calling it.
 	if !config.IdentityAuthEnabled() {
 		a.authDisabled = true
 		metrics.SetAuthEnabled(false)
@@ -114,6 +127,9 @@ func (a *App) configAndAuth() {
 
 	a.middlewares = append(a.middlewares, a.identityHTTPMiddleware())
 	a.Logger.Info("identity verifier HTTP middleware configured")
+	if !a.appNode {
+		a.openAssistantDoor(door)
+	}
 }
 
 // adoptVerifier makes v this node's verifier and installs, on it, the check
@@ -178,10 +194,11 @@ func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (
 // own middleware, installed on the verifier itself (adoptVerifier), so there
 // is no second layer to order or to leave out.
 //
-// No UnauthorizedHandler: the default answers a refused session with the
-// server's envelope and the refusal's own code ("session_revoked"), the
-// sentence on the log line under its reference; a custom handler would
-// replace the code with whatever it writes.
+// No UnauthorizedHandler for a person's session: the default answers a refused
+// one with the server's envelope and the refusal's own code
+// ("session_revoked"), the sentence on the log line under its reference; a
+// custom handler would replace the code with whatever it writes. The door for
+// assistants has one, because its answer says where to read how to get in.
 //
 // An app's routes (Wiring.Handle) are told apart by the route the request
 // matches, not by its path: a route an app declared public skips the check,
@@ -189,18 +206,17 @@ func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (
 // leaves public.
 func (a *App) identityHTTPMiddleware() server.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
-		engineRoutes := verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{
-			Logger:                 a.Logger,
-			PublicPaths:            server.PublicPaths(),
-			SelfAuthenticatedPaths: server.SelfAuthenticatedPaths(),
-		})(next)
+		engineRoutes := verifier.HTTPMiddleware(a.identityVerifier, a.engineRouteOptions())(next)
 		signedIn := verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{Logger: a.Logger})(next)
+		door := a.assistantDoorMiddleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch a.appRouteSurface(r) {
 			case Public:
 				next.ServeHTTP(w, r)
 			case SignedIn:
 				signedIn.ServeHTTP(w, r)
+			case AssistantDoor:
+				door.ServeHTTP(w, r)
 			default:
 				engineRoutes.ServeHTTP(w, r)
 			}
@@ -208,10 +224,26 @@ func (a *App) identityHTTPMiddleware() server.MiddlewareFunc {
 	}
 }
 
+// engineRouteOptions are the options of the sign-in check in front of the
+// engine's own routes.
+func (a *App) engineRouteOptions() verifier.MiddlewareOptions {
+	return verifier.MiddlewareOptions{
+		Logger:                 a.Logger,
+		PublicPaths:            server.PublicPaths(),
+		SelfAuthenticatedPaths: server.SelfAuthenticatedPaths(),
+	}
+}
+
 // appRouteSurface is the surface of the app route the request matches, or 0
 // for a request no app route serves. The routes are fixed before the node
 // serves (createHTTPServer seals them), so reading them needs no lock.
+//
+// The door for assistants is told by its path as well, so its check answers
+// there whatever the method, and whether or not an app serves it.
 func (a *App) appRouteSurface(r *http.Request) Surface {
+	if a.assistantDoor != nil && r.URL.Path == a.assistantDoor.path {
+		return AssistantDoor
+	}
 	if len(a.appRoutes) == 0 || a.mux == nil {
 		return 0
 	}

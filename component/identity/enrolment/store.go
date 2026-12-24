@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -47,6 +48,12 @@ const (
 
 // Store wraps the engine with typed enrolment-token operations. Mirrors
 // workerpairing.Store and workertoken.Store.
+//
+// THE ROWS IT WRITES ARE THE SERVER'S (@serverWritten on
+// v1:identity:enrolmentToken), so each write stamps internal origin, for that
+// one call. Whose link may be issued or ended is decided before it is called,
+// by component/identity/adminops, and a link is spent by the ceremony that has
+// just checked it.
 type Store struct {
 	Engine identity.EngineExecutor
 	Logger *slog.Logger
@@ -165,7 +172,7 @@ func (s *Store) create(ctx context.Context, enrolmentId, userId, tokenHash, issu
 		fmt.Fprintf(&b, `,invitationId:%s`, langparser.QuoteString(invitationId))
 	}
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(ctx, b.String()); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("enrolment.Store.Create: %w", err)
 	}
 	return nil
@@ -184,7 +191,7 @@ func (s *Store) Consume(ctx context.Context, enrolmentId, consumedFromIP string,
 		`mutation consumeEnrolmentToken(enrolmentId:%s,consumedAt:%s,consumedFromIP:%s)`,
 		langparser.QuoteString(BareSlug(enrolmentId)), langparser.QuoteString(at.UTC().Format(time.RFC3339Nano)), langparser.QuoteString(consumedFromIP),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("enrolment.Store.Consume: %w", err)
 	}
 	return nil
@@ -202,7 +209,7 @@ func (s *Store) Revoke(ctx context.Context, enrolmentId string, at time.Time) er
 		`mutation revokeEnrolmentToken(enrolmentId:%s,revokedAt:%s)`,
 		langparser.QuoteString(BareSlug(enrolmentId)), langparser.QuoteString(at.UTC().Format(time.RFC3339Nano)),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("enrolment.Store.Revoke: %w", err)
 	}
 	return nil
@@ -219,7 +226,7 @@ func (s *Store) LookupByHash(ctx context.Context, tokenHash string) (*Row, error
 		return nil, nil
 	}
 	q := fmt.Sprintf(`query enrolmentTokenByHash(tokenHash:%s)`, langparser.QuoteString(tokenHash))
-	res, err := s.Engine.Execute(ctx, q)
+	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
 	if err != nil {
 		return nil, fmt.Errorf("enrolment.Store.LookupByHash: %w", err)
 	}

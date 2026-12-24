@@ -32,11 +32,12 @@ package automations
 //
 //  2. THE CONCEPT REGISTRY. Loader already holds one
 //     (loader.go:24, `registry memoryNodes.Registry`) and already queries it
-//     for `use`-import resolution. component/database/memory-nodes is a LEAF
-//     relative to both memql and automations -- automations/loader.go
-//     imports it already -- so reading Concept.SecretFields() from it
-//     introduces no edge that did not already exist, let alone a cycle. (The cycle the package comment warns about is
-//     the other direction: memql importing automations.)
+//     for `use`-import resolution. memql.SecretFieldsKnownIn reads the names
+//     off the concept, and for a mounted folder's automation off the
+//     declarations that were left out beside it. automations/loader.go
+//     imports both packages already, so this introduces no edge that did not
+//     already exist, let alone a cycle. (The cycle the package comment warns
+//     about is the other direction: memql importing automations.)
 //
 // Stamping therefore happens at LOAD time in compileMemQL, exactly mirroring
 // component/memql/function_loader.go's markSecretArgsFields, and for the same
@@ -61,6 +62,7 @@ import (
 	"strings"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // redactedArgValue replaces a rejected value in an args-contract refusal
@@ -112,8 +114,12 @@ func quotedArgValueForMessage(field *ArgsField, value string) string {
 // heuristic: if the names differ, the binder never reads that payload key at
 // all and there is nothing to leak.
 //
+// path is the automation's file. An automation of a mounted folder goes by every
+// declaration of the concept, also by one that was left out because the id has another:
+// the row may hold what only that one calls a secret (memql.SecretFieldsKnownIn).
+//
 // It never suppresses a validation FAILURE; only the value inside the message.
-func markSecretArgsFields(automation *Automation, registry memoryNodes.Registry) {
+func markSecretArgsFields(automation *Automation, registry memoryNodes.Registry, path string) {
 	if automation == nil || automation.Args == nil || len(automation.Args.Fields) == 0 {
 		return
 	}
@@ -128,7 +134,7 @@ func markSecretArgsFields(automation *Automation, registry memoryNodes.Registry)
 	if err != nil || concept == nil {
 		return
 	}
-	secret := concept.SecretFields()
+	secret := memql.SecretFieldsKnownIn(concept, path)
 	if len(secret) == 0 {
 		return
 	}

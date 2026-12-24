@@ -175,6 +175,15 @@ func (s *Server) startBrowserSession(
 		refreshTTL = time.Duration(identity.DefaultRefreshTokenTTLSeconds) * time.Second
 	}
 	expiresAt := now.Add(refreshTTL).Format(time.RFC3339Nano)
+
+	// A person who cannot be read stops nobody above, so a request that is over comes this
+	// far. No session is started for a browser that is gone.
+	if err := r.Context().Err(); err != nil {
+		return fmt.Errorf("startBrowserSession: the request is over: %w", err)
+	}
+	r, cancel := toItsEnd(r)
+	defer cancel()
+
 	// FATAL, not best-effort. A cookie with no row is a session nobody can
 	// see or revoke -- precisely the state memql#4303 exists to remove -- so
 	// failing the sign-in is safer than minting one silently.
@@ -184,6 +193,7 @@ func (s *Server) startBrowserSession(
 		UserId:      subject.UserId,
 		IdentityId:  "", // the factor that proved this is the caller's business
 		TokenHash:   hashCode(jwt),
+		RefreshHash: refreshHash,
 		Source:      "oidc_cookie",
 		ClientLabel: r.Header.Get("User-Agent"),
 		ExpiresAt:   expiresAt,
@@ -191,15 +201,6 @@ func (s *Server) startBrowserSession(
 		Now:         now,
 	}); err != nil {
 		return fmt.Errorf("startBrowserSession: persist session: %w", err)
-	}
-	// Stamp the refresh hash so the first /auth/refresh has something to
-	// compare against -- same non-fatal posture as issueSessionForUser.
-	if s.Store != nil {
-		if err := s.Store.RotateAuthSession(r.Context(), sessionId, refreshHash, "", expiresAt); err != nil {
-			if s.Logger != nil {
-				s.Logger.Warn("startBrowserSession: initial refresh rotate failed", "error", err.Error())
-			}
-		}
 	}
 
 	secure := strings.HasPrefix(strings.ToLower(s.Cfg.BaseURL), "https://")
@@ -246,17 +247,25 @@ func escapeHTML(s string) string {
 	return r.Replace(s)
 }
 
-// buildClientCallback returns the OAuth-style redirect target a successful
-// sign-in should follow. Used by the passkey web login (webauthn_login.go);
-// component/identity/web carries its own copy for the magic-link finish
-// rather than importing this package, which would close a cycle.
-func buildClientCallback(redirectURI, code, state string) (string, error) {
+// buildClientCallback returns the address that takes a code back to the client:
+// its callback, with the code and the state that came.
+//
+// With assistants on it also says who answers, as iss, and to every client: that is
+// the issuer as OAuthServerMetadata has it, which announces iss then (RFC 9207).
+// With assistants off nothing else goes back. A client may take a code and a state
+// and nothing more, and nobody has told it of an iss.
+//
+// An answer with an error is built by withError in component/identity/web.
+func (s *Server) buildClientCallback(redirectURI, code, state string) (string, error) {
 	u, err := url.Parse(redirectURI)
 	if err != nil {
 		return "", err
 	}
 	q := u.Query()
 	q.Set("code", code)
+	if s.Cfg.AssistantsOn() {
+		q.Set("iss", s.Cfg.BaseURL)
+	}
 	if state != "" {
 		q.Set("state", state)
 	}

@@ -79,8 +79,8 @@ func TestZeroValueFor_Types(t *testing.T) {
 
 // TestHardDelete_ScrubsAllPIIFields is the compliance contract: boot a
 // real engine, create a user with every PII field populated (names, an email
-// address, a phone, a role title, a gender, a birthdate), run
-// deleteUserHard, and assert NOT ONE @pii-annotated field
+// address, a phone, a role title, a gender, a birthdate, why they were once
+// suspended), run deleteUserHard, and assert NOT ONE @pii-annotated field
 // survives on the tombstoned row. A scrub that kept firstName / lastName /
 // phone / primaryRole / gender fails it; the @scrubPii annotation-driven
 // scrub clears them.
@@ -92,7 +92,7 @@ func TestHardDelete_ScrubsAllPIIFields(t *testing.T) {
 	const conceptName = "v1:identity:user"
 	userId := "user-" + uniqueSuffix("piihard")
 
-	storedId := runMutation(t, ctx, eng, "createUserOnFirstLogin", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createUserOnFirstLogin", map[string]any{
 		"userId":       userId,
 		"displayName":  "Person A",
 		"firstName":    "Person",
@@ -104,13 +104,17 @@ func TestHardDelete_ScrubsAllPIIFields(t *testing.T) {
 		"birthdate":    "1990-01-02",
 		"internal":     true,
 	})
+	runServerMutation(t, ctx, eng, "updateUser", map[string]any{
+		"userId": userId, "payload": map[string]any{"suspendedReason": "left the company"},
+	})
 
 	before := latestPayload(t, ctx, db, conceptName, storedId)
 	require.Equal(t, "Person", before["firstName"], "fixture sanity: PII populated before hard-delete")
 	require.Equal(t, "Tester", before["primaryRole"])
+	require.Equal(t, "left the company", before["suspendedReason"])
 
 	// The hard-delete: minimal call, only the userId.
-	runMutation(t, ctx, eng, "deleteUserHard", map[string]any{
+	runServerMutation(t, ctx, eng, "deleteUserHard", map[string]any{
 		"userId": userId,
 	})
 
@@ -139,7 +143,7 @@ func TestHardDelete_ScrubsAllPIIFields(t *testing.T) {
 	}
 
 	// Spot-check the exact fields the fixture populated.
-	for _, field := range []string{"firstName", "lastName", "phone", "primaryRole", "gender", "displayName", "primaryEmail", "birthdate"} {
+	for _, field := range []string{"firstName", "lastName", "phone", "primaryRole", "gender", "displayName", "primaryEmail", "birthdate", "suspendedReason"} {
 		require.Equal(t, "", p[field],
 			"PII field %q must be empty after hard-delete", field)
 	}

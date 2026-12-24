@@ -51,10 +51,11 @@ import (
 //
 // So the decision is here once, and it is installed once, on the Verifier
 // (SetStanding). Every seam that admits a person already holds the verifier
-// and asks it (Verifier.CheckStanding): the stream interceptor at stream
-// open, the HTTP middleware for the bff's HTTP routes, in-stream rotation, and the periodic re-check of an open stream
-// (component/grpc/stream_standing.go). A verifier with no checker REFUSES
-// every person rather than skipping the check. The identity node verifies
+// and asks it (Verifier.CheckStanding): the stream interceptors at stream
+// open, the HTTP middleware for the bff's HTTP routes, in-stream rotation, and an open stream
+// that is asked again, every few minutes, before a restricted message and at a
+// change of who may do what (component/grpc/stream_standing.go). A verifier
+// with no checker REFUSES every person rather than skipping the check. The identity node verifies
 // the tokens it is shown itself (its /me/* and device pages, its bearer
 // routes, the badge grant), so it calls SessionStanding.Check with the claims
 // it verified, after refusing every class that is not a person's own session
@@ -87,10 +88,19 @@ import (
 //
 // # Which credentials it covers
 //
-// Only a person's own session token: a JWT of class "user". The machine
-// classes (service_account, app_session, node), a badge grant, a role-test
-// token and a PAT have no session row and carry no counter. On the nodes this
-// verifier guards they pass untouched, bounded by their own short lifetimes
+// A person's own session token, a JWT of class "user", and an assistant's
+// (class "assistant"), which carries the session of its connection and the
+// counter of its person, and so ends when either of them moves.
+//
+// The token of an app that runs for a person (class "app_session") has no
+// session row and carries no counter. Its `sub` is that person, and it stands
+// while they are active. That they were given another role does not show here:
+// whoever acts under a role that it read before compares the two (an open
+// stream does, component/grpc/stream_standing.go).
+//
+// The other machine classes (service_account, node), a badge grant, a role-test
+// token and a PAT have no session row and carry no counter either. On the nodes
+// this verifier guards they pass untouched, bounded by their own short lifetimes
 // and by the interceptors that pin each class to its surfaces.
 //
 // The identity node has no such pinning in front of its routes, and every
@@ -99,7 +109,9 @@ import (
 // component/identity/person_session.go) with identity.ErrNotAPersonsSession,
 // which StandingRefused counts as a refusal: a caller that branches on
 // StandingRefused refuses it rather than reading it as a check that could not
-// be made. No seam on the other nodes produces it.
+// be made. On the other nodes an assistant's token meets it, and one of a class
+// the node does not know, from Verifier.VerifyBearer, before a session is asked
+// about.
 
 // Refusals: what the rows said. Each is a distinct reason so a log line, a
 // metric and a person reading either can tell them apart.
@@ -138,6 +150,14 @@ func StandingRefused(err error) bool {
 		errors.Is(err, identity.ErrNotAPersonsSession)
 }
 
+// StandingFailed reports whether err is what a check says of a credential that may not be
+// used: a refusal, or that the check could not be made. A seam asks it whose errors are
+// not all a check's.
+func StandingFailed(err error) bool {
+	var unavailable *StandingUnavailableError
+	return StandingRefused(err) || errors.Is(err, ErrStandingNotConfigured) || errors.As(err, &unavailable)
+}
+
 // StandingSource is the two reads the decision is made from. *identity.Store
 // provides both (component/identity/session_standing.go); the methods return
 // plain values so that package does not have to import this one.
@@ -173,17 +193,21 @@ type SessionStanding struct {
 	Source StandingSource
 }
 
-// CheckStanding applies the decision to a verified credential. Credentials
-// that carry no session (every class but a person's own, and every source but
-// a JWT) pass: see "Which credentials it covers" above.
+// CheckStanding applies the decision to a verified credential. One that
+// carries no session (CarriesSession) and runs for nobody (runsForAPerson)
+// passes: see "Which credentials it covers" above.
 func (s SessionStanding) CheckStanding(ctx context.Context, vc *VerifiedClaims) error {
 	if vc == nil {
 		return &StandingUnavailableError{Err: errors.New("no verified claims")}
 	}
-	if !CarriesSession(vc) {
-		return nil
+	switch {
+	case CarriesSession(vc):
+		return s.Check(ctx, SessionCredential{UserId: vc.UserId, SessionId: vc.SessionId, RevocationEpoch: vc.RevocationEpoch})
+	case runsForAPerson(vc):
+		_, err := s.activePerson(ctx, vc.UserId)
+		return err
 	}
-	return s.Check(ctx, SessionCredential{UserId: vc.UserId, SessionId: vc.SessionId, RevocationEpoch: vc.RevocationEpoch})
+	return nil
 }
 
 // Check is the decision itself.
@@ -193,6 +217,10 @@ func (s SessionStanding) CheckStanding(ctx context.Context, vc *VerifiedClaims) 
 // person is read second, and both reads are always made for a credential
 // that stands: there is no cheaper answer to "has anything changed" than
 // reading the two rows that would have changed.
+//
+// The counter is compared last. So ErrTokenSuperseded says that the person's
+// role has changed and that nothing else is wrong, and whoever signs out goes by
+// that (component/grpc/stream_standing.go).
 func (s SessionStanding) Check(ctx context.Context, c SessionCredential) error {
 	if s.Source == nil {
 		return &StandingUnavailableError{Err: errors.New("no standing source")}
@@ -213,12 +241,9 @@ func (s SessionStanding) Check(ctx context.Context, c SessionCredential) error {
 	if revoked {
 		return ErrSessionRevoked
 	}
-	active, epoch, err := s.Source.PersonStanding(ctx, c.UserId)
+	epoch, err := s.activePerson(ctx, c.UserId)
 	if err != nil {
-		return &StandingUnavailableError{Err: err}
-	}
-	if !active {
-		return ErrPersonInactive
+		return err
 	}
 	if c.RevocationEpoch < epoch {
 		return ErrTokenSuperseded
@@ -226,10 +251,31 @@ func (s SessionStanding) Check(ctx context.Context, c SessionCredential) error {
 	return nil
 }
 
-// CarriesSession reports whether vc is a person's own session token, the one
-// kind of credential the standing check applies to.
+// activePerson is the counter of the person with this id, who has to be active.
+func (s SessionStanding) activePerson(ctx context.Context, userId string) (epoch int64, err error) {
+	if s.Source == nil {
+		return 0, &StandingUnavailableError{Err: errors.New("no standing source")}
+	}
+	active, epoch, err := s.Source.PersonStanding(ctx, userId)
+	if err != nil {
+		return 0, &StandingUnavailableError{Err: err}
+	}
+	if !active {
+		return 0, ErrPersonInactive
+	}
+	return epoch, nil
+}
+
+// CarriesSession reports whether vc names a session, whose row the standing
+// check reads: a person's own token does, and so does an assistant's.
 func CarriesSession(vc *VerifiedClaims) bool {
-	return vc != nil && vc.Source == SourceJWT && vc.Class == ClassUser
+	return vc != nil && vc.Source == SourceJWT && (vc.Class == ClassUser || vc.Class == ClassAssistant)
+}
+
+// runsForAPerson reports whether vc is the token of an app that runs for
+// somebody, which names that person and no session.
+func runsForAPerson(vc *VerifiedClaims) bool {
+	return vc != nil && vc.Source == SourceJWT && vc.Class == ClassAppSession
 }
 
 // StandingUnchecked admits every credential without reading anything.
@@ -249,11 +295,11 @@ func (uncheckedStanding) CheckStanding(context.Context, *VerifiedClaims) error {
 // A NIL CHECKER REFUSES. The counter check was an option nobody switched on,
 // which is how a role change came to mean nothing to a signed-in session. A
 // verifier with no checker now admits no person at all, which a single
-// request in any test or on any cluster shows at once. Credentials that carry
-// no session are not persons' sessions and are unaffected either way.
+// request in any test or on any cluster shows at once. Credentials that act for
+// no person are unaffected either way.
 func checkStanding(ctx context.Context, checker StandingChecker, vc *VerifiedClaims) error {
 	if checker == nil {
-		if CarriesSession(vc) {
+		if CarriesSession(vc) || runsForAPerson(vc) {
 			return ErrStandingNotConfigured
 		}
 		return nil

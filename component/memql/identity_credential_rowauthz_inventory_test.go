@@ -6,87 +6,61 @@ import (
 	"testing"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
 // identity_credential_rowauthz_inventory_test.go
 //
-// `v1:identity:identity` is the CREDENTIAL concept, and it declares no
-// `@rowAuthz` tier. This file inventories every read over it, names the
-// pre-actor paths explicitly, and records why a tier cannot be declared.
+// `v1:identity:identity` is the CREDENTIAL concept. This file inventories every
+// read over it, each with its class and its reason, and holds each to what the
+// class says.
 //
-// This file is the inventory, and it is a TEST rather than a document so
-// it cannot quietly go stale. The population is derived from the loaded
-// function registry -- never from a scan of the .memql source -- as the
-// sibling gates do: the loader already carries which construct binds which
-// concept, and a second hand-maintained copy is a second thing to drift.
+// It is a TEST rather than a document so it cannot quietly go stale. The
+// population is derived from the loaded function registry -- never from a scan
+// of the .memql source -- as the sibling gates do: the loader already carries
+// which construct binds which concept, and a second hand-maintained copy is a
+// second thing to drift.
 //
-// # THE CONCEPT CANNOT CARRY AN `owner` TIER
+// # THE CONCEPT DECLARES owner="userId", gatedQueries
 //
-// Not "has not yet". Three independent blockers:
+// The owner alone could not carry it, for three reasons, and `gatedQueries`
+// (rowauthz_gated_queries.go) answers each: a read that states who may call it
+// is left to that statement.
 //
-//  1. THE OWNER FIELD IS NOT AN OWNERSHIP CLAIM. The credential mutations
-//     (createBadgeIdentity, createIdentity, createNodeTokenIdentity,
-//     createPATIdentity, updateIdentity, ...) write `userId` from caller
-//     args, and none stamps it from the actor.
+//  1. THE PRE-ACTOR READS. The `*ByKeyHash` lookups are how the actor gets
+//     BUILT -- they run on the gRPC interceptor hot path, before any
+//     AccessContext exists. An owner by itself ANDs `userId == actor.userId`
+//     into credential verification, comparing against the empty string, and
+//     every PAT, badge and node-token login fails. They are @serverOnly.
 //
-//     That is not an oversight to fix by re-stamping, which is the gate's
-//     usual advice. It is what the field MEANS here: an admin mints a PAT
-//     or a badge FOR another user, and a node token's `userId` is a
-//     machine binding chosen by the bootstrap handler. The field names the
-//     credential's SUBJECT, not a caller who owns the row. Stamping it
-//     from `actor.userId` would break admin issuance, which is the point
-//     of the field.
-//
-//  2. THE PRE-ACTOR READS. The `*ByKeyHash` lookups are how the actor
-//     gets BUILT -- they run on the gRPC interceptor hot path, before any
-//     AccessContext exists, so they cannot be caller-scoped.
-//
-//     `enforceRowAuthzOnPlan` takes NO context and has no escape -- the
-//     write path's `rowAuthzWriteEscape` has no read-side counterpart --
-//     so a tier ANDs `userId == actor.userId` into credential
-//     verification itself, comparing against the empty string. Every PAT,
-//     badge and node-token login fails.
+//  2. THE OWNER FIELD NAMES THE CREDENTIAL'S SUBJECT. An admin mints a badge
+//     FOR another user, and looks at that user's tokens. Those reads are about
+//     somebody else on purpose, and each says which capability it asks for.
 //
 //  3. THE CONCEPT IS A UNION OF CREDENTIAL KINDS WITH DIFFERENT SUBJECTS.
-//     `identityType` names the kind, and the machine ones (node_token
-//     among them) authenticate a PROCESS, not a person.
-//     `nodeTokenIdentities` is an operator listing of every node
-//     credential in the cluster and is caller-scopable by nobody.
+//     `identityType` names the kind, and the machine ones (node_token among
+//     them) authenticate a PROCESS, not a person. `nodeTokenIdentities` is an
+//     operator listing of every node credential in the cluster, and there is no
+//     person it could be narrowed to.
 //
-// # WHAT WOULD ACTUALLY CLOSE IT
-//
-// In dependency order, and none of them is a one-line annotation:
-//
-//	(a) A READ-PATH ESCAPE mirroring rowAuthzWriteEscape -- internal
-//	    origin, stamped per-call by an allow-listed package -- so the
-//	    pre-actor verification reads survive injection. Every one of them
-//	    already stamps it, so the discipline exists; the read path cannot
-//	    consult it.
-//	(b) A SPLIT OF THE CONCEPT BY CREDENTIAL KIND, so the person-owned
-//	    credentials (api_key, badge, magic_link, oauth) can carry
-//	    `owner="userId"` while the machine credentials (node_token,
-//	    service_account) carry `clusterOwner`. It is a data migration
-//	    plus a wire-contract change across every caller above, not a bug
-//	    fix.
-//
-// Until one of those lands, the entries stay on the undeclared list and
-// this file is what keeps them honest.
+// So a read over the concept is its caller's own, by its filter, or it states
+// who may call it. There is no third kind, and a class says which of the two an
+// entry is.
 
 const credentialConcept = "v1:identity:identity"
 
-// credentialReadClass is why one read over the credential concept cannot
-// simply carry an ownership conjunct.
+// credentialReadClass is whose credentials a read over the concept answers with,
+// and so what lets it read them.
 type credentialReadClass string
 
 const (
 	// classPreActor -- runs BEFORE an AccessContext exists, because it is
 	// how the actor is resolved. `actor.userId` is circular here.
 	classPreActor credentialReadClass = "pre-actor"
-	// classSelfScoped -- already filters `userId==actor.userId`. These are
-	// blocked only by the concept, not by themselves.
+	// classSelfScoped -- filters `userId==actor.userId`, which is the tier's
+	// own predicate, so it needs no gate.
 	classSelfScoped credentialReadClass = "self-scoped"
 	// classAdminScoped -- a deliberate cross-user read behind a role gate.
-	// An owner tier would narrow it to the admin's own rows.
 	classAdminScoped credentialReadClass = "admin-scoped"
 	// classMachine -- reads a credential that authenticates a PROCESS.
 	// There is no person whose actor.userId could scope it.
@@ -96,22 +70,18 @@ const (
 	// cluster state during startup.
 	//
 	// A SEPARATE CLASS ON PURPOSE. TestCredentialPreActorReadsAreNamed pins the
-	// pre-actor set because that set carries the argument against a tier -- a
-	// tier is refused BECAUSE those reads resolve the caller's identity and so
-	// cannot compare against it. A read that merely happens early is not that,
-	// and filing it there would weaken the argument by making the set mean two
-	// things.
+	// pre-actor set because those reads decide who somebody IS. A read that
+	// merely happens early is not that, and filing it there would make the set
+	// mean two things.
 	//
-	// The consequence for a tier is nonetheless identical, which is why it belongs
-	// in this inventory at all: enforceRowAuthzOnPlan takes no context, so an owner
-	// tier would AND userId==actor.userId into a query running with no actor and
+	// What it needs is the same. Held to an owner it would run with no actor and
 	// return zero rows -- reporting, in the one case that exists, every claimed
 	// cluster as unclaimed.
 	classBootPredicate credentialReadClass = "boot-predicate"
 )
 
 // credentialReadInventory pins every construct binding the credential
-// concept, with the reason a tier does not reach it.
+// concept, with its class and the reason for it.
 //
 // Adding a read means classifying it here, which is the point: the next
 // query over this concept starts from a stated position rather than from
@@ -156,8 +126,8 @@ var credentialReadInventory = map[string]struct {
 		"Owner break-glass recovery-key lookup (@serverOnly). " +
 			"Pre-actor in the same sense as patIdentityByKeyHash: " +
 			"the presented mql_rec_ key IS the credential, and this read is what resolves it, so " +
-			"no AccessContext exists yet and actor.userId is \"\". A tier here would not leak, it " +
-			"would BRICK the feature -- every redemption would report \"invalid\", " +
+			"no AccessContext exists yet and actor.userId is \"\". Held to an owner it would find " +
+			"nothing: every redemption would report \"invalid\", " +
 			"indistinguishable from a typo, and a break-glass credential that has quietly never " +
 			"worked is discovered on the one day it is needed. Compensating controls are the ones " +
 			"the enrolment token uses: a 256-bit digest as the only lookup key, a per-IP " +
@@ -174,7 +144,7 @@ var credentialReadInventory = map[string]struct {
 			"userId is caller-supplied and @serverOnly is what keeps that off the wire, where it " +
 			"would let a client ask whether somebody else's account has a break-glass route."},
 
-	// --- SELF-SCOPED: already narrowed, blocked only by the concept. ---
+	// --- SELF-SCOPED: the caller's own, by the filter. ---
 	"patIdentitiesForSelf": {classSelfScoped,
 		"filter userId==actor.userId. Strictly narrower than a userId==args.userId " +
 			"filter."},
@@ -218,19 +188,31 @@ var credentialReadInventory = map[string]struct {
 			"authorization."},
 	"accountTokenById": {classSelfScoped,
 		"filter row.id==args.identityId && identityType==\"account_token\" && " +
-			"userId==actor.userId. Strictly stronger than patIdentityById, the " +
-			"weakest entry below: that one resolves a credential by id with no user-scope " +
-			"conjunct at all, where this one carries its own."},
+			"userId==actor.userId. The id is a further filter, not the authorization: another " +
+			"person's token does not come back for knowing it."},
 
 	// --- ADMIN-SCOPED: deliberate cross-user reads behind a role gate. ---
 	"patIdentitiesForUser": {classAdminScoped,
 		"filter userId==args.userId behind @requiresCapability(\"update\", \"principal\") -- an " +
-			"operator listing ANOTHER user's PATs. An owner tier would narrow it to the operator's " +
-			"own and return a confidently wrong answer."},
+			"operator listing ANOTHER user's PATs. Narrowed to the operator's own it would " +
+			"return a confidently wrong answer. Projects patSummary, which names no credential."},
+	"badgeIdentitiesForUser": {classAdminScoped,
+		"filter userId==args.userId behind @requiresCapability(\"update\", \"principal\"), as " +
+			"patIdentitiesForUser -- an operator looking for the badge of ANOTHER user that is to be " +
+			"ended. Projects identitySummary, which names no credential."},
+	"badgeById": {classAdminScoped,
+		"@serverOnly read of one badge by id, whoever's it is. The badge operations of " +
+			"component/identity/adminops ask it whose badge an id names, and decide on the answer " +
+			"whether the caller may end it. A badge of somebody else has to come back from it, or " +
+			"an administrator is told that the badge they are looking at is not there."},
 	"patIdentityById": {classAdminScoped,
-		"Resolves one PAT row by id for the revoke/inspect path. Carries no user-scope " +
-			"conjunct of its own -- the weakest entry in this inventory, and the one most " +
-			"worth revisiting first if the concept is ever split."},
+		"One PAT by id, whoever's it is, for the audience of patIdentitiesForUser, behind the same " +
+			"@requiresCapability(\"update\", \"principal\") and in the same patSummary shape."},
+	"patIdentityByIdSystem": {classAdminScoped,
+		"@serverOnly read of one PAT by id, whoever's it is, in the whole-row shape. The PAT " +
+			"operations of component/identity/adminops ask it whose token an id names before they " +
+			"decide who may end it, and the revoke and last-used writes need keyHash for the next " +
+			"version of the row."},
 
 	// --- MACHINE CREDENTIALS: no person to scope by. ---
 	"nodeTokenIdentities": {classMachine,
@@ -245,20 +227,19 @@ var credentialReadInventory = map[string]struct {
 			"but client-reachable and gated on @requiresCapability(\"update\", \"principal\"), " +
 			"because a client cannot reach the @serverOnly sibling. classMachine for the same " +
 			"reason as that sibling: a node_token row's userId is the " +
-			"synthetic bootstrap user rather than any reader, so an owner tier would narrow " +
+			"synthetic bootstrap user rather than any reader, so an owner would narrow " +
 			"it to nothing and hand the admin it exists for a confidently empty answer. The " +
 			"role is the gate that fits, and it is stated on the query itself rather " +
 			"than in a route. Projects the " +
 			"credential-free nodeTokenSummary shape, so keyHash never leaves the engine."},
 }
 
-// TestCredentialConceptReadInventory pins the population.
+// credentialReads is every query over the credential concept, by name.
 //
-// Derived from the loaded registry so a new read over the credential
-// concept fails here until it is classified, and a deleted one fails
-// until its entry goes -- the shrink-only discipline the sibling gate
-// states as "a stale exemption is as bad as a missing gate".
-func TestCredentialConceptReadInventory(t *testing.T) {
+// Taken from the loaded registry. A concept or a construct that was skipped at
+// load is not in there and would read as gone, so a skip fails the test.
+func credentialReads(t *testing.T) map[string]*Function {
+	t.Helper()
 	conceptCount, conceptSkips, err := LoadUnifiedConceptsWithSkips(nil)
 	if err != nil {
 		t.Fatalf("LoadUnifiedConceptsWithSkips: %v", err)
@@ -281,21 +262,26 @@ func TestCredentialConceptReadInventory(t *testing.T) {
 			"as gone:\n  %v", len(report.Skipped), report.Skipped)
 	}
 
-	world := deriveUndeclaredWorld(registry)
-	if len(world.queryConcept) == 0 {
-		t.Fatal("the derivation saw no query constructs -- a broken run, not an empty concept")
-	}
-
-	live := map[string]bool{}
-	for construct, concept := range world.queryConcept {
-		if concept == credentialConcept {
-			live[construct] = true
+	reads := map[string]*Function{}
+	for _, fn := range registry.List() {
+		if fn != nil && fn.FunctionKind == "query" && strings.TrimSpace(fn.BoundConcept) == credentialConcept {
+			reads[fn.Name] = fn
 		}
 	}
-	if len(live) == 0 {
+	if len(reads) == 0 {
 		t.Fatalf("no construct binds %s. Either the concept was renamed or the derivation "+
 			"broke; do not empty this inventory on that signal alone.", credentialConcept)
 	}
+	return reads
+}
+
+// TestCredentialConceptReadInventory pins the population.
+//
+// Derived from the loaded registry so a new read over the credential
+// concept fails here until it is classified, and a deleted one fails
+// until its entry goes: a stale entry is as bad as a missing one.
+func TestCredentialConceptReadInventory(t *testing.T) {
+	live := credentialReads(t)
 
 	var unclassified, stale []string
 	for construct := range live {
@@ -304,7 +290,7 @@ func TestCredentialConceptReadInventory(t *testing.T) {
 		}
 	}
 	for construct := range credentialReadInventory {
-		if !live[construct] {
+		if live[construct] == nil {
 			stale = append(stale, construct)
 		}
 	}
@@ -316,13 +302,10 @@ func TestCredentialConceptReadInventory(t *testing.T) {
 
   %s
 
-Classify each one. The concept declares no @rowAuthz tier and cannot carry an owner tier
-(see this file's header for the three blockers), so the engine measures NOTHING
-about your read -- its filter is the only thing scoping it, and this inventory exists so
-that nobody relies on that silently.
-
-State which class it is:
+Classify each one. A credential is its person's to read, and whoever else reads one does it
+through a query that states who may call it. State which class it is:
   pre-actor          -- it runs before an AccessContext exists (it builds the actor)
+  boot-predicate     -- it runs before an AccessContext exists and resolves nobody
   self-scoped        -- it filters userId==actor.userId
   admin-scoped       -- a deliberate cross-user read behind a role gate
   machine-credential -- it reads a credential that authenticates a process; no person to scope by
@@ -342,9 +325,39 @@ Delete them. A stale entry suppresses the question for whoever writes the next q
 	}
 }
 
-// The pre-actor set is named EXPLICITLY. It is also the set that decides
-// the whole question: these are the reads no tier can be given an escape
-// from, because enforceRowAuthzOnPlan takes no context.
+// Each read is what its class says. A self-scoped one carries the tier's own
+// predicate and so asks for no gate. Every other one is about somebody else's
+// credential, or nobody's, and states who may call it. What runs before there
+// is an actor has no role to state, so it is the server's own.
+func TestEachCredentialReadIsWhatItsClassSays(t *testing.T) {
+	for construct, fn := range credentialReads(t) {
+		entry, ok := credentialReadInventory[construct]
+		if !ok {
+			continue // TestCredentialConceptReadInventory says so
+		}
+		switch entry.class {
+		case classSelfScoped:
+			if verdict, reason := analyzeImplication(fn.Expr, credentialTier(t)); verdict != verdictImplied {
+				t.Errorf("%s is self-scoped, and its filter does not hold it to the caller: %s", construct, reason)
+			}
+		case classPreActor, classBootPredicate:
+			if !fn.ServerOnly {
+				t.Errorf("%s is %s, and it is not @serverOnly. There is no caller yet whose role a gate "+
+					"could ask for, so nobody but the server may ask", construct, entry.class)
+			}
+		case classAdminScoped, classMachine:
+			if !statesWhoMayCall(fn) {
+				t.Errorf("%s is %s, and it does not state who may call it. Give it @requiresCapability, "+
+					"@requiresRank or @serverOnly", construct, entry.class)
+			}
+		default:
+			t.Errorf("%s carries an unknown class %q", construct, entry.class)
+		}
+	}
+}
+
+// The pre-actor set is named EXPLICITLY. These are the reads that decide who
+// somebody is.
 func TestCredentialPreActorReadsAreNamed(t *testing.T) {
 	want := []string{
 		"badgeByKeyHash",
@@ -353,8 +366,7 @@ func TestCredentialPreActorReadsAreNamed(t *testing.T) {
 		// The others resolve a credential this cluster minted; this one
 		// resolves a link to a person a directory vouched for, inside the OIDC
 		// callback -- before there is a decision that they have an account
-		// here at all. Same conclusion for the same reason: there is no actor
-		// to compare against, so no tier can help.
+		// here at all.
 		"oidcIdentityBySubject",
 		"passkeyByCredentialId",
 		"patIdentityByKeyHash",
@@ -378,50 +390,51 @@ func TestCredentialPreActorReadsAreNamed(t *testing.T) {
   was:  %v
   now:  %v
 
-This set is load-bearing for the no-tier decision: a tier is refused BECAUSE these reads
-resolve the caller's identity and therefore cannot compare against it. If the set SHRANK,
-re-ask whether a tier is now declarable. If it GREW, a new credential-verification path was
-added and it needs the same scrutiny.`, want, got)
+If it GREW, a new way to find out who is calling was added, and the row it finds decides who
+somebody is: it needs the same scrutiny the others had. If it SHRANK, a way to sign in is
+gone. Say so here, in the same change.`, want, got)
 	}
 }
 
-// The concept still declares no tier.
+// The concept answers a person with their own credentials, and leaves a query
+// that states who may call it to that statement.
 //
-// If someone declares one, every read inventoried above changes behaviour
-// and credential verification is in the blast radius. Fail loudly with the
-// reasons rather than let it land quietly.
-func TestCredentialConceptStillDeclaresNoTier(t *testing.T) {
-	if _, err := LoadUnifiedConcepts(nil); err != nil {
-		t.Fatalf("LoadUnifiedConcepts: %v", err)
+// Both halves are needed. Without gatedQueries the tier ANDs
+// userId==actor.userId into credential verification itself, and every PAT,
+// badge and node-token login fails. Without the owner a person's own lists are
+// empty.
+func TestTheCredentialConceptIsReadByItsPersonAndByGatedQueries(t *testing.T) {
+	decl := credentialTier(t)
+	if got, err := langparser.FormatRowAuthz(*decl); err != nil || got != `@rowAuthz(owner="userId", gatedQueries)` {
+		t.Fatalf(`%s declares %s (%v), and this file is written for @rowAuthz(owner="userId", gatedQueries).
+
+Before landing another tier here, confirm: can a PAT, a badge, a passkey and a node still
+authenticate? Do the lists of a person's own credentials still answer them, and nobody else?`,
+			credentialConcept, got, err)
 	}
+}
+
+// credentialTier is what the credential concept declares.
+func credentialTier(t *testing.T) *langparser.RowAuthzDecl {
+	t.Helper()
 	c, err := memoryNodes.Get(credentialConcept)
+	if err != nil || c == nil {
+		if _, err = LoadUnifiedConcepts(nil); err != nil {
+			t.Fatalf("LoadUnifiedConcepts: %v", err)
+		}
+		c, err = memoryNodes.Get(credentialConcept)
+	}
 	if err != nil || c == nil {
 		t.Fatalf("concept %q is not loaded: %v", credentialConcept, err)
 	}
-	if c.RowAuthz != nil {
-		t.Fatalf(`%s now declares @rowAuthz(%v).
-
-The concept CANNOT carry an owner tier, for three reasons:
-
-  1. The credential mutations write `+"`userId`"+` from caller args and none stamps it from
-     the actor. The field names the credential's SUBJECT (an admin mints a PAT for another
-     user; a node token's userId is a machine binding), not a caller who owns the row.
-  2. The pre-actor reads BUILD the actor. enforceRowAuthzOnPlan has no context and no
-     escape, so a tier ANDs userId==actor.userId into credential verification itself and
-     every PAT / badge / node-token login fails.
-  3. The concept is a UNION of credential kinds; the machine ones authenticate a
-     process, not a person.
-
-Before landing a tier here, confirm: is every declared owner field stamped by the server?
-Does TestRowAuthzEnforcementLandGate still report zero would-narrow? Can a PAT still
-authenticate? If the answer to any is no, this is the regression this test exists to catch.`,
-			credentialConcept, c.RowAuthz)
+	if c.RowAuthz == nil {
+		t.Fatalf("%s states no @rowAuthz, so nothing holds a raw read of it to anybody", credentialConcept)
 	}
+	return c.RowAuthz
 }
 
 // Every inventory entry carries a reason. An entry without one records a
-// classification nobody made -- the same rule the undeclared gate's
-// reason slot enforces.
+// classification nobody made.
 func TestCredentialInventoryEntriesCarryReasons(t *testing.T) {
 	for construct, entry := range credentialReadInventory {
 		if strings.TrimSpace(entry.reason) == "" {
@@ -431,59 +444,6 @@ func TestCredentialInventoryEntriesCarryReasons(t *testing.T) {
 		case classPreActor, classSelfScoped, classAdminScoped, classMachine, classBootPredicate:
 		default:
 			t.Errorf("%s carries an unknown class %q", construct, entry.class)
-		}
-	}
-}
-
-// The inventory and the undeclared list agree.
-//
-// Two lists over one concept is how they drift. Every construct pinned
-// here must also be on the undeclared list, because the concept declares
-// no tier -- if that stops being true, one of the two is wrong.
-func TestCredentialInventoryMatchesTheUndeclaredList(t *testing.T) {
-	var missing []string
-	for construct := range credentialReadInventory {
-		entry, ok := undeclaredRowAuthzConstructs[construct]
-		if !ok {
-			missing = append(missing, construct+" (absent from the undeclared list)")
-			continue
-		}
-		if entry.concept != credentialConcept {
-			missing = append(missing, construct+" (undeclared list binds it to "+entry.concept+")")
-		}
-	}
-	sort.Strings(missing)
-	if len(missing) > 0 {
-		t.Errorf(`the credential inventory and the undeclared list disagree:
-
-  %s
-
-Both describe reads over %s that the engine does not measure. They must name the same set.`,
-			strings.Join(missing, "\n  "), credentialConcept)
-	}
-}
-
-// The two account-token reads are BOTH inventoried and on the undeclared
-// list. Removing an undeclared entry means the CONCEPT declares a tier, and
-// this one cannot (see the three reasons in the file header). Dropping
-// either half is the regression this guards -- inventoried-but-not-listed
-// would mean the concept silently grew a tier, and
-// listed-but-not-inventoried would be a read slipping in as "already
-// accounted for".
-func TestAccountTokenReadsAreClassifiedAndStillUnmeasured(t *testing.T) {
-	for _, construct := range []string{"accountTokenById", "accountTokensForAccount"} {
-		if _, ok := credentialReadInventory[construct]; !ok {
-			t.Errorf(`%s reads %s but is not classified in credentialReadInventory.
-
-A read over the credential concept starts from a STATED position or not at all.
-Classify it beside the other reads.`, construct, credentialConcept)
-		}
-		if _, ok := undeclaredRowAuthzConstructs[construct]; !ok {
-			t.Errorf(`%s left the undeclared list, which claims %s now declares an @rowAuthz tier.
-
-If that is genuinely true, this whole file is stale and should go with it. If it is not,
-the entry was deleted to quiet a gate -- and that suppresses the construct forever while
-the concept stays unmeasured.`, construct, credentialConcept)
 		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/automations"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -58,6 +59,8 @@ func TestPruneStaleClusterNodesPreservesFreshHeartbeats(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = db.NewDelete().Model((*memorynodes.MemoryNode)(nil)).Where("concept = ?", "v1:cluster:node").Where("id IN (?)", bun.In(ids)).Exec(ctx)
 	})
+	// As the cron acts: as the automation, for the deployment.
+	ctx = auth.ContextWithAccess(ctx, auth.MaintenanceActor(auth.AutomationOriginEngine, "pruneStaleClusterNodes"))
 	// Discovery legitimately uses an unfiltered latest scan before the cron.
 	_, err = eng.Execute(ctx, `query staleClusterNodes()`)
 	require.NoError(t, err)

@@ -2,7 +2,7 @@
 // True organization-owned concepts are filtered by the engine's current
 // membership and scoped-permission boundary.
 
-use common.traits.{ isNotArchived, isNotDeleted, statusIsActive }
+use common.traits.{ isNotArchived, isNotDeleted, statusIsActive, statusIsArchived }
 use identity.concepts.{ invitation }
 use identity.shapes.{ invitationAdminSummary }
 
@@ -104,16 +104,16 @@ query account existingSelfAccount {
 /// token, but the key the resolve path looks an invitation up BY -- and a
 /// rollup that says how many guests a client has never needs them.
 ///
-/// `@requiresRank("developer")` is `pendingUserInvitations`' own gate, carried
-/// here for the same reason: the invitation concept declares no row tier, so
-/// this floor IS the authorization on this read, and a rollup that dropped it
-/// would be the shortest path to reading every invitation in the cluster. It
-/// FOLLOWS that gate rather than restating one, which is what keeps the two in
-/// step. Below the floor the CALL is refused rather than the result emptied,
-/// which is the more honest answer: an empty list is indistinguishable from
-/// "nobody is waiting".
+/// `create` on `admission` is `pendingUserInvitations`' own gate, carried here
+/// for the same reason: an invitation names an address, and whoever may invite
+/// people needs to see it. The invitation concept leaves its rows to the
+/// queries that state who may call them, so this IS the authorization on this
+/// read. It FOLLOWS that gate rather than restating one, which is what keeps
+/// the two in step. Without the capability the CALL is refused rather than the
+/// result emptied, which is the more honest answer: an empty list is
+/// indistinguishable from "nobody is waiting".
 @actor
-@requiresRank("developer")
+@requiresCapability("create", "admission")
 query invitation invitationsForAccount {
   args {
     accountId  string!
@@ -129,12 +129,31 @@ query invitation invitationsForAccount {
 /// caller on the wire, filtered and projected for a person; a sweep running
 /// under the seed materializer's system actor at boot has no requesting user
 /// for actor.userId to name and needs only the active accounts' ids.
-/// usersForSeedSweep is the same argument for the same reason one rung down.
+/// usersForSeedSweep is the same argument for the same reason one rung down,
+/// and is read the same way: every page of it, at one args.asOf instant.
 @actor
 @serverOnly
 @unbounded("the boot backfill must see EVERY active account -- a truncated page leaves an account with no group, which is a client whose people can reach none of their work, and nothing reports it")
 query account accountsForGroupSweep {
+  args {
+    asOf datetime
+  }
+  asOf args.asOf ?? latest
   filter  row => actor.isClusterOwner == true && statusIsActive(row)
+  shape   accountIdRef
+}
+
+/// Every archived account, for the same sweep: the groups of each of them end. The other
+/// half of accountsForGroupSweep, for the same caller and read the same way.
+@actor
+@serverOnly
+@unbounded("the boot sweep must see EVERY archived account -- a truncated page leaves people in the groups of a client that is gone, and nothing reports it")
+query account archivedAccountsForGroupSweep {
+  args {
+    asOf datetime
+  }
+  asOf args.asOf ?? latest
+  filter  row => actor.isClusterOwner == true && statusIsArchived(row)
   shape   accountIdRef
 }
 

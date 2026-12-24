@@ -70,7 +70,7 @@ func TestTheWritePathCanonicalisesTheDeclaredOwnerField(t *testing.T) {
 	stored := storedOwnerFor(t, e, declaredOwnedConcept, decl.Owner, caller)
 
 	if stored == caller {
-		t.Skipf("%s.%s is not canonicalized on write (stored %q unchanged), so the "+
+		t.Fatalf("%s.%s is not canonicalized on write (stored %q unchanged), so the "+
 			"canonical-vs-bare mismatch this file pins cannot occur; re-aim the fixture",
 			declaredOwnedConcept, decl.Owner, stored)
 	}
@@ -329,9 +329,8 @@ func TestSelfOwnedTierUsesTheSharedOwnerComparison(t *testing.T) {
 //
 // It has the same spelling problem from a different direction: the id
 // COLUMN stores canonical ids and actor.userId resolves to the bare
-// form. No concept declares the form today, so this declares one
-// synthetically rather than waiting for a real concept to declare it and
-// the trap to spring with real rows behind it.
+// form. The probe concept is synthetic, so what v1:identity:user declares
+// beside the owner has no part in the answer.
 func TestSelfOwnedInjectedPredicateIsCanonicalised(t *testing.T) {
 	const caller = "user-canon-self"
 	name := registerProbeConcept(t, "v1:rowauthzprobe:selfOwnedFilterThing",

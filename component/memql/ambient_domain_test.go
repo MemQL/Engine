@@ -62,6 +62,7 @@ func TestResolveFileWithSignatureConcepts_AmbientDomain(t *testing.T) {
 const singleUseImportFixtureDomain = "catalog"
 
 const singleUseImportFixtureConcepts = `/// A catalog row.
+@rowAuthz(owner="ownerUserId")
 @belongsTo(cluster)
 concept item {
   ownerUserId  string!  @description("The row's owner.")
@@ -69,6 +70,7 @@ concept item {
 }
 
 /// A row that hangs off an item.
+@rowAuthz(clusterOwner)
 @belongsTo(cluster)
 concept entry {
   itemId  string!  @description("The v1:catalog:item.id this entry belongs to.")

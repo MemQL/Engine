@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/auth"
 )
 
 // query_by_row_id_db_test.go is the real-engine guard for a by-id query that
@@ -35,7 +37,7 @@ func TestQueryOAuthClientByClientId_FiltersOnRowIdNotThePayloadMirror(t *testing
 	otherID := fmt.Sprintf("other-%s", sfx)
 
 	for _, c := range []string{wantID, otherID} {
-		runMutation(t, ctx, eng, "createOAuthClient", map[string]any{
+		runServerMutation(t, ctx, eng, "createOAuthClient", map[string]any{
 			"clientId":         c,
 			"clientName":       "Test " + c,
 			"redirectURIsJSON": `["https://app.example.com/cb"]`,
@@ -43,7 +45,8 @@ func TestQueryOAuthClientByClientId_FiltersOnRowIdNotThePayloadMirror(t *testing
 		})
 	}
 
-	got := queryIds(t, ctx, eng, fmt.Sprintf("oAuthClientByClientId(clientId:%q)", wantID))
+	// The query is @serverOnly: the sign-in endpoints ask it for themselves.
+	got := queryIds(t, auth.ContextWithInternalOrigin(ctx), eng, fmt.Sprintf("oAuthClientByClientId(clientId:%q)", wantID))
 
 	require.True(t, contains(got, "v1:identity:oauthClient:"+wantID),
 		"oAuthClientByClientId(%q) MUST return the client registered under that id; got %v", wantID, got)

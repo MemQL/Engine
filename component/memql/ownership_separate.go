@@ -64,7 +64,11 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 				return err
 			}
 			for user := range s.users {
-				roles[user] = s.role(user)
+				as, err := s.asIfActive(user)
+				if err != nil {
+					return err
+				}
+				roles[user] = as.role(user)
 			}
 			account["separateOwnership"] = true
 			_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self','{}')")
@@ -112,13 +116,18 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 
 // keepRoles gives back the roles people held in the organization by their
 // instance role alone. Separated, such a role counts only with the approval of
-// somebody in the organization, here its owner's.
+// somebody in the organization, here its owner's. Whoever is suspended keeps
+// theirs like everybody, and has it when they are active again.
 func (w *accountAccessWriter) keepRoles(ctx context.Context, owner string, roles map[string]auth.AccountRole) error {
 	installer := w.actor
 	w.actor = owner
 	defer func() { w.actor = installer }()
 	for user, role := range roles {
-		if w.s.role(user) == role {
+		as, err := w.s.asIfActive(user)
+		if err != nil {
+			return err
+		}
+		if as.role(user) == role {
 			continue
 		}
 		if err := w.writeMember(ctx, "acct-self", user, role, false, nil, "added"); err != nil {
@@ -129,8 +138,8 @@ func (w *accountAccessWriter) keepRoles(ctx context.Context, owner string, roles
 }
 
 // managesWithoutInstanceRole is somebody who manages the organization's people
-// by a role in it alone. Where the owner roles are one, managing them is
-// choosing instance roles.
+// by a role in it alone. Where the owner roles are one, everybody is there what
+// their instance role is, and that role would end unsaid.
 func (s *accountAccessState) managesWithoutInstanceRole() bool {
 	for user := range s.users {
 		if user != s.owner() && !s.operator(user) && auth.AccountRoleRank(s.role(user)) >= auth.AccountRoleRank(auth.AccountAdmin) {

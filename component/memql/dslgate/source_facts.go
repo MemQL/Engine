@@ -385,7 +385,7 @@ type constructFacts struct {
 	// clause is the query's filter clause ("" for a mutation or a seed).
 	clause string
 	// public, adminRank: the preamble carries @public, or an admin-or-above
-	// @requiresRank floor.
+	// @requiresRank floor or a @requiresCapability over people.
 	public, adminRank bool
 	// owned, adminGate: the body scopes to the caller, or names an admin gate
 	// -- for a query, one its filter GUARANTEES.

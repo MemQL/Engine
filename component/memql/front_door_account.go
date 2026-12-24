@@ -68,9 +68,10 @@ func (d *liveDoorSet) clock() time.Time {
 }
 
 // liveDoorMaps returns the last good maps, refreshing the whole set when due.
-// Maps replaced on refresh are immutable afterwards, so callers may read them
-// after the lock is released.
-func (e *MemQLEngine) liveDoorMaps(ctx context.Context) (map[string]string, map[string]bool) {
+// unread says why that refresh failed: a door that is in the maps is live then, and
+// one that is not may be. Maps replaced on refresh are immutable afterwards, so
+// callers may read them after the lock is released.
+func (e *MemQLEngine) liveDoorMaps(ctx context.Context) (doors map[string]string, accounts map[string]bool, unread error) {
 	d := &e.liveDoors
 	d.mu.RLock()
 	fresh := d.clock().Sub(d.loaded) < liveDoorTTL && !d.loaded.IsZero()
@@ -97,12 +98,13 @@ func (e *MemQLEngine) liveDoorMaps(ctx context.Context) (map[string]string, map[
 				d.mu.Unlock()
 			}
 			// err != nil: keep the last good set, leave `loaded` alone.
+			unread = err
 		}
 		d.refreshMu.Unlock()
 	}
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	return d.doors, d.accounts
+	return d.doors, d.accounts, unread
 }
 
 // LiveDoorAccount reports whether a live account front door names account (a
@@ -113,7 +115,7 @@ func (e *MemQLEngine) LiveDoorAccount(ctx context.Context, account string) bool 
 	if e == nil || account == "" {
 		return false
 	}
-	_, accounts := e.liveDoorMaps(ctx)
+	_, accounts, _ := e.liveDoorMaps(ctx)
 	return accounts[account]
 }
 
@@ -123,27 +125,46 @@ func (e *MemQLEngine) LiveDoorAccount(ctx context.Context, account string) bool 
 // edge stamp must compare it with this answer, not merely check that the
 // stamped account has a door somewhere.
 func (e *MemQLEngine) DoorAccountForHost(ctx context.Context, host string) string {
+	account, _ := e.DoorAccountAt(ctx, host)
+	return account
+}
+
+// DoorAccountAt is DoorAccountForHost for a caller that turns a request away from a
+// host that is no live door's, for which the account is "". An error is no answer: the
+// host would be a door's that is not in the set this node has, and the set could not be
+// read again.
+func (e *MemQLEngine) DoorAccountAt(ctx context.Context, host string) (account string, err error) {
 	if e == nil {
-		return ""
+		return "", nil
 	}
 	for _, role := range []frontdoor.AccountRole{frontdoor.AccountRoleAPI, frontdoor.AccountRoleApp} {
 		reserved, ok := frontdoor.AccountReservedNameFromHost(host, role)
 		if !ok {
 			continue
 		}
-		doors, _ := e.liveDoorMaps(ctx)
-		return doors[reserved]
+		doors, _, unread := e.liveDoorMaps(ctx)
+		if account = doors[reserved]; account == "" {
+			err = unread
+		}
+		return account, err
 	}
-	return ""
+	return "", nil
 }
 
 // readLiveDoorAccounts reads every live door's reserved name and account as the
 // cluster itself: accountFrontDoorsOpen is cluster-owner gated, and a person's
 // stream must not need that to resolve its host. The context is detached from
 // the caller's actor and cancellation-bound only by it.
+//
+// An app declares the query. Without one there are no front doors, and a node that
+// took this for a failure would never get past it.
 func (e *MemQLEngine) readLiveDoorAccounts(ctx context.Context) (map[string]string, error) {
-	res, err := e.Execute(auth.ContextWithInternalOrigin(systemActorContext(ctx)), "query accountFrontDoorsOpen()")
+	const doors = "accountFrontDoorsOpen"
+	res, err := e.Execute(auth.ContextWithInternalOrigin(systemActorContext(ctx)), "query "+doors+"()")
 	if err != nil {
+		if e.functions != nil && !e.functions.Declares(doors) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	out := map[string]string{}

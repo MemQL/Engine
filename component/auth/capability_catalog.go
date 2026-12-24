@@ -28,6 +28,8 @@ package auth
 // would keep handing out admin's four principal verbs forever, with the rows
 // saying otherwise and nothing to notice. The rows are the cluster's roles;
 // once they are readable, a slug they do not carry holds NOTHING and ranks 0.
+// That is for whoever ACTS by such a slug. Whoever is acted on is not thereby
+// below everybody: see Principal.RoleUnknown.
 //
 // The mirror answers only when NO catalog is installed at all, which is a
 // lifecycle state rather than a lookup miss: a node between boot and its first
@@ -161,12 +163,12 @@ func catalogHolds(slug, verb, resource string) (held bool, answered bool) {
 	return ScopedRoleMayUse(Role(slug), resource) && cat.Holds(normalizeSlug(slug), verb, resource), true
 }
 
-// catalogRank resolves a slug's rung for AUTHORIZATION, reporting whether it
-// answered.
+// catalogRank resolves a slug's rung for AUTHORIZATION, reporting whether the
+// catalog carries the slug, and whether it answered.
 //
 // An installed catalog that does not carry the slug ANSWERS -- with rank 0 --
-// rather than declining, for the reason in the header. The two returns are
-// therefore "did the catalog speak", not "did it recognise the slug".
+// rather than declining, for the reason in the header. "Did the catalog speak"
+// and "did it recognise the slug" are therefore two returns.
 //
 // A DEACTIVATED ROLE RANKS 0 HERE even though the catalog knows its rung. A
 // holder of a retired role is treated "as unknown: nothing, everywhere, until
@@ -175,19 +177,17 @@ func catalogHolds(slug, verb, resource string) (held bool, answered bool) {
 // every @requiresRank floor and keep the holder visible to their old peers
 // under rankVisible, while Holds answered false for every pair. Half-retired is
 // the one state this must not produce.
-func catalogRank(slug string) (rank int, answered bool) {
+func catalogRank(slug string) (rank int, known, answered bool) {
 	cat := InstalledCapabilityCatalog()
 	if cat == nil {
-		return 0, false
+		return 0, false, false
 	}
 	slug = normalizeSlug(slug)
-	if !cat.Active(slug) {
-		return 0, true
+	rank, known = cat.Rank(slug)
+	if !known || !cat.Active(slug) {
+		return 0, known, true
 	}
-	if r, ok := cat.Rank(slug); ok {
-		return r, true
-	}
-	return 0, true
+	return rank, true, true
 }
 
 // catalogGrants returns a role's resolved allow set, reporting whether the

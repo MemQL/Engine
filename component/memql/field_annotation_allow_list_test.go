@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	languageParser "github.com/MemQL/Engine/component/language/parser"
 )
 
@@ -56,4 +58,29 @@ func TestBuiltinFieldKeepsItsSchemaAnnotations(t *testing.T) {
 	if _, err := builtinDeclToFunction(decl, "dsl/workbench/builtins.memql"); err != nil {
 		t.Fatalf("the schema annotations must be accepted on a builtin field: %v", err)
 	}
+}
+
+// TestABuiltinFieldSaysWhichValuesItTakes: whoever is told of a builtin's
+// arguments is told the values that one may have, in whichever of the two forms
+// the field declares them. The builtin itself answers a call with another value,
+// so the call reaches it.
+func TestABuiltinFieldSaysWhichValuesItTakes(t *testing.T) {
+	decl, err := languageParser.ParseBuiltinDecl(`
+@executor("integration.workbench.dispatchHost")
+builtin workbenchDispatchHost {
+  action  enum("exec", "read")!
+  mode    string @enum("quiet", "loud")
+  only    enum("one")
+  runId   string
+}`)
+	require.NoError(t, err)
+	fn, err := builtinDeclToFunction(decl, "dsl/workbench/builtins.memql")
+	require.NoError(t, err)
+	takes := map[string][]any{}
+	for _, field := range fn.clone().BuiltinArgs.Fields {
+		require.Equal(t, "string", field.Type, field.Name)
+		takes[field.Name] = field.Enum
+	}
+	require.Equal(t, map[string][]any{"action": {"exec", "read"}, "mode": {"quiet", "loud"}, "only": {"one"}, "runId": nil}, takes)
+	require.NoError(t, validateBuiltinCallArgs(fn.Name, map[string]any{"action": "write"}, fn.BuiltinArgs))
 }

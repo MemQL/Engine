@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -42,13 +44,34 @@ type MiddlewareOptions struct {
 	// cannot see and does not certify.
 	SelfAuthenticatedPaths []string
 	UnauthorizedHandler    func(http.ResponseWriter, *http.Request)
+	// AssistantDoor is set only for the door, the address outside assistants
+	// call. It returns the address the request arrived at, as a token issued
+	// for it names it, or false where there is no door, which is answered 404.
+	//
+	// It turns the middleware round: an assistant whose token was issued for
+	// that address is let in, and nobody else is. PublicPaths and
+	// SelfAuthenticatedPaths let nothing past it (assistantDoor).
+	AssistantDoor func(r *http.Request) (resource string, ok bool)
+}
+
+// OpenPaths are the paths HTTPMiddleware lets past with no credential under
+// these options, each with what lies under it: the public ones, the
+// self-authenticated ones, and the probes', which it always adds.
+func (o MiddlewareOptions) OpenPaths() []string {
+	return slices.Concat(
+		slices.Sorted(maps.Keys(normalizePublicPathSet(o.PublicPaths))),
+		slices.Sorted(maps.Keys(normalizeSelfAuthSet(o.SelfAuthenticatedPaths))))
 }
 
 // HTTPMiddleware wraps an HTTP handler with bearer-token verification.
 // Public paths bypass; everything else requires a valid bearer token
 // (Authorization header; the bearer Sec-WebSocket-Protocol entry for
 // browser WebSocket upgrades, #2511; the memql_auth cookie; or the
-// deprecated `?bearer_token=` / `?token=` query params).
+// deprecated `?bearer_token=` / `?token=` query params). An assistant's
+// token is not one, nor is a token of a class this node does not know: either
+// is refused with a 401 caller_class_rejected. The door
+// (MiddlewareOptions.AssistantDoor) is the one place that differs, in all of
+// this.
 //
 // A refused request is answered with the server's envelope, {code, message,
 // error_id}: the protocol code (unauthenticated, a standing code, or
@@ -62,6 +85,9 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 				identity.WriteHTTPError(w, r, logger, http.StatusInternalServerError, "verifier_unconfigured", "verifier not configured")
 			})
 		}
+	}
+	if opts.AssistantDoor != nil {
+		return func(next http.Handler) http.Handler { return assistantDoor(v, opts, next) }
 	}
 	publicPaths := normalizePublicPathSet(opts.PublicPaths)
 	selfAuthPaths := normalizeSelfAuthSet(opts.SelfAuthenticatedPaths)
@@ -80,8 +106,13 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 				return
 			}
 			vc, err := v.VerifyBearer(r.Context(), token)
+			if errors.Is(err, identity.ErrNotAPersonsSession) {
+				RecordStandingReject(metrics.SurfaceHTTP, err)
+				respondStanding(w, r, logger, err, opts.UnauthorizedHandler, "error", err.Error(), "source", source)
+				return
+			}
 			if err != nil {
-				metrics.AuthReject(metrics.SurfaceHTTP, rejectReason(err), metrics.CodeUnauthenticated)
+				metrics.AuthReject(metrics.SurfaceHTTP, RejectReason(err), metrics.CodeUnauthenticated)
 				refuse(w, r, logger, http.StatusUnauthorized, "unauthenticated", "http auth failed", opts.UnauthorizedHandler,
 					"error", err.Error(), "source", source)
 				return
@@ -120,6 +151,56 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// assistantDoor is HTTPMiddleware for the door (MiddlewareOptions.AssistantDoor).
+//
+// It has no bypass, and it reads the token from the Authorization header alone:
+// an assistant sends it there, and what a browser adds by itself or a link
+// carries (a cookie, a URL parameter, a WebSocket offer) is not looked at.
+//
+// Whatever is wrong with the token or its session, the answer is a 401 through
+// the UnauthorizedHandler, and the reason is on the log line. Rows that cannot
+// be read are answered as everywhere else (respondStanding).
+func assistantDoor(v *Verifier, opts MiddlewareOptions, next http.Handler) http.Handler {
+	logger := opts.Logger
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		resource, ok := opts.AssistantDoor(r)
+		if !ok {
+			refuse(w, r, logger, http.StatusNotFound, "not_found", "no door for assistants at this host", nil, "host", r.Host)
+			return
+		}
+		unauthenticated := func(reason string, attrs ...any) {
+			metrics.AuthReject(metrics.SurfaceHTTP, reason, metrics.CodeUnauthenticated)
+			refuse(w, r, logger, http.StatusUnauthorized, "unauthenticated", "refused at the door for assistants", opts.UnauthorizedHandler, attrs...)
+		}
+		token, err := extractBearer(r.Header.Get("Authorization"))
+		if err != nil {
+			unauthenticated(metrics.ReasonMissingToken, "error", err.Error())
+			return
+		}
+		vc, err := v.VerifyAssistant(r.Context(), token)
+		if err != nil {
+			unauthenticated(RejectReason(err), "error", err.Error())
+			return
+		}
+		if vc.Door != resource {
+			unauthenticated(metrics.ReasonInvalidToken, "error", "the token was issued for another door",
+				"subject", vc.UserId, "session_id", vc.SessionId, "door", vc.Door, "resource", resource)
+			return
+		}
+		if serr := v.CheckStanding(r.Context(), vc); serr != nil {
+			RecordStandingReject(metrics.SurfaceHTTP, serr)
+			respondStanding(w, r, logger, serr, opts.UnauthorizedHandler,
+				"subject", vc.UserId, "session_id", vc.SessionId, "reason", describeStanding(serr))
+			return
+		}
+		if logger != nil {
+			logger.Debug("http auth: assistant admitted",
+				"subject", vc.UserId, "session_id", vc.SessionId, "assistant", vc.Assistant, "path", r.URL.Path)
+		}
+		next.ServeHTTP(w, r.WithContext(AttachToContext(r.Context(), vc)))
+	})
 }
 
 // authCookieName matches the cookie set by the legacy auth path. The

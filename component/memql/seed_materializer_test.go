@@ -386,8 +386,27 @@ func TestCanonicalSeedConceptID(t *testing.T) {
 		}
 	})
 
-	// Unresolvable concept fails loudly (error), so the caller falls back
-	// to the deterministic id rather than firing a malformed lookup.
+	// Two domains may each have a concept of the name: the row is where the
+	// seed's own mutation writes it.
+	t.Run("a name two domains have is the one the mutation writes", func(t *testing.T) {
+		two := &memoryNodes.MemoryRegistry{}
+		two.ReplaceAll(map[string]*memoryNodes.Concept{
+			"v1:catalog:item": {Name: "v1:catalog:item"},
+			"v1:shop:item":    {Name: "v1:shop:item"},
+		})
+		functions := newFunctionRegistry()
+		if err := functions.Upsert(&Function{Name: "createItem", FunctionKind: "mutation", BoundConcept: "v1:shop:item"}); err != nil {
+			t.Fatal(err)
+		}
+		m := &SeedMaterializer{engine: &MemQLEngine{concepts: two, functions: functions}}
+		id, err := m.canonicalSeedConceptID(&SeedDefinition{Name: "welcome", UseConcept: "item"})
+		if err != nil || id != "v1:shop:item" {
+			t.Fatalf("conceptId = %q, err = %v; want v1:shop:item", id, err)
+		}
+	})
+
+	// Unresolvable concept fails loudly (error), so the seed counts as one
+	// that could not be done rather than firing a malformed lookup.
 	t.Run("unresolvable concept errors loudly", func(t *testing.T) {
 		_, err := m.canonicalSeedConceptID(&SeedDefinition{Name: "ghost", UseConcept: "doesNotExist"})
 		if err == nil {

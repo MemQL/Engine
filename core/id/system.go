@@ -20,6 +20,10 @@ import "strings"
 //     colon-bearing remainder (e.g. "v1:tasks:task:<short>:retry:<ts>")
 //     is the compound-id bug class this guard exists for (#2439).
 //
+// Whoever compares an id leaves out the blanks around it, and so does
+// whoever stores one (BuildNodeId). Nobody takes one away between the
+// prefix and the remainder, so the remainder has none in front of it.
+//
 // Anything else is a caller bug. An empty (or whitespace-only) shortId
 // is treated as valid here -- it is handled downstream.
 func ValidateShortId(conceptName, shortId string) error {
@@ -34,7 +38,7 @@ func ValidateShortId(conceptName, shortId string) error {
 	// Shape (2): concept-qualified with a bare remainder.
 	if conceptName != "" && strings.HasPrefix(trimmed, conceptName+":") {
 		rest := strings.TrimPrefix(trimmed, conceptName+":")
-		if rest != "" && !strings.ContainsRune(rest, ':') {
+		if rest != "" && rest == strings.TrimSpace(rest) && !strings.ContainsRune(rest, ':') {
 			return nil
 		}
 	}
@@ -55,7 +59,7 @@ func (e *InvalidShortIdError) Error() string {
 	}
 	return "shortId " + quote(e.ShortId) +
 		" must be a bare slug/UUID (no colons) or the concept-prefixed form (" +
-		quote(qualified) + "); got something else"
+		quote(qualified) + ", with no blank after the prefix); got something else"
 }
 
 func quote(s string) string { return "\"" + s + "\"" }

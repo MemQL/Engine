@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -291,6 +292,65 @@ func TestAGrantToAClientsPersonNeedsTheirManager(t *testing.T) {
 	// both: a grant follows the person into each.
 	ok, code = w.decide(asLead, "user", both, "read", "app:first", "deny")
 	refusedAs(t, "harbor's Developer granting to a person who is also generalLedger's", ok, code, "grant_client_not_managed")
+}
+
+// A person of a client account is suspended. What they were given is still that account's
+// managers' to take back, and nobody gives them anything until they are let in again.
+func TestAGrantOfAClientsSuspendedPersonIsTakenBackByTheirManager(t *testing.T) {
+	w := newAccessWorld(t)
+	harbor := w.id("harbor")
+	w.installCatalog(harbor)
+	group := w.organization(harbor)
+	member := w.person("member", "writer")
+	w.join(group, harbor, member)
+	lead := w.person("lead", "developer")
+	w.place(harbor, lead, "developer")
+	existing := w.grantTo(componentAuth.SubjectKindUser, member, "read", "app:second", "allow")
+	w.exec(fmt.Sprintf(`mutation updateUser(userId: %s, payload: {active: false, suspendedAt: "2026-05-02T08:00:00Z", suspendedReason: "left"})`, langparser.QuoteString(member)))
+
+	asLead := accessCaller(lead, componentAuth.RoleDeveloper)
+	for name, caller := range map[string]context.Context{
+		"the cluster owner":   accessCaller(w.id("owner"), componentAuth.RoleOwner),
+		"a primary developer": accessCaller(w.person("outsider", "developer"), componentAuth.RoleDeveloper),
+	} {
+		ok, code := w.lift(caller, existing)
+		refusedAs(t, name+" lifting what harbor's suspended member was given", ok, code, "grant_client_not_managed")
+		if !w.active(existing) {
+			t.Fatalf("%s's refused revoke lifted the grant", name)
+		}
+	}
+	ok, code := w.decide(asLead, "user", member, "read", "app:first", "allow")
+	refusedAs(t, "harbor's Developer granting to harbor's suspended member", ok, code, codeGrantUnknownSubject)
+	ok, code = w.lift(asLead, existing)
+	written(t, "harbor's Developer lifting what harbor's suspended member was given", ok, code)
+	if w.active(existing) {
+		t.Fatal("the manager's revoke left the grant in force")
+	}
+}
+
+// A role is held by everybody who has it when they come in next, somebody whose suspension can
+// be lifted among them. A deleted account keeps no role from being retired.
+func TestARoleIsHeldByWhoeverMayComeBackToIt(t *testing.T) {
+	w := newAccessWorld(t)
+	w.installCatalog(w.id("harbor"))
+	role := w.id("lead")
+	inactive := func(name, state string) {
+		w.exec(fmt.Sprintf(`mutation updateUser(userId: %s, payload: %s)`, langparser.QuoteString(w.person(name, role)), state))
+	}
+	w.person("active", role)
+	w.person("other", "writer")
+	inactive("suspended", `{active: false, suspendedAt: "2026-05-02T08:00:00Z"}`)
+	inactive("deleted", `{active: false, suspendedAt: "2026-05-02T08:00:00Z", primaryEmail: ""}`)
+	inactive("inactive", `{active: false}`)
+
+	holders, err := New(w.eng, func() *bun.DB { return accessEngineState.db }).holdersOf(context.Background(), role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"v1:identity:user:" + w.id("active"), "v1:identity:user:" + w.id("suspended")}
+	if slices.Sort(holders); !slices.Equal(holders, want) {
+		t.Fatalf("the role is held by %v, want %v", holders, want)
+	}
 }
 
 // THE SAME ANSWER ON EVERY REPLICA. Who manages a client account is read from

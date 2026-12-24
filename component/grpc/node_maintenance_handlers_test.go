@@ -7,6 +7,8 @@ package memql
 // entrypoint reports unavailable, and (4) an unknown action is rejected.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -137,6 +139,59 @@ func TestNodeMaintenance_NonAdminRejected(t *testing.T) {
 			require.True(t, publicerror.IsRef(res.GetErrorId()), "error_id = %q", res.GetErrorId())
 			line := loggedOnce(t, log, res.GetErrorId(), "INFO")
 			assert.Contains(t, line["message"], fmt.Sprintf("role is %q", role))
+		})
+	}
+}
+
+// TestNodeMaintenance_AsksForTheRoleOfTheMoment: the stream acts with the
+// role its person had when it opened, and a node that was drained is out of
+// service until it is started again. So the role is read once more, and a
+// row that cannot be read drains nothing.
+func TestNodeMaintenance_AsksForTheRoleOfTheMoment(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		now   any // what the person's row says by then: a role, nobody, or an error
+		drain bool
+		code  string
+		level string
+		says  string
+	}{
+		{name: "an owner still", now: "owner", drain: true},
+		{name: "an admin by now", now: "admin", drain: true},
+		{name: "a reader by now", now: "reader", code: "permission_denied", level: "INFO", says: "role is \\\"reader\\\""},
+		{name: "nobody who is active", code: "permission_denied", level: "INFO", says: "account not active"},
+		{name: "a row that cannot be read", now: errors.New("statement timeout"), code: "lookup_failed", level: "ERROR", says: "statement timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, log := &fakeMaintenanceHandler{nodeID: "bff-2", state: "ready"}, &logLines{}
+			f, row := newStreamStandingFixture(t), any("owner")
+			s, cs := f.sessionOn(t, f.token(t, 0))
+			s.logger, s.service.nodeMaintenanceHandler, s.service.identityResolver = log.logger(), h, whatTheirRowSays(t, &row)
+			require.Equal(t, auth.RoleOwner, s.ensureAccess(cs.Context()).Role)
+
+			row = tc.now
+			require.NoError(t, dispatchMaintenance(s, "drain", "manual roll"))
+			res := maintenanceResult(t, cs)
+			assert.Equal(t, tc.drain, res.GetOk())
+			assert.Equal(t, tc.drain, h.beginCalls > 0, "the node drains")
+			assert.Equal(t, tc.code, res.GetErrorCode())
+			if !tc.drain {
+				loggedOnce(t, log, res.GetErrorId(), tc.level, tc.says)
+			}
+		})
+	}
+
+	// Neither came with a credential that names a row to read.
+	for _, who := range []string{auth.OperatorSubject, "v1:identity:user:on-a-node-without-a-verifier"} {
+		t.Run(who, func(t *testing.T) {
+			h := &fakeMaintenanceHandler{nodeID: "bff-2", state: "draining"}
+			s, cs := newMaintenanceSession(t, auth.RoleOwner, h)
+			s.access.UserId = who
+			s.service.identityResolver = auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+				return nil, errors.New("nobody is to ask")
+			}), nil)
+			require.NoError(t, dispatchMaintenance(s, "drain", ""))
+			assert.True(t, maintenanceResult(t, cs).GetOk())
 		})
 	}
 }

@@ -8,15 +8,33 @@ ALL_PKGS := $(MODULE)/...
 GO       ?= go
 DB_IMAGE ?= memql-db:16-dev
 
-.PHONY: build nodes test db-image proto-gen proto-gen-check sdk-gen sdk-gen-check
+# Recipes run without the options and functions of the shell make is called from:
+# with one of those a failing script can count as a success.
+SHELL := /usr/bin/env bash -p
 
-## Build every package of every module.
+.PHONY: build check-rules nodes test db-image proto-gen proto-gen-check sdk-gen sdk-gen-check
+
+## Compile every package of every module. No program is kept.
 build:
 	$(GO) build $(ALL_PKGS)
 
-## Build the two node programs into bin/: the sign-in node and the API node.
+## Check this repository's rules: every test in tests/repo and in a file named
+## gate_test.go, gates_test.go, *_gate_test.go or *_gates_test.go. No program is
+## built before they have passed.
+# bash -p takes no options, functions or start-up file from the calling shell.
+check-rules:
+	@GO="$(GO)" bash -p scripts/check-rules.sh
+
+## Check the rules, then build the two node programs into bin/: the sign-in node
+## and the API node.
+# One command: make can be told to ignore a failure or to take a target as made.
+# The builds have the workspace and the flags of go that the checks have. Of the
+# caller's that is how much runs at once: another workspace or flag can put into a
+# program what nobody checked.
 nodes:
-	$(GO) build -tags identity -o bin/memql-identity .
+	GO="$(GO)" bash -p scripts/check-rules.sh && \
+	GOFLAGS="$$(bash -p scripts/go-flags.sh)" && export GOWORK="$$PWD/go.work" GOFLAGS && \
+	$(GO) build -tags identity -o bin/memql-identity . && \
 	$(GO) build -tags bff -o bin/memql-bff .
 
 ## Run every test of every module against a database.
@@ -30,11 +48,13 @@ db-image:
 
 .PHONY: images publish-images
 
-## Build an installable image of each bare node and the verified database.
+## Run every test on the current commit, then build from it an installable image
+## of each bare node and the verified database.
 images:
 	@GO="$(GO)" bash scripts/engine-images.sh build
 
-## Push the built images and write the verified digest references.
+## Push the built images and write the verified digest references. An image that
+## does not carry the commit its tests passed at is refused.
 publish-images:
 	@bash scripts/engine-images.sh publish
 
@@ -57,7 +77,7 @@ sdk-gen-check:
 
 .PHONY: local-up local-down test-local
 
-## Start a private development instance on this machine.
+## Check the rules, then start a private development instance on this machine.
 local-up:
 	@GO="$(GO)" DB_IMAGE="$(DB_IMAGE)" bash scripts/local-instance.sh up
 

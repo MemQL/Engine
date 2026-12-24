@@ -136,6 +136,10 @@ func (m *accountScopeMemo) directoryHolder() *accountScopeMemo {
 // account costs nothing and a question about another account costs one row.
 // Without a memo it is loaded whole each time: the memo is a cost measure,
 // never a correctness input.
+//
+// A state that could not be read is noted for whoever asks
+// (auth.NoteReadFailure), because the decisions built on it only refuse. That an
+// account is not there, or not active, is an answer, and is not noted.
 func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*accountAccessState, error) {
 	account = BareShortId(account)
 	entry := &accountAccessEntry{}
@@ -161,6 +165,9 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 		}
 		entry.state, entry.err = accountAccessFromDirectory(ctx, e.database(), dir, account)
 	})
+	if !errors.Is(entry.err, errAccountUnavailable) {
+		auth.NoteReadFailure(ctx, entry.err)
+	}
 	return entry.state, entry.err
 }
 
@@ -303,22 +310,29 @@ func (e *MemQLEngine) developerPeerOwners(ctx context.Context) (map[string]struc
 		entry := &developerPeersEntry{}
 		cached, _ := memo.access.LoadOrStore(key, entry)
 		entry = cached.(*developerPeersEntry)
-		entry.once.Do(func() { entry.peers, entry.valid = e.resolveDeveloperPeers(ctx, ac) })
+		entry.once.read(ctx, func(ctx context.Context) { entry.peers, entry.valid = e.resolveDeveloperPeers(ctx, ac) })
 		return entry.peers, entry.valid
 	}
 	return e.resolveDeveloperPeers(ctx, ac)
 }
 
 type developerPeersEntry struct {
-	once  sync.Once
+	once  answerOnce
 	peers map[string]struct{}
 	valid bool
 }
 
+// resolveDeveloperPeers answers false when a read behind it failed, which is noted
+// (auth.NoteReadFailure). Who a peer is is not known then, so rank and account
+// admit nobody's records but the person's own.
 func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.AccessContext) (map[string]struct{}, bool) {
 	peers := map[string]struct{}{}
 	if ac.Role == auth.RoleDeveloper {
-		for uid, role := range e.principalRoles(ctx) {
+		roles, err := e.principalRoles(ctx)
+		if err != nil {
+			return peers, false
+		}
+		for uid, role := range roles {
 			if role == "developer" && !sameRowAuthzOwner(uid, ac.UserId) {
 				addOwnerSpellings(peers, uid)
 			}
@@ -329,6 +343,7 @@ func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.Access
 	}
 	memberships, err := authorityRows(ctx, e.database(), conceptIdentityGroupMembership)
 	if err != nil {
+		auth.NoteReadFailure(ctx, err)
 		return peers, false
 	}
 	accounts := map[string]bool{}
@@ -365,7 +380,7 @@ func (e *MemQLEngine) ownedAccountScope(ctx context.Context) *accountScope {
 		cached, _ := memo.access.LoadOrStore("owned-accounts", entry)
 		entry = cached.(*accountScopeMemo)
 	}
-	entry.once.Do(func() {
+	entry.once.read(ctx, func(ctx context.Context) {
 		entry.scope = &accountScope{accounts: map[string]struct{}{}}
 		ac, _ := auth.AccessFromContext(ctx)
 		if ac == nil || e == nil || e.database() == nil {

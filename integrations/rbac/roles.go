@@ -205,6 +205,9 @@ func (i *Integration) handleRoleUpdate(ctx context.Context, args map[string]any,
 		return decisionNodes(refuse(slug, codePredefinedImmutable,
 			"a predefined role is authored in the engine's seeds and cannot be edited")), nil
 	}
+	if d := checkStandsAbove(access, *current); d.code != "" {
+		return decisionNodes(d), nil
+	}
 
 	changed := []string{}
 	next := *current
@@ -297,6 +300,9 @@ func (i *Integration) handleRoleDeactivate(ctx context.Context, args map[string]
 		return decisionNodes(refuse(slug, codePredefinedImmutable,
 			"a predefined role is authored in the engine's seeds and cannot be retired")), nil
 	}
+	if d := checkStandsAbove(access, *current); d.code != "" {
+		return decisionNodes(d), nil
+	}
 
 	// D8. A role held by anybody refuses retirement, and the refusal reports
 	// the COUNT rather than only the fact: the operator's next step is to
@@ -312,7 +318,7 @@ func (i *Integration) handleRoleDeactivate(ctx context.Context, args map[string]
 	}
 	if total := len(holders) + pending; total > 0 {
 		return decisionNodes(refuse(slug, codeHeld, fmt.Sprintf(
-			"%d %s still hold it or are invited to it; re-role them first",
+			"%d %s still hold it or are invited to it, suspended people included; re-role them first",
 			total, plural(total, "person", "people")))), nil
 	}
 
@@ -324,8 +330,20 @@ func (i *Integration) handleRoleDeactivate(ctx context.Context, args map[string]
 }
 
 // ---------------------------------------------------------------------
-// the guards, extracted so create and update apply the same ones
+// the guards, extracted so the operations apply the same ones
 // ---------------------------------------------------------------------
+
+// checkStandsAbove keeps a role to whoever stands above it, whatever they change of it
+// and when they retire it. The people on a role are what it says, so somebody whose own
+// role is not above it would change what people at their height or above it are. The new
+// rank alone does not say so: one below the caller's would bring them down.
+func checkStandsAbove(access *componentAuth.AccessContext, current roleRow) roleDecision {
+	if callerRank := componentAuth.RoleRank(access.Role); current.rank >= callerRank {
+		return refuse(current.slug, codeRankNotBelowCaller, fmt.Sprintf(
+			"this role ranks %d, and you change only a role that ranks below your own (%d)", current.rank, callerRank))
+	}
+	return roleDecision{}
+}
 
 // checkRank applies the two rank rules: strictly below the caller (D5's first
 // half) and equal to no existing rung (D5's second).

@@ -1,6 +1,7 @@
-// Package identity provides an IntegrationProvider for two identity
-// operations: changing a user's display name, and handing the rows one
-// principal owns to another (ownership transfer).
+// Package identity provides an IntegrationProvider for three identity
+// operations: changing a user's display name, ending one of a user's sign-in
+// sessions, and handing the rows one principal owns to another (ownership
+// transfer).
 package identity
 
 import (
@@ -18,13 +19,13 @@ import (
 // see docs/public/operate/auth/per-row-authz-audit.md.
 type IdentityIntegration struct {
 	// engine and db are nil on a node whose plug-in factory had neither.
-	// User edits and ownership transfer need engine access and refuse
-	// without it, which is why the factory does not refuse when it is
-	// absent.
+	// Every operation needs engine access and refuses without it, which is
+	// why the factory does not refuse when it is absent.
 	engine memql.IntegrationEngineAccess
 	db     func() *bun.DB
-	// logger is the user edit's audit trail, beside the audit event it
-	// writes through the engine. Nil on a node whose factory had none.
+	// logger is the audit trail of the two operations on a user, beside the
+	// audit event each writes through the engine. Nil on a node whose factory
+	// had none.
 	logger *slog.Logger
 }
 
@@ -33,8 +34,8 @@ func NewIdentityIntegration() *IdentityIntegration {
 	return &IdentityIntegration{}
 }
 
-// NewIdentityIntegrationWithEngine enables the capabilities that read and
-// write through the engine, including audited user edits and ownership transfer.
+// NewIdentityIntegrationWithEngine enables the capabilities, which read and
+// write through the engine.
 func NewIdentityIntegrationWithEngine(engine memql.IntegrationEngineAccess, db func() *bun.DB, logger *slog.Logger) *IdentityIntegration {
 	return &IdentityIntegration{engine: engine, db: db, logger: logger}
 }
@@ -49,11 +50,27 @@ func (i *IdentityIntegration) Capabilities() []memql.IntegrationCapability {
 	return []memql.IntegrationCapability{
 		{
 			Name:        "setUserDisplayName",
-			Description: "Change an existing user's display name. Owner/admin only; audited. Preserves roles, sign-in policy, contact details and preferences.",
+			Description: "Change an existing user's display name. For whoever holds `update` on `principal`, and of a person their role may act on. Audited. Preserves roles, sign-in policy, contact details and preferences.",
 			Handler:     i.handleSetUserDisplayName,
 			ArgsSchema: map[string]string{
 				"userId":      "string",
 				"displayName": "string",
+			},
+		},
+		{
+			Name:        "revokeUserSession",
+			Description: "End one sign-in session of a user, by the id the administrators' session list gives. For whoever holds `update` on `principal`, and of a person their role may act on. Audited.",
+			Handler:     i.handleRevokeUserSession,
+			ArgsSchema: map[string]string{
+				"sessionId": "string",
+			},
+		},
+		{
+			Name:        "cancelUserDeletion",
+			Description: "Call off the pending deletion a user asked for of their own account. For whoever holds `update` on `principal`, and of a person their role may act on. Audited. Nobody asks for somebody else's deletion.",
+			Handler:     i.handleCancelUserDeletion,
+			ArgsSchema: map[string]string{
+				"userId": "string",
 			},
 		},
 		{

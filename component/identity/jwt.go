@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -88,6 +89,15 @@ type AccessTokenClaims struct {
 	// privileged operator badging into a low-privilege kiosk never
 	// elevates the stream. Empty for every other class.
 	RoleCeiling string `json:"role_ceiling,omitempty"`
+	// Door, Assistant, Account and AccountName say what a
+	// class="assistant" token is for: the one address that honours it, the
+	// label the instance's settings give the assistant, and the one account
+	// the connection works in, by id and by name. Empty for every other
+	// class.
+	Door        string `json:"door,omitempty"`
+	Assistant   string `json:"assistant,omitempty"`
+	Account     string `json:"account,omitempty"`
+	AccountName string `json:"account_name,omitempty"`
 
 	jwt.RegisteredClaims
 }
@@ -120,20 +130,16 @@ const (
 	// binary, an ordinary service-account's is whatever automation holds
 	// it. This one's `sub` is
 	// a HUMAN USER's id, because that is what makes row authz apply to a
-	// delegated app exactly as it applies to that person's browser -- the
-	// entire security story of the local-apps back-channel.
+	// delegated app exactly as it applies to that person's browser, with
+	// their own role.
 	//
-	// It used to be minted AS ClassServiceAccount, and the collapse cost the
-	// cluster a real capability: component/server/http_access.go pins every
-	// non-user class off the Library's byte routes, correctly, because
-	// resolving an actor for a machine subject would invent a person to own
-	// the bytes. With one name for two things that rule could not be stated
-	// for one and not the other, so the cockpit's Library pull and push 401'd
-	// against a credential the design says is the user's own.
-	//
-	// The gRPC read/query surface pin applies to this class exactly as it
-	// does to ClassServiceAccount -- narrower reach, not wider. What it buys
-	// is the ability to SAY which of the two a route means.
+	// The gRPC pin on the messages a stream may send applies to this class
+	// exactly as it does to ClassServiceAccount, and says nothing of what a
+	// statement among them may do (http/node_bootstrap.go
+	// mintAppSessionCredential). What the class buys is the ability to SAY which
+	// of the two a route means: one that serves a person's own bytes has
+	// somebody to serve them to here, and resolving an actor for a machine
+	// subject would invent a person to own them.
 	ClassAppSession = "app_session"
 	// ClassBadge marks a short-lived shared-terminal operator grant
 	// (memql#2513): a registered badge/device id presented at an
@@ -147,7 +153,36 @@ const (
 	// the operator mid-stream. NOT named "operator" -- that scheme is
 	// taken by the MEMQL_MASTER_KEY Authorization: Operator path.
 	ClassBadge = "badge"
+	// ClassAssistant marks the token of a named assistant (assistant.go)
+	// that works for a person in one of their accounts. sub and sid name
+	// that person and the session of their connection, so ending the session
+	// ends the token. It is NOT the person signed in: the verifier
+	// (Verifier.VerifyBearer) and the sign-in node's bearer routes refuse it,
+	// and Verifier.VerifyAssistant, which accepts it, accepts no other class.
+	// It is for an audience of its own (AssistantAudience).
+	ClassAssistant = "assistant"
 )
+
+// AssistantAudience is the audience of an assistant's token at an instance whose
+// own audience is `instance`. Every other token is for the instance's. So a node
+// that asks for that one alone refuses an assistant, also when it does not know
+// the class.
+func AssistantAudience(instance string) string { return instance + "/assistant" }
+
+// CheckAudience holds the class of a token and its audience to each other, at an
+// instance whose own audience is `instance`: an assistant's token is for
+// AssistantAudience, every other for the instance's, and none is for both. A
+// token of the wrong pair gets the error a wrong audience gets.
+func CheckAudience(class string, audience []string, instance string) error {
+	own, others := instance, AssistantAudience(instance)
+	if strings.TrimSpace(class) == ClassAssistant {
+		own, others = others, own
+	}
+	if !slices.Contains(audience, own) || slices.Contains(audience, others) {
+		return fmt.Errorf("%w: %q for the class %q", jwt.ErrTokenInvalidAudience, audience, class)
+	}
+	return nil
+}
 
 // JWTIssuer mints access tokens. Wraps a KeyManager for signing-key
 // material plus a Config for issuer / audience / TTL.
@@ -245,6 +280,10 @@ func (j *JWTIssuer) IssueAccessToken(in IssueInput, now time.Time) (string, time
 	if class == ClassUser {
 		class = ""
 	}
+	if class == ClassAssistant {
+		// It has to name its connection, and IssueInput does not.
+		return "", time.Time{}, errors.New("identity: an assistant's token is made by IssueAssistantAccessToken only")
+	}
 	claims := AccessTokenClaims{
 		Email:           in.Email,
 		Name:            in.Name,
@@ -282,8 +321,9 @@ func (j *JWTIssuer) IssueAccessToken(in IssueInput, now time.Time) (string, time
 // VerifyAccessToken parses and validates a signed access token against
 // the issuer's KeyManager. Returns the claims on success.
 //
-// Strict checks: signature with the kid'd key, iss match, aud match,
-// exp/nbf bounds, EdDSA algorithm only (downgrade-attack-proof).
+// Strict checks: signature with the kid'd key, iss match, the aud of the
+// token's class (CheckAudience), exp/nbf bounds, EdDSA algorithm only
+// (downgrade-attack-proof).
 func (j *JWTIssuer) VerifyAccessToken(raw string, now time.Time) (*AccessTokenClaims, error) {
 	parsed, err := jwt.ParseWithClaims(raw, &AccessTokenClaims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodEd25519); !ok {
@@ -307,7 +347,7 @@ func (j *JWTIssuer) VerifyAccessToken(raw string, now time.Time) (*AccessTokenCl
 		return nil, fmt.Errorf("unknown kid %q", kid)
 	},
 		jwt.WithIssuer(j.issuer),
-		jwt.WithAudience(j.audience),
+		jwt.WithAudience(j.audience, AssistantAudience(j.audience)),
 		jwt.WithValidMethods([]string{"EdDSA"}),
 		jwt.WithLeeway(30*time.Second),
 		jwt.WithTimeFunc(func() time.Time { return now }),
@@ -321,6 +361,9 @@ func (j *JWTIssuer) VerifyAccessToken(raw string, now time.Time) (*AccessTokenCl
 	claims, ok := parsed.Claims.(*AccessTokenClaims)
 	if !ok {
 		return nil, errors.New("unexpected claims type")
+	}
+	if err := CheckAudience(claims.Class, claims.Audience, j.audience); err != nil {
+		return nil, err
 	}
 	return claims, nil
 }
@@ -431,9 +474,10 @@ type ServiceAccountIssueInput struct {
 // mint below and deliberately sharing its body -- the ONLY difference is the
 // class claim, and two copies of this would drift on the next field added.
 //
-// The caller is responsible for the four narrowings the class does not carry
-// on its own (the named user must exist, the TTL is capped, the surface stays
-// pinned, the session id is the label); see mintAppSessionCredential.
+// The class carries one narrowing on its own, the pin on what its stream may
+// send. The caller is responsible for the others (the named user must exist and
+// be active, the TTL is capped, the session id is the label); see
+// mintAppSessionCredential (http/node_bootstrap.go).
 func (j *JWTIssuer) IssueAppSessionAccessToken(in ServiceAccountIssueInput, now time.Time) (string, time.Time, error) {
 	return j.issueLabelledAccessToken(ClassAppSession, in, now)
 }
@@ -567,6 +611,93 @@ func (j *JWTIssuer) IssueBadgeGrantToken(in BadgeGrantIssueInput, now time.Time)
 	signed, err := tok.SignedString(mat.Private)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("identity: sign badge grant token: %w", err)
+	}
+	return signed, expiresAt, nil
+}
+
+// AssistantIssueInput is the per-call payload for IssueAssistantAccessToken.
+type AssistantIssueInput struct {
+	// UserId, Email, Name and Role are those of the person who connected the
+	// assistant. UserId becomes the JWT sub. Required: UserId.
+	UserId, Email, Name, Role string
+	// SessionId is the session of the connection. Required: without it the
+	// token would name nothing that could be ended.
+	SessionId string
+	// RevocationEpoch is the person's counter at issue time, as in IssueInput.
+	RevocationEpoch int64
+	// Door is the one address that honours the token, Assistant the label the
+	// instance's settings give the assistant, and Account the id of the one
+	// account the connection works in. All three required.
+	Door, Assistant, Account string
+	// AccountName is that account's name, to show to a person.
+	AccountName string
+	// TTLOverride is this token's lifetime, as in IssueInput. 0 = use the
+	// issuer default.
+	TTLOverride time.Duration
+}
+
+// IssueAssistantAccessToken mints a class="assistant" JWT for one connection
+// of a named assistant. It is signed with the same key as a person's own
+// access token, for the same issuer, and lives as long. Its audience is its own
+// (AssistantAudience).
+func (j *JWTIssuer) IssueAssistantAccessToken(in AssistantIssueInput, now time.Time) (string, time.Time, error) {
+	if auth.IsRoleTestUser(in.UserId) {
+		return "", time.Time{}, errors.New("identity: test personas cannot acquire login credentials")
+	}
+	if strings.TrimSpace(in.UserId) == "" {
+		return "", time.Time{}, errors.New("identity: AssistantIssueInput.UserId required")
+	}
+	if strings.TrimSpace(in.SessionId) == "" {
+		return "", time.Time{}, errors.New("identity: AssistantIssueInput.SessionId required")
+	}
+	if strings.TrimSpace(in.Door) == "" {
+		return "", time.Time{}, errors.New("identity: AssistantIssueInput.Door required")
+	}
+	if strings.TrimSpace(in.Assistant) == "" {
+		return "", time.Time{}, errors.New("identity: AssistantIssueInput.Assistant required")
+	}
+	if strings.TrimSpace(in.Account) == "" {
+		return "", time.Time{}, errors.New("identity: AssistantIssueInput.Account required")
+	}
+	mat := j.keys.Current()
+	if mat == nil {
+		return "", time.Time{}, errors.New("identity: no current signing key (was KeyManager.Load() called?)")
+	}
+	ttl := j.ttl
+	if in.TTLOverride > 0 {
+		ttl = in.TTLOverride
+	}
+	expiresAt := now.Add(ttl)
+	jti, err := newJTI()
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("identity: generate jti: %w", err)
+	}
+	claims := AccessTokenClaims{
+		Class:           ClassAssistant,
+		Email:           in.Email,
+		Name:            in.Name,
+		Role:            in.Role,
+		SessionId:       in.SessionId,
+		RevocationEpoch: in.RevocationEpoch,
+		Door:            in.Door,
+		Assistant:       in.Assistant,
+		Account:         in.Account,
+		AccountName:     in.AccountName,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    j.issuer,
+			Subject:   in.UserId,
+			Audience:  jwt.ClaimStrings{AssistantAudience(j.audience)},
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(expiresAt),
+			ID:        jti,
+		},
+	}
+	tok := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	tok.Header["kid"] = mat.KID
+	signed, err := tok.SignedString(mat.Private)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("identity: sign assistant access token: %w", err)
 	}
 	return signed, expiresAt, nil
 }

@@ -42,12 +42,9 @@ logic accessRequestExpirySweep {
 //
 // Daily 03:00 UTC sweep. For each active user with deletionScheduledAt
 // set whose cooldown (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, default 30) has
-// elapsed:
-//
-//   1. Soft-delete the user row + scrub PII (deleteUserHard).
-//   2. Revoke every active auth session for the user's JWT subject so
-//      any in-flight tokens stop authorizing -- NOT done yet: see the
-//      revocation gap in the body below.
+// elapsed, it soft-deletes the user row and scrubs its PII (deleteUserHard).
+// Their sessions need no step of their own: a node accepts a session's token
+// only while its person is active.
 //
 // What this cron does NOT touch (intentional gaps):
 //
@@ -76,7 +73,7 @@ logic accessRequestExpirySweep {
 /// addDuration with a negative ISO duration, reads
 /// `query usersScheduledForDeletion(scheduledBefore: cutoff)` and returns its nodes() -- users
 /// whose cooldown has elapsed, filtered by QUERY PUSHDOWN; the automation's `for` loop
-/// hard-deletes each unconditionally.
+/// hard-deletes each one whose request still stands.
 /// Audit-event rows, invitations the user issued, and access-request rows are intentionally
 /// retained for the trail.
 logic accountDeletionSweep {
@@ -86,17 +83,10 @@ logic accountDeletionSweep {
   cooldownDays := query globalVariable(name: "MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS")
   candidates := query usersScheduledForDeletion(scheduledBefore: addDuration(now, "P-" + (cooldownDays.first().value ?? "30") + "D"))
 
-  // Auth-session revocation gap (intentional): the user concept holds
-  // user.id, and authSessionsForSelfIncludingRevoked, the self read keyed
-  // on the JWT `sub` claim, is caller-scoped and takes no argument -- so a
-  // sweep cannot point it at somebody else, deliberately. This sweep
-  // revokes nothing. Session expiry on its own retires the row
-  // eventually, so the worst case is a deleted user's bearer token
-  // continues to authenticate until its JWT expires.
-  //
-  // Revoking would be a second `for` loop in the accountDeletionSweep
-  // automation over the user's sessions, each revoked via
-  // revokeAuthSession.
+  // The sweep ends no session, because the deletion is enough: every node asks
+  // whether the person of a session's token is active, at each request and again
+  // on an open stream (component/identity/verifier/standing.go), and a deleted
+  // person is not. Their session rows stay, and expire on their own.
   return candidates.nodes()
 }
 

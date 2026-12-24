@@ -4,22 +4,19 @@ package memql
 // authSessionsForSelfIncludingRevoked, against a real engine and database.
 //
 // `authSessionsForSelfIncludingRevoked` takes NO argument and filters
-// `subject==actor.userId`. A read filtered on a caller-supplied `subject` and
-// nothing else -- no role gate, not @serverOnly -- would let any signed-in
-// caller read anyone's sessions.
+// `userId==actor.userId`, which is the concept's own rule as well.
 //
 // That no argument reaches the read can be checked statically. What a static
 // check cannot see is whether the filter MATCHES.
 //
 // That is the dangerous half, and it fails silently in both directions:
 //
-//   - If `actor.userId` does not line up with the stored `subject`, the query
+//   - If `actor.userId` does not line up with the stored `userId`, the query
 //     returns nothing, and "revoke all my sessions" reports revoking zero on a
 //     healthy account. No error, no log line, and an empty session list is a
 //     completely plausible answer.
-//   - If the filter were dropped or mis-bound, it returns EVERYONE, which is
-//     the hole the self-scoped read exists to close and which a "did I get my
-//     rows back" assertion alone would pass.
+//   - If the filter and the tier were dropped or mis-bound, it returns
+//     EVERYONE, which a "did I get my rows back" assertion alone would pass.
 //
 // So both directions are asserted here, against a real engine and database,
 // with two subjects in the table at once. A test with one subject in it cannot

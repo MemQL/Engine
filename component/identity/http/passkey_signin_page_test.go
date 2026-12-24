@@ -2,6 +2,7 @@ package http
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -118,6 +119,9 @@ func TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt(t *testing.T) {
 			a.origin = tc.page
 			a.signCount = 1
 			s, engine, audit := signInPageServer(t, a)
+			// With assistants on, the answer names who gives it.
+			s.Cfg.AssistantDoorURL = instanceDoor
+			s.Cfg.RegisteredClients = append(s.Cfg.RegisteredClients, helperClient)
 
 			rec := runPasskeyLogin(t, s, a, passkeyTestUserId, tc.begin)
 			resp := decodeLoginFinish(t, rec)
@@ -142,6 +146,9 @@ func TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt(t *testing.T) {
 				require.True(t, resp.Success)
 				require.True(t, strings.HasPrefix(resp.RedirectTo, tc.begin.RedirectURI+"?"),
 					"the code goes to the callback that was named: %q", resp.RedirectTo)
+				back, err := url.Parse(resp.RedirectTo)
+				require.NoError(t, err)
+				require.Equal(t, issuerOf(t, s), back.Query().Get("iss"), "the page is not who answered")
 				require.NotNil(t, engine.authCode, "an admitted sign-in mints its code")
 				require.Empty(t, pageRefusals(audit))
 				return

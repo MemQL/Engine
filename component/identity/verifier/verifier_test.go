@@ -1,8 +1,10 @@
 package verifier_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,13 +12,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/metrics"
 )
 
 // jwksHandler returns an http.Handler that serves the live JWKS from
@@ -274,4 +280,76 @@ func TestVerifyEmptyToken(t *testing.T) {
 	v := newVerifier(t, srv.URL)
 	_, err := v.VerifyBearer(context.Background(), "")
 	require.Error(t, err)
+}
+
+// A NODE TAKES THE CLASSES OF TOKEN IT KNOWS, AND NO OTHER. A person's names none. One
+// that names a class this node does not know comes from a newer sign-in node, and what
+// its holder may do is not known here. So it is not taken for the person it names. It
+// is answered as an assistant's is where a person's is wanted, whether the session it
+// names goes on or not.
+func TestANodeTakesTheClassesOfTokenItKnowsAndNoOther(t *testing.T) {
+	f := newStandingFixture(t)
+	signed := func(t *testing.T, class any) string {
+		t.Helper()
+		return signedByHand(t, f.km, f.url, func(c jwt.MapClaims) {
+			c["aud"], c["class"] = "memql", class
+			if class == nil {
+				delete(c, "class")
+			}
+		})
+	}
+	for _, class := range []any{nil, "", "user", "node", "service_account", "app_session", "badge"} {
+		t.Run(fmt.Sprintf("known: %v", class), func(t *testing.T) {
+			_, served := serveBearer(f.v, verifier.MiddlewareOptions{}, inHeader(signed(t, class)))
+			assert.True(t, served)
+			opened, err := openStream(f.v, nil, signed(t, class))
+			assert.True(t, opened, "%v", err)
+		})
+	}
+
+	for _, ended := range []bool{false, true} {
+		for _, class := range []string{"a-class-nobody-defined", "User", "users", "user node"} {
+			t.Run(fmt.Sprintf("not known: %s, its session ended: %t", class, ended), func(t *testing.T) {
+				f.rows.revoked[standingSession] = ended
+				sessions, people := f.rows.reads()
+				counted := func(surface string) float64 {
+					return metrics.AuthRejectValue(surface, metrics.ReasonWrongClass, metrics.CodeUnauthenticated)
+				}
+				overHTTP, onStreams := counted(metrics.SurfaceHTTP), counted(metrics.SurfaceGRPC)
+				token := signed(t, class)
+				var log bytes.Buffer
+				logger := slog.New(slog.NewJSONHandler(&log, nil))
+
+				rec, served := serveBearer(f.v, verifier.MiddlewareOptions{Logger: logger}, inHeader(token))
+				assert.False(t, served)
+				line, _ := lineUnder(t, &log, envelopeFrom(t, rec, http.StatusUnauthorized, "caller_class_rejected"))["error"].(string)
+				for _, says := range []string{class, standingUser, standingSession} {
+					assert.Contains(t, line, says)
+				}
+				opened, err := openStream(f.v, logger, token)
+				assert.False(t, opened)
+				assert.Equal(t, codes.Unauthenticated, status.Code(err))
+				reason, ok := firstErrorInfo(status.Convert(err).Details())
+				require.True(t, ok, "the refusal carries no reason: %v", err)
+				assert.Equal(t, "caller_class_rejected", reason.GetReason())
+				assert.Equal(t, []float64{overHTTP + 1, onStreams + 1}, []float64{counted(metrics.SurfaceHTTP), counted(metrics.SurfaceGRPC)})
+				assert.NotContains(t, log.String(), token)
+
+				vc, err := f.v.VerifyAssistant(context.Background(), token)
+				require.Error(t, err)
+				assert.Nil(t, vc, "a refusal handed out claims")
+				sessionsAfter, peopleAfter := f.rows.reads()
+				assert.Equal(t, []int{sessions, people}, []int{sessionsAfter, peopleAfter}, "the class is refused before a row is read")
+			})
+		}
+	}
+
+	// A class that is no text is no class. The token is a bad one like any other.
+	for _, class := range []any{7, true, []string{"user"}, map[string]string{"user": "user"}} {
+		t.Run(fmt.Sprintf("no text: %v", class), func(t *testing.T) {
+			rec, served := serveBearer(f.v, verifier.MiddlewareOptions{}, inHeader(signed(t, class)))
+			envelopeFrom(t, rec, http.StatusUnauthorized, "unauthenticated")
+			assert.False(t, served)
+		})
+	}
 }

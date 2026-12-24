@@ -328,6 +328,49 @@ func TestRotateAuth_HappyPath(t *testing.T) {
 	}
 }
 
+// TestRotateAuth_ARequestIsMadeWithTheCredentialTheStreamRunsOn: a rotation cannot
+// touch the context the stream opened with, and a request is built over that. So each
+// request is given the credential of now, which says who its writes are by and tells a
+// badge from a person's own session. One that was asked for by the person before says
+// nothing of the new one.
+func TestRotateAuth_ARequestIsMadeWithTheCredentialTheStreamRunsOn(t *testing.T) {
+	issue, issueBadge, v := newRotateAuthFixtureWithBadge(t)
+	sess, cs := newSessionForRotate(&service{verifier: v})
+	opened, err := v.VerifyBearer(context.Background(), issue("v1:identity:user:terminal", "terminal@example.com", "reader"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs.ctx = verifier.AttachToContext(context.Background(), opened)
+	request := func(ac *auth.AccessContext, by string, class any) {
+		t.Helper()
+		ctx := sess.bindCaller(sess.stream.Context(), ac)
+		claims, _ := auth.ClaimsFromContext(ctx)
+		if got := auth.ActorFromContext(ctx); got != by || claims["class"] != class {
+			t.Errorf("a request is made by %q with a credential of class %v, want %q and %v", got, claims["class"], by, class)
+		}
+	}
+	rotate := func(token string) *auth.AccessContext {
+		t.Helper()
+		if err := sess.handleRotateAuth(&memqlv1.MemqlClientMessage{MessageId: "rotate"}, &memqlv1.RotateAuthMsg{AccessToken: token}); err != nil {
+			t.Fatal(err)
+		}
+		if res := cs.lastSent().GetRotateAuthResult(); !res.GetOk() {
+			t.Fatalf("the rotation was refused: %+v", res)
+		}
+		return sess.ensureAccess(sess.stream.Context())
+	}
+
+	first := sess.ensureAccess(sess.stream.Context())
+	request(first, "terminal@example.com", nil)
+	badge := rotate(issueBadge("v1:identity:user:wearer", "reader", time.Minute))
+	request(badge, "v1:identity:user:wearer", "badge")
+	if who, err := sess.callerIdentity(); err != nil || who.Subject != "v1:identity:user:wearer" {
+		t.Errorf("the trail has %q, %v for who asks", who.Subject, err)
+	}
+	request(first, "terminal@example.com", nil)
+	request(rotate(issue("v1:identity:user:next", "next@example.com", "admin")), "next@example.com", nil)
+}
+
 // TestRotateAuth_InvalidJWTKeepsOldIdentity exercises the negative
 // path the cockpit will hit if it ever sends a token the server's
 // verifier can't validate (clock skew, wrong audience, signature

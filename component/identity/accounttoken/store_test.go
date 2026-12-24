@@ -2,30 +2,102 @@ package accounttoken
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// recordingEngine captures every call string the store issues. The
-// store's whole job is to turn typed arguments into exactly the right
-// named call, so the call string IS the unit under test.
+// recordingEngine captures every call string the store issues, and the
+// origin it is made with. The store's whole job is to turn typed arguments
+// into exactly the right named call, so the call string IS the unit under
+// test.
 type recordingEngine struct {
-	calls  []string
-	result *memqlengine.ExecuteResult
-	err    error
+	calls   []string
+	origins []auth.CallOrigin
+	result  *memqlengine.ExecuteResult
+	err     error
 }
 
-func (e *recordingEngine) Execute(_ context.Context, query string) (*memqlengine.ExecuteResult, error) {
+func (e *recordingEngine) Execute(ctx context.Context, query string) (*memqlengine.ExecuteResult, error) {
 	e.calls = append(e.calls, query)
+	e.origins = append(e.origins, auth.OriginFromContext(ctx))
 	if e.err != nil {
 		return nil, e.err
 	}
 	return e.result, nil
+}
+
+// oneRow is an answer with a row in it: the account, or the token, is the
+// caller's.
+func oneRow() *memqlengine.ExecuteResult {
+	return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{{
+		Id:      "v1:identity:identity:acct-tok-1",
+		Payload: &structpb.Struct{Fields: map[string]*structpb.Value{"id": structpb.NewStringValue("v1:identity:identity:acct-tok-1")}},
+	}}}}
+}
+
+// asTheCallerThenTheServer checks what a write is made of: a read as the
+// caller, which says whose the row is, and then the one write that is the
+// server's.
+func (e *recordingEngine) asTheCallerThenTheServer(t *testing.T, read string) (write string) {
+	t.Helper()
+	if len(e.calls) != 2 {
+		t.Fatalf("the store issued %d engine calls, want a read and a write: %v", len(e.calls), e.calls)
+	}
+	if !strings.HasPrefix(e.calls[0], "query "+read+"(") || e.origins[0].IsInternal() {
+		t.Fatalf("the first call is %s (origin %v), want %s as the caller", e.calls[0], e.origins[0], read)
+	}
+	if !strings.HasPrefix(e.calls[1], "mutation ") || !e.origins[1].IsInternal() {
+		t.Fatalf("the second call is %s (origin %v), want the write, made by the server", e.calls[1], e.origins[1])
+	}
+	return e.calls[1]
+}
+
+// A token is written for the caller's own account and ended by the person it
+// was issued to. The write is the server's, so the store asks whose the row is
+// itself, whatever the handler asked before.
+func TestNothingIsWrittenForAnAccountOrATokenOfSomebodyElse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call func(*Store) error
+		want error
+	}{
+		"a token for an account of somebody else": {func(s *Store) error {
+			return s.Create(context.Background(), "acct-tok-1", "acme", "label", "hash", time.Time{})
+		}, ErrNotAccountOwner},
+		"the end of a token of somebody else": {func(s *Store) error {
+			return s.Revoke(context.Background(), "acct-tok-1")
+		}, ErrNotTokenOwner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := &recordingEngine{result: &memqlengine.ExecuteResult{}}
+			if err := tc.call(&Store{Engine: eng}); !errors.Is(err, tc.want) {
+				t.Errorf("the store answered %v, want %v", err, tc.want)
+			}
+			if len(eng.calls) != 1 || !strings.HasPrefix(eng.calls[0], "query ") {
+				t.Errorf("traffic %v, want the one read that asks whose it is", eng.calls)
+			}
+		})
+	}
+	// A read that failed is no answer, and writes nothing.
+	eng := &recordingEngine{err: errors.New("down")}
+	store := &Store{Engine: eng}
+	if err := store.Create(context.Background(), "acct-tok-1", "acme", "label", "hash", time.Time{}); err == nil || errors.Is(err, ErrNotAccountOwner) {
+		t.Errorf("a read that failed answered %v", err)
+	}
+	if err := store.Revoke(context.Background(), "acct-tok-1"); err == nil || errors.Is(err, ErrNotTokenOwner) {
+		t.Errorf("a read that failed answered %v", err)
+	}
+	for _, call := range eng.calls {
+		if !strings.HasPrefix(call, "query ") {
+			t.Errorf("%s was sent although whose it is could not be read", call)
+		}
+	}
 }
 
 // THE PROPERTY THAT MATTERS MOST: the plaintext credential cannot
@@ -42,26 +114,25 @@ func TestCreateNeverSendsThePlaintextToTheEngine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
-	eng := &recordingEngine{}
+	eng := &recordingEngine{result: oneRow()}
 	store := &Store{Engine: eng}
 
 	if err := store.Create(context.Background(), "acct-tok-1", "v1:identity:account:acme",
 		"Acme nightly export", hash, time.Time{}); err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if len(eng.calls) != 1 {
-		t.Fatalf("Create issued %d engine calls, want exactly 1: %v", len(eng.calls), eng.calls)
-	}
-	call := eng.calls[0]
+	call := eng.asTheCallerThenTheServer(t, "accountById")
 
-	if strings.Contains(call, plain) {
-		t.Fatalf("the PLAINTEXT credential appears in the engine call. It must exist "+
-			"only in the mint reply: %s", call)
-	}
-	// And the body of the token, in case a future signature passes it
-	// stripped of its prefix.
-	if body := strings.TrimPrefix(plain, TokenPrefix); strings.Contains(call, body) {
-		t.Fatalf("the credential body appears in the engine call: %s", call)
+	for _, call := range eng.calls {
+		if strings.Contains(call, plain) {
+			t.Fatalf("the PLAINTEXT credential appears in the engine call. It must exist "+
+				"only in the mint reply: %s", call)
+		}
+		// And the body of the token, in case a future signature passes it
+		// stripped of its prefix.
+		if body := strings.TrimPrefix(plain, TokenPrefix); strings.Contains(call, body) {
+			t.Fatalf("the credential body appears in the engine call: %s", call)
+		}
 	}
 	if !strings.Contains(call, hash) {
 		t.Errorf("the digest is NOT in the engine call, so nothing would be persisted "+
@@ -112,14 +183,14 @@ func TestCreateRejectsIncompleteArguments(t *testing.T) {
 }
 
 func TestRevokeTargetsTheBareSlug(t *testing.T) {
-	eng := &recordingEngine{}
+	eng := &recordingEngine{result: oneRow()}
 	store := &Store{Engine: eng}
 	if err := store.Revoke(context.Background(), "v1:identity:identity:acct-tok-1"); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
 	want := `mutation revokeAccountTokenIdentity(identityId:"acct-tok-1")`
-	if len(eng.calls) != 1 || eng.calls[0] != want {
-		t.Errorf("Revoke issued %v, want %q", eng.calls, want)
+	if got := eng.asTheCallerThenTheServer(t, "accountTokenById"); got != want {
+		t.Errorf("Revoke issued %v, want %q", got, want)
 	}
 }
 

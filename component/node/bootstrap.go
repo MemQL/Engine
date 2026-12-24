@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/bus"
 	"github.com/MemQL/Engine/component/events"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -153,6 +154,8 @@ type topologyReader interface {
 // node itself, `exclude` (the address that just stopped answering), a node
 // that relays no mesh events, and any node not healthy or connecting.
 func discoverParentAddress(ctx context.Context, engine topologyReader, identity *Identity, exclude string) (addr, peerId string, err error) {
+	// The deployment reads its own nodes, so it runs as a system actor.
+	ctx = auth.ContextWithSystemActor(ctx, "parent-discovery")
 	result, err := engine.Execute(ctx, parentTopologyQuery)
 	if err != nil {
 		return "", "", err

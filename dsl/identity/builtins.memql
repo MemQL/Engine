@@ -50,13 +50,59 @@ builtin transferRowOwnership {
 /// Rename an existing user's display name without changing any other profile
 /// or authorization fields. Resolve the user through a bounded directory read
 /// before calling; the result identifies the saved name and its audit event.
-/// The handler rechecks the owner/admin gate on every invocation.
-@description("Change, update or rename an existing user's display name. Owner/admin only; audited. Takes the resolved userId and new displayName. Preserves roles, permissions, sign-in settings, email, contact details and preferences.")
+///
+/// The handler rechecks the gate on every invocation, and refuses a person the
+/// caller's role may not act on: an owner may act on everybody, the others on
+/// whoever ranks below them.
+@description("Change, update or rename an existing user's display name. Requires `update` on `principal`, which an owner, a developer and an admin hold. Audited. Takes the resolved userId and new displayName. Preserves roles, permissions, sign-in settings, email, contact details and preferences.")
 @requiresCapability("update", "principal")
 @executor("integration.identity.setUserDisplayName")
 builtin setUserDisplayName {
   userId string!
   displayName string!
+}
+
+/// End one sign-in session of a person, for an operator holding `update` on
+/// `principal`: an owner, a developer or an admin. It is the ending beside
+/// sessionsForSubjectAdmin, which lists a person's sessions to the same
+/// operators. The person is signed out there and signs in again to go on.
+///
+/// The handler rechecks the gate on every invocation, and refuses a person the
+/// caller's role may not act on: an owner may act on everybody, the others on
+/// whoever ranks below them. Whether the person is active makes no difference.
+/// A person ends a session of their own over the stream instead
+/// (RevokeCurrentSession, RevokeSession, RevokeAllSessions), which asks for no
+/// role.
+///
+/// Each refusal has a typed code, and the caller is told it.
+@sdk
+@description("End one sign-in session of a person, by the session id sessionsForSubjectAdmin lists. The person is signed out there and has to sign in again. Requires `update` on `principal`, which an owner, a developer and an admin hold. Refuses `target_outranks_caller` unless the person ranks below the caller, is the caller, or the caller is an owner. Refuses `target_rank_unknown` when the session's person is not there any more, unless the caller is an owner. Refuses `session_not_found` when no session has the id. A session that has ended already is left as it is. Audited. Returns {ok, sessionId, alreadyEnded, auditEventId}.")
+@requiresCapability("update", "principal")
+@executor("integration.identity.revokeUserSession")
+builtin revokeUserSession {
+  /// The session, as sessionsForSubjectAdmin lists it.
+  sessionId string!
+}
+
+/// Call off the deletion of a person's account while it is still pending, for
+/// an operator holding `update` on `principal`: an owner, a developer or an
+/// admin. The account stays as it is, and its person may ask again.
+///
+/// The handler rechecks the gate on every invocation, and refuses a person the
+/// caller's role may not act on: an owner may act on everybody, the others on
+/// whoever ranks below them. Whether the person is suspended makes no
+/// difference. A person asks for the deletion of their own account, and calls it
+/// off, with scheduleMyAccountDeletion and cancelMyScheduledDeletion. Nobody
+/// asks for somebody else's.
+///
+/// Each refusal has a typed code, and the caller is told it.
+@sdk
+@description("Call off the pending deletion a person asked for of their own account. The account stays as it is, and the person may ask again. Requires `update` on `principal`, which an owner, a developer and an admin hold. Refuses `target_outranks_caller` unless the person ranks below the caller, is the caller, or the caller is an owner. Refuses `user_not_found` when nobody has the id, and `no_deletion_pending` when no deletion of the account is pending. Audited. Returns {ok, userId, auditEventId}.")
+@requiresCapability("update", "principal")
+@executor("integration.identity.cancelUserDeletion")
+builtin cancelUserDeletion {
+  /// The person whose account is to stay.
+  userId string!
 }
 
 // ---- Groups ----
@@ -110,7 +156,7 @@ builtin groupMemberAdd {
 
 @sdk
 @executor("integration.groups.groupMemberRemove")
-@description("Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rank rule applies. Returns {membershipId, groupId, userId, status}.")
+@description("Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rank rule applies, to a suspended person as to an active one. Returns {membershipId, groupId, userId, status}.")
 builtin groupMemberRemove {
   groupId  string!
   userId   string!
@@ -118,26 +164,22 @@ builtin groupMemberRemove {
 
 // ---- The account lifecycle's two ----
 //
-// THESE TWO CARRY THEIR GATE AS AN ANNOTATION, because a top-level builtin call
-// returns from the engine's own branch before the plan-level refusal runs, so
-// the builtin executor asks the question itself
-// (component/memql/requires_capability.go, refuseBuiltinBelowRequiredCapability). It runs BEFORE the handler, which is
-// what makes a refusal say nothing about whether the named account exists.
+// THE SERVER'S ALONE, checked by the handlers (integrations/groups/ensure.go):
+// each refuses a call without internal origin before it reads anything, so a
+// refusal says nothing about whether the named account exists. The callers are
+// the engine -- the automations of dsl/accounts/automations.memql and the seed
+// materializer's sweep at a node's start -- and no person has one of these to
+// ask for. A person's archive of a group is groupArchive, and what ends an
+// account's groups is the archive of the account.
+//
+// Neither declares a capability: nobody who holds one is admitted, and a
+// declared one is what tells its holders of a builtin.
 //
 // THE ABSENCE OF @sdk IS NOT A GATE. It is a generator marker with no engine
 // effect -- it keeps a name out of the generated SDKs and out of nothing else.
-// The capability below is what decides who may drive these.
-//
-// INTERNAL ORIGIN PASSES, which is the point rather than a loophole. Every
-// caller in this tree is the engine -- the ensureAccountGroup and
-// archiveAccountGroup automations (dsl/accounts/automations.memql) and the
-// seed materializer's boot backfill -- and trusted server-side Go stamped for
-// one call is not a principal. A gate that refused them would leave an
-// archived account's people still holding its groups.
 
-@requiresCapability("create", "group")
 @executor("integration.groups.groupEnsureForAccount")
-@description("Ensure the account-kind group for one account exists, at the derived id acct-<accountShortId>. Requires `create` on `group`, the verb groupCreate checks, because this writes a group row -- and the account-KIND one groupCreate itself refuses to mint. Called by the ensureAccountGroup automation on account creation and by the seed materializer's boot backfill for every active account -- so it must be idempotent, and it is: a re-run on an account that already has an active group writes nothing. NOT @sdk: this is the engine placing a row, never a person. Returns {accountId, groupId, created}.")
+@description("Ensure the account-kind group for one account exists, at the derived id acct-<accountShortId>, with the account's name and its owner in it. Internal lifecycle only, checked by the handler: the ensureAccountGroup and refreshAccountGroup automations call it on the writes to an account, and the seed materializer's sweep at a node's start for every active account. Idempotent: a re-run on an account whose group is already right writes nothing. Returns {accountId, groupId, created}.")
 builtin groupEnsureForAccount {
   accountId  string!
 }
@@ -164,9 +206,8 @@ builtin groupPeople {
   groupId  string!
 }
 
-@requiresCapability("update", "group")
 @executor("integration.groups.groupArchiveForAccount")
-@description("Archive every group tied to one account and remove their memberships -- the archiveAccountGroup cascade. Requires `update` on `group`, the same verb groupArchive checks, because this is that archive taken over every group one account has. BOTH KINDS, not just the account-kind one: a custom group tied to an archived account grants access to a client that is gone, so leaving it active would mean the archive changed how the account looks and not what the people can reach. NOT @sdk -- the cascade is the engine's. Returns {accountId, groupsArchived, membershipsRemoved}.")
+@description("Archive every group tied to one archived account and remove their memberships -- the archiveAccountGroup cascade. Internal lifecycle only, checked by the handler: the automation calls it when an account is archived, and the seed materializer's sweep at a node's start for every account that is. BOTH KINDS, not just the account-kind one: a custom group tied to an archived account grants access to a client that is gone, so leaving it active would mean the archive changed how the account looks and not what the people can reach. Refuses `group_account_active` while the account's stored status is not `archived`. Returns {accountId, groupsArchived, membershipsRemoved}.")
 builtin groupArchiveForAccount {
   accountId  string!
 }

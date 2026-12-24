@@ -59,6 +59,30 @@ func TestGovernPrincipal_SelfEdit(t *testing.T) {
 	}
 }
 
+// TestGovernPrincipal_OnePersonTwoSpellings: the sign-in that makes a person
+// gives them a token with the bare form of their id, and their row has the
+// canonical one. They are the same person to the rule in either, the owner who
+// may not delete themselves included.
+func TestGovernPrincipal_OnePersonTwoSpellings(t *testing.T) {
+	const bare, canonical = "p", "v1:identity:user:p"
+	for _, of := range []func(string) Principal{member, admin, developer, owner} {
+		for _, ids := range [][2]string{{bare, canonical}, {canonical, bare}} {
+			actor, target := of(ids[0]), of(ids[1])
+			if !GovernPrincipal(actor, target, GovernUpdate) {
+				t.Errorf("%+v must be able to update themselves as %q", actor, target.UserId)
+			}
+			if got := GovernPrincipal(actor, target, GovernDelete); got == actor.IsOwner {
+				t.Errorf("%+v deletes themselves as %q = %v", actor, target.UserId, got)
+			}
+		}
+	}
+	for _, ids := range [][2]string{{canonical, "q"}, {bare, "v1:identity:user:q"}, {"", ""}, {"v1:identity:user:", ""}} {
+		if GovernPrincipal(admin(ids[0]), admin(ids[1]), GovernUpdate) {
+			t.Errorf("admin %q must not be able to update admin %q", ids[0], ids[1])
+		}
+	}
+}
+
 // TestGovernPrincipal_OwnerOnlyByOwner: an owner-principal is editable ONLY by
 // an owner -- no non-owner, however high-ranked, may manage an owner.
 func TestGovernPrincipal_OwnerOnlyByOwner(t *testing.T) {

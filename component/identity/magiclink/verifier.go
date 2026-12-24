@@ -218,6 +218,12 @@ type FinishInput struct {
 // invitation is not read: an invitation creates a person and never changes
 // one (that is SetUserRole's), so it stays for its inviter to withdraw.
 //
+// AN ADDRESS IS ONE PERSON'S, so a link mailed to somebody who is suspended, or
+// who has the address in other letters, makes nobody new, an invitation or not
+// (identity.ErrPersonSuspended, identity.ErrAddressInUse). It is asked before the
+// consume, so nothing is written, and the link signs a suspended person in again
+// when their suspension is lifted while the link lasts.
+//
 // The returned VerifyResult.AuthCode is the plaintext code the handler
 // appends to the redirect URL; the row is keyed by codeHash so the
 // /oauth/token redemption handler hashes it again at lookup time.
@@ -316,6 +322,26 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 	// doc). Asked here, before the consume, for the policy read's reason.
 	var invited *invitation.Confirmed
 	if user == nil || user.ID == "" {
+		// Nobody new is made for somebody's address (the function doc).
+		holder, err := v.Store.HolderOfAddress(ctx, row.Email)
+		if err != nil {
+			return nil, fmt.Errorf("magiclink: user lookup: %w", err)
+		}
+		if holder != nil {
+			code, refusal := holder.AddressRefusal()
+			v.audit(ctx, identity.AuditEvent{
+				Category:      identity.AuditCategoryAuth,
+				Action:        "magic_link_consume",
+				TargetType:    "user",
+				TargetId:      holder.ID,
+				TargetEmail:   holder.PrimaryEmail,
+				SourceIP:      in.SourceIP,
+				UserAgent:     in.UserAgent,
+				Outcome:       identity.AuditOutcomeFailure,
+				FailureReason: code,
+			})
+			return nil, refusal
+		}
 		cfg, err = v.Store.RegistrationConfig(ctx, v.Cfg)
 		if err != nil {
 			return nil, fmt.Errorf("magiclink: registration policy unavailable: %w", err)

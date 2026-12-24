@@ -426,6 +426,12 @@ func (e *MemQLEngine) organizationUserRole(ctx context.Context, userID string) (
 // Under accountAuthorityLock it reads on the lock holder's transaction
 // (authorityReader, authority_tx.go says why).
 func (e *MemQLEngine) storedUserRole(ctx context.Context, userID string) (auth.Role, bool, error) {
+	return e.storedRoleOf(ctx, userID, false)
+}
+
+// storedRoleOf is storedUserRole, which with anyState finds an inactive person's
+// role as well (MayManageClientPerson).
+func (e *MemQLEngine) storedRoleOf(ctx context.Context, userID string, anyState bool) (auth.Role, bool, error) {
 	q := e.authorityReader(ctx)
 	if q == nil {
 		// No database to ask is a failed read, not "no such person": an owner
@@ -442,7 +448,7 @@ func (e *MemQLEngine) storedUserRole(ctx context.Context, userID string) (auth.R
 		return "", false, nil
 	}
 	row := accountRowPayload(rows[0])
-	if row == nil || row["active"] == false || row["status"] == "deleted" {
+	if row == nil || !anyState && (row["active"] == false || row["status"] == "deleted") {
 		return "", false, nil
 	}
 	role, _ := row["role"].(string)

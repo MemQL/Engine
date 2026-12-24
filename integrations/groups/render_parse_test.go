@@ -108,6 +108,9 @@ func productionStatements(t *testing.T) []string {
 	if _, err := s.UserRole(ctx, "u-1"); err != nil {
 		t.Fatalf("UserRole: %v", err)
 	}
+	if _, err := s.UserRoleIncludingInactive(ctx, "u-1"); err != nil {
+		t.Fatalf("UserRoleIncludingInactive: %v", err)
+	}
 	setup := &setupGraph{stubEngine: newStub()}
 	setup.users["owner"] = map[string]any{"id": "owner", "role": "owner"}
 	if err := New(setup, nil).ConfigureSelfAccount(SystemActorContext(ctx), awkward, "owner"); err != nil {
@@ -166,7 +169,7 @@ func serverOnlyRefusal(err error) bool {
 // reason.
 func TestTheServerOnlyReadsAreActuallyServerOnly(t *testing.T) {
 	eng := realEngine(t)
-	for _, name := range []string{"userByIdSystem", "writeGroup", "writeGroupMembership"} {
+	for _, name := range []string{"userByIdSystem", "userByIdIncludingInactive", "writeGroup", "writeGroupMembership"} {
 		fn, err := eng.Functions().Get(name)
 		if err != nil || fn == nil {
 			t.Fatalf("%s is not in the registry: %v", name, err)

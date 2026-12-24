@@ -21,6 +21,8 @@ import (
 
 const lowerInitConcepts = `@version("1.0.0")
 @description("A ticket the lowering boot tests read.")
+@serverWritten
+@rowAuthz(public, reason="The tests read a plan that no tier adds a term to.")
 concept ticket {
   status    string!   @description("Workflow state.")
   title     string    @description("Title.")

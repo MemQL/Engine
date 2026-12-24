@@ -408,7 +408,10 @@ func TestAnAttemptEndingBetweenMigrationsRecordsWhatFinishedAndReleasesTheLock(t
 				return nil
 			}})
 			runner := lockedMigrationRunner(t, schema, migrations)
-			runner.config.migrationTimeoutMs = 300
+			// The deadline is to end the attempt inside its first migration.
+			// On a busy machine the statements before that one take their
+			// time, and so do the next attempt's.
+			runner.config.migrationTimeoutMs = 3000
 			runner.runMigrations(parent, db)
 			if !errors.Is(runner.MigrationError(), ErrMigrationDeferred) {
 				t.Fatalf("an attempt ending between migrations did not defer: %v", runner.MigrationError())

@@ -487,6 +487,12 @@ func (s *Server) firstOwnerRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		token, err := s.Store.BeginFirstOwnerLocked(ctx, s.Cfg, s.ownerSettings(h), s.FirstOwner.Origin, h.SessionEnd)
+		switch {
+		case errors.Is(err, identity.ErrPersonSuspended):
+			s.setupEvent("address_suspended")
+		case errors.Is(err, identity.ErrAddressInUse):
+			s.setupEvent("address_in_use")
+		}
 		if err != nil {
 			deny()
 			return

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -59,7 +60,8 @@ func TestSelfStatusWriterProtectsSteadyHealthyNodeFromThirtyMinutePrune(t *testi
 		require.NoError(t, writer.refresh(ctx))
 		at = at.Add(time.Minute)
 	}
-	result, err := engine.Execute(ctx, fmt.Sprintf(`query staleClusterNodes(olderThan: %s)`, langparser.QuoteString(now.Add(-30*time.Minute).Format(time.RFC3339))))
+	prune := auth.ContextWithAccess(ctx, auth.MaintenanceActor(auth.AutomationOriginEngine, "pruneStaleClusterNodes"))
+	result, err := engine.Execute(prune, fmt.Sprintf(`query staleClusterNodes(olderThan: %s)`, langparser.QuoteString(now.Add(-30*time.Minute).Format(time.RFC3339))))
 	require.NoError(t, err)
 	require.NotNil(t, result.Bundle)
 	foundOld := false

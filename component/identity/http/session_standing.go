@@ -42,8 +42,9 @@ import (
 //
 // # One gate, held by a test
 //
-// requireBearer verifies a signature and nothing else. A handler that calls
-// it is therefore responsible for asking this question too, and
+// requireBearer verifies a signature and refuses an assistant's token; it
+// does not ask this. A handler that calls it is therefore responsible for
+// asking this question too, and
 // TestEveryBearerRouteAsksWhetherTheSessionStands fails the build on one
 // that does not. The check went missing once already because it was something
 // each caller had to remember.
@@ -125,8 +126,9 @@ func standingRefusal(err error) (code, message string) {
 
 // standingRefusalStatus is the status a refusal is answered with. A token that
 // is not a person's own session is a 403: refreshing it mints the same class,
-// so nothing the holder does with it changes the answer. Every other refusal
-// is a 401, which a client answers by refreshing or signing in again.
+// so nothing the holder does with it changes the answer. (An assistant's does
+// not reach here: requireBearer answers it.) Every other refusal is a 401,
+// which a client answers by refreshing or signing in again.
 func standingRefusalStatus(err error) int {
 	if errors.Is(err, identity.ErrNotAPersonsSession) {
 		return http.StatusForbidden
@@ -143,7 +145,7 @@ const standingUnavailableMessage = "the session could not be checked just now; t
 // stands. It writes the refusal and returns ok=false.
 //
 //   - The token is not a person's own session: 403 caller_class_rejected,
-//     before any row is read.
+//     or 401 with that code for an assistant's, before any row is read.
 //   - The rows say no: 401 with one of the codes above.
 //   - The rows could not be read: 503 with Retry-After and
 //     session_check_unavailable. Going ahead would make a revoked session

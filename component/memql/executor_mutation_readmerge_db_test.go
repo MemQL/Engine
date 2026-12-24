@@ -243,6 +243,20 @@ func TestSharedReadMergeEngine_SharesOneBoot(t *testing.T) {
 		sharedReadMergeEngineState.boots)
 }
 
+// runServerMutation is runMutation for a row the server alone writes
+// (`@serverWritten` on its concept): the server's own code stamps internal
+// origin on that one write, and so does a test that stands in for it.
+func runServerMutation(t *testing.T, ctx context.Context, eng *MemQLEngine, name string, args map[string]any) string {
+	t.Helper()
+	return runMutation(t, auth.ContextWithInternalOrigin(ctx), eng, name, args)
+}
+
+// theDeployment is ctx as the node runtime writes a node's row: as a system
+// actor, which v1:cluster:node's tier admits as the row's writer.
+func theDeployment(ctx context.Context) context.Context {
+	return auth.ContextWithSystemActor(ctx, "readmerge-test")
+}
+
 // runMutation invokes a named mutation in the kind-prefixed, named-args call
 // form (`mutation <name>(k: v, ...)`): each arg value is JSON-encoded
 // (valid MemQL for literals/objects/arrays) and the keys are sorted for a
@@ -315,7 +329,7 @@ func TestReadMerge_RevokeNodeTokenIdentity_PreservesOmittedFields(t *testing.T) 
 	const conceptName = "v1:identity:identity"
 	identityId := "ident-" + uniqueSuffix("nodetoken")
 
-	storedId := runMutation(t, ctx, eng, "createNodeTokenIdentity", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createNodeTokenIdentity", map[string]any{
 		"identityId": identityId,
 		"userId":     "user-readmerge",
 		"nodeId":     "bff-readmerge",
@@ -326,7 +340,7 @@ func TestReadMerge_RevokeNodeTokenIdentity_PreservesOmittedFields(t *testing.T) 
 	before := latestPayload(t, ctx, db, conceptName, storedId)
 
 	// A MINIMAL delete -- id only, no required identity fields.
-	runMutation(t, ctx, eng, "revokeNodeTokenIdentity", map[string]any{
+	runServerMutation(t, ctx, eng, "revokeNodeTokenIdentity", map[string]any{
 		"identityId": identityId,
 	})
 
@@ -351,7 +365,7 @@ func TestReadMerge_RevokePATIdentity_PreservesOmittedFields(t *testing.T) {
 	const conceptName = "v1:identity:identity"
 	identityId := "ident-" + uniqueSuffix("pat")
 
-	storedId := runMutation(t, ctx, eng, "createPATIdentity", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createPATIdentity", map[string]any{
 		"identityId": identityId,
 		"userId":     "user-readmerge",
 		"label":      "ci-token",
@@ -359,7 +373,7 @@ func TestReadMerge_RevokePATIdentity_PreservesOmittedFields(t *testing.T) {
 	})
 
 	// A MINIMAL revoke -- id only, no identityType/credentials/label.
-	runMutation(t, ctx, eng, "revokePATIdentity", map[string]any{
+	runServerMutation(t, ctx, eng, "revokePATIdentity", map[string]any{
 		"identityId": identityId,
 	})
 
@@ -378,6 +392,7 @@ func TestReadMerge_RevokePATIdentity_PreservesOmittedFields(t *testing.T) {
 // those two fields and PRESERVE address + nodeType.
 func TestReadMerge_UpdateNodeHealth_PreservesAddress(t *testing.T) {
 	eng, db, ctx := sharedReadMergeEngine(t)
+	ctx = theDeployment(ctx)
 	const conceptName = "v1:cluster:node"
 	nodeId := "node-" + uniqueSuffix("health")
 
@@ -483,6 +498,7 @@ func TestReadMerge_RejectAccessRequest_PreservesFields(t *testing.T) {
 // than reject as "missing properties", and only flip health.
 func TestReadMerge_RawInsertOntoExistingId_ReadMerges(t *testing.T) {
 	eng, db, ctx := sharedReadMergeEngine(t)
+	ctx = theDeployment(ctx)
 	const conceptName = "v1:cluster:node"
 
 	storedId := runMutation(t, ctx, eng, "createNode", map[string]any{

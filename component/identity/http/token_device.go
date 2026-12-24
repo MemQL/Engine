@@ -80,6 +80,10 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_request", "client_id is required", 0)
 		return
 	}
+	if s.refusesAssistant(r, body.ClientId) {
+		s.writeDeviceGrantError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey, 0)
+		return
+	}
 
 	row, err := s.DeviceCodes.LookupByDeviceCodeHash(ctx, devicecode.HashDeviceCode(presented))
 	if err != nil {
@@ -202,9 +206,20 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 		}
 	}
 
+	// A poll clock that cannot be written stops nobody, so a request that is over comes
+	// this far. Nothing is spent for a device that is gone: its next poll gets the
+	// session.
+	if err := r.Context().Err(); err != nil {
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "the request is over",
+			"event", "device_grant_redeem_failed", "error", err.Error())
+		return
+	}
+	r, cancel := toItsEnd(r)
+	defer cancel()
+
 	// Spend the authorization BEFORE minting, so a concurrent second
 	// poll reads status=redeemed and is refused.
-	if err := s.DeviceCodes.Redeem(ctx, row.ID, now); err != nil {
+	if err := s.DeviceCodes.Redeem(r.Context(), row.ID, now); err != nil {
 		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "redeem failed",
 			"event", "device_grant_redeem_failed", "error", err.Error())
 		return

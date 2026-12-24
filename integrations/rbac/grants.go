@@ -17,9 +17,11 @@ package rbac
 //     caller THEMSELVES through auth.CapableFor, so a grant naming the caller
 //     counts. Nobody hands out, or denies, an app they do not have.
 //  3. The subject ranks no higher than the caller. A user subject ranks as
-//     their role; a group subject ranks as its highest-ranked ACTIVE member,
-//     so a developer cannot deny an app to a group that contains the owner.
-//     An empty group ranks zero. An unresolvable rank DENIES.
+//     their role; a group subject ranks as its highest-ranked member, so a
+//     developer cannot deny an app to a group that contains the owner. A
+//     suspended member counts, since the group is theirs again when the
+//     suspension is lifted. An empty group ranks zero. An unresolvable rank
+//     DENIES.
 //  4. Nobody grants to themselves, mirroring the membership rule that nobody
 //     adds themselves to a group.
 //  5. A grant that reaches into a CLIENT account is that account's managers'
@@ -27,6 +29,10 @@ package rbac
 //
 // Only the owner can therefore write a grant whose subject is an owner, and
 // not for themselves, so no grant ever bars the cluster owner.
+//
+// A person who is suspended is given nothing. What they were given before is
+// taken back by the same rules as an active person's: it would reach them again
+// when the suspension is lifted.
 //
 // # Rule 5, and why it comes last
 //
@@ -155,7 +161,7 @@ func (i *Integration) handleGrantSet(ctx context.Context, args map[string]any, _
 	if d.code != "" {
 		return grantNodes(d), nil
 	}
-	if d := i.checkGrantAuthority(ctx, access, spec); d.code != "" {
+	if d := i.checkGrantAuthority(ctx, access, spec, false); d.code != "" {
 		return grantNodes(d), nil
 	}
 
@@ -204,7 +210,7 @@ func (i *Integration) handleGrantRevoke(ctx context.Context, args map[string]any
 	// The remaining four rules apply to a revoke exactly as to a set: taking
 	// a deny off somebody is handing them the app, and lifting an allow is
 	// barring them from it, so the same authority is needed either way.
-	if d := i.checkGrantAuthority(ctx, access, spec); d.code != "" {
+	if d := i.checkGrantAuthority(ctx, access, spec, true); d.code != "" {
 		d.grantId = id
 		return grantNodes(d), nil
 	}
@@ -649,7 +655,7 @@ func accessNodes(rows []accessRow) []memorynodes.MemoryNode {
 // checkGrantAuthority applies the record's four rules and client approval's
 // fifth (the file header's list), in order, to one grant the caller wants to
 // write or take back.
-func (i *Integration) checkGrantAuthority(ctx context.Context, access *componentAuth.AccessContext, spec grantSpec) grantDecision {
+func (i *Integration) checkGrantAuthority(ctx context.Context, access *componentAuth.AccessContext, spec grantSpec, takingBack bool) grantDecision {
 	callerSubject, _ := componentAuth.SubjectFromContext(ctx)
 
 	// 1. The caller holds `update` on `principal`. A builtin carries no
@@ -673,7 +679,7 @@ func (i *Integration) checkGrantAuthority(ctx context.Context, access *component
 		// "cannot compare" denies (record section 3).
 		return refuseGrant("", codeGrantSubjectOutranksCaller, "your own rank could not be resolved")
 	}
-	subjectRank, d := i.subjectRank(ctx, spec)
+	subjectRank, d := i.subjectRank(ctx, spec, takingBack)
 	if d.code != "" {
 		return d
 	}
@@ -746,20 +752,23 @@ func (i *Integration) refuseClientGrant(ctx context.Context, spec grantSpec) gra
 	return grantDecision{}
 }
 
-// subjectRank resolves the rank rule 3 compares: a user's role rank, or a
-// group's highest-ranked active member (zero for an empty group). A subject
-// that does not exist, or a group that is not active, is `grant_unknown_subject`;
-// a user whose role ranks 0 is unresolvable, and denies.
-func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, grantDecision) {
+// subjectRank resolves the rank rule 3 compares: a user's role rank, or the
+// rank of a group's highest-ranked member who is active or suspended (zero for
+// an empty group). A subject that does not exist, a group that is not active,
+// or a user who is not active and is to be given something, is
+// `grant_unknown_subject`; a user whose role ranks 0 is unresolvable, and
+// denies.
+func (i *Integration) subjectRank(ctx context.Context, spec grantSpec, takingBack bool) (int, grantDecision) {
 	switch spec.kind {
 	case componentAuth.SubjectKindUser:
-		role, found, err := i.userRole(ctx, spec.subject)
+		person, err := i.personInAnyState(ctx, spec.subject)
 		if err != nil {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "the user could not be read: "+err.Error())
 		}
-		if !found {
+		if !person.found || !person.active && !takingBack {
 			return 0, refuseGrant("", codeGrantUnknownSubject, "no active user by that id")
 		}
+		role := person.role
 		rank := componentAuth.RoleRank(componentAuth.Role(role))
 		if rank <= 0 {
 			return 0, refuseGrant("", codeGrantSubjectOutranksCaller, fmt.Sprintf(
@@ -780,19 +789,20 @@ func (i *Integration) subjectRank(ctx context.Context, spec grantSpec) (int, gra
 		}
 		highest := 0
 		for _, member := range members {
-			role, found, err := i.userRole(ctx, member)
+			person, err := i.personInAnyState(ctx, member)
 			if err != nil {
 				return 0, refuseGrant("", codeGrantUnknownSubject, "a member could not be read: "+err.Error())
 			}
-			if !found {
-				// A membership row pointing at a user who is gone or
-				// deactivated places nobody; it does not rank the group.
+			if !person.active && !person.suspended {
+				// A membership row pointing at a user who is gone, or
+				// inactive with no suspension to lift, places nobody; it does
+				// not rank the group.
 				continue
 			}
-			rank := componentAuth.RoleRank(componentAuth.Role(role))
+			rank := componentAuth.RoleRank(componentAuth.Role(person.role))
 			if rank <= 0 {
 				return 0, refuseGrant("", codeGrantSubjectOutranksCaller, fmt.Sprintf(
-					"a member of the group holds the role %q, which ranks nowhere on this cluster's ladder", role))
+					"a member of the group holds the role %q, which ranks nowhere on this cluster's ladder", person.role))
 			}
 			if rank > highest {
 				highest = rank
@@ -903,6 +913,33 @@ func (i *Integration) userRole(ctx context.Context, userId string) (role string,
 	}
 	role, _ = rows[0]["role"].(string)
 	return strings.ToLower(strings.TrimSpace(role)), true, nil
+}
+
+// personState is what the rank rule reads of a person whatever their state.
+type personState struct {
+	role                     string
+	found, active, suspended bool
+}
+
+// personInAnyState reads one user, active or not.
+func (i *Integration) personInAnyState(ctx context.Context, userId string) (personState, error) {
+	rows, err := i.rows(ctx, `query userByIdIncludingInactive(userId: `+langparser.QuoteString(userId)+`)`)
+	if err != nil || len(rows) == 0 {
+		return personState{}, err
+	}
+	role, _ := rows[0]["role"].(string)
+	active, _ := rows[0]["active"].(bool)
+	return personState{role: strings.ToLower(strings.TrimSpace(role)), found: true, active: active, suspended: suspended(rows[0])}, nil
+}
+
+// suspended reports whether a user's row is that of somebody whose suspension
+// can be lifted. A deleted account has no address any more, and nobody lets its
+// person in again.
+func suspended(user map[string]any) bool {
+	since, _ := user["suspendedAt"].(string)
+	address, _ := user["primaryEmail"].(string)
+	active, _ := user["active"].(bool)
+	return !active && strings.TrimSpace(since) != "" && strings.TrimSpace(address) != ""
 }
 
 // groupIsActive reads one group's lifecycle flag.

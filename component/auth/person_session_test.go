@@ -132,6 +132,7 @@ func TestRequirePersonSessionReadsTheForwardedAssertion(t *testing.T) {
 	refused := map[string]context.Context{
 		"pat":         forwardedSession(t, ForwardedClassPat, sessionPerson, "", time.Time{}),
 		"app session": forwardedSession(t, ForwardedClassAppSession, sessionPerson, "", soon),
+		"assistant":   forwardedSession(t, ForwardedClassAssistant, sessionPerson, "", time.Time{}),
 		"badge":       forwardedSession(t, ForwardedClassBadge, sessionPerson, RoleReader, soon),
 		"role test":   forwardedSession(t, RoleTestClass, persona, "", soon),
 		// What a refused binding leaves on the context (component/grpc

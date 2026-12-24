@@ -115,6 +115,15 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 			return nil, err
 		}
 	}
+	// Who may do what is changed by somebody who came as themselves, with no badge
+	// and with a credential that still stands (authority_changes.go). Every
+	// execution crosses this seam, whatever called it, so it is asked here and by
+	// no handler, and what the handler stores of it is asked with the context it
+	// gets.
+	ctx, err := startOperation(ctx, expr.Executor)
+	if err != nil {
+		return nil, err
+	}
 	// The capability grant on a BUILTIN.
 	// A top-level builtin call returns from executeWith's own branch before
 	// the plan-level refusal runs, and an inline one reaches the plan gate
@@ -130,7 +139,7 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	if !ok || handler == nil {
 		return nil, fmt.Errorf("unknown builtin executor %q", expr.Executor)
 	}
-	nodes, err := handler(ctx, expr.Args, target)
+	nodes, err := handler(contextOfHandler(ctx), expr.Args, target)
 	if err != nil {
 		return nodes, err
 	}

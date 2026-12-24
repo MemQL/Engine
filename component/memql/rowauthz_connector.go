@@ -26,8 +26,8 @@ package memql
 //
 // # Why the read side needs two seams and not one
 //
-// Row-authz enforcement has two mechanisms and a connector has to get
-// past both:
+// Row-authz enforcement judges each row and narrows what a named read asks
+// for, and a connector has to get past both:
 //
 //   - The ROW GATE (rowAuthzAdmits), which decides one row from its own
 //     concept's declaration. Handled below by answering before the tier

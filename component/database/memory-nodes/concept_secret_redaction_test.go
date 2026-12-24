@@ -270,6 +270,48 @@ concept Vault {
 	}
 }
 
+// An id may have a declaration that was left out because this one stands (Concept.LeftOut),
+// and a row may be written by somebody who goes by it. What any of them calls a secret is
+// not quoted, in a block too. What none of them does is quoted as before.
+func TestConceptCreate_WhatALeftOutDeclarationCallsASecretIsRedacted(t *testing.T) {
+	locker := func(fields string) *Concept {
+		t.Helper()
+		c, err := ParseConceptMemQL([]byte("concept Locker {\n"+fields+"\n}\n"), "v1/test/locker")
+		if err != nil {
+			t.Fatalf("ParseConceptMemQL failed: %v", err)
+		}
+		return c
+	}
+	c := locker(`
+  shelf  int  @maximum(40)
+  pin    int  @maximum(9999)
+  until  datetime
+  door   { code int @maximum(9999)  turns int @maximum(9) }`)
+	c.LeftOut = []*Concept{
+		locker(`  until  datetime  @secret`),
+		locker(`
+  pin   int  @secret
+  door  { code int @secret  turns int }`),
+	}
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		says    string
+	}{
+		{"over its maximum", map[string]any{"pin": 471108}, "must be <= 9999 but found " + redactedSecretValue},
+		{"no date", map[string]any{"until": "sk-live-SUPERSECRET"}, redactedSecretValue + " is not valid 'date-time'"},
+		{"in a block", map[string]any{"door": map[string]any{"code": 471108}}, "must be <= 9999 but found " + redactedSecretValue},
+		{"a field beside it that is no secret", map[string]any{"door": map[string]any{"turns": 471108}}, "must be <= 9 but found 471108"},
+		{"a field that is no secret", map[string]any{"shelf": 471108}, "must be <= 40 but found 471108"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := createErr(t, c, tc.payload); !strings.HasSuffix(got, ": "+tc.says) {
+				t.Fatalf("the refusal should end with %q, got:\n%s", tc.says, got)
+			}
+		})
+	}
+}
+
 // The enumeration is derived from jsonschema v5's message-formatting code, not
 // from the three keywords the issue happened to name. Pinned so a future edit
 // that drops one has to argue with a test.

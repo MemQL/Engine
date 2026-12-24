@@ -53,6 +53,7 @@ type resource struct {
 		Template    struct {
 			Metadata struct{ Labels map[string]string }
 			Spec     struct {
+				ToEnd      int `yaml:"terminationGracePeriodSeconds"`
 				Containers []container
 				Volumes    []struct {
 					Name string
@@ -130,6 +131,20 @@ func TestOnlyDedicatedProfileAddsPostgres(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no database StatefulSet")
+	}
+}
+
+// A node that is to end serves for five seconds more, then waits up to 25 for the
+// streams of its clients, and only then writes down that it has stopped. One that is
+// killed before that counts as a node for up to half an hour. The 30 seconds that
+// Kubernetes gives it otherwise are over just then.
+func TestANodeHasTheTimeToSayThatItHasStopped(t *testing.T) {
+	for _, name := range []string{"identity", "api"} {
+		for _, r := range read(t, "base/"+name+".yaml") {
+			if r.Kind == "Deployment" && r.Spec.Template.Spec.ToEnd != 60 {
+				t.Errorf("the %s node has %d seconds to end, want 60", name, r.Spec.Template.Spec.ToEnd)
+			}
+		}
 	}
 }
 

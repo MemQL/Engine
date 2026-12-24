@@ -72,7 +72,7 @@ const RowAuthzAnnotation = "rowAuthz"
 const RowAuthzSelfOwnedField = "id"
 
 // RowAuthzTier is the declared row-authorization tier of a concept.
-// The four values are the buckets docs/public/operate/auth/
+// The first four values are the buckets docs/public/operate/auth/
 // per-row-authz-audit.md already defines in prose; this type is what
 // makes an author DECLARE one instead of a regex inferring it per
 // construct.
@@ -97,6 +97,11 @@ const (
 	// declare it today, so it has no live callers -- which is a fact
 	// about the corpus, not about the mechanism.
 	RowAuthzGranted RowAuthzTier = "granted"
+	// RowAuthzGatedQueries -- no caller reads a row for who they are.
+	// The rows come back from the queries that state who may call them
+	// (RowAuthzDecl.GatedQueries) and from nothing else: the tier of a
+	// row the server alone reads, through @serverOnly queries.
+	RowAuthzGatedQueries RowAuthzTier = "gatedQueries"
 )
 
 // RowAuthzDecl is the parsed meaning of one `@rowAuthz(...)`
@@ -254,6 +259,18 @@ type RowAuthzDecl struct {
 	// FormatRowAuthz refuses it rather than dropping it silently.
 	RequiresIdentity bool `json:"requiresIdentity,omitempty"`
 
+	// Reason says why the rows of a PUBLIC concept are for everybody --
+	// `@rowAuthz(public, reason="...")`.
+	//
+	// Every other tier says whose a row is, or who reads it. `public` says
+	// that nobody is kept from it, which is also what a tier chosen in haste
+	// says, so the declaration carries the why and a reader of the concept
+	// finds both in one place. It decides nothing about who reads a row.
+	//
+	// Set only for RowAuthzPublic. On any other tier FormatRowAuthz refuses it
+	// rather than dropping it silently.
+	Reason string `json:"reason,omitempty"`
+
 	// RankFloor RELAXES THE CLUSTER-OWNER TIER'S READ to a rank floor --
 	// `@rowAuthz(clusterOwner, rankFloor="admin")` (memql#5216).
 	//
@@ -291,6 +308,34 @@ type RowAuthzDecl struct {
 	// is meaningless and FormatRowAuthz refuses it rather than dropping it
 	// silently.
 	RankFloor string `json:"rankFloor,omitempty"`
+
+	// GatedQueries lets a query that STATES WHO MAY CALL IT read the rows by
+	// that statement -- `@rowAuthz(owner="<field>", gatedQueries)`.
+	//
+	// @serverOnly, @requiresCapability and @requiresRank decide a call before
+	// it reads, and they answer what a tier cannot ask of a row: the server
+	// reads a session before there is an actor to compare its owner with, and
+	// an administrator asks about somebody else. Every other read -- a raw
+	// query string, a query that states nothing, a relationship, a
+	// subscription, a builtin's rows -- is held to the rest of the tier.
+	//
+	// ONE WORD IN TWO PLACES. Beside `owner=` it is this flag on the owned
+	// tier, for the reason ClusterOwnerBypass is one. Alone it is a tier,
+	// RowAuthzGatedQueries, because there is no owner to put it on.
+	// AdmitsGatedQueries answers for both.
+	//
+	// IT IS ABOUT READS. Who writes the rows stays with the tier, and with
+	// @serverWritten where only the server does.
+	//
+	// Set only for RowAuthzOwned. On any other tier it is meaningless and
+	// FormatRowAuthz refuses it rather than dropping it silently.
+	GatedQueries bool `json:"gatedQueries,omitempty"`
+}
+
+// AdmitsGatedQueries reports whether a query that states who may call it reads
+// this concept's rows by that statement (GatedQueries).
+func (d *RowAuthzDecl) AdmitsGatedQueries() bool {
+	return d != nil && (d.Tier == RowAuthzGatedQueries || d.GatedQueries)
 }
 
 // The declaration forms. The two parameterised tiers use the house
@@ -306,6 +351,7 @@ type RowAuthzDecl struct {
 //	@rowAuthz(clusterOwner)
 //	@rowAuthz(owner="ownerUserId")
 //	@rowAuthz(via="spaceMember")
+//	@rowAuthz(gatedQueries)
 //	@rowAuthz(owner="ownerUserId", clusterOwner)
 //
 // The last is the COMPOSITE form (memql#4312) and the only argument
@@ -316,9 +362,9 @@ type RowAuthzDecl struct {
 // spelling and not the other would be a lie about the grammar.
 //
 // The flag tiers and the keyword tiers occupy separate namespaces
-// inside the argument list, which is what leaves room for the escape
-// hatch #2920 requires the grammar to be ABLE to express without
-// implementing: the pre-actor bootstrap path. `userByIdSystem`
+// inside the argument list, which is what left room for the escape
+// hatch #2920 required the grammar to be ABLE to express, and which
+// `gatedQueries` expresses: the pre-actor bootstrap path. `userByIdSystem`
 // resolves `sub` -> user in order to BUILD the actor, so `actor.userId`
 // is circular there -- component/auth/identity_resolver.go:79, and the
 // query is @serverOnly for exactly that reason (#2800).
@@ -327,8 +373,8 @@ type RowAuthzDecl struct {
 // different query, gated by requiresOwnerOrAdmin, and a reader who
 // followed the citation found a gated construct and concluded the
 // constraint was imaginary. The constraint is real; only the name was
-// wrong. A fifth tier
-// is a new flag name or a new keyword; neither disturbs the four here.
+// wrong. Another tier
+// is a new flag name or a new keyword; neither disturbs the ones here.
 const (
 	rowAuthzArgOwner = "owner"
 	rowAuthzArgVia   = "via"
@@ -336,8 +382,9 @@ const (
 
 // rowAuthzFlagTiers maps the bare-flag spellings to their tier.
 var rowAuthzFlagTiers = map[string]RowAuthzTier{
-	"public":       RowAuthzPublic,
-	"clusterOwner": RowAuthzClusterOwner,
+	"public":                RowAuthzPublic,
+	"clusterOwner":          RowAuthzClusterOwner,
+	rowAuthzArgGatedQueries: RowAuthzGatedQueries,
 }
 
 // rowAuthzKeywordTiers maps the keyword-arg spellings to their tier.
@@ -349,7 +396,7 @@ var rowAuthzKeywordTiers = map[string]RowAuthzTier{
 // rowAuthzSpellings renders the accepted forms for a diagnostic, in a
 // stable order.
 func rowAuthzSpellings() string {
-	return `@rowAuthz(public), @rowAuthz(public, requiresIdentity), @rowAuthz(clusterOwner), @rowAuthz(clusterOwner, rankFloor="<role>"), @rowAuthz(owner="<field>"), @rowAuthz(via="<spec>"), @rowAuthz(owner="<field>", clusterOwner), @rowAuthz(owner="<field>", rankVisible[, rankStrict][, unowned="<role>"][, clusterOwner]), @rowAuthz(owner="<field>", account="<field>"[, rankVisible][, rankFloor="<role>"][, clusterOwner])`
+	return `@rowAuthz(public, reason="<why>"), @rowAuthz(public, requiresIdentity, reason="<why>"), @rowAuthz(clusterOwner), @rowAuthz(clusterOwner, rankFloor="<role>"), @rowAuthz(owner="<field>"), @rowAuthz(via="<spec>"), @rowAuthz(owner="<field>", clusterOwner), @rowAuthz(owner="<field>", rankVisible[, rankStrict][, unowned="<role>"][, clusterOwner]), @rowAuthz(owner="<field>", account="<field>"[, rankVisible][, rankFloor="<role>"][, clusterOwner]), @rowAuthz(gatedQueries), @rowAuthz(owner="<field>", gatedQueries)`
 }
 
 // rowAuthzOwnedModifiers is THE set of arguments that may accompany an
@@ -369,6 +416,7 @@ var rowAuthzOwnedModifiers = map[string]bool{
 	rowAuthzArgUnowned:      false,
 	rowAuthzArgAccount:      false,
 	rowAuthzArgRankFloor:    false,
+	rowAuthzArgGatedQueries: true,
 }
 
 // rowAuthzArgClusterOwner is the flag spelling that, BESIDE an `owner=`
@@ -397,11 +445,20 @@ const rowAuthzArgAccount = "account"
 // the formatter and the modifier table all have to agree on the spelling.
 const rowAuthzArgRequiresIdentity = "requiresIdentity"
 
+// rowAuthzArgReason is the keyword spelling that, BESIDE the bare `public`
+// flag, says why. A constant for the reason its siblings are.
+const rowAuthzArgReason = "reason"
+
 // rowAuthzArgRankFloor is the keyword spelling that, BESIDE the bare
 // `clusterOwner` flag, relaxes that tier's READ to a rank floor (memql#5216).
 // A constant for the reason its siblings are: the parser, the formatter and the
 // modifier table all have to agree on the spelling.
 const rowAuthzArgRankFloor = "rankFloor"
+
+// rowAuthzArgGatedQueries is the flag spelling that, BESIDE an `owner=`
+// argument, leaves the gated queries to their own gate, and ALONE names the
+// tier that answers nobody else. A constant for the reason its siblings are.
+const rowAuthzArgGatedQueries = "gatedQueries"
 
 // rowAuthzClusterOwnerModifiers is THE set of arguments that may accompany the
 // bare `clusterOwner` flag. One entry, and the map exists rather than an `if`
@@ -416,21 +473,23 @@ var rowAuthzClusterOwnerModifiers = map[string]bool{
 }
 
 // rowAuthzPublicModifiers is THE set of arguments that may accompany the
-// bare `public` flag. One entry today, and the map exists rather than an
-// `if` for the same reason its owned sibling does: the next modifier is a
-// line here plus a branch in the formatter, not a new parse shape.
+// bare `public` flag. The map exists rather than an `if` for the same reason
+// its owned sibling does: the next modifier is a line here plus a branch in
+// the formatter, not a new parse shape.
 //
 // The VALUE says whether the argument is a bare flag, exactly as in
 // rowAuthzOwnedModifiers -- `requiresIdentity="yes"` is a different shape
-// and is not a spelling of anything.
+// and is not a spelling of anything, and neither is a bare `reason`.
 var rowAuthzPublicModifiers = map[string]bool{
 	rowAuthzArgRequiresIdentity: true,
+	rowAuthzArgReason:           false,
 }
 
-// parseRowAuthzPublicModifiers reads the public tier carrying its one
-// narrowing modifier:
+// parseRowAuthzPublicModifiers reads the public tier carrying its narrowing
+// modifier, its reason, or both:
 //
 //	@rowAuthz(public, requiresIdentity)                       memql#4809
+//	@rowAuthz(public, reason="<why>")
 //
 // The SECOND accepted multi-argument list, and the rule its owned sibling
 // states is unchanged by it: every accepted shape names ONE tier plus
@@ -472,17 +531,23 @@ func parseRowAuthzPublicModifiers(args map[string]any) (*RowAuthzDecl, string, b
 		}
 		bare, known := rowAuthzPublicModifiers[name]
 		if !known {
-			return nil, fmt.Sprintf("@%s(public, %s) is not a declaration this parser reads -- the public tier takes %s and nothing else",
-				RowAuthzAnnotation, name, rowAuthzArgRequiresIdentity), false
+			return nil, fmt.Sprintf("@%s(public, %s) is not a declaration this parser reads -- the public tier takes %s and %s=\"<why>\" and nothing else",
+				RowAuthzAnnotation, name, rowAuthzArgRequiresIdentity, rowAuthzArgReason), false
 		}
-		b, isBool := value.(bool)
-		if bare && (!isBool || !b) {
-			return nil, fmt.Sprintf("@%s(public, %s) takes no value -- write it bare",
-				RowAuthzAnnotation, name), false
-		}
-		if name == rowAuthzArgRequiresIdentity {
+		if bare {
+			if b, isBool := value.(bool); !isBool || !b {
+				return nil, fmt.Sprintf("@%s(public, %s) takes no value -- write it bare",
+					RowAuthzAnnotation, name), false
+			}
 			decl.RequiresIdentity = true
+			continue
 		}
+		reason, isString := value.(string)
+		if reason = strings.TrimSpace(reason); !isString || reason == "" {
+			return nil, fmt.Sprintf("@%s(public, %s=...) requires a quoted sentence: why these rows are for everybody",
+				RowAuthzAnnotation, rowAuthzArgReason), false
+		}
+		decl.Reason = reason
 	}
 	return decl, "", true
 }
@@ -620,6 +685,8 @@ func parseRowAuthzOwnedModifiers(args map[string]any) (*RowAuthzDecl, string, bo
 				decl.RankVisible = true
 			case rowAuthzArgRankStrict:
 				decl.RankStrict = true
+			case rowAuthzArgGatedQueries:
+				decl.GatedQueries = true
 			}
 			continue
 		}
@@ -855,6 +922,7 @@ func FormatRowAuthz(d RowAuthzDecl) (string, error) {
 		{d.RankStrict, rowAuthzArgRankStrict},
 		{d.Unowned != "", rowAuthzArgUnowned},
 		{d.Account != "", rowAuthzArgAccount},
+		{d.GatedQueries, rowAuthzArgGatedQueries},
 	} {
 		if m.set && d.Tier != RowAuthzOwned {
 			return "", fmt.Errorf("@%s: %s is an argument of the owned tier -- it has no meaning on tier %q",
@@ -867,6 +935,10 @@ func FormatRowAuthz(d RowAuthzDecl) (string, error) {
 	if d.RequiresIdentity && d.Tier != RowAuthzPublic {
 		return "", fmt.Errorf("@%s: %s is an argument of the public tier -- it has no meaning on tier %q",
 			RowAuthzAnnotation, rowAuthzArgRequiresIdentity, d.Tier)
+	}
+	if d.Reason != "" && d.Tier != RowAuthzPublic {
+		return "", fmt.Errorf("@%s: %s is an argument of the public tier -- it has no meaning on tier %q",
+			RowAuthzAnnotation, rowAuthzArgReason, d.Tier)
 	}
 	// RankFloor relaxes the read of the CLUSTER-OWNER and OWNED tiers and means
 	// nothing on any other, and is refused rather than dropped for the same
@@ -890,9 +962,15 @@ func FormatRowAuthz(d RowAuthzDecl) (string, error) {
 	}
 	switch d.Tier {
 	case RowAuthzPublic:
+		out := fmt.Sprintf("@%s(%s", RowAuthzAnnotation, d.Tier)
 		if d.RequiresIdentity {
-			return fmt.Sprintf("@%s(%s, %s)", RowAuthzAnnotation, d.Tier, rowAuthzArgRequiresIdentity), nil
+			out += ", " + rowAuthzArgRequiresIdentity
 		}
+		if d.Reason != "" {
+			out += fmt.Sprintf(", %s=%s", rowAuthzArgReason, QuoteString(d.Reason))
+		}
+		return out + ")", nil
+	case RowAuthzGatedQueries:
 		return fmt.Sprintf("@%s(%s)", RowAuthzAnnotation, d.Tier), nil
 	case RowAuthzClusterOwner:
 		if d.RankFloor != "" {
@@ -930,6 +1008,9 @@ func FormatRowAuthz(d RowAuthzDecl) (string, error) {
 		// newer, and `clusterOwner` stays last on every declaration.
 		if d.RankFloor != "" {
 			out += fmt.Sprintf(", %s=%q", rowAuthzArgRankFloor, d.RankFloor)
+		}
+		if d.GatedQueries {
+			out += ", " + rowAuthzArgGatedQueries
 		}
 		if d.ClusterOwnerBypass {
 			out += ", " + rowAuthzArgClusterOwner

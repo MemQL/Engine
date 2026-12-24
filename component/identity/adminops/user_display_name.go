@@ -17,7 +17,7 @@ import (
 func (s *Service) SetUserDisplayName(ctx context.Context, userID, displayName string) Result {
 	userID, displayName = strings.TrimSpace(userID), strings.TrimSpace(displayName)
 	detail := map[string]any{"userId": userID, "displayName": displayName}
-	act, refusal, allowed := s.authorize(ctx, "changing a display name", detail)
+	act, refusal, allowed := s.authorizeChange(ctx, "changing a display name", detail)
 	if !allowed {
 		return refusal
 	}

@@ -24,9 +24,10 @@ import (
 const v1TreeFixtureDomain = "mutvone"
 
 // v1TreeFixtureConcepts is the fixture's one concept: scalars, a list, and a
-// nested object, with no row-authz tier so the writes need no owner match.
+// nested object, each row its writer's own, which every mutation below stamps.
 const v1TreeFixtureConcepts = `
 /// The row the edition-2026 mutation tests write.
+@rowAuthz(owner="ownerUserId")
 concept probe {
   ownerUserId  string!   @description("The caller, stamped from the actor.")
   title        string!   @description("A required field.")

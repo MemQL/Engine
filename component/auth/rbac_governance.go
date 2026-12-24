@@ -25,6 +25,10 @@ package auth
 //     owner. An owner manages everyone, but a non-owner -- however high-ranked
 //     -- can never edit an owner. (Mirrors the legacy "admin sees everyone
 //     except owners" + "owner can't be managed by non-owner" carve-outs.)
+//   - unknown-role principal (the target's row names a role this node does not
+//     know): editable ONLY by an owner, and by themselves. Nothing says who
+//     outranks them. CompareRank is where every comparison of two people's
+//     ranks takes this from, here and in the packages that ask one of their own.
 //   - owner self-demotion lockout: an owner cannot delete/demote THEMSELVES
 //     via this path (prevents the last owner locking the cluster out). Mirrors
 //     CanDeleteUser's owner-self guard.
@@ -37,8 +41,10 @@ package auth
 //
 // All inputs are plain values (ranks + ids + an owner flag) so the core is
 // pure and DB-free -- the caller resolves ranks from the role catalog
-// (roleBySlug) before calling. This keeps the security-critical arithmetic in
-// one unit-tested place.
+// (roleBySlug, or PrincipalOf for the name of a role) before calling. This
+// keeps the security-critical arithmetic in one unit-tested place.
+
+import "cmp"
 
 // Principal is the minimal projection of an actor or target the governance
 // core needs: who they are (UserId), how privileged (Rank, higher == more),
@@ -48,6 +54,37 @@ type Principal struct {
 	UserId  string
 	Rank    int
 	IsOwner bool
+	// RoleUnknown says that their row names a role this node does not know: one
+	// that was made a moment ago and is still to be read here, or one that
+	// nobody made. Rank is 0 then, which is what the role gives them, and no
+	// statement about how high they stand. No role at all is not an unknown one.
+	RoleUnknown bool
+}
+
+// PrincipalOf is the person whose row names roleSlug.
+//
+// The name is folded, because the row's value reaches a caller as it is stored,
+// and on the compiled mirror a slug in another spelling is not one.
+func PrincipalOf(userID, roleSlug string) Principal {
+	slug := normalizeSlug(roleSlug)
+	rank, known := roleStanding(Role(slug))
+	return Principal{UserId: userID, Rank: rank, IsOwner: slug == string(RoleOwner), RoleUnknown: !known && slug != ""}
+}
+
+// CompareRank is how an actor stands to a person by rank: above them (positive),
+// level with them (0) or below them (negative).
+//
+// NOBODY IS ABOVE A PERSON WHOSE ROLE IS NOT KNOWN, BUT AN OWNER. A rank of 0
+// for want of knowing would put them below everybody who has one.
+func CompareRank(actor, target Principal) int {
+	switch {
+	case !target.RoleUnknown:
+		return cmp.Compare(actor.Rank, target.Rank)
+	case actor.IsOwner:
+		return 1
+	default:
+		return -1
+	}
 }
 
 // GovernVerb is the verb being applied to the target principal. Mirrors the
@@ -104,8 +141,12 @@ func GovernPrincipal(actor, target Principal, verb GovernVerb) bool {
 // with the owner carve-outs:
 //   - target is an owner: only an owner may manage it.
 //   - delete/demote self as an owner: forbidden (lockout guard).
+//
+// Self is asked of the bare ids: a token can have the bare form of its person's
+// id and their row the canonical one.
 func canManagePrincipal(actor, target Principal, verb GovernVerb) bool {
-	self := actor.UserId != "" && actor.UserId == target.UserId
+	person := bareUserId(actor.UserId)
+	self := person != "" && person == bareUserId(target.UserId)
 
 	// Owner target is editable only by an owner. This wins over rank: even a
 	// higher-ranked non-owner (there is none above owner in the base model,
@@ -137,7 +178,7 @@ func canManagePrincipal(actor, target Principal, verb GovernVerb) bool {
 	}
 
 	// Relational rank rule: strictly outrank the target.
-	return actor.Rank > target.Rank
+	return CompareRank(actor, target) > 0
 }
 
 // CanCreatePrincipal expresses the create != update split: creating a

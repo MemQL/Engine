@@ -4,38 +4,18 @@
 // ===========================================================================
 // WHY THIS PACKAGE EXISTS AT ALL
 // ===========================================================================
-// Every write below already had a MemQL mutation -- updateUser,
-// revokePATIdentity, revokeNodeTokenIdentity, updateClusterSettings -- and the
-// portal could have called each one directly over the ordinary query surface.
-// That would have deleted the gate rather than moved it.
+// Every write below is an administrator acting on SOMEBODY ELSE'S record: their
+// profile and role, their tokens and badge, or the settings everybody signs in
+// under. The concepts are @serverWritten (dsl/identity/concepts.memql), so no
+// client calls the mutations that write them, whatever its role, and who owns
+// the row is the wrong question to ask: what decides is who the administrator
+// is, whom they outrank (refuseOutrankedTarget) and what the record says. That
+// is asked here, and the server makes the write once it has been.
 //
-// A MemQL mutation cannot carry a role predicate. `filter` is a read
-// construct and there is no mutation-side spec. Row-authz does not fill the
-// gap either, for two reasons that survive it having become real: it enforces
-// OWNERSHIP (memql#3174 refuses a write whose target row's declared owner is
-// not the actor), which is the wrong axis for writes whose entire purpose is
-// an admin editing SOMEBODY ELSE'S row; and `v1:identity:user` deliberately
-// declares no tier at all -- `owned` would narrow an admin's user list to the
-// admin's own row and break the pre-actor lookups that build the actor in the
-// first place (memql#3349 / #3350, argued at the concept in
-// dsl/identity/concepts.memql). This comment used to say instead that
-// enforcement did not exist, which had been false since memql#3172 (swept in
-// memql#3987) and made the gate below look like a stopgap for something about
-// to arrive. It is not. So the owner/admin rule these writes ran under was the
-// old admin console's HTTP ROUTE and nothing else:
-//
-//   - updateUser is @serverOnly (memql#2991) -- it names a target id AND takes
-//     a payload SPLAT that can carry `role`, so validateMutationCallerArgs is
-//     structurally blind to it. There is no client-reachable seam at all.
-//   - revokePATIdentity and updateClusterSettings take an arbitrary target and
-//     apply no predicate, and the coarse write check admits every role from
-//     `writer` up. A writer calling either over the stream would succeed where
-//     the console demanded admin.
-//
-// The gate therefore stays in Go, where it already lived, and moves from an
-// HTTP middleware to this package: ONE implementation, one audit trail, one
-// place to read the rule. component/grpc/identity_admin_handlers.go is a thin
-// envelope translator over it and holds no policy of its own.
+// It is ONE implementation, one audit trail, one place to read the rule.
+// component/grpc/identity_admin_handlers.go and badge_handlers.go are thin
+// envelope translators over it and hold no policy of their own, and the
+// builtins of integrations/identity reach it the same way.
 //
 // ===========================================================================
 // WHAT "AUDITED" MEANS HERE
@@ -43,10 +23,12 @@
 // Every call emits exactly one v1:identity:auditEvent, INCLUDING a refusal --
 // the refusal writes the same `admin_auth_forbidden` event with the same
 // `role_not_admin` failure reason that component/identity/admin/auth.go wrote,
-// so a trail an operator greps is unbroken across the move. Each success emits
-// the same action name its old console handler emitted (user_profile_edited,
-// user_role_changed, user_suspended, user_unsuspended, pat_revoked_admin,
-// node_token_revoked_admin, cluster_settings_updated) for the same reason.
+// so a trail an operator greps is unbroken across the move. A gate that asks for
+// something else (authorizeAdmission, authorizeChange) records a reason of its
+// own. Each success emits the same action name its old console handler emitted
+// (user_profile_edited, user_role_changed, user_suspended, user_unsuspended,
+// pat_revoked_admin, node_token_revoked_admin, cluster_settings_updated) for the
+// same reason.
 //
 // The event's correlation id comes back on every Result, refusals included: an
 // operator arguing about a denial needs its id as much as one reconciling a
@@ -78,6 +60,7 @@ const (
 	CodeOK              = 0
 	CodeInvalidArgument = 3
 	CodeNotFound        = 5
+	CodeAlreadyExists   = 6
 	// CodeFailedPrecondition is the cluster-state refusal: the request is
 	// well-formed and the caller is entitled, but the cluster is not in a
 	// state where the operation means anything -- rotating a recovery key on a
@@ -107,6 +90,14 @@ type Result struct {
 	AuditEventId string
 	// One line describing what changed, for the console's status line.
 	Message string
+	// Reason is why the call was refused, in the word its audit event records.
+	// A client keys its own words on it, because the sentence above may be
+	// reworded. Empty when nothing was refused, and on a refusal of an operation
+	// that names none yet.
+	Reason string
+	// Unchanged says that what was asked for was so already, and that nothing was
+	// written.
+	Unchanged bool
 
 	// RecoveryKey is the SECOND field on this Result that carries a credential,
 	// set by exactly one operation (RotateRecoveryKey, memql#3970).
@@ -189,6 +180,23 @@ func ok(auditID, message string) Result {
 
 func fail(code int32, auditID, message string) Result {
 	return Result{Code: code, AuditEventId: auditID, ErrorMessage: message}
+}
+
+// refuse records a refusal and answers it with the reason its event records.
+func (s *Service) refuse(
+	ctx context.Context,
+	code int32,
+	action string,
+	act actor,
+	targetID, targetEmail string,
+	detail map[string]any,
+	outcome identity.AuditOutcome,
+	reason, message string,
+) Result {
+	result := fail(code, s.emit(ctx, identity.AuditCategoryAdmin, action, act, targetID, targetEmail,
+		detail, outcome, reason), message)
+	result.Reason = reason
+	return result
 }
 
 // AccessRequestStore is what a review needs of the access-request rows: the
@@ -370,17 +378,51 @@ func (s *Service) authorize(ctx context.Context, verb string, detail map[string]
 // recovery-key rotation too. Splitting per operation is the shape
 // component/deploycontrol already uses for the same reason.
 //
-// Everything NOT named here keeps the owner/admin gate. When adding an
-// operation, `authorize` is the default and this is the deliberate exception;
-// an op that silently picks this one widens the surface.
+// Everything NOT named here keeps the owner/admin gate, or asks for the right
+// its declaration names (authorizeChange). When adding an operation, `authorize`
+// is the default and this is the deliberate exception; an op that silently picks
+// this one widens the surface.
 func (s *Service) authorizeAdmission(ctx context.Context, verb string, detail map[string]any) (actor, Result, bool) {
 	return s.authorizeWith(ctx, verb, detail, auth.CanAdmitPeople,
 		"the owner, admin, or developer role", "role_cannot_admit")
 }
 
-// authorizeWith is the one implementation both gates share: resolve the
-// caller, apply the predicate, and on refusal write the single audit event and
-// build the Result the caller returns verbatim.
+// authorizeChange asks for the right that three operations are declared for, `update` on
+// `principal`: setUserDisplayName, revokeUserSession and cancelUserDeletion
+// (dsl/identity/builtins.memql) each change a person who is there. It asks as a
+// declaration does (auth.CapableFor), by the caller's role and by what was granted to them
+// or kept from them beside it, so the two never answer one caller differently. A call with
+// the server's origin is asked here alone.
+//
+// The refusal names the right, and has the code that a declaration's has.
+func (s *Service) authorizeChange(ctx context.Context, verb string, detail map[string]any) (actor, Result, bool) {
+	act, refusal, resolved := s.resolvedCaller(ctx, detail)
+	if !resolved {
+		return actor{}, refusal, false
+	}
+	subject, _ := auth.SubjectFromContext(ctx)
+	if !auth.CapableFor(ctx, subject, auth.VerbUpdate, auth.ResourcePrincipal) {
+		return actor{}, s.refuse(ctx, CodePermissionDenied, "admin_auth_forbidden", act, "", "", detail,
+			identity.AuditOutcomeBlocked, memqlengine.CodeCapabilityNotHeld, fmt.Sprintf(
+				"identity admin: %s requires `%s` on `%s`, which you do not hold", verb, auth.VerbUpdate, auth.ResourcePrincipal)), false
+	}
+	return act, Result{}, true
+}
+
+// resolvedCaller is who calls, or the refusal of a call that nobody is behind.
+func (s *Service) resolvedCaller(ctx context.Context, detail map[string]any) (actor, Result, bool) {
+	act, resolved := resolveActor(ctx)
+	if !resolved {
+		return actor{}, s.refuse(ctx, CodeUnauthenticated, "admin_auth_forbidden", actor{}, "", "", detail,
+			identity.AuditOutcomeBlocked, "no_authenticated_actor",
+			"identity admin: no authenticated caller on this connection"), false
+	}
+	return act, Result{}, true
+}
+
+// authorizeWith is the one implementation the gates that go by a role share:
+// resolve the caller, apply the predicate, and on refusal write the single audit
+// event and build the Result the caller returns verbatim.
 //
 // `refusalReason` differs per gate on purpose: `role_not_admin` has meant
 // "below owner/admin" since the /admin routes wrote it, and reusing it for a
@@ -394,39 +436,21 @@ func (s *Service) authorizeWith(
 	describe string,
 	refusalReason string,
 ) (actor, Result, bool) {
-	act, resolved := resolveActor(ctx)
+	act, refusal, resolved := s.resolvedCaller(ctx, detail)
 	if !resolved {
-		eventID := s.emit(ctx, identity.AuditCategoryAdmin, "admin_auth_forbidden", actor{}, "", "", detail,
-			identity.AuditOutcomeBlocked, "no_authenticated_actor")
-		return actor{}, fail(CodeUnauthenticated, eventID,
-			"identity admin: no authenticated caller on this connection"), false
+		return actor{}, refusal, false
 	}
 	if !permits(act.userContext()) {
-		eventID := s.emit(ctx, identity.AuditCategoryAdmin, "admin_auth_forbidden", act, "", "", detail,
-			identity.AuditOutcomeBlocked, refusalReason)
-		return actor{}, fail(CodePermissionDenied, eventID, fmt.Sprintf(
-			"identity admin: %s requires %s (you hold %q)", verb, describe, act.role)), false
+		return actor{}, s.refuse(ctx, CodePermissionDenied, "admin_auth_forbidden", act, "", "", detail,
+			identity.AuditOutcomeBlocked, refusalReason, fmt.Sprintf(
+				"identity admin: %s requires %s (you hold %q)", verb, describe, act.role)), false
 	}
 	return act, Result{}, true
 }
 
 // principalOf projects a (userId, role) pair into the governance core's
 // Principal, resolving the rank through the cluster's one ladder.
-//
-// The role is lowercased because auth.RoleRank matches slugs EXACTLY and the
-// identity resolver stamps AccessContext.Role straight off the user row
-// without folding case. An unfolded value would rank 0, which for a TARGET
-// reads as "the least privileged person in the cluster" -- the fail-OPEN
-// direction on a guard whose whole job is to refuse a target that outranks the
-// caller.
-func principalOf(userID, role string) auth.Principal {
-	slug := strings.ToLower(strings.TrimSpace(role))
-	return auth.Principal{
-		UserId:  userID,
-		Rank:    auth.RoleRank(auth.Role(slug)),
-		IsOwner: slug == string(auth.RoleOwner),
-	}
-}
+func principalOf(userID, role string) auth.Principal { return auth.PrincipalOf(userID, role) }
 
 // refuseOutrankedTarget applies the RANK TREE to a write that names another
 // person, and answers the refusal to return when the caller may not act on them.
@@ -451,9 +475,36 @@ func (s *Service) refuseOutrankedTarget(ctx context.Context, action string, act 
 		return Result{}, false
 	}
 	detail["targetRole"] = strings.ToLower(strings.TrimSpace(user.Role))
-	return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, action,
-		act, user.ID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, "target_outranks_caller"),
+	return s.refuse(ctx, CodePermissionDenied, action, act, user.ID, user.PrimaryEmail, detail,
+		identity.AuditOutcomeBlocked, "target_outranks_caller",
 		"identity admin: that account is not one your role may act on"), true
+}
+
+// signInHolder reads whose session, personal access token or badge an operation
+// is about to end, and applies the rank tree to them. When refused is true, the
+// Result is the operation's answer.
+//
+// The person is read whatever their state: what a suspended person signs in
+// with is ended like anybody's, and the event names who they are. Somebody who
+// is not there has no rank to compare, so theirs is an owner's to end. A read
+// that failed says nothing about anybody, so it is answered and recorded as a
+// failure, whoever asks.
+func (s *Service) signInHolder(ctx context.Context, action string, act actor, userID string, detail map[string]any) (_ *userRow, _ Result, refused bool) {
+	user, err := s.userByIdIncludingInactive(ctx, userID)
+	if err != nil {
+		return nil, s.finish(ctx, identity.AuditCategoryAdmin, action, act, userID, "", detail, "", err), true
+	}
+	if user == nil {
+		if principalOf(act.userID, string(act.role)).IsOwner {
+			return &userRow{ID: userID}, Result{}, false
+		}
+		return nil, s.refuse(ctx, CodePermissionDenied, action, act, userID, "", detail,
+			identity.AuditOutcomeBlocked, "target_rank_unknown",
+			"identity admin: the account is not there any more, so only an owner may act on what it signed in with"), true
+	}
+	detail["targetRole"] = strings.ToLower(strings.TrimSpace(user.Role))
+	refusal, refused := s.refuseOutrankedTarget(ctx, action, act, user, detail)
+	return user, refusal, refused
 }
 
 // clientPersonAuthority is the engine's answer to whether the caller may act
@@ -708,6 +759,14 @@ func (s *Service) SetUserRole(ctx context.Context, userId, role string) Result {
 // One operation for both, because they are one decision with two values. The
 // old console needed two routes only because an HTML form cannot carry a
 // boolean without a hidden input.
+//
+// Lifting the suspension is how the person comes back, as who they were. Nobody
+// new is made for their address meanwhile (identity.ErrPersonSuspended). It
+// lifts a suspension and nothing else: whoever was deleted, or is inactive and
+// was never suspended, stays as they are.
+//
+// WHAT THE PERSON HAD WORKS AGAIN, and the answer says so: a suspension ends
+// nothing of it, so whatever is not to come back is ended by itself.
 func (s *Service) SetUserSuspended(ctx context.Context, userId string, suspended bool, reason string) Result {
 	userID := strings.TrimSpace(userId)
 	action := "user_unsuspended"
@@ -728,7 +787,11 @@ func (s *Service) SetUserSuspended(ctx context.Context, userId string, suspended
 			"identity admin: userId is required")
 	}
 
-	user, err := s.userById(ctx, userID)
+	find := s.userById
+	if !suspended {
+		find = s.userByIdIncludingInactive
+	}
+	user, err := find(ctx, userID)
 	if err != nil || user == nil {
 		return s.notFound(ctx, action, act, userID, detail, err)
 	}
@@ -736,20 +799,73 @@ func (s *Service) SetUserSuspended(ctx context.Context, userId string, suspended
 		return refusal
 	}
 
-	message := "Suspension lifted."
+	message := "Suspension lifted. What this person had works again: sessions that have not run out, " +
+		"passkeys, badges, personal access tokens, groups and permissions."
 	if suspended {
 		user.SuspendedAt = s.Now().Format(time.RFC3339Nano)
 		user.SuspendedReason = strings.TrimSpace(reason)
 		user.Active = false
 		message = "Account suspended."
 	} else {
+		if refusal, refused := s.refuseToLift(ctx, action, act, user, detail); refused {
+			return refusal
+		}
 		user.SuspendedAt = ""
 		user.SuspendedReason = ""
 		user.Active = true
 	}
 
-	return s.finish(ctx, identity.AuditCategoryAdmin, action, act, userID, user.PrimaryEmail,
-		detail, message, s.writeUser(ctx, user))
+	err = s.writeUser(ctx, user)
+	if memqlengine.IsRowVersionChanged(err) {
+		return s.refuse(ctx, CodeFailedPrecondition, action, act, user.ID, user.PrimaryEmail, detail,
+			identity.AuditOutcomeFailure, "user_version_changed",
+			"identity admin: the user changed, so read the current user and try again")
+	}
+	return s.finish(ctx, identity.AuditCategoryAdmin, action, act, user.ID, user.PrimaryEmail,
+		detail, message, err)
+}
+
+// refuseToLift answers the refusal to return when this account has no
+// suspension to lift, and when it stays: the caller's own, one with a deletion
+// that is pending, and one whose address somebody active has. Nothing in the
+// store keeps an address to one person, so two may have it, and one of them
+// comes in.
+func (s *Service) refuseToLift(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
+	// An account that was deleted has no address any more (deleteUserHard).
+	if user.SuspendedAt == "" || user.PrimaryEmail == "" {
+		return s.refuse(ctx, CodeFailedPrecondition, action, act, user.ID, user.PrimaryEmail, detail,
+			identity.AuditOutcomeFailure, "not_suspended",
+			"identity admin: this account has no suspension to lift"), true
+	}
+	// The rank rule lets everybody manage themselves, and a suspension is what
+	// somebody else decided about them.
+	if memqlengine.BareShortId(act.userID) == memqlengine.BareShortId(user.ID) {
+		return s.refuse(ctx, CodePermissionDenied, action, act, user.ID, user.PrimaryEmail, detail,
+			identity.AuditOutcomeBlocked, "own_suspension",
+			"identity admin: nobody lifts their own suspension, so another administrator has to"), true
+	}
+	// The sweep passes over somebody who is suspended, so it would delete the
+	// account as soon as they are back (CancelUserDeletion).
+	if user.DeletionScheduledAt != "" {
+		detail["deletionScheduledAt"] = user.DeletionScheduledAt
+		return s.refuse(ctx, CodeFailedPrecondition, action, act, user.ID, user.PrimaryEmail, detail,
+			identity.AuditOutcomeFailure, "deletion_pending",
+			"identity admin: the deletion of this account is pending and would be carried out, so call it off first"), true
+	}
+	store := &identity.Store{Engine: s.Engine, Logger: s.Logger}
+	people, err := store.UsersByEmailIncludingInactive(ctx, user.PrimaryEmail)
+	if err != nil {
+		return s.finish(ctx, identity.AuditCategoryAdmin, action, act, user.ID, user.PrimaryEmail, detail, "", err), true
+	}
+	for _, other := range people {
+		if other.Active && memqlengine.BareShortId(other.ID) != memqlengine.BareShortId(user.ID) {
+			detail["activeUserId"] = other.ID
+			return s.refuse(ctx, CodeFailedPrecondition, action, act, user.ID, user.PrimaryEmail, detail,
+				identity.AuditOutcomeFailure, "address_in_use",
+				"identity admin: another account with this address is active, and lifting this suspension would leave two people behind one address"), true
+		}
+	}
+	return Result{}, false
 }
 
 func (s *Service) notFound(ctx context.Context, action string, act actor, userID string,
@@ -804,17 +920,13 @@ func (s *Service) RevokePersonalAccessToken(ctx context.Context, identityId stri
 	detail["label"] = row.Label
 
 	// The token belongs to a person, so revoking it answers to the rank tree
-	// like every other write that names one. A token whose person cannot be
-	// read is an OWNER's to revoke: an unresolvable rank denies.
-	user, err := s.userById(ctx, row.UserId)
-	if err != nil || user == nil {
-		user = &userRow{ID: row.UserId, Role: string(auth.RoleOwner)}
-	}
-	if refusal, refused := s.refuseOutrankedTarget(ctx, "pat_revoked_admin", act, user, detail); refused {
+	// like every other write that names one.
+	user, refusal, refused := s.signInHolder(ctx, "pat_revoked_admin", act, row.UserId, detail)
+	if refused {
 		return refusal
 	}
 
-	return s.finish(ctx, identity.AuditCategoryAdmin, "pat_revoked_admin", act, row.UserId, "",
+	return s.finish(ctx, identity.AuditCategoryAdmin, "pat_revoked_admin", act, user.ID, user.PrimaryEmail,
 		detail, "Token revoked.", store.Revoke(internal, target))
 }
 
@@ -947,7 +1059,7 @@ func (s *Service) UpdateClusterSettings(ctx context.Context, in ClusterSettings)
 		in.InvitationTTLDays,
 		quote(in.RefreshCookieSameSite),
 	)
-	_, err := s.Engine.Execute(ctx, q)
+	_, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
 
 	return s.finish(ctx, identity.AuditCategoryConfiguration, "cluster_settings_updated", act, "", "",
 		detail, "Settings saved.", err)
@@ -1027,6 +1139,9 @@ type userRow struct {
 	Active          bool
 	SuspendedAt     string
 	SuspendedReason string
+	// DeletionScheduledAt is when the person asked for their account's deletion.
+	// It is read and never written back with the row (writeUser).
+	DeletionScheduledAt string
 
 	// SharedMailbox / SignInPolicy are the two magic-link hardening fields
 	// (memql#4304). Read here so writeUser's read-merge-write does not blank
@@ -1036,7 +1151,7 @@ type userRow struct {
 	SignInPolicy  string
 }
 
-// userById reads one person by id.
+// userById reads one active person by id.
 //
 // userByIdSystem is @serverOnly and takes a caller-supplied id, so this is a
 // cross-user read by construction and the internal-origin stamp is what makes
@@ -1044,8 +1159,22 @@ type userRow struct {
 // anyone below owner/admin -- every caller of this method is downstream of
 // that check in the same function. Do not call it from a path that is not.
 func (s *Service) userById(ctx context.Context, userID string) (*userRow, error) {
-	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(memqlengine.ContextWithFreshRead(ctx)),
-		fmt.Sprintf(`query userByIdSystem(userId: %s)`, quote(userID)))
+	return s.readUser(ctx, fmt.Sprintf(`query userByIdSystem(userId: %s)`, quote(userID)))
+}
+
+// userByIdIncludingInactive is userById for somebody suspended as well, and
+// answers to the same rule: authorize() comes first. It is for ending what a
+// person signs in with and for calling off the deletion of their account, which
+// a suspension does not change, and for lifting the suspension. An operation
+// that edits the person's profile, role or sign-in reads userById.
+func (s *Service) userByIdIncludingInactive(ctx context.Context, userID string) (*userRow, error) {
+	return s.readUser(ctx, fmt.Sprintf(`query userByIdIncludingInactive(userId: %s)`, quote(userID)))
+}
+
+// readUser runs one of the two reads above and answers its person, or nil when
+// it finds nobody.
+func (s *Service) readUser(ctx context.Context, query string) (*userRow, error) {
+	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(memqlengine.ContextWithFreshRead(ctx)), query)
 	if err != nil {
 		return nil, err
 	}
@@ -1093,7 +1222,9 @@ func (s *Service) userById(ctx context.Context, userID string) (*userRow, error)
 		Active:          boolean("active", true),
 		SuspendedAt:     str("suspendedAt"),
 		SuspendedReason: str("suspendedReason"),
-		SharedMailbox:   boolean("sharedMailbox", false),
+
+		DeletionScheduledAt: str("deletionScheduledAt"),
+		SharedMailbox:       boolean("sharedMailbox", false),
 		// signInPolicy defaults to "any" on the concept; a row written before
 		// the field existed carries nothing, and the safe reading of a missing
 		// policy is the permissive one -- treating absence as passkey_only

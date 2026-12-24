@@ -10,8 +10,9 @@ import (
 )
 
 // streamSourceAddress is the network address the request on this stream came
-// from, for SECURITY RECORDS: the identity admin audit events and the
-// enrolment link's row (TestAnAdminActionNamesTheAddressItCameFrom).
+// from, for SECURITY RECORDS: the identity admin audit events, the enrolment
+// link's row (TestAnAdminActionNamesTheAddressItCameFrom) and the event of a
+// session that is ended here (TestAnEndedSessionIsOnTheTrail).
 //
 // Three sources, first that answers:
 //

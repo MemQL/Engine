@@ -35,7 +35,8 @@ const (
 // rotateFakeEngine answers the reads and writes the rotation path drives.
 // Query strings are matched by construct name; nothing here parses MemQL, so
 // the parse-level coverage lives in component/identity/activity_sink_test.go
-// and component/grpc/render_query_args_parse_test.go instead.
+// and, for a session's own statements, component/identity/session_statements_test.go
+// instead.
 type rotateFakeEngine struct {
 	mu sync.Mutex
 
@@ -43,6 +44,8 @@ type rotateFakeEngine struct {
 	prevHash string
 	prevAt   time.Time
 	revoked  bool
+	// bySubject makes the session one that names its person by the subject alone.
+	bySubject bool
 
 	// retiredHashes maps a retired refresh-token hash to the session it
 	// belonged to -- what an authActivity row records, seen from the lookup's
@@ -89,11 +92,10 @@ func (f *rotateFakeEngine) Execute(_ context.Context, q string) (*memqlengine.Ex
 		node := &memqlv1.MemoryNode{
 			Id: "v1:identity:authActivity:act-1",
 			Payload: &structpb.Struct{Fields: map[string]*structpb.Value{
-				"id":               structpb.NewStringValue("v1:identity:authActivity:act-1"),
-				"sessionId":        structpb.NewStringValue(sess),
-				"actorUserId":      structpb.NewStringValue(testUserId),
-				"retiredTokenHash": structpb.NewStringValue(hash),
-				"occurredAt":       structpb.NewStringValue("2026-08-23T09:00:00Z"),
+				"id":          structpb.NewStringValue("v1:identity:authActivity:act-1"),
+				"sessionId":   structpb.NewStringValue(sess),
+				"actorUserId": structpb.NewStringValue(testUserId),
+				"occurredAt":  structpb.NewStringValue("2026-08-23T09:00:00Z"),
 			}},
 		}
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{node}}}, nil
@@ -138,9 +140,13 @@ func (f *rotateFakeEngine) Execute(_ context.Context, q string) (*memqlengine.Ex
 }
 
 func (f *rotateFakeEngine) sessionBundle() *memqlengine.ExecuteResult {
+	person := "userId"
+	if f.bySubject {
+		person = "subject"
+	}
 	fields := map[string]*structpb.Value{
 		"id":                       structpb.NewStringValue(testSessionId),
-		"userId":                   structpb.NewStringValue(testUserId),
+		person:                     structpb.NewStringValue(testUserId),
 		"refreshTokenHash":         structpb.NewStringValue(f.curHash),
 		"previousRefreshTokenHash": structpb.NewStringValue(f.prevHash),
 		"clientLabel":              structpb.NewStringValue("A browser on Linux"),
@@ -277,7 +283,8 @@ func TestRotationWritesActivityNotAudit(t *testing.T) {
 	}
 }
 
-// A refusal is a mechanic too.
+// A refusal is a mechanic too. This one names nobody, so a node has it on its own log
+// alone.
 func TestBlockedRotationWritesActivity(t *testing.T) {
 	eng := &rotateFakeEngine{curHash: "not-the-presented-hash", retiredHashes: map[string]string{}}
 	r, audit := newRotator(t, eng)
@@ -473,7 +480,7 @@ func TestReplayOlderThanTheActivityWindowFallsBackToSessionNotFound(t *testing.T
 		}
 	}
 	if blocked == 0 {
-		t.Error("no session_not_found activity row for the aged-out replay")
+		t.Error("no session_not_found event for the aged-out replay")
 	}
 }
 
@@ -544,6 +551,37 @@ func TestRotationRefusesAPersonWhoIsNoLongerActive(t *testing.T) {
 			t.Fatalf("Rotate after the suspension was lifted = (%v, %v)", res, err)
 		}
 	})
+}
+
+// THE ACTIVITY NAMES THE PERSON, also of a session that names them by its subject
+// alone, as an older engine wrote it. Such a session is not refreshed, and its person
+// can read that somebody tried. The row of a suspended person is not found, so the
+// session alone says whose it is.
+func TestARefusedRefreshNamesThePersonOfTheSession(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		suspended bool
+		email     string
+	}{
+		{"active", false, testUserEmail},
+		{"suspended", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng, plain := seedSession(t)
+			eng.bySubject, eng.personInactive = true, tc.suspended
+			r, audit := newRotator(t, eng)
+			if _, err := r.Rotate(context.Background(), RotateInput{PresentedRefreshToken: plain}); !errors.Is(err, ErrPersonInactive) {
+				t.Fatalf("Rotate = %v, want ErrPersonInactive", err)
+			}
+			activity := audit.onStream(identity.StreamActivity)
+			if len(activity) != 1 || activity[0].Action != "session_refresh_blocked" {
+				t.Fatalf("activity = %+v, want one session_refresh_blocked", activity)
+			}
+			if ev := activity[0]; ev.ActorUserId != testUserId || ev.ActorEmail != tc.email {
+				t.Errorf("it names (%q, %q), want (%q, %q)", ev.ActorUserId, ev.ActorEmail, testUserId, tc.email)
+			}
+		})
+	}
 }
 
 // A PERSON WHOSE ROW COULD NOT BE READ IS NOT A DEACTIVATED PERSON.

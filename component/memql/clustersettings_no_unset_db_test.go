@@ -43,7 +43,7 @@ func TestNoUnset_CreateClusterSettings_CannotBlankBootstrappedAt(t *testing.T) {
 	const conceptName = "v1:identity:clusterSettings"
 	settingsId := "cs-" + uniqueSuffix("create")
 
-	storedId := runMutation(t, ctx, eng, "createClusterSettings", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createClusterSettings", map[string]any{
 		"id":                  settingsId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",
@@ -54,7 +54,7 @@ func TestNoUnset_CreateClusterSettings_CannotBlankBootstrappedAt(t *testing.T) {
 		"seed row must start out bootstrapped")
 
 	// The clobber: same id, no bootstrappedAt arg.
-	runMutation(t, ctx, eng, "createClusterSettings", map[string]any{
+	runServerMutation(t, ctx, eng, "createClusterSettings", map[string]any{
 		"id":                  storedId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",
@@ -76,14 +76,14 @@ func TestNoUnset_UpdateClusterSettings_CannotBlankBootstrappedAt(t *testing.T) {
 	const conceptName = "v1:identity:clusterSettings"
 	settingsId := "cs-" + uniqueSuffix("update")
 
-	storedId := runMutation(t, ctx, eng, "createClusterSettings", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createClusterSettings", map[string]any{
 		"id":                  settingsId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",
 		"bootstrappedAt":      bootstrapStamp,
 	})
 
-	runMutation(t, ctx, eng, "updateClusterSettings", map[string]any{
+	runServerMutation(t, ctx, eng, "updateClusterSettings", map[string]any{
 		"id":                  storedId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",
@@ -105,7 +105,7 @@ func TestNoUnset_StampingStillWorks(t *testing.T) {
 	settingsId := "cs-" + uniqueSuffix("stamp")
 
 	// Fresh, unclaimed row: bootstrappedAt empty.
-	storedId := runMutation(t, ctx, eng, "createClusterSettings", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createClusterSettings", map[string]any{
 		"id":                  settingsId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",
@@ -114,7 +114,7 @@ func TestNoUnset_StampingStillWorks(t *testing.T) {
 	require.Equal(t, "", before["bootstrappedAt"], "a fresh row starts unclaimed")
 
 	// The stamp lands.
-	runMutation(t, ctx, eng, "updateClusterSettings", map[string]any{
+	runServerMutation(t, ctx, eng, "updateClusterSettings", map[string]any{
 		"id":                  storedId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",

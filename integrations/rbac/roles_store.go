@@ -163,8 +163,9 @@ func (i *Integration) readGrants(ctx context.Context, slug string) ([]componentA
 	return out, nil
 }
 
-// holdersOf counts the ACTIVE users currently carrying a role slug or one of
-// its aliases.
+// holdersOf counts the users currently carrying a role slug or one of its
+// aliases: whoever is active, and whoever is suspended, who has it again when
+// the suspension is lifted.
 //
 // COLLAPSED IN SQL, the same DISTINCT ON (id) ... ORDER BY id, createdAt DESC
 // component/memql's principalRoles performs, and for its reason: rows are
@@ -218,7 +219,7 @@ func (i *Integration) holdersOf(ctx context.Context, slug string) ([]string, err
 		if err := json.Unmarshal(nodes[idx].Payload, &payload); err != nil {
 			continue
 		}
-		if active, present := payload["active"].(bool); present && !active {
+		if active, present := payload["active"].(bool); present && !active && !suspended(payload) {
 			continue
 		}
 		if role, _ := payload["role"].(string); matches(role) {

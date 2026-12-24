@@ -18,11 +18,12 @@ import (
 // database test fixtures that insert `Schema: {}` rows directly do, and any
 // writer that forgot the stamp would make its rows silently unwritable.
 //
-// v1:cluster:node because it declares no row tier and updateNodeHealth is a
-// read-merge update: a minimal health transition only works if the prior row
-// is found, and the address it never restates proves the merge read it.
+// v1:cluster:node because updateNodeHealth is a read-merge update: a minimal
+// health transition only works if the prior row is found, and the address it
+// never restates proves the merge read it.
 func TestUpdateReadsAPriorRowWhoseSchemaNamesNoId(t *testing.T) {
 	eng, db, ctx := sharedReadMergeEngine(t)
+	ctx = theDeployment(ctx)
 	const conceptName = "v1:cluster:node"
 	nodeId := "node-" + uniqueSuffix("schemaless-prior")
 	storedId := conceptName + ":" + nodeId

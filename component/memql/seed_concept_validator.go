@@ -25,10 +25,8 @@ package memql
 // needs: that SOME mounted domain declares a concept of that name.
 //
 // An AMBIGUOUS name is not refused here. The write goes through
-// create<Concept>, which resolves on its own, so such a seed still
-// materializes; what an ambiguous name costs is the freshness check (every
-// boot writes a new version) and the per-user dedup lookup, which the
-// materializer already reports loudly when it happens.
+// create<Concept>, which resolves on its own, and the materializer looks for
+// the row where that mutation puts it.
 
 import (
 	"fmt"

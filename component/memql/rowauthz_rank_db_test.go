@@ -237,6 +237,41 @@ func TestADeveloperReadsAndEditsAnOwnersAccount(t *testing.T) {
 	}
 }
 
+// A statement of a client's own names no kind in its plan, and nothing in the
+// plan says that ranks decide about its rows. It is read again all the same when
+// somebody's rank has changed.
+func TestAStatementIsReadAgainWhenAnOwnerRises(t *testing.T) {
+	eng, _, _ := sharedReadMergeEngine(t)
+	suffix := uniqueSuffix("rankrise")
+	admin, colleague := "admin-"+suffix, "colleague-"+suffix
+	account := "v1:accounts:account:a-" + suffix
+	seedPrincipal(t, eng, admin, auth.RoleAdmin)
+	seedAccountOwnedBy(t, eng, colleague, auth.RoleAdmin, account, "Client "+suffix)
+
+	for _, statement := range []string{
+		fmt.Sprintf("concept==v1:accounts:account && id==%q", account),
+		fmt.Sprintf("id==%q", account),
+		fmt.Sprintf("payload.name==%q", "Client "+suffix),
+	} {
+		reads := func() int {
+			t.Helper()
+			res, err := eng.Execute(rankActorCtx(admin, auth.RoleAdmin), statement)
+			if err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+			return len(res.Bundle.GetRootIds())
+		}
+		if got := reads(); got != 1 {
+			t.Fatalf("an admin reads %d rows by %s, want the client of a colleague of the same rank", got, statement)
+		}
+		seedPrincipal(t, eng, colleague, auth.RoleDeveloper)
+		if got := reads(); got != 0 {
+			t.Errorf("the client's owner is a developer now, and an admin still reads %d rows by %s", got, statement)
+		}
+		seedPrincipal(t, eng, colleague, auth.RoleAdmin)
+	}
+}
+
 // The construct floor and the row tier are different gates, and a caller below
 // the floor gets a REFUSAL rather than an empty page.
 //

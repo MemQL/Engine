@@ -3,8 +3,10 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/magiclink"
+	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -211,5 +213,44 @@ func TestBrowserEmailTransferAcrossReplicas(t *testing.T) {
 	first, second := <-replies, <-replies
 	if !(first == 204 && second == 401 || first == 401 && second == 204) {
 		t.Fatalf("unexpected completion statuses %d and %d", first, second)
+	}
+}
+
+// A sign-in link ends in the browser's own session. Its answer is the cookies of
+// that session, with no text and no address to go to: no client's callback is
+// called, so there is nothing that could name an issuer. That is so with
+// assistants on as with assistants off, and whether the link was opened in the
+// browser that asked for it or its code was typed there.
+func TestASignInLinkAnswersWithTheBrowsersSessionAlone(t *testing.T) {
+	f, email, box, post, cookie := browserMailFixture(t, 100)
+	for state, door := range map[string]string{"assistants off": "", "assistants on": instanceDoor} {
+		for _, s := range f.servers {
+			s.Cfg.AssistantDoorURL, s.Cfg.RegisteredClients = door, []identity.RegisteredClient{helperClient}
+		}
+		for _, way := range []string{"complete", "redeem"} {
+			t.Run(way+" with "+state, func(t *testing.T) {
+				bound := cookie(post(0, "/auth/email/request", `{"email":"`+email+`"}`, nil, http.StatusNoContent), emailBinding)
+				var proof string
+				select {
+				case link := <-box:
+					proof = `{"token":"` + strings.Split(link, "#signin=")[1] + `"}`
+				case <-time.After(5 * time.Second):
+					t.Fatal("no delivery")
+				}
+				if way == "redeem" {
+					var shown struct{ Code string }
+					require.NoError(t, json.Unmarshal(post(1, "/auth/email/generate", proof, nil, http.StatusOK).Body.Bytes(), &shown))
+					proof = `{"code":"` + shown.Code + `"}`
+				}
+				answer := post(1, "/auth/email/"+way, proof, bound, http.StatusNoContent)
+				require.Empty(t, answer.Body.String())
+				require.Empty(t, answer.Header().Values("Location"))
+				var set []string
+				for _, c := range answer.Result().Cookies() {
+					set = append(set, c.Name)
+				}
+				require.ElementsMatch(t, []string{adminCookieName, refreshCookieName, sessionMarkerCookieName, emailBinding}, set)
+			})
+		}
 	}
 }

@@ -10,8 +10,16 @@ use identity.concepts.{ user }
 /// The engine admits authorized organization members and cluster operators.
 /// Creating/archive operations remain cluster-operator decisions; scoped client
 /// administration never becomes cluster administration.
-@rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner)
+///
+/// WHO WRITES IT: an operator through the four mutations named here, which carry
+/// what a person states about a client, and the server for the rest. Whether the
+/// domain is proven, who owns the account, which apps it may have and whether it
+/// is active decide who joins it and what its people may do, so no bare write
+/// sets them but the cluster owner's. That is how a client that was filed away
+/// comes back.
 @displayCard(primary="name", secondary="domain", tertiary="primaryContactEmail", status="status")
+@serverWritten(clusterOwner, through="createClientAccount, updateClientAccount, archiveClientAccount, configureAccountDomains")
+@rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner)
 @composable(as="client", fields="name,domain,primaryContactEmail,status", list="clientAccountsAll")
 @belongsTo(cluster)
 concept account {

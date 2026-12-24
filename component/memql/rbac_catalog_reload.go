@@ -44,6 +44,9 @@ import (
 //     cleared immediately before a reload begins, so a mark set later is a
 //     reload still to come.
 //
+// Two more ask in the same way, for what no event told this node: the end of
+// its sweep of the seeds (globalSeedsSwept) and the clock (requestReloadsEvery).
+//
 // Authorization invalidation is merged, never suppressed: the reload that
 // runs reads the rows as they stand when it starts, which covers every write
 // whose event it absorbed. Cancelling the context stops the loop; a reload
@@ -67,6 +70,38 @@ import (
 // is one reload already in flight, one settle, and its own reload; the event
 // that carries it here was delivered asynchronously anyway.
 const rbacCatalogReloadSettle = 200 * time.Millisecond
+
+// rbacCatalogRereadInterval is how long a node lets pass between two reads that
+// no event asked for, and rbacCatalogReadLimit how long one of them may take: a
+// database can take a statement, or a full pool a request for a connection, and
+// not answer. Together they limit a change this node did not hear of, a right
+// that was taken away above all: in force here within a minute, also when one
+// read in between fails. A failed read is tried again by the next one.
+const (
+	rbacCatalogRereadInterval = 20 * time.Second
+	rbacCatalogReadLimit      = 10 * time.Second
+)
+
+// SetCapabilityCatalogRereadInterval overrides it for this node. Set it before
+// the engine starts.
+func (e *MemQLEngine) SetCapabilityCatalogRereadInterval(d time.Duration) {
+	e.rbacRereadInterval = d
+}
+
+// requestReloadsEvery asks r for a reload at every interval until ctx ends. It
+// goes through r like an event does, so it neither overlaps one nor waits.
+func requestReloadsEvery(ctx context.Context, interval time.Duration, r *coalescedReloader) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.request()
+		}
+	}
+}
 
 // coalescedReloader runs reload for a stream of change notifications: never
 // two at once, and never skipping the one after the last notification.

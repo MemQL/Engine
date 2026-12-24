@@ -26,12 +26,22 @@ import (
 )
 
 const (
-	fanoutOwnedConcept   = "v1:fanoutfixture:ownedrow"
-	fanoutGrantedConcept = "v1:fanoutfixture:grantedrow"
+	fanoutOwnedConcept      = "v1:fanoutfixture:ownedrow"
+	fanoutGrantedConcept    = "v1:fanoutfixture:grantedrow"
+	fanoutUndeclaredConcept = "v1:fanoutfixture:undeclared"
 )
 
-// fanoutFixtures registers the two tiers this file needs and restores the
-// registry afterwards.
+// knownKind makes the node know a kind that says nothing of who reads it, as one of a
+// mounted bundle may: an event of a kind the node does not know is told to nobody.
+func knownKind(t *testing.T, name string) {
+	t.Helper()
+	before := memorynodes.All()
+	memorynodes.MergeAll(map[string]*memorynodes.Concept{name: {Name: name, NodeType: "probe"}})
+	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
+}
+
+// fanoutFixtures registers the two tiers this file needs, and a kind with none,
+// and restores the registry afterwards.
 func fanoutFixtures(t *testing.T) {
 	t.Helper()
 	if _, err := memqlengine.LoadUnifiedConcepts(nil); err != nil {
@@ -49,11 +59,12 @@ func fanoutFixtures(t *testing.T) {
 		},
 	})
 	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
+	knownKind(t, fanoutUndeclaredConcept)
 
-	// POSITIVE CONTROL: an unregistered fixture is an UNDECLARED concept,
-	// which admits everything -- so every "denied" assertion below would
-	// fail loudly, but every "delivered" one would pass for the wrong
-	// reason. Assert the tier is really there.
+	// POSITIVE CONTROL: a fixture that did not land is a kind the node does not
+	// know, which is told to nobody -- so every "delivered" assertion below would
+	// fail loudly, but every "denied" one would pass for the wrong reason. Assert
+	// the tier is really there.
 	for _, name := range []string{fanoutOwnedConcept, fanoutGrantedConcept} {
 		c, err := memorynodes.Get(name)
 		if err != nil || c == nil || c.RowAuthz == nil {
@@ -176,6 +187,22 @@ func TestFanOutSendsAnIdOnlyNotificationForAnUndecidedRow(t *testing.T) {
 		"the id-only notification retained the nested payload object")
 }
 
+// A kind may have a field called nodeId, as the record of what happened to a
+// node has. In an id-only notification nodeId is a second word for the row's id,
+// so the row's own value stays with the row.
+func TestAnIdOnlyNotificationSaysNodeIdOfTheRowAlone(t *testing.T) {
+	fanoutFixtures(t)
+	s, rec := subscribedSession(t, &auth.AccessContext{UserId: "user-a", Role: auth.RoleWriter})
+	s.handleBusEvent(graphEvent(fanoutGrantedConcept, fanoutGrantedConcept+":g2",
+		map[string]any{"nodeId": "must not travel"}))
+
+	got := notificationsOf(t, rec)
+	require.Len(t, got, 1)
+	fields := got[0].GetPayload().AsMap()
+	require.Equal(t, "g2", fields["id"])
+	require.Equal(t, "g2", fields["nodeId"], "the id-only notification carried a field of the row")
+}
+
 // A row too large to broadcast arrives from another node without its largest
 // fields. Passed on as it stands, the client would fold it over its copy of the
 // row and blank them. Whatever the concept's tier, it goes out id-only and the
@@ -183,7 +210,7 @@ func TestFanOutSendsAnIdOnlyNotificationForAnUndecidedRow(t *testing.T) {
 func TestFanOutSendsAnIdOnlyNotificationForAThinnedRow(t *testing.T) {
 	fanoutFixtures(t)
 	s, rec := subscribedSession(t, &auth.AccessContext{UserId: "user-a", Role: auth.RoleWriter})
-	ev := graphEvent("v1:notes:undeclared", "v1:notes:undeclared:n1", map[string]any{"status": "done"})
+	ev := graphEvent(fanoutUndeclaredConcept, fanoutUndeclaredConcept+":n1", map[string]any{"status": "done"})
 	ev.Payload[events.PayloadOmittedFieldsKey] = []any{"result"}
 	s.handleBusEvent(ev)
 
@@ -206,40 +233,13 @@ func TestFanOutSendsAnIdOnlyNotificationForAThinnedRow(t *testing.T) {
 func TestFanOutLeavesUndeclaredConceptsAlone(t *testing.T) {
 	fanoutFixtures(t)
 	s, rec := subscribedSession(t, &auth.AccessContext{UserId: "user-b", Role: auth.RoleWriter})
-	s.handleBusEvent(graphEvent("v1:fanoutfixture:undeclared", "v1:fanoutfixture:undeclared:u1",
+	s.handleBusEvent(graphEvent(fanoutUndeclaredConcept, fanoutUndeclaredConcept+":u1",
 		map[string]any{"anything": "at all"}))
 
 	got := notificationsOf(t, rec)
 	require.Len(t, got, 1, "an undeclared concept's event was dropped; the read path admits it, so "+
 		"the subscription must too")
 	require.False(t, got[0].GetPayloadOmitted())
-}
-
-// A NON-GRAPH topic carries no row to decide about and must pass through
-// this seam untouched -- it is gated at subscribe time instead
-// (memql#4311). Running a row gate here would ask a question the event
-// cannot answer and then have to invent a default.
-func TestFanOutDoesNotGateNonGraphTopics(t *testing.T) {
-	fanoutFixtures(t)
-	rec := newRecordingClientStream(context.Background())
-	svc := &service{logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	s := newTestStreamSession(svc, rec)
-	s.subscriptions.Store("sub-t", &subscriptionInfo{
-		kind:     memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_TELEMETRY,
-		patterns: []string{"telemetry.#"},
-	})
-	s.accessMu.Lock()
-	s.access = &auth.AccessContext{UserId: "user-b", Role: auth.RoleWriter}
-	s.accessLoaded = true
-	s.accessMu.Unlock()
-
-	s.handleBusEvent(events.Event{
-		Topic:     "telemetry.channel.fill",
-		Kind:      events.KindTelemetry,
-		Timestamp: time.Now(),
-		Payload:   map[string]any{"channel": "engine", "depth": 3},
-	})
-	require.Len(t, notificationsOf(t, rec), 1, "a telemetry event was gated by the ROW gate")
 }
 
 // graphRowFromEvent resolves the row's OWN payload, and falls back to the

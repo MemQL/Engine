@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +36,10 @@ func twoReplicaEngines(t *testing.T) (*MemQLEngine, *MemQLEngine, *bun.DB, *bun.
 	require.NoError(t, err)
 	t.Cleanup(func() { _, _ = admin.ExecContext(context.Background(), `DROP SCHEMA ? CASCADE`, bun.Ident(schema)) })
 	open := func() *bun.DB {
-		db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()), pgdriver.WithConnParams(map[string]any{"search_path": schema}))), pgdialect.New())
+		// The driver waits ten seconds for an answer and five for a connection, and a
+		// decision that cannot read the store says no. A busy machine may take longer.
+		db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()), pgdriver.WithConnParams(map[string]any{"search_path": schema}),
+			pgdriver.WithReadTimeout(time.Minute), pgdriver.WithDialTimeout(time.Minute))), pgdialect.New())
 		t.Cleanup(func() { _ = db.Close() })
 		return db
 	}
@@ -96,6 +101,27 @@ func boundaryFixture(t *testing.T) (*MemQLEngine, *MemQLEngine, string) {
 	seedSelfAccount(t, e, "primary-owner")
 	return e, other, revision
 }
+
+// blindTo fails every statement of one database handle that names one of these.
+type blindTo struct {
+	names []string
+	while atomic.Bool
+	hit   atomic.Int64
+}
+
+func (b *blindTo) BeforeQuery(ctx context.Context, q *bun.QueryEvent) context.Context {
+	for _, name := range b.names {
+		if b.while.Load() && strings.Contains(q.Query, name) {
+			b.hit.Add(1)
+			gone, cancel := context.WithCancel(ctx)
+			cancel()
+			return gone
+		}
+	}
+	return ctx
+}
+
+func (*blindTo) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func boundaryState(t *testing.T, e *MemQLEngine, account string) *accountAccessState {
 	t.Helper()

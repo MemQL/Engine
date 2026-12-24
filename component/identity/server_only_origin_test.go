@@ -37,12 +37,12 @@ func (r *originRecorder) Execute(ctx context.Context, query string) (*memqlengin
 	if r.seen == nil {
 		r.seen = map[string]auth.CallOrigin{}
 	}
-	for _, name := range []string{"userByEmail", "userByIdSystem"} {
+	for _, name := range []string{"userByEmail", "usersByEmailIncludingInactive", "userByIdSystem"} {
 		if strings.Contains(query, name+"(") {
 			r.seen[name] = auth.OriginFromContext(ctx)
 		}
 	}
-	return nil, nil
+	return &memqlengine.ExecuteResult{}, nil
 }
 
 // TestStoreStampsInternalOriginForServerOnlyQueries pins that every Store
@@ -62,6 +62,14 @@ func TestStoreStampsInternalOriginForServerOnlyQueries(t *testing.T) {
 			construct: "userByEmail",
 			call: func(s *Store) error {
 				_, err := s.LookupUserByEmail(context.Background(), "someone@example.com")
+				return err
+			},
+		},
+		{
+			name:      "UsersByEmailIncludingInactive",
+			construct: "usersByEmailIncludingInactive",
+			call: func(s *Store) error {
+				_, err := s.UsersByEmailIncludingInactive(context.Background(), "someone@example.com")
 				return err
 			},
 		},

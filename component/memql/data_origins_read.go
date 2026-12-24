@@ -39,12 +39,10 @@ const DataOriginsConcept = "v1:platform:dataOrigin"
 // its own registry and an inventory that silently described a different
 // one would be worse than an error.
 //
-// OWNER-ONLY, GATED HERE IN GO: a MemQL builtin carries no role
-// predicate of its own, and the projection this returns is never
-// persisted, so there is no row for a `@rowAuthz` tier to gate --
-// v1:platform:dataOrigin declares none, and an undeclared concept is
-// delivered to every caller exactly as its reads already return to
-// everyone. The wall has to be here or there is no wall.
+// OWNER-ONLY, TWICE. v1:platform:dataOrigin declares @rowAuthz(clusterOwner),
+// and the row gate asks it of every row a top-level builtin returns. The
+// check here answers first and says why: rows the gate takes away would read
+// as an empty inventory.
 //
 // WHAT IT PROTECTS is not a secret: no credential is in the payload. It
 // is a map of every external system this deployment mirrors from and

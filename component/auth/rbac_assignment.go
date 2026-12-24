@@ -77,6 +77,10 @@ const (
 	AssignOnInvitation AssignKind = iota
 	// AssignOnReRole -- moving an existing principal to a different rung.
 	AssignOnReRole
+	// AssignOnCreation -- adding a principal with the role already on it. There
+	// is no current rung to outrank, as on an invitation, and the authority is
+	// handed over at once, as on a re-role.
+	AssignOnCreation
 )
 
 // MayAssignRole decides D4: may `actor` put `newSlug` on the principal named by
@@ -125,13 +129,20 @@ func MayAssignRole(
 	// `principal` by a v1:rbac:grant does not thereby become a user manager
 	// here; widening that is a governance decision the grants record does not
 	// make, and it would have to be made at both seams together.
-	if kind == AssignOnInvitation {
+	switch kind {
+	case AssignOnInvitation:
 		if !roleHasCapability(actor.Role, VerbCreate, ResourceAdmission) &&
 			!roleHasCapability(actor.Role, VerbCreate, ResourcePrincipal) {
 			return AssignNotAUserManager
 		}
-	} else if !roleHasCapability(actor.Role, VerbUpdate, ResourcePrincipal) {
-		return AssignNotAUserManager
+	case AssignOnCreation:
+		if !roleHasCapability(actor.Role, VerbCreate, ResourcePrincipal) {
+			return AssignNotAUserManager
+		}
+	default:
+		if !roleHasCapability(actor.Role, VerbUpdate, ResourcePrincipal) {
+			return AssignNotAUserManager
+		}
 	}
 
 	actorP := Principal{
@@ -139,17 +150,13 @@ func MayAssignRole(
 		Rank:    roleRank(actor.Role),
 		IsOwner: isOwnerRung(string(actor.Role)),
 	}
-	targetP := Principal{
-		UserId:  targetUserId,
-		Rank:    roleRank(Role(targetCurrentSlug)),
-		IsOwner: isOwnerRung(targetCurrentSlug),
-	}
-	if !GovernPrincipal(actorP, targetP, GovernUpdate) {
+	if !GovernPrincipal(actorP, PrincipalOf(targetUserId, targetCurrentSlug), GovernUpdate) {
 		return AssignTargetOutranks
 	}
 
 	// Ownership has one slot. Ordinary assignments and invitations cannot
-	// add an owner or demote the current one; transfer changes both atomically.
+	// add an owner or demote the current one; the ownership page changes both
+	// at once.
 	if newSlug == "owner" || normalizeSlug(targetCurrentSlug) == "owner" {
 		return AssignOwnershipTransfer
 	}
@@ -162,8 +169,9 @@ func MayAssignRole(
 	// until 2026-11-25 -- so every "must strictly outrank" rule admits that
 	// role -> admin, while admin can then do the user management it cannot.
 	//
-	// RE-ROLING ONLY (memql#5236). Admitting somebody is not wielding their
-	// powers: a re-role hands over authority immediately, while an invitation
+	// NOT FOR AN INVITATION (memql#5236). Admitting somebody is not wielding their
+	// powers: a re-role hands over authority immediately, as adding a person with
+	// the role on them does, while an invitation
 	// opens a door the recipient must still walk through, and the inviter still
 	// holds no verb on the principal that results. The seeds grant developer
 	// create-on-admission for exactly this -- "a developer standing a cluster up
@@ -180,7 +188,7 @@ func MayAssignRole(
 	// "restore" this clause to the invitation seam as a fix: that silently takes
 	// invitations away from every developer in every cluster, which is the bug
 	// this issue exists to close.
-	if kind == AssignOnReRole && GrantsPrincipalAuthorityBeyond(actor.Role, Role(newSlug)) {
+	if kind != AssignOnInvitation && GrantsPrincipalAuthorityBeyond(actor.Role, Role(newSlug)) {
 		return AssignAuthorityBeyond
 	}
 
@@ -204,7 +212,7 @@ func AssignRefusalSentence(refusal AssignRefusal, actorRole Role, newSlug string
 	case AssignAllowed:
 		return ""
 	case AssignOwnershipTransfer:
-		return "use the account ownership transfer to change its single owner"
+		return "the owner is changed at the ownership page, with the passkey of whoever gives the role and of whoever gets it"
 	case AssignUnknownRole:
 		return newSlug + " is not a role this cluster can assign"
 	case AssignNotAUserManager:

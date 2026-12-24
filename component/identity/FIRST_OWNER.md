@@ -79,7 +79,9 @@ hours, then explicitly accepts using an existing or newly registered
 passkey. Only the acceptance changes the assignment. A canceled or expired
 link grants nothing. There can be one pending handoff at a time. An
 invitation whose email cannot be sent is withdrawn: the owner is told, the
-audit log keeps it, and the mail sender logs the reason.
+audit log keeps it, and the mail sender logs the reason. Account access hands
+on client accounts only: its `transfer` answers `ownership_page_required` for
+the primary account, whoever asks.
 
 The cluster role identifies the Instance Owner and the primary account
 names its Organization Owner. The private ownership row holds the original
@@ -89,8 +91,10 @@ authority lock. Reassigning the instance changes the cluster roles and
 revocation epochs. Reassigning the organization alone keeps the instance
 operator and existing account ID. A role given in the organization leaves
 the person's instance role as it is, so its Organization Owner can give one
-to anybody on the instance, the Instance Owner included. Explicit business
-permissions and any additional application policy still apply.
+to anybody on the instance, the Instance Owner included. An instance role gives
+nobody a place in the organization: not while they hold it, and not afterwards.
+Whoever loses one is there what the organization itself made them. Explicit
+business permissions and any additional application policy still apply.
 
 The migration creates storage and changes no assignment. Do not replay the
 first-owner setup on a claimed installation. Run `make test` with a local
@@ -99,7 +103,9 @@ test database to exercise both modes and concurrent replicas.
 ## An installation that already has its owner
 
 An installation claimed before owner invitations has one owner of both the
-instance and its organization. Separate the two roles once, in this order:
+instance and its organization. The ownership page hands on one role at a time
+and is the only way to hand on either, so nobody takes over from that owner
+before the two are separate. Separate them once, in this order:
 
 1. Run this version on every node, with `MEMQL_IDENTITY_FIRST_OWNER` still
    unset. Earlier versions refuse to change an organization with separate
@@ -137,6 +143,7 @@ needs:
    the claim mailbox: Identity does not start with the mailbox alone.
 2. Run `owner-roles undo` as above. It needs one person in both roles, no
    open invitation to one, and nobody who is an Admin or Developer of the
-   organization but not of the instance. They would choose instance roles.
+   organization but not of the instance. With the two roles one, everybody is
+   in the organization what their instance role is, so theirs would end.
 
 After a handover the way back is closed until one person has both roles.

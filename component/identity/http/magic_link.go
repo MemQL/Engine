@@ -178,6 +178,10 @@ func (s *Server) handleMagicLink(w http.ResponseWriter, r *http.Request) {
 		s.writeJSONError(w, r, http.StatusBadRequest, "missing_field", "email, clientId, and redirectURI are required")
 		return
 	}
+	if s.refusesAssistant(r, body.ClientId) {
+		s.writeJSONError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
+		return
+	}
 
 	in := magiclink.IssueInput{
 		Email:               body.Email,

@@ -22,6 +22,13 @@ package memql
 // The hole closes concept by concept as tiers are declared, and what a
 // subscription can see is never a separate question from what a read can.
 //
+// A CONCEPT THE NODE DOES NOT KNOW IS NOT AN UNDECLARED ONE. An undeclared
+// concept is a mounted bundle's, registered, and its reads answer. Of one that is
+// not registered no statement reads a row, the owner's neither, so its events are
+// told to nobody. They arrive from another node of the instance: the mesh carries
+// the changes of the cluster's concepts to every node by one rule for all of them,
+// and those an app names (app.WatchChanges) also to a node built without the app.
+//
 // WHY IT LIVES IN component/memql RATHER THAN BESIDE THE FAN-OUT.
 // rowAuthzAdmits and the tier registry are unexported here, and the
 // decision belongs next to the rule it defers to: a gate that can be moved
@@ -30,9 +37,11 @@ package memql
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 // SubscriptionAdmission is what the row gate concluded about one graph
@@ -45,7 +54,7 @@ const (
 	// SubscriptionDeny -- drop it. The stream is not told, because being
 	// told a row exists that you may not read is itself a disclosure.
 	SubscriptionDeny
-	// SubscriptionIdOnly -- send {concept, id, action, createdAt} with
+	// SubscriptionIdOnly -- send which row it is and what happened to it, with
 	// payload_omitted set, and let the client re-read through the
 	// authorized read path.
 	//
@@ -88,10 +97,9 @@ func (a SubscriptionAdmission) String() string {
 //     shape -- a client reading a concept's rows with no named construct
 //     behind it -- which is exactly what rowAuthzPIIUnboundDenies exists
 //     for. Its first clause returns false for a read that is not unbound,
-//     so WITHOUT this stamp a subscription to v1:identity:user would hand
-//     every user's @pii fields to any signed-in stream: memql#3350's
-//     generic-browse hole arriving through a different door, on a concept
-//     that declares no tier and so trips no other gate.
+//     so WITHOUT this stamp a subscription to a bundle's concept that holds
+//     @pii fields and declares no tier would hand them to any signed-in
+//     stream, while a generic browse of the same rows is refused.
 //
 // The base context is deliberately the caller's own (Background at the
 // fan-out) rather than the gRPC stream's: the only identity that may
@@ -116,8 +124,9 @@ func subscriptionReadContext(ctx context.Context, access *auth.AccessContext) co
 // concept, id and stored payload. `access` may be nil -- a stream that has
 // not resolved an identity yet -- and is then treated as an empty actor.
 //
-// Non-graph topics do not come here: they carry no row to decide about and
-// are gated at SUBSCRIBE time instead (memql#4311).
+// Non-graph topics do not come here: they carry no row to decide about, and go
+// by the role of whoever listens instead (component/grpc, handleSubscribe and
+// handleBusEvent; memql#4311).
 // SubscriptionRankContext returns a context carrying a RESOLVED-ONCE rank
 // scope, for a fan-out to reuse across every event on one stream (epic
 // memql#4832).
@@ -167,6 +176,9 @@ func (e *MemQLEngine) SubscriptionRankContext(ctx context.Context) context.Conte
 }
 
 func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conceptName, id string, payload []byte) SubscriptionAdmission {
+	if _, err := memorynodes.Get(strings.TrimSpace(conceptName)); err != nil {
+		return SubscriptionDeny
+	}
 	// Organization membership can be revoked on a different replica while
 	// this stream remains open. Resolve it for this event, not from the
 	// stream's original membership snapshot. The memo remains shared by all

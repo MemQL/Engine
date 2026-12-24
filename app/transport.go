@@ -135,6 +135,20 @@ func (a *App) transportBase() {
 	// ContractRoutes().
 	a.middlewareRoutes = append(a.middlewareRoutes, memqlgrpc.InterceptedPaths()...)
 
+	// The calls apps run behind the door for assistants go down the same
+	// stream, on a line inside this process: the one place where the stream
+	// admits an assistant's credential (component/grpc/inprocess.go).
+	if a.assistantDoor != nil {
+		a.doorGateway, err = memqlgrpc.NewGateway(memqlgrpc.GatewayOptions{
+			Logger:   a.Logger,
+			Endpoint: "passthrough:///door",
+			DialOpts: a.grpcServer.DoorDialOptions(),
+		})
+		if err != nil {
+			a.fatal("failed to initialize the gateway behind the door for assistants", "error", err)
+		}
+	}
+
 	wsBridge, err := memqlws.New(wsOptions)
 	if err != nil {
 		a.fatal("failed to initialize memql websocket handler", "error", err)
@@ -170,28 +184,34 @@ func (a *App) installVerifiedStreamAuth() {
 func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 	base := verifier.StreamInterceptor(a.identityVerifier, a.Logger)
 	operatorChecked := memqlgrpc.NewOperatorAwareStreamInterceptor(base, a.Logger)
-	// Service accounts: a class="service_account" identity-issued JWT pinned
-	// to the read and query surface, verified through the same JWKS verifier
-	// (no store lookup).
+	// Service accounts and apps that run for a person: a class="service_account"
+	// or class="app_session" identity-issued JWT pinned to the read and query
+	// surface, verified through the same JWKS verifier. For an app's run the
+	// person is asked about as for a session of their own.
 	serviceAccountChecked := memqlgrpc.NewServiceAccountStreamInterceptor(operatorChecked, a.identityVerifier, a.Logger)
 	// Anonymous: a stream carrying NO credential at all, on an instance whose
 	// operator opted into an anonymous surface. Default OFF, and off it is a
 	// pass-through: a credential-less dial is refused as before.
 	//
-	// OUTERMOST of the auth chain, because it has to decide before the
-	// verifier refuses. A stream carrying any credential is handed straight
-	// down.
+	// OUTERMOST of the auth chain of the server's address, because it has to
+	// decide before the verifier refuses. A stream carrying any credential is
+	// handed straight down.
 	publicReads := auth.PublicReadsEnabled()
 	if publicReads {
 		a.Logger.Warn("PUBLIC READS ENABLED: this instance accepts unauthenticated sessions, pinned to public-tier reads and graph subscriptions",
 			"env", auth.PublicReadsEnabledEnv,
-			"note", "no concept in the engine tree declares @rowAuthz(public), so this publishes nothing until a domain declares the tier")
+			"note", "every concept of the engine tree requires an identity, so this publishes nothing until a domain declares @rowAuthz(public) without requiresIdentity")
 	}
 	// Panic recovery is not added here: the gRPC server wraps every chain it
 	// is given in it (installedStreamInterceptor), so a panic anywhere
 	// downstream is logged under a reference and the caller is told
 	// codes.Internal and the fixed message, never the raw panic value.
-	return memqlgrpc.NewAnonymousStreamInterceptor(serviceAccountChecked, publicReads, a.Logger)
+	anonymousChecked := memqlgrpc.NewAnonymousStreamInterceptor(serviceAccountChecked, publicReads, a.Logger)
+	// Assistants: AROUND ALL OF IT, because a stream on the line of the door
+	// for assistants is judged here and by nothing above, and any other stream
+	// by the chain above and never here. So no scheme the chain accepts opens
+	// a stream on the line, and an assistant's credential opens none elsewhere.
+	return memqlgrpc.NewAssistantStreamInterceptor(anonymousChecked, a.identityVerifier, a.Logger)
 }
 
 // createHTTPServer finalizes the middleware and creates the HTTP server.
@@ -232,6 +252,11 @@ func (a *App) createHTTPServer() {
 			"whole_mux", !a.verifierRequired)
 	}
 
+	// Every route is mounted by now, so what else has the door's path shows.
+	if err := a.checkDoorPath(); err != nil {
+		a.fatal("the door for assistants has a path the node already uses", "error", err)
+	}
+
 	// Seal the registered set: a route mounted from here on would be served
 	// by the same mux having never been checked, so handleRoute and
 	// handleRouteFunc refuse it.
@@ -252,6 +277,7 @@ func (a *App) createHTTPServer() {
 	}
 
 	a.httpServer = httpServer
+	a.warnOfAnyPage()
 }
 
 // unauthenticatedSurfaceRoutes assembles the routes the start-up check must
@@ -270,7 +296,9 @@ func (a *App) unauthenticatedSurfaceRoutes(wholeMux bool) []string {
 	return routes
 }
 
-// publicIdentityBaseURL resolves the origin an enrolment link must point at.
+// publicIdentityBaseURL resolves the public origin of the sign-in node: where
+// an enrolment link must point, and where the document of the door for
+// assistants says to get a token.
 //
 // NOT MEMQL_IDENTITY_VERIFIER_BASE_URL, which is the only sign-in address an
 // API node has: that is the IN-CLUSTER service address, a good place to fetch
@@ -283,7 +311,8 @@ func (a *App) unauthenticatedSurfaceRoutes(wholeMux bool) []string {
 //  2. v1:identity:clusterSettings.clusterDomain -> https://identity.<domain>.
 //
 // An empty result is not papered over: adminops refuses to mint rather than
-// emitting a link to nowhere, and says which of the two to set.
+// emitting a link to nowhere, and the document is not served. Both say which
+// of the two to set.
 func (a *App) publicIdentityBaseURL(ctx context.Context) string {
 	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("MEMQL_IDENTITY_BASE_URL")), "/"); v != "" {
 		return v

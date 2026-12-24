@@ -1,0 +1,137 @@
+// What the scripts of the node's own pages share: the touch of a passkey, a
+// request to the node, and one step at a time.
+//
+// THE PROMPT'S OPTIONS COME FROM THE NODE, for what the page itself asks. What a
+// passkey signs names this host, and not the page on it. A page that prompted
+// with options from anywhere else, its address or another window, would have the
+// person sign for whoever wrote them.
+
+// What a person is told, by the node's code for what went wrong: a sentence, or
+// the parts of one that has a name in it. A page adds what only it can meet. For
+// any other code they get the node's own sentence, and the reference it asks for.
+export const failures = {
+	assertion_rejected: "This passkey is not accepted here.",
+	challenge_expired: "That took too long. Please try again.",
+	challenge_not_found: "That took too long. Please try again.",
+	person_inactive: "You no longer have access here.",
+	rate_limited: "There were too many attempts. Please try again later.",
+};
+
+// Told is an error whose words are for the person. It has the node's code when it
+// was the node that refused.
+class Told extends Error {
+	constructor(words, code) {
+		super();
+		this.words = words;
+		this.code = code;
+	}
+}
+
+function bytes(base64url) {
+	const base64 = base64url.replaceAll("-", "+").replaceAll("_", "/");
+	return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+}
+
+function base64url(buffer) {
+	const base64 = btoa(String.fromCharCode(...new Uint8Array(buffer)));
+	return base64.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+// post sends one request to the node. These pages sign nobody in, so no cookie
+// goes along and none is kept.
+export async function post(path, body) {
+	const response = await fetch(path, {
+		method: "POST",
+		credentials: "omit",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+	const answer = await response.json();
+	if (!answer.success) {
+		// What the node could not read now it may read at the next try.
+		const says = answer.errorCode === "lookup_failed" ? "Something went wrong. Please try again. Reference:" : answer.error;
+		throw new Told(failures[answer.errorCode] ?? `${says} ${answer.errorId}`, answer.errorCode);
+	}
+	return answer;
+}
+
+// touchPasskey has the person touch their passkey for what the page asks, and
+// returns what the node answers to it.
+export async function touchPasskey(ask) {
+	if (!window.PublicKeyCredential) {
+		throw new Told("This browser cannot use passkeys. Please open the page in another one.");
+	}
+	const { challengeId, requestOptions } = await post("/auth/webauthn/login/begin", ask);
+	const { challenge, ...options } = requestOptions.publicKey;
+	const passkey = await navigator.credentials
+		.get({ publicKey: { ...options, challenge: bytes(challenge) } })
+		.catch(() => {
+			// The browser says the same of somebody who cancelled and of somebody who has none.
+			throw new Told("No passkey was used. Please try again. If you have none here yet, ask an administrator for a link that adds one.");
+		});
+	const { clientDataJSON, authenticatorData, signature, userHandle } = passkey.response;
+	return post("/auth/webauthn/login/finish", {
+		challengeId,
+		credential: {
+			id: passkey.id,
+			rawId: base64url(passkey.rawId),
+			type: passkey.type,
+			clientExtensionResults: passkey.getClientExtensionResults(),
+			response: {
+				clientDataJSON: base64url(clientDataJSON),
+				authenticatorData: base64url(authenticatorData),
+				signature: base64url(signature),
+				userHandle: userHandle && base64url(userHandle),
+			},
+		},
+	});
+}
+
+const failure = document.createElement("p");
+failure.className = "failure";
+failure.setAttribute("role", "alert");
+
+function setDisabled(disabled) {
+	for (const control of document.querySelectorAll("button, fieldset")) {
+		control.disabled = disabled;
+	}
+}
+
+// take does one step at a time: nothing on the page can be used while it runs,
+// or after it has done what it was for. When it fails, the person is back at what
+// they pressed, and place puts the reason on the page where they see it.
+export async function take(step, place) {
+	const pressed = document.activeElement;
+	setDisabled(true);
+	failure.remove();
+	try {
+		await step();
+	} catch (error) {
+		const words = error instanceof Told ? error.words : "Something went wrong. Please try again.";
+		failure.replaceChildren(...[words].flat());
+		setDisabled(false);
+		pressed.focus();
+		place(failure, error.code);
+	}
+}
+
+// named is a name among the page's own words. Whichever way its characters run,
+// they turn none of those words.
+export function named(name) {
+	const made = document.createElement("bdi");
+	made.textContent = name;
+	return made;
+}
+
+// accountName is an account as the pages call it. Names are not unique: id comes
+// beside the name when the name alone does not say which account it is.
+export function accountName(name, id) {
+	const account = document.createElement("span");
+	account.append(named(name));
+	if (id) {
+		const which = document.createElement("small");
+		which.textContent = id;
+		account.append(" ", which);
+	}
+	return account;
+}

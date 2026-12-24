@@ -81,9 +81,15 @@ type App struct {
 	// Phase 1: config
 	mux *http.ServeMux
 	// appRoutes are the routes apps' wirings serve, by pattern, with the
-	// surface each declared (wiring.go). Kept apart from registeredRoutes:
-	// the sign-in check reads them for each request (identityHTTPMiddleware).
+	// surface each declared (wiring.go), and the one route of the engine's
+	// that is open by the same declaration: the document that describes the
+	// door for assistants. Kept apart from registeredRoutes: the sign-in check
+	// reads them for each request (identityHTTPMiddleware).
 	appRoutes map[string]Surface
+	// assistantDoor is where outside assistants call this node, nil where they
+	// do not: on every node but the API node, and on one whose settings give
+	// no address (assistant_door.go).
+	assistantDoor *assistantDoor
 	// nodeType is the type this node is built as; appNode is true for an
 	// app's own node program, the only node that serves an app's public
 	// routes.
@@ -126,7 +132,10 @@ type App struct {
 
 	// Phase 5: transport
 	grpcServer *memqlgrpc.Server
-	httpServer *server.Server
+	// doorGateway carries the calls apps run behind the door for assistants
+	// (caller_query.go); nil where there is no door.
+	doorGateway *memqlgrpc.Gateway
+	httpServer  *server.Server
 
 	// Phase 6: cluster
 	nodeIdentity  *node.Identity

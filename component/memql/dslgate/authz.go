@@ -15,6 +15,7 @@ package dslgate
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	languageParser "github.com/MemQL/Engine/component/language/parser"
@@ -134,8 +135,8 @@ func scanConstructAuthz(path, src string, opts Options) []Violation {
 			Detail: "selects rows by a user-scope column with no caller check, no admin gate, and no @public or @serverOnly annotation. " +
 				"Resolve by (1) adding a caller-scope filter (`args.X == actor.userId`), (2) naming an admin gate as a top-level " +
 				"affirmative conjunct (`actor.isClusterOwner==true`, `requiresClusterOwner`, `requiresOwner`) or declaring an " +
-				"admin-or-above floor with @requiresRank, (3) annotating @public with a comment explaining why no caller check " +
-				"applies, or (4) annotating @serverOnly if no client may call it.",
+				"admin-or-above floor with @requiresRank or a right over people with @requiresCapability, (3) annotating @public " +
+				"with a comment explaining why no caller check applies, or (4) annotating @serverOnly if no client may call it.",
 		})
 	}
 	return out
@@ -217,7 +218,10 @@ func constructFactsOf(c construct) constructFacts {
 	// source scan cannot know where a custom slug sits -- and reading an
 	// unknown floor as "probably high enough" is the fail-open direction on a
 	// gate whose whole purpose is to notice a missing caller check.
-	f.adminRank = requiresAdminRankFloor(c.Preamble)
+	//
+	// `@requiresCapability` for a right over people is a caller check in the
+	// same way (rightOverPeopleRe).
+	f.adminRank = requiresAdminRankFloor(c.Preamble) || rightOverPeopleRe.MatchString(c.Preamble)
 
 	// Presence test over the SAME leaf vocabulary AdminGateLeaf uses, so the
 	// classification and the composition gate cannot drift about what counts
@@ -264,6 +268,17 @@ func requiresAdminRankFloor(preamble string) bool {
 	}
 	return false
 }
+
+// rightOverPeopleRe finds a `@requiresCapability` for a right over people: any
+// verb on `principal`, or `create` on `admission`. It refuses the CALL as a rank
+// floor does, so it answers the same question.
+//
+// THE TWO RESOURCES ARE A LITERAL for the reason the slugs above are. By the role
+// catalog (dsl/rbac/seeds.memql) the owner, developers and admins hold them, and
+// another role does when somebody grants it one. The rights over `data` and the
+// catalogs are held by people who manage nobody, so asking for one says nothing
+// about who may ask.
+var rightOverPeopleRe = regexp.MustCompile(`@requiresCapability\("(?:(?:create|read|update|delete)", *"principal|create", *"admission)"\)`)
 
 // adminCompositionViolation reports a filter whose admin gate would not zero
 // the result set when the gate is false:

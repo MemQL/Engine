@@ -3,7 +3,12 @@
 // Concepts in the common namespace.
 
 /// A file attachment with extracted transcription.
+///
+/// The person who uploaded it (`uploadedBy`) reads and changes it, whichever account it is recorded
+/// under. The text taken from a file is as private as the file, so nobody else reads it for their role
+/// or for the account they are in.
 @displayCard(primary="fileName", secondary="mimeType", tertiary="uploadedBy", status="status")
+@rowAuthz(owner="uploadedBy")
 @belongsTo(account)
 concept attachment {
   fileName  string!  @description("Original filename of the uploaded file.")

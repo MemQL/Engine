@@ -1,0 +1,50 @@
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Instance}}</title>
+<link rel="stylesheet" href="/assistant/static/pages.css">{{end}}
+
+{{define "connect"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/connect.js" type="module"></script>
+</head>
+<body>
+{{/* The names say callback, not redirect-uri: an attribute with "uri" in its
+name is taken for an address and rewritten, and the callback must reach the
+script as it was sent. */ -}}
+<main id="connect"
+	data-client-id="{{.ClientID}}"
+	data-callback="{{.Callback}}"
+	data-state="{{.State}}"
+	data-code-challenge="{{.Challenge}}"
+	data-code-challenge-method="{{.ChallengeMethod}}"
+	data-resource="{{.Resource}}"
+	data-assistant="{{.Assistant}}">
+<h1>{{.Instance}}</h1>
+<p class="ask"><bdi>{{.Assistant}}</bdi> wants to connect to <bdi>{{.Instance}}</bdi> and act as you.</p>
+<p>It will see and do what your role allows, in the apps offered to assistants.</p>
+<p>It returns to {{.CallbackHost}}. You can end this at any time at {{.SignInHost}}/connections.</p>
+<p class="actions">
+<button type="button">Approve with your passkey</button>
+<a class="button" href="{{.Cancel}}">Cancel</a>
+</p>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "refused"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+</head>
+<body>
+<main>
+<h1>{{.Instance}}</h1>
+<p class="ask">{{.Says}}</p>
+<p class="reference">Reference: {{.Reference}}</p>
+</main>
+</body>
+</html>
+{{end}}

@@ -180,7 +180,7 @@ func TestARevocationOnOneReplicaIsReadOnAnother(t *testing.T) {
 			t.Fatalf("replica B before the revocation: found=%v revoked=%v err=%v", found, revoked, err)
 		}
 	}
-	if err := a.RevokeAuthSession(ContextWithSystemActor(ctx), sid, "user_action"); err != nil {
+	if _, err := a.RevokeAuthSession(ContextWithSystemActor(ctx), sid, "user_action"); err != nil {
 		t.Fatal(err)
 	}
 	for name, spelled := range map[string]string{"bare": sid, "canonical": "v1:identity:authSession:" + sid} {

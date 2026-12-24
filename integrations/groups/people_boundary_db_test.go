@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -33,9 +34,10 @@ import (
 // Developer its owner placed (the approval is on the membership row).
 
 type boundaryWorld struct {
-	eng *memql.MemQLEngine
-	db  *sql.DB
-	i   *Integration
+	eng   *memql.MemQLEngine
+	db    *sql.DB
+	graph *bun.DB
+	i     *Integration
 }
 
 func newBoundaryWorld(t *testing.T) *boundaryWorld {
@@ -51,7 +53,7 @@ func newBoundaryWorld(t *testing.T) *boundaryWorld {
 	// `update` on `group`.
 	auth.SetCapabilityCatalog(nil)
 	eng.InstallGrantResolution()
-	w := &boundaryWorld{eng: eng, db: db.DB, i: New(engineAdapter{eng}, nil)}
+	w := &boundaryWorld{eng: eng, db: db.DB, graph: db, i: New(engineAdapter{eng}, nil)}
 	for id, role := range map[string]string{"owner": "owner", "dev": "developer", "lead": "developer", "client-owner": "viewer", "member": "writer"} {
 		w.exec(t, fmt.Sprintf(`insert("v1:identity:user", id=%s, payload={"displayName":%s, "primaryEmail":%s, "role":%s, "active":true})`,
 			langparser.QuoteString(id), langparser.QuoteString(id), langparser.QuoteString(id+"@example.test"), langparser.QuoteString(role)))
@@ -70,9 +72,9 @@ func newBoundaryWorld(t *testing.T) *boundaryWorld {
 	// outside a client account its roster shows the people to
 	// (primaryOwnerInTx), and not every owner-role person.
 	w.exec(t, `insert("v1:accounts:account", id="self", payload={"name":"Primary", "ownerUserId":"owner", "status":"active", "domainStatus":"unverified"})`)
-	// The account and its group as the engine writes them: the group's
-	// accountId bare, because groupsForAccount matches the field as stored
-	// (it carries no @relationship, concepts.memql says why).
+	// The account and its group as the engine writes them: the accountId of
+	// an account's own group is stored bare (it carries no @relationship,
+	// concepts.memql says why).
 	w.exec(t, `insert("v1:accounts:account", id="client", payload={"name":"Client", "ownerUserId":"client-owner", "status":"active", "domainStatus":"unverified"})`)
 	require.NoError(t, w.i.store.WriteGroup(SystemActorContext(context.Background()), Group{ID: "acct-client", Name: "Client", Kind: KindAccount, AccountID: "client", Status: StatusActive}))
 	w.member(t, "acct-client", "client-owner", nil)
@@ -208,6 +210,9 @@ func TestGroupDoorsFollowTheAccountsOwnRule(t *testing.T) {
 	for _, door := range doors {
 		require.NoError(t, door.call(as("lead", auth.RoleDeveloper)), "the client's Developer, %s", door.name)
 	}
+	ended, err := w.i.store.GroupByID(SystemActorContext(context.Background()), "client-team")
+	require.NoError(t, err)
+	require.Equal(t, StatusArchived, ended.Status, "the group that the client's Developer archived")
 }
 
 // TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge: the roster

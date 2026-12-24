@@ -114,6 +114,9 @@ type recordingEngine struct {
 	users  map[string]string
 	groups map[string]testGroup
 	grant  *testGrant
+	// states is how a person of the directory who is not active stands:
+	// "suspended", "deleted" or "inactive" (inactive and never suspended).
+	states map[string]string
 }
 
 type testGroup struct {
@@ -171,14 +174,23 @@ func (e *recordingEngine) Execute(_ context.Context, q string) (*memql.ExecuteRe
 				"predefined":  structpb.NewBoolValue(e.role.predefined),
 			}},
 		}}}}, nil
-	case strings.HasPrefix(q, "query userByIdSystem"):
+	case strings.HasPrefix(q, "query userByIdSystem"), strings.HasPrefix(q, "query userByIdIncludingInactive"):
 		id := bareTestId(quotedArg(q, "userId"))
 		role, ok := e.users[id]
-		if !ok {
+		state := e.states[id]
+		if !ok || state != "" && strings.HasPrefix(q, "query userByIdSystem") {
 			return &memql.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 		}
+		fields := map[string]*structpb.Value{"role": structpb.NewStringValue(role), "active": structpb.NewBoolValue(state == ""),
+			"primaryEmail": structpb.NewStringValue(id + "@example.test")}
+		if state == "suspended" || state == "deleted" {
+			fields["suspendedAt"] = structpb.NewStringValue("2026-05-02T08:00:00Z")
+		}
+		if state == "deleted" {
+			fields["primaryEmail"] = structpb.NewStringValue("")
+		}
 		return &memql.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{
-			stringNode("v1:identity:user:"+id, map[string]*structpb.Value{"role": structpb.NewStringValue(role)}),
+			stringNode("v1:identity:user:"+id, fields),
 		}}}, nil
 	case strings.HasPrefix(q, "query groupById"):
 		id := bareTestId(quotedArg(q, "groupId"))
@@ -535,6 +547,67 @@ func TestRoleUpdateRefusesAGrantTheCallerDoesNotHold(t *testing.T) {
 	if ok || code != codeGrantNotHeld {
 		t.Fatalf("ok=%v code=%q, want %s -- an edit must apply the same subset guard a create does",
 			ok, code, codeGrantNotHeld)
+	}
+}
+
+// TestARoleIsChangedBySomebodyWhoStandsAboveIt. A role is what the people on it are,
+// so whatever changes, its name, its rank or what it holds, and when it ends, it stands
+// below whoever does that. A new rank below theirs is not enough: it would put the
+// people on a role above them below them.
+func TestARoleIsChangedBySomebodyWhoStandsAboveIt(t *testing.T) {
+	cat := newTestCatalog()
+	cat.grants["developer"] = cat.grants["admin"]
+	i, eng := newRoleIntegration(t, cat)
+	update := func(field string, value any) func(ctx context.Context) ([]memorynodes.MemoryNode, error) {
+		return func(ctx context.Context) ([]memorynodes.MemoryNode, error) {
+			args := map[string]any{"slug": "lead"}
+			if field != "" {
+				args[field] = value
+			}
+			return i.handleRoleUpdate(ctx, args, 0)
+		}
+	}
+	changes := map[string]func(ctx context.Context) ([]memorynodes.MemoryNode, error){
+		"nothing":     update("", nil),
+		"name":        update("name", "Other"),
+		"description": update("description", "Other"),
+		"account":     update("accountId", "one"),
+		"rank":        update("rank", 20),
+		"grants":      update("grants", []any{map[string]any{"verb": "read", "resource": "principal"}}),
+		"end": func(ctx context.Context) ([]memorynodes.MemoryNode, error) {
+			return i.handleRoleDeactivate(ctx, map[string]any{"slug": "lead"}, 0)
+		},
+	}
+	for _, one := range []struct {
+		caller string
+		rank   int
+		may    bool
+	}{
+		{"admin", 199, true}, {"admin", 200, false}, {"admin", 350, false},
+		{"developer", 299, true}, {"developer", 300, false}, {"developer", 350, false},
+		{"owner", 399, true},
+	} {
+		for what, change := range changes {
+			// Who holds a role is counted before its rank changes and before it ends. With
+			// no database nobody can be, so here those two come no further than that.
+			counts := what == "rank" || what == "end"
+			eng.role, eng.statements = &roleRow{slug: "lead", name: "Lead", rank: one.rank}, nil
+			nodes, err := change(asRole(one.caller))
+			if err != nil {
+				if !one.may || !counts {
+					t.Errorf("a role of rank %d, %s, by the %s: %v", one.rank, what, one.caller, err)
+				}
+				continue
+			}
+			ok, code := readDecision(t, nodes, err)
+			switch {
+			case one.may && !ok:
+				t.Errorf("a role of rank %d, %s, by the %s: refused with %q, and it stands below them", one.rank, what, one.caller, code)
+			case !one.may && (ok || code != codeRankNotBelowCaller || eng.wrote("mutation")):
+				t.Errorf("a role of rank %d, %s, by the %s: ok=%v code=%q, want %s and nothing written: %v",
+					one.rank, what, one.caller, ok, code, codeRankNotBelowCaller, eng.statementsWith("mutation"))
+			}
+		}
 	}
 }
 

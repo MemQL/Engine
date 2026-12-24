@@ -98,26 +98,31 @@ const labelHubMarker = "rellabel-hub"
 //     the labelled/unlabelled split is exercised on `parent` too and not only
 //     on references.
 const labelFixtureConcepts = `/// Fixture record -- what a hub responds AS, and who it collaborates with.
+@rowAuthz(clusterOwner)
 concept record {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 }
 
 /// Fixture user -- who a hub acts FOR, is audited by, and was authored by.
+@rowAuthz(clusterOwner)
 concept user {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 }
 
 /// Fixture document -- what a hub owns and what a crate contains.
+@rowAuthz(clusterOwner)
 concept docFile {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 }
 
 /// Fixture alias target.
+@rowAuthz(clusterOwner)
 concept handle {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 }
 
 /// Fixture equals target.
+@rowAuthz(clusterOwner)
 concept twin {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 }
@@ -125,6 +130,7 @@ concept twin {
 /// Fixture parent container. Declares the INCOMING half of both
 /// parent edges -- one labelled, one not -- which is what makes childOf
 /// reachable at all.
+@rowAuthz(clusterOwner)
 concept space {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 
@@ -136,6 +142,7 @@ concept space {
 /// DELIBERATELY excluded from the label form, so this concept exists to prove
 /// the unlabelled traversal is untouched by the label form.
 @type("collection")
+@rowAuthz(clusterOwner)
 concept crate {
   label     string   @description("Human label, so fixture rows are legible in a failure dump.")
   memberIds []string @description("The docFile rows this crate holds.")
@@ -146,6 +153,7 @@ concept crate {
 /// Fixture hub -- the motivating example. Five references
 /// edges identical in every structural respect, differing only in what their
 /// author said they MEAN, plus a labelled edge on each other traversable type.
+@rowAuthz(clusterOwner)
 concept hub {
   label             string @description("Human label, so fixture rows are legible in a failure dump.")
   marker            string @description("Identifies a fixture hub row from inside a spec body, which takes no args and may not read row.*.")

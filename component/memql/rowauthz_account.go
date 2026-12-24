@@ -245,7 +245,7 @@ func (s *accountScope) admitsAny(value any) bool {
 // them to the inner one.
 type accountScopeMemo struct {
 	access sync.Map
-	once   sync.Once
+	once   answerOnce
 	engine *MemQLEngine
 	scope  *accountScope
 
@@ -289,6 +289,7 @@ type clientRolesEntry struct {
 	primary primaryAccess
 	once    sync.Once
 	roles   map[string]auth.AccountRole
+	err     error
 }
 
 // markedScopeKey names one marked scope: the bare id of the person the mark is
@@ -298,7 +299,7 @@ type markedScopeKey struct {
 }
 
 type markedScopeEntry struct {
-	once  sync.Once
+	once  answerOnce
 	scope *accountScope
 }
 
@@ -361,7 +362,7 @@ type memberships struct {
 }
 
 type membershipsEntry struct {
-	once sync.Once
+	once answerOnce
 	m    memberships
 }
 
@@ -392,14 +393,15 @@ func (e *MemQLEngine) membershipsFor(ctx context.Context, userId string) members
 		return e.resolveMemberships(ctx, userId)
 	}
 	entry := memo.membershipsEntry(userId)
-	entry.once.Do(func() { entry.m = e.resolveMemberships(ctx, userId) })
+	entry.once.read(ctx, func(ctx context.Context) { entry.m = e.resolveMemberships(ctx, userId) })
 	return entry.m
 }
 
 // resolveMemberships is the two reads: the actor's ACTIVE memberships, then
 // the ACTIVE groups those name. An archived group places nobody and grants
 // nobody anything, so it is dropped from BOTH answers here rather than
-// trusted from the membership row.
+// trusted from the membership row. So is the primary account, with every group
+// of it, for somebody who was in it by nothing but a role (wasInByARoleAlone).
 func (e *MemQLEngine) resolveMemberships(ctx context.Context, userId string) memberships {
 	db := e.database()
 	if db == nil {
@@ -410,7 +412,53 @@ func (e *MemQLEngine) resolveMemberships(ctx context.Context, userId string) mem
 		return memberships{}
 	}
 	groupIds, accountIds, groupAccounts := activeGroupsAndAccounts(ctx, db, memberOf)
-	return memberships{groupIds: groupIds, accountIds: accountIds, groupAccounts: groupAccounts}
+	held := memberships{groupIds: groupIds, accountIds: accountIds, groupAccounts: groupAccounts}
+	if primary := primaryAccountBareId(); groupAccounts["acct-"+primary] == primary {
+		alone, err := e.wasInByARoleAlone(ctx, db, userId)
+		if err != nil {
+			// activeGroupIdsForUser's rule: nobody is in a group on a failed read.
+			auth.NoteReadFailure(ctx, err)
+		}
+		if alone || err != nil {
+			return held.outside(primary)
+		}
+	}
+	return held
+}
+
+// wasInByARoleAlone reports whether somebody who is no operator of the instance is
+// in its organization by nothing but the role they had (cameWithARole). An operator
+// is answered as their rows say: what the organization approved counts for them, and
+// that is asked where they are judged (accountRolesForBoundary).
+func (e *MemQLEngine) wasInByARoleAlone(ctx context.Context, db *bun.DB, userId string) (bool, error) {
+	primary, user := primaryAccountBareId(), BareShortId(userId)
+	account, _, err := authorityRow(ctx, db, conceptAccount, primary)
+	if err != nil || !boolFromAny(accountRowPayload(account)["separateOwnership"]) {
+		return false, err
+	}
+	membership, _, err := authorityRow(ctx, db, conceptIdentityGroupMembership, "acct-"+primary+"-"+user)
+	if err != nil || !cameWithARole(accountRowPayload(account), accountRowPayload(membership), user) {
+		return false, err
+	}
+	operator, err := e.storedPrimaryStaff(ctx, userId)
+	return !operator, err
+}
+
+// outside is the same memberships without one account and every group tied to it.
+func (m memberships) outside(account string) memberships {
+	out := memberships{groupAccounts: map[string]string{}}
+	for _, group := range m.groupIds {
+		if of := m.groupAccounts[BareShortId(group)]; of != account {
+			out.groupIds = append(out.groupIds, group)
+			out.groupAccounts[BareShortId(group)] = of
+		}
+	}
+	for _, id := range m.accountIds {
+		if BareShortId(id) != account {
+			out.accountIds = append(out.accountIds, id)
+		}
+	}
+	return out
 }
 
 type accountScopeMemoKey struct{}
@@ -470,20 +518,20 @@ func accountScopeFromContext(ctx context.Context) *accountScope {
 		return nil
 	}
 	if account, actor, marked := auth.UnattendedMarkFromContext(ctx); marked {
-		memo.once.Do(func() {
+		memo.once.read(ctx, func(ctx context.Context) {
 			if memo.engine != nil {
 				memo.scope = memo.engine.resolveUnmarkedAccountScope(ctx)
 			}
 		})
 		entry := memo.markedScopeEntry(markedScopeKey{actor: actor, account: account})
-		entry.once.Do(func() {
+		entry.once.read(ctx, func(ctx context.Context) {
 			if memo.engine != nil {
 				entry.scope = memo.engine.resolveAccountScope(ctx)
 			}
 		})
 		return entry.scope
 	}
-	memo.once.Do(func() {
+	memo.once.read(ctx, func(ctx context.Context) {
 		if memo.engine != nil {
 			memo.scope = memo.engine.resolveAccountScope(ctx)
 		}

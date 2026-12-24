@@ -59,12 +59,13 @@ func subscriptionFixtures(t *testing.T) {
 	})
 	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
 
-	// POSITIVE CONTROL. An undeclared concept admits everything, so if the
-	// fixtures did not land every assertion below would pass by admitting.
+	// POSITIVE CONTROL. An undeclared concept admits everything, and one that is
+	// not registered nothing, so if the fixtures did not land, assertions below
+	// would pass for the wrong reason.
 	for _, name := range []string{subPublicConcept, subGrantedConcept, subCompositeConcept} {
 		if rowAuthzDeclFor(name) == nil {
-			t.Fatalf("fixture %s is not registered; the tier assertions below would measure an "+
-				"UNDECLARED concept, which admits everything and passes for the wrong reason", name)
+			t.Fatalf("fixture %s declares no tier here; the tier assertions below would measure "+
+				"something else and pass for the wrong reason", name)
 		}
 	}
 	if rowAuthzDeclFor(declaredOwnedConcept) == nil {
@@ -158,33 +159,26 @@ func TestSubscriptionFanOutAppliesTheRowGate(t *testing.T) {
 	}
 }
 
-// v1:identity:user is UNDECLARED and carries @pii, so the read path
-// narrows it on an unbound read even though no tier gates it
+// A bundle's concept of people is UNDECLARED and carries @pii (loadGuests),
+// so the read path narrows it on an unbound read even though no tier gates it
 // (rowauthz_pii_unbound.go). The subscription seam has to narrow it the
-// same way, or subscribing to the concept hands every user's PII fields to
+// same way, or subscribing to the concept hands everybody's PII fields to
 // any signed-in stream -- which is memql#3350's generic-browse hole
 // arriving through a different door.
-func TestSubscriptionNarrowsUserRowsAsTheReadPathDoes(t *testing.T) {
-	subscriptionFixtures(t)
-	const userConcept = "v1:identity:user"
-	if rowAuthzDeclFor(userConcept) != nil {
-		t.Skipf("%s now declares a tier; this test measures the UNDECLARED PII narrowing", userConcept)
-	}
-	if !rowAuthzConceptCarriesPII(userConcept) {
-		t.Fatalf("%s declares no @pii field, so this test measures nothing", userConcept)
-	}
+func TestSubscriptionNarrowsPersonalRowsAsTheReadPathDoes(t *testing.T) {
+	loadGuests(t)
 
 	row := subPayload(t, map[string]any{"displayName": "Alice"})
-	const aliceId = "v1:identity:user:alice"
+	const aliceId = piiConcept + ":alice"
 
-	if got := AdmitSubscriptionRow(context.Background(), writerAccess("alice"), userConcept, aliceId, row); got != SubscriptionAdmit {
-		t.Errorf("the subject was denied their own user row: %v", got)
+	if got := AdmitSubscriptionRow(context.Background(), writerAccess("alice"), piiConcept, aliceId, row); got != SubscriptionAdmit {
+		t.Errorf("the subject was denied their own row: %v", got)
 	}
-	if got := AdmitSubscriptionRow(context.Background(), ownerAccess("root"), userConcept, aliceId, row); got != SubscriptionAdmit {
-		t.Errorf("a cluster owner was denied a user row: %v", got)
+	if got := AdmitSubscriptionRow(context.Background(), ownerAccess("root"), piiConcept, aliceId, row); got != SubscriptionAdmit {
+		t.Errorf("a cluster owner was denied a person's row: %v", got)
 	}
-	if got := AdmitSubscriptionRow(context.Background(), writerAccess("mallory"), userConcept, aliceId, row); got != SubscriptionDeny {
-		t.Fatalf("AdmitSubscriptionRow handed another user's @pii row to a plain writer (%v). "+
+	if got := AdmitSubscriptionRow(context.Background(), writerAccess("mallory"), piiConcept, aliceId, row); got != SubscriptionDeny {
+		t.Fatalf("AdmitSubscriptionRow handed another person's @pii row to a plain writer (%v). "+
 			"The read path withholds it on an unbound read; a subscription that does not is the "+
 			"same hole through a different door (memql#3350).", got)
 	}
@@ -193,7 +187,7 @@ func TestSubscriptionNarrowsUserRowsAsTheReadPathDoes(t *testing.T) {
 // The seam must mark its read UNBOUND. That is what engages the PII
 // narrowing above -- rowAuthzPIIUnboundDenies' first clause returns false
 // for a read that is not unbound, so an unstamped context would admit
-// every user row and the test above would be the only thing to notice.
+// every such row and the test above would be the only thing to notice.
 // Asserted directly so the REASON is pinned, not just the outcome.
 func TestSubscriptionReadIsStampedUnbound(t *testing.T) {
 	subscriptionFixtures(t)

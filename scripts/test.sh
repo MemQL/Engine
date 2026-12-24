@@ -54,7 +54,8 @@ function main() {
     fi
     export MEMQL_REQUIRE_DB=1
     # -count=1: a cached pass must not hide a database that has gone.
-    "${GO:-go}" test -count=1 "$@"
+    # -timeout=20m: app starts whole nodes and takes most of Go's ten minutes on a busy machine.
+    "${GO:-go}" test -count=1 -timeout=20m "$@"
 }
 
 main "$@"

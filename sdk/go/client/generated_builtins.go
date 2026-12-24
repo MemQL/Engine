@@ -312,6 +312,29 @@ func AutomationGraphBuild(args AutomationGraphArgs) string {
 	return "builtin automationGraph()"
 }
 
+// CancelUserDeletion -- Call off the deletion of a person's account while it is still pending, for an operator holding `update` on `principal`: an owner, a developer or an admin. The account stays as it is, and its person may ask again.
+// The handler rechecks the gate on every invocation, and refuses a person the caller's role may not act on: an owner may act on everybody, the others on whoever ranks below them. Whether the person is suspended makes no difference. A person asks for the deletion of their own account, and calls it off, with scheduleMyAccountDeletion and cancelMyScheduledDeletion. Nobody asks for somebody else's.
+// Each refusal has a typed code, and the caller is told it.
+type CancelUserDeletionArgs struct {
+	// The person whose account is to stay.
+	UserId string
+}
+
+// CancelUserDeletion calls the engine builtin cancelUserDeletion.
+func (qc *QueryClient) CancelUserDeletion(ctx context.Context, args CancelUserDeletionArgs) (*Result, error) {
+	call := CancelUserDeletionBuild(args)
+	return qc.executeNamed(ctx, "cancelUserDeletion", call)
+}
+
+func CancelUserDeletionBuild(args CancelUserDeletionArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin cancelUserDeletion(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	b.WriteString(")")
+	return b.String()
+}
+
 // ConceptRowsSearch -- Ten recent readable rows matching public declared text fields. The rows keep their raw node structure; secret fields are never searched.
 type ConceptRowsSearchArgs struct {
 	ConceptId string
@@ -404,7 +427,7 @@ func EffectiveCapabilitiesForActorBuild(args EffectiveCapabilitiesForActorArgs) 
 	return "builtin effectiveCapabilitiesForActor()"
 }
 
-// GrantRevoke -- Revoke one grant by its id: writes active:false as a new version of the same row, so the decision and its reversal are both history. The same rules a set applies, because lifting a deny is handing somebody the app and lifting an allow is barring them from it. An id naming no active grant is grant_not_found. Audited as grant_revoked. Returns {ok, grantId, code, message}.
+// GrantRevoke -- Revoke one grant by its id: writes active:false as a new version of the same row, so the decision and its reversal are both history. The same rules a set applies, because lifting a deny is handing somebody the app and lifting an allow is barring them from it. A grant of somebody who is not active is revoked like anybody's, though nothing is granted to them. An id naming no active grant is grant_not_found. Audited as grant_revoked. Returns {ok, grantId, code, message}.
 type GrantRevokeArgs struct {
 	// The grant's derived row id, as grantsForSubject / grantsForResource / grantSet report it.
 	GrantId string
@@ -425,7 +448,7 @@ func GrantRevokeBuild(args GrantRevokeArgs) string {
 	return b.String()
 }
 
-// GrantSet -- Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked active member, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group, or whose client account's managers could not be read, is grant_unknown_subject. Audited as grant_set. Returns {ok, grantId, code, message}.
+// GrantSet -- Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group, or whose client account's managers could not be read, is grant_unknown_subject. Audited as grant_set. Returns {ok, grantId, code, message}.
 type GrantSetArgs struct {
 	// `user` or `group`. A role is never a subject: a role's abilities are edited on the role.
 	SubjectKind string
@@ -559,7 +582,7 @@ func GroupMemberAddBuild(args GroupMemberAddArgs) string {
 	return b.String()
 }
 
-// GroupMemberRemove -- Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rank rule applies. Returns {membershipId, groupId, userId, status}.
+// GroupMemberRemove -- Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rank rule applies, to a suspended person as to an active one. Returns {membershipId, groupId, userId, status}.
 type GroupMemberRemoveArgs struct {
 	GroupId string
 	UserId  string
@@ -658,6 +681,29 @@ func LanguageStatusBuild(args LanguageStatusArgs) string {
 	return "builtin languageStatus()"
 }
 
+// RevokeUserSession -- End one sign-in session of a person, for an operator holding `update` on `principal`: an owner, a developer or an admin. It is the ending beside sessionsForSubjectAdmin, which lists a person's sessions to the same operators. The person is signed out there and signs in again to go on.
+// The handler rechecks the gate on every invocation, and refuses a person the caller's role may not act on: an owner may act on everybody, the others on whoever ranks below them. Whether the person is active makes no difference. A person ends a session of their own over the stream instead (RevokeCurrentSession, RevokeSession, RevokeAllSessions), which asks for no role.
+// Each refusal has a typed code, and the caller is told it.
+type RevokeUserSessionArgs struct {
+	// The session, as sessionsForSubjectAdmin lists it.
+	SessionId string
+}
+
+// RevokeUserSession calls the engine builtin revokeUserSession.
+func (qc *QueryClient) RevokeUserSession(ctx context.Context, args RevokeUserSessionArgs) (*Result, error) {
+	call := RevokeUserSessionBuild(args)
+	return qc.executeNamed(ctx, "revokeUserSession", call)
+}
+
+func RevokeUserSessionBuild(args RevokeUserSessionArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin revokeUserSession(")
+	b.WriteString("sessionId: ")
+	b.WriteString(quoteMemQL(args.SessionId))
+	b.WriteString(")")
+	return b.String()
+}
+
 // RoleCreate -- Create a custom role with its grants, in one internal-origin write. Guards, in order: the caller holds `create` on `role`; the slug matches ^[a-z][a-z0-9-]{1,39}$ and is claimed by no role and no alias (role_slug_taken); the rank is strictly below the caller's (role_rank_not_below_caller) and equal to no existing rung (role_rank_taken); every grant is a pair the caller themselves holds (role_grant_not_held, naming the pair); accountId, if given, scopes the role to that account and only members of it may then hold the role. Writes the role row (predefined false, active true) and one active capability row per grant. Returns {ok, slug, code}.
 type RoleCreateArgs struct {
 	// Stable kebab-case identifier, ^[a-z][a-z0-9-]{1,39}$. Never renamed; a rename is a new role. Refused when any role's slug OR alias already claims it, deactivated roles included -- a retired role stays as history and keeps its name.
@@ -718,7 +764,7 @@ func RoleCreateBuild(args RoleCreateArgs) string {
 	return b.String()
 }
 
-// RoleDeactivate -- Retire a custom role. Guards: the caller holds `update` on `role`; the role is not predefined (role_predefined_immutable); and it is held by no active user and named by no pending invitation (role_held, with the count). Deactivate, never delete: the row stays as history, its slug and its rung stay taken, and its holders -- if a cluster owner forces one through the write escape -- resolve to nothing, everywhere, until re-roled. Returns {ok, slug, code}.
+// RoleDeactivate -- Retire a custom role. Guards: the caller holds `update` on `role`; the role is not predefined (role_predefined_immutable) and ranks strictly below the caller (role_rank_not_below_caller); and it is held by nobody who is active or suspended, and named by no pending invitation (role_held, with the count). Deactivate, never delete: the row stays as history, and its slug and its rung stay taken. Only a role nobody holds is retired: its holders would resolve to nothing, everywhere, until re-roled. Returns {ok, slug, code}.
 type RoleDeactivateArgs struct {
 	// The role to retire.
 	Slug string
@@ -739,7 +785,7 @@ func RoleDeactivateBuild(args RoleDeactivateArgs) string {
 	return b.String()
 }
 
-// RoleUpdate -- Edit a custom role: its name, description, rank, scope or grants. Guards: the caller holds `update` on `role`; the role is not predefined (role_predefined_immutable); the rank and grant rules of roleCreate; and a RANK CHANGE additionally requires the caller to outrank every current holder (role_held_above_caller), because re-ranking a role re-ranks the people on it. Writes a new role version; grants removed from the list are written active:false rather than deleted, so the history of what a role could do survives. Returns {ok, slug, code}.
+// RoleUpdate -- Edit a custom role: its name, description, rank, scope or grants. Guards: the caller holds `update` on `role`; the role is not predefined (role_predefined_immutable) and, as it stands, ranks strictly below the caller (role_rank_not_below_caller), because what a role is, the people on it are; the rank and grant rules of roleCreate; and a RANK CHANGE additionally requires the caller to outrank every current holder (role_held_above_caller), because re-ranking a role re-ranks the people on it. Writes a new role version; grants removed from the list are written active:false rather than deleted, so the history of what a role could do survives. Returns {ok, slug, code}.
 type RoleUpdateArgs struct {
 	// The role to edit. Not editable itself: a slug is an identity, and renaming one silently re-points every user row carrying it.
 	Slug string

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/events"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	nodev1 "github.com/MemQL/Engine/component/node/gen"
@@ -484,8 +485,9 @@ func (wd *WorkerDialer) discoverFromDB(ctx context.Context) ([]WorkerTarget, err
 	// The raw concept scan caps historical versions at 50. Liveness chatter
 	// can push healthy, unchanged replicas out of that window. This existing
 	// topology sweep is @unbounded and asOf latest; with no olderThan argument
-	// it includes every non-stopped node regardless of heartbeat age.
-	result, err := wd.engine.Execute(ctx, "query staleClusterNodes()")
+	// it includes every non-stopped node regardless of heartbeat age. The
+	// deployment reads its own nodes, so it runs as a system actor.
+	result, err := wd.engine.Execute(auth.ContextWithSystemActor(ctx, "worker-dialer"), "query staleClusterNodes()")
 	if err != nil {
 		return nil, err
 	}

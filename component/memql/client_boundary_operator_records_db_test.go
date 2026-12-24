@@ -308,6 +308,7 @@ func TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing(t *testing.T) {
 	// The owner: read twice, the second answered from the cache. A borrow of
 	// them, under internal origin, changes the dispatch.
 	require.True(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"])
+	e.cache.cache.Wait() // the cache takes an entry in asynchronously
 	start := hits()
 	require.True(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"])
 	require.Equal(t, start+1, hits(), "precondition: the read is answered from the cache")

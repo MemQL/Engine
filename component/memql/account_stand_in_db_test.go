@@ -278,11 +278,9 @@ func TestAPrimaryAccountNamingSomebodyWhoIsNotAnOwnerStandsNobodyIn(t *testing.T
 
 // One admin writing an account that names another admin as its owner.
 //
-// An admin's raw insert cannot name anybody else: stampRowAuthzOwner
-// overwrites the owner field with the caller on the raw insert surface for
-// everyone outside the write escape (internal origin, the cluster owner). So
-// the first write below is stored owned by the primary owner with the writer,
-// adm, as its creator -- the admin really did create it for themselves.
+// An admin creates an account with createClientAccount, which takes no owner,
+// and writes none without a mutation: the first write below stores nothing and
+// places nobody.
 //
 // Only a trusted server-side writer (internal origin) can name another
 // person. Then the written owner is adm2, primary staff below the owner, so
@@ -290,11 +288,13 @@ func TestAPrimaryAccountNamingSomebodyWhoIsNotAnOwnerStandsNobodyIn(t *testing.T
 // own actor nobody gets a creator place.
 func TestAnAdminNamingAnotherAdminGetsTheOwnerAndNoCreatorRow(t *testing.T) {
 	e := standInFixture(t, true)
-	require.NoError(t, organizationInsert(t, e, rankActorCtx("adm", auth.RoleAdmin), conceptAccount, "stamped",
-		map[string]any{"ownerUserId": "adm2", "name": "Stamped", "status": "active", "domainStatus": "unverified"}))
-	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "stamped"))
-	require.Len(t, membershipVersions(t, e, "acct-stamped-adm"), 1, "the raw insert was stamped as adm's own, so adm is its creator")
-	require.Empty(t, membershipVersions(t, e, "acct-stamped-adm2"))
+	require.ErrorContains(t, organizationInsert(t, e, rankActorCtx("adm", auth.RoleAdmin), conceptAccount, "bare",
+		map[string]any{"ownerUserId": "adm2", "name": "Bare", "status": "active", "domainStatus": "unverified"}), "@serverWritten")
+	exists, err := e.database().NewSelect().Table("MemoryNodes").Where("concept = ?", conceptAccount).Where("id = ?", conceptAccount+":bare").Exists(context.Background())
+	require.NoError(t, err)
+	require.False(t, exists)
+	require.Empty(t, membershipVersions(t, e, "acct-bare-adm"))
+	require.Empty(t, membershipVersions(t, e, "acct-bare-adm2"))
 
 	internal := auth.ContextWithInternalOrigin(rankActorCtx("adm", auth.RoleAdmin))
 	require.NoError(t, organizationInsert(t, e, internal, conceptAccount, "named",

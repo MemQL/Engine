@@ -77,7 +77,7 @@ func (r *LogicRunner) newEvaluatorForLogic(ctx context.Context, args map[string]
 // single canonical builder.
 //
 // `actor` is deliberately NOT bound here: bindActorEnvelope owns it, and
-// actor_envelope_invariant_test.go enforces that every evaluator passes
+// actor_envelope_invariant_gate_test.go enforces that every evaluator passes
 // through that binder. Splitting the two keeps that invariant checkable by the
 // test that already exists rather than making it depend on this function too.
 //

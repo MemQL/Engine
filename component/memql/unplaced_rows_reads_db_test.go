@@ -21,9 +21,7 @@ import (
 // bound read, the raw read of a whole kind and the row gate, the SQL half and
 // the row half, the cache, a page, a one-row read and an expansion. The kinds
 // are the catalog kinds and the rule's test domain (mountUnplacedKinds),
-// mounted before the engines boot, and the tree's own attachment.
-
-const unplacedAttachment = "v1:common:attachment"
+// mounted before the engines boot.
 
 // binAt plants one bin owned by owner whose only version was written at `at`.
 // account "" records none; extra is merged last, so a test can state an empty,
@@ -249,7 +247,7 @@ func leftoverCast(t *testing.T) (*MemQLEngine, time.Time) {
 	t.Helper()
 	mountUnplacedKinds(t)
 	e := boundaryCast(t)
-	return e, judgeKinds(t, e, catalogBin, catalogSheet, unplacedAttachment)
+	return e, judgeKinds(t, e, catalogBin, catalogSheet, catalogAttachment)
 }
 
 // TestALeftoverRowIsReadOnlyByItsOwnerThePrimaryOwnerAndTheCluster: a row of a
@@ -475,23 +473,23 @@ func TestAPageOfAKindWithLeftoverRowsComesBackFull(t *testing.T) {
 // tier, the catalog's comment, read through commentsByText.
 func TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly(t *testing.T) {
 	e, vt := leftoverCast(t)
-	require.Nil(t, rowAuthzDeclFor(unplacedAttachment), "the attachment kind declares no tier")
+	require.Nil(t, rowAuthzDeclFor(catalogAttachment), "the attachment kind declares no tier")
 	attachment := func(id, name string, at time.Time) {
-		seedRowAt(t, e, unplacedAttachment, id, "uploadedBy", "member", "", at, map[string]any{
+		seedRowAt(t, e, catalogAttachment, id, "uploadedBy", "member", "", at, map[string]any{
 			"fileName": name, "blobUrl": "https://example.test/" + id, "mimeType": "text/plain", "status": "ready",
 		})
 	}
 	attachment("att-leftover", "Attached old", vt.Add(-time.Hour))
 	attachment("att-fresh", "Attached new", vt.Add(time.Minute))
 
-	require.Equal(t, readByAll, readEveryWay(t, e, primaryOwner(t, e), unplacedAttachment, "Attached", "att-leftover"), "the primary owner")
+	require.Equal(t, readByAll, readEveryWay(t, e, primaryOwner(t, e), catalogAttachment, "Attached", "att-leftover"), "the primary owner")
 	for name, ctx := range theCluster() {
-		require.True(t, rootsVisibleTo(t, e, ctx(), rawRead(unplacedAttachment))["att-leftover"], "%s reads the leftover", name)
-		require.True(t, gateAdmitsStored(t, e, ctx(), unplacedAttachment, "att-leftover"), "the gate admits %s", name)
+		require.True(t, rootsVisibleTo(t, e, ctx(), rawRead(catalogAttachment))["att-leftover"], "%s reads the leftover", name)
+		require.True(t, gateAdmitsStored(t, e, ctx(), catalogAttachment, "att-leftover"), "the gate admits %s", name)
 	}
 	for name, ctx := range map[string]func() context.Context{"member": member(t, e), "own2": ownerTwo(t, e), "a developer": developer(t, e)} {
-		require.Equal(t, readByNone, readEveryWay(t, e, ctx, unplacedAttachment, "Attached", "att-leftover"), "%s reads the leftover", name)
-		require.Equal(t, readByAll, readEveryWay(t, e, ctx, unplacedAttachment, "Attached", "att-fresh"), "%s reads the fresh attachment", name)
+		require.Equal(t, readByNone, readEveryWay(t, e, ctx, catalogAttachment, "Attached", "att-leftover"), "%s reads the leftover", name)
+		require.Equal(t, readByAll, readEveryWay(t, e, ctx, catalogAttachment, "Attached", "att-fresh"), "%s reads the fresh attachment", name)
 	}
 
 	// The cache, over comments.
@@ -508,11 +506,13 @@ func TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly(t *testing.T) {
 
 	system := rootsVisibleTo(t, e, auth.ContextWithSystemActor(context.Background(), "unplaced-reads"), call)
 	require.True(t, system["comment-leftover"] && system["comment-fresh"], "precondition: the cluster reads both, and its read fills an entry")
+	e.cache.cache.Wait() // the cache takes an entry in asynchronously
 	before := hits()
 	memberRead := rootsVisibleTo(t, e, member(t, e)(), call)
 	require.False(t, memberRead["comment-leftover"], "the cluster's answer is not served to a reader the rule binds")
 	require.True(t, memberRead["comment-fresh"])
 	require.Equal(t, before, hits(), "the member's read is a miss: its key is not the cluster's")
+	e.cache.cache.Wait()
 	strangerRead := rootsVisibleTo(t, e, stranger(t, e)(), call)
 	require.False(t, strangerRead["comment-leftover"])
 	require.True(t, strangerRead["comment-fresh"])
@@ -536,6 +536,7 @@ func TestTheCacheKeyMovesWithTheJobsProgress(t *testing.T) {
 		ids, scans := binScans(t, e, ownerTwo(t, e)(), rawRead(catalogBin))
 		require.True(t, ids["bin-cached"], "own2 reads the fresh bin")
 		require.NotZero(t, scans, "the first read scans")
+		e.cache.cache.Wait() // the cache takes an entry in asynchronously
 		ids, scans = binScans(t, e, ownerTwo(t, e)(), rawRead(catalogBin))
 		require.True(t, ids["bin-cached"])
 		require.Zero(t, scans, "precondition: the second read is answered from the cache")
@@ -556,6 +557,7 @@ func TestTheCacheKeyMovesWithTheJobsProgress(t *testing.T) {
 		const call = `query allEntries()`
 		hits := func() float64 { return metrics.ResultCacheQueryReadValue("allEntries", true) }
 		require.True(t, rootsVisibleTo(t, e, ownerTwo(t, e)(), call)["entry-cached"], "own2 reads the fresh entry")
+		e.cache.cache.Wait()
 		before := hits()
 		require.True(t, rootsVisibleTo(t, e, ownerTwo(t, e)(), call)["entry-cached"])
 		require.Equal(t, before+1, hits(), "precondition: the second read is answered from the cache")
@@ -612,6 +614,7 @@ func TestAReadDecidedOnAnOlderStateIsNotCached(t *testing.T) {
 
 	ids, _ := binScans(t, e, late, rawRead(catalogBin))
 	require.True(t, ids["bin-racing"], "precondition: the request decides on the state it took first")
+	e.cache.cache.Wait() // an entry the cache is still taking in would go unseen
 	ids, scans := binScans(t, e, ownerTwo(t, e)(), rawRead(catalogBin))
 	require.NotZero(t, scans, "the next request is not answered from what the older one decided")
 	require.False(t, ids["bin-racing"])

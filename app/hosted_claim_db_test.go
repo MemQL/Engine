@@ -65,7 +65,7 @@ func claimMailbox(t *testing.T) <-chan string {
 				case authed && line == "MAIL FROM:<sender@example.test>":
 					mailed = true
 					_ = tp.PrintfLine("250 OK")
-				case mailed && line == "RCPT TO:<owner@example.test>":
+				case mailed && strings.EqualFold(line, "RCPT TO:<owner@example.test>"):
 					recipient = true
 					_ = tp.PrintfLine("250 OK")
 				case recipient && line == "DATA":
@@ -132,6 +132,8 @@ func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	mail := hostedInstance(t, "hosted first owner")
+	// Whoever installs an instance may write its owner's address with capitals.
+	t.Setenv("MEMQL_IDENTITY_BOOTSTRAP_OWNER_EMAIL", "Owner@Example.test")
 	nextCode := func() string { return claimCode(t, mail) }
 	restart := func(t *testing.T) {
 		nodeEnv(t, "identity", loopbackAddress(t))
@@ -218,9 +220,15 @@ func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
 	require.NotEqual(t, http.StatusOK, status)
 	passkey, handle := completeOwnerPasskey(t, addr, setup.BootstrapToken)
 	owner(true)
+	them, err := store.LookupUserByEmail(ctx, "owner@example.test") // as for a sign-in letter
+	require.NoError(t, err)
+	require.NotNil(t, them, "a sign-in letter finds the owner")
+	require.Equal(t, personKind+":"+string(handle), them.ID)
 	status, _ = claim(code)
 	require.NotEqual(t, http.StatusOK, status)
 	passkeySignIn(t, ctx, addr, passkey, string(handle), "owner")
+	_, named := namesItself(t, addr)
+	require.False(t, named, "an instance that accepts no assistant announces nothing for one")
 	t.Run("no reissue after claim", func(t *testing.T) {
 		t.Setenv("MEMQL_IDENTITY_BOOTSTRAP_CLAIM_REVISION", "3")
 		restart(t)

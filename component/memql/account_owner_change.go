@@ -62,6 +62,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/core/id"
 )
 
@@ -82,10 +83,6 @@ var (
 	errOwnerChangeChooseMember = errors.New("account_transfer_refused: choose an active member of this account")
 	errOwnerChangePrimaryStaff = errors.New("account_transfer_refused: a client account's owner cannot be on the cluster's own staff")
 	errOwnerChangeScopedRole   = errors.New("account_transfer_refused: this person's role belongs to another account")
-	// The primary account's owner moves by the cluster's own transfer
-	// (changeAccountAccess), which rewrites cluster roles and sends no notice,
-	// so there is nothing for this preview to show.
-	errOwnerChangePreviewPrimary = errors.New("account_owner_change_preview_refused: the primary account's owner moves by the cluster's own transfer, which sends no account notice")
 )
 
 // ownerChange is one change of a client account's owner. Every id is bare.
@@ -109,15 +106,21 @@ type AccountOwnerChangePreview struct {
 // has not yet seen the primary account name its next owner cannot let the
 // previous one act. "" when nobody qualifies.
 func primaryOwnerInTx(ctx context.Context, db bun.IDB, s *accountAccessState) (string, error) {
-	self := s.account
-	if BareShortId(s.account.ID) != primaryAccountBareId() {
-		row, _, err := authorityRow(ctx, db, conceptAccount, primaryAccountBareId())
-		if err != nil {
-			return "", err
-		}
-		self = row
+	self, err := primaryAccountInTx(ctx, db, s)
+	if err != nil {
+		return "", err
 	}
 	return primaryOwnerFrom(self, s.users), nil
+}
+
+// primaryAccountInTx is the primary account's row, read with db unless s is that
+// account.
+func primaryAccountInTx(ctx context.Context, db bun.IDB, s *accountAccessState) (memorynodes.MemoryNode, error) {
+	if BareShortId(s.account.ID) == primaryAccountBareId() {
+		return s.account, nil
+	}
+	self, _, err := authorityRow(ctx, db, conceptAccount, primaryAccountBareId())
+	return self, err
 }
 
 // ownerChangeRefusal is the one rule on who may change a client account's
@@ -128,8 +131,7 @@ func primaryOwnerInTx(ctx context.Context, db bun.IDB, s *accountAccessState) (s
 //     refusal).
 //  2. The new owner is in the account by its own say, inAccount, and is not
 //     its owner already. A membership written from outside the account, which
-//     does not count for a primary person, does not make them a candidate; the
-//     primary account's transfer, which this rule is not, keeps rowRole.
+//     does not count for a primary person, does not make them a candidate.
 //  3. The new owner is not primary staff (operator: stored role unscoped at
 //     admin rank or above). This is what keeps the primary owner from naming
 //     themselves or another primary person, and it binds the account's own
@@ -361,7 +363,8 @@ func (e *MemQLEngine) applyOwnerChange(ctx context.Context, tx bun.Tx, w *accoun
 // false, Refusal the change's own words, no notice). Somebody who may not
 // change the owner at all is not answered, as the change refuses them: the
 // notices name the account's people, and only its owner and the primary owner
-// may read them. The primary account has no preview (errOwnerChangePreviewPrimary).
+// may read them. Of the primary account it names nobody, to nobody, as the change
+// refuses everybody there (errOwnershipPage).
 func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, userID string) (AccountOwnerChangePreview, error) {
 	ac, ok := auth.AccessFromContext(ctx)
 	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" {
@@ -374,9 +377,6 @@ func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, 
 	if accountID == "" {
 		return AccountOwnerChangePreview{}, errors.New("account_required")
 	}
-	if accountID == primaryAccountBareId() {
-		return AccountOwnerChangePreview{}, errOwnerChangePreviewPrimary
-	}
 	target := BareShortId(strings.TrimSpace(userID))
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -387,9 +387,13 @@ func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, 
 		if err != nil {
 			return err
 		}
+		accountID = BareShortId(s.account.ID)
 		actor := BareShortId(ac.UserId)
 		if !activeAuthorityUser(accountRowPayload(s.users[actor])) {
 			return errors.New("account_access_refused: this person is not active")
+		}
+		if accountID == primaryAccountBareId() {
+			return errOwnershipPage
 		}
 		if s.owner() == "" {
 			return errors.New("account_owner_required: this account has no unambiguous owner")

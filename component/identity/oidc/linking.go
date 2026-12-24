@@ -62,18 +62,24 @@ type LinkLookup struct {
 	// UserIdByLink is the user an existing (issuer, subject) identity row
 	// names, or "" when no such row exists.
 	UserIdByLink string
-	// UserIdByEmail is the user whose primary email equals the claim's, or ""
-	// when nobody matches.
+	// UserIdByEmail is the user whose primary email is the claim's, or "" when
+	// nobody matches. Somebody suspended is matched too, since the address is
+	// still theirs.
 	UserIdByEmail string
 	// EmailBelongsToActiveUser distinguishes "matched a live account" from
 	// "matched a deactivated one". Linking into a deactivated account would
 	// resurrect access somebody deliberately removed.
 	EmailBelongsToActiveUser bool
+	// EmailInOtherLetters says that the matched account has the address neither
+	// as the claim writes it nor in small letters.
+	EmailInOtherLetters bool
 }
 
 // LinkDecision is the answer, with the reason it was reached.
 type LinkDecision struct {
 	Action LinkAction
+	// UserId is whom the decision is about, "" when nobody matched. A refusal
+	// names whose the address is, for the audit trail.
 	UserId string
 	// Reason is a stable token for the audit trail. Every refusal keeps a
 	// DISTINCT one -- memql#4601's constraint, and it is what makes a support
@@ -113,7 +119,14 @@ func DecideLink(c Claims, look LinkLookup) LinkDecision {
 			// for an address a deactivated one already holds, which is the
 			// duplicate this whole file exists to prevent -- and it would hand
 			// access back to somebody it was deliberately removed from.
-			return LinkDecision{Action: LinkRefuse, Reason: "oidc_email_matches_deactivated_user"}
+			return LinkDecision{Action: LinkRefuse, UserId: id, Reason: "oidc_email_matches_deactivated_user"}
+		}
+		if look.EmailInOtherLetters {
+			// Refuse here too. Linking goes by the address as the claim writes
+			// it or in small letters, and registering would make a second
+			// person for it. An administrator helps them into the account they
+			// have.
+			return LinkDecision{Action: LinkRefuse, UserId: id, Reason: "oidc_email_in_use"}
 		}
 		return LinkDecision{Action: LinkByEmail, UserId: id, Reason: "oidc_verified_email_link"}
 	}

@@ -31,6 +31,7 @@ const guardTestDomain = "guardtest"
 const guardTestItem = "v1:guardtest:item"
 
 const guardTestConcepts = `/// A row an app keeps rules for.
+@rowAuthz(clusterOwner)
 concept item {
   label     string
   status    string
@@ -329,11 +330,41 @@ func TestAWriteGuardMayReadButNotWrite(t *testing.T) {
 	require.Zero(t, storedVersions(t, ctx, db, guardTestItem, guardTestItem+":"+other))
 }
 
+// A client goes on with a page by sending the place where the last one ended. What it is
+// sent with is a write here, and the guard reads from the first row all the same.
+func TestAWriteGuardReadsFromTheFirstRowWhereverAPageGoesOn(t *testing.T) {
+	eng, db := guardTestEngine(t)
+	sfx := uniqueSuffix("guard-page")
+	errTaken := errors.New("the label is taken")
+	withWriteGuard(t, guardTestItem, func(ctx context.Context, w *GuardedWrite) error {
+		there, err := w.Engine.Execute(ctx, fmt.Sprintf(`concept==%s && label==%q`, guardTestItem, w.Row()["label"]))
+		if err == nil && len(there.Bundle.GetNodes()) > 0 {
+			err = errTaken
+		}
+		return err
+	})
+	ctx := clusterOwnerCtx("u-guard-page")
+	creates := func(ctx context.Context, name, label string) error {
+		_, err := eng.Execute(ctx, fmt.Sprintf(`mutation createItem(itemId: %q, label: %q)`, name+"-"+sfx, label+" "+sfx))
+		return err
+	}
+	require.NoError(t, creates(ctx, "first", "First"))
+	page, err := eng.Execute(ctx, fmt.Sprintf(`paginate(concept==%s, 1)`, guardTestItem))
+	require.NoError(t, err)
+	goesOn := ContextWithCursor(ctx, page.GetMeta().Cursor)
+	require.NotEmpty(t, page.GetMeta().Cursor, "the page has no place where it goes on")
+
+	require.NoError(t, creates(ctx, "second", "Second"))
+	require.ErrorIs(t, creates(ctx, "again", "Second"), errTaken)
+	require.ErrorIs(t, creates(goesOn, "again", "Second"), errTaken, "sent with the place where a page goes on")
+	require.Zero(t, storedVersions(t, ctx, db, guardTestItem, guardTestItem+":again-"+sfx))
+}
+
 func TestAWriteGuardSeesASystemWriter(t *testing.T) {
 	eng, _ := guardTestEngine(t)
 	g := &recordingGuard{}
 	withWriteGuard(t, guardTestItem, g.guard)
-	ctx := auth.ContextWithUserActor(context.Background(), "system:guard-test")
+	ctx := auth.ContextWithSystemActor(context.Background(), "guard-test")
 
 	_, err := eng.Execute(ctx, fmt.Sprintf(`mutation createItem(itemId: %q, label: "By the instance")`, "system-"+uniqueSuffix("guard-system")))
 	require.NoError(t, err)

@@ -468,7 +468,7 @@ func ownerInvitationContext(ctx context.Context) context.Context {
 func (s *Service) ownerInvitationWithdrawal(ctx context.Context, act actor, invitationID string, detail map[string]any) (context.Context, Result, bool) {
 	const action = "user_invitation_revoked"
 	res, err := s.Engine.Execute(memql.ContextWithFreshRead(ownerInvitationContext(ctx)),
-		fmt.Sprintf(`query invitationById(invitationId: %s)`, quote(invitationID)))
+		fmt.Sprintf(`query invitationByIdSystem(invitationId: %s)`, quote(invitationID)))
 	if err != nil {
 		return nil, fail(CodeInternal, s.emit(ctx, identity.AuditCategoryAdmin, action,
 			act, "", "", detail, identity.AuditOutcomeFailure, "invitation_read_failed"),

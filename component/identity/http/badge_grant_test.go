@@ -25,10 +25,12 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
-// The terminal the tests sign in as: one person, one session.
+// The terminal the tests sign in as: one person, one session. And the person whose
+// badge is held to it.
 const (
 	badgeTerminalUser    = "v1:identity:user:kiosk-7"
 	badgeTerminalSession = "kiosk-session-1"
+	badgeOperatorUser    = "v1:identity:user:op-1"
 )
 
 // badgeStubEngine serves badgeByKeyHash lookups from a fixed row set,
@@ -43,6 +45,10 @@ type badgeStubEngine struct {
 	personInactive  bool  // the active-only lookup finds nobody
 	personEpoch     int64 // the person's revocation counter
 	standingFailure error // both reads fail with this
+
+	// The person whose badge it is, as the same active-only lookup finds them.
+	operatorInactive bool
+	operatorFailure  error
 
 	queries []string
 }
@@ -75,6 +81,11 @@ func (e *badgeStubEngine) Execute(_ context.Context, query string) (*memqlengine
 			fields["revokedReason"] = "admin"
 		}
 		return e.node(fields)
+	case strings.Contains(query, "userByIdSystem") && strings.Contains(query, badgeOperatorUser):
+		if e.operatorFailure != nil || e.operatorInactive {
+			return empty, e.operatorFailure
+		}
+		return e.node(map[string]any{"id": badgeOperatorUser, "active": true, "role": "writer"})
 	case strings.Contains(query, "userByIdSystem"):
 		if e.standingFailure != nil {
 			return nil, e.standingFailure
@@ -174,7 +185,7 @@ func TestHandleBadgeGrant_GoldenPath(t *testing.T) {
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	engine := &badgeStubEngine{rows: map[string]map[string]any{
-		hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", true, hash),
+		hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
 	}}
 	s := newBadgeGrantTestServer(t, engine)
 	bearer := mintTerminalBearer(t, s, "writer")
@@ -183,13 +194,13 @@ func TestHandleBadgeGrant_GoldenPath(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
 	resp := decodeBadgeGrant(t, rec)
 	require.True(t, resp.Success)
-	require.Equal(t, "v1:identity:user:op-1", resp.OperatorUserId)
+	require.Equal(t, badgeOperatorUser, resp.OperatorUserId)
 	require.NotEmpty(t, resp.AccessToken)
 	require.NotContains(t, resp.AccessToken, badgeId, "plaintext badge id must never echo")
 
 	claims, err := s.Issuer.VerifyAccessToken(resp.AccessToken, time.Now().UTC())
 	require.NoError(t, err)
-	require.Equal(t, "v1:identity:user:op-1", claims.Subject, "sub = the OPERATOR")
+	require.Equal(t, badgeOperatorUser, claims.Subject, "sub = the OPERATOR")
 	require.Equal(t, identity.ClassBadge, claims.Class)
 	require.Equal(t, "writer", claims.RoleCeiling, "ceiling = the TERMINAL's role")
 	require.Equal(t, "v1:identity:identity:bdg-1", claims.NodeId)
@@ -214,7 +225,7 @@ func TestHandleBadgeGrant_RevokedBadge(t *testing.T) {
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	engine := &badgeStubEngine{rows: map[string]map[string]any{
-		hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", false, hash),
+		hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, false, hash),
 	}}
 	s := newBadgeGrantTestServer(t, engine)
 	bearer := mintTerminalBearer(t, s, "writer")
@@ -230,12 +241,12 @@ func TestHandleBadgeGrant_NoChaining(t *testing.T) {
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	engine := &badgeStubEngine{rows: map[string]map[string]any{
-		hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", true, hash),
+		hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
 	}}
 	s := newBadgeGrantTestServer(t, engine)
 
 	grantBearer, _, err := s.Issuer.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{
-		UserId:      "v1:identity:user:op-1",
+		UserId:      badgeOperatorUser,
 		RoleCeiling: "writer",
 	}, time.Now().UTC())
 	require.NoError(t, err)
@@ -255,7 +266,7 @@ func TestHandleBadgeGrant_TTLOverrideCapped(t *testing.T) {
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	engine := &badgeStubEngine{rows: map[string]map[string]any{
-		hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", true, hash),
+		hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
 	}}
 	s := newBadgeGrantTestServer(t, engine)
 	bearer := mintTerminalBearer(t, s, "writer")
@@ -283,7 +294,7 @@ func TestHandleBadgeGrant_RevokedTerminalSession(t *testing.T) {
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	engine := &badgeStubEngine{rows: map[string]map[string]any{
-		hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", true, hash),
+		hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
 	}}
 	s := newBadgeGrantTestServer(t, engine)
 	first, refreshed := mintTerminalBearer(t, s, "writer"), mintTerminalBearer(t, s, "writer")
@@ -329,7 +340,7 @@ func TestHandleBadgeGrant_TerminalNoLongerStands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := &badgeStubEngine{rows: map[string]map[string]any{
-				hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", true, hash),
+				hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
 			}}
 			s := newBadgeGrantTestServer(t, engine)
 			bearer := mintTerminalBearer(t, s, "writer")
@@ -350,7 +361,7 @@ func TestHandleBadgeGrant_EmptyTerminalRole(t *testing.T) {
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	engine := &badgeStubEngine{rows: map[string]map[string]any{
-		hash: badgeRow("v1:identity:identity:bdg-1", "v1:identity:user:op-1", true, hash),
+		hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
 	}}
 	s := newBadgeGrantTestServer(t, engine)
 	bearer := mintTerminalBearer(t, s, "") // empty role
@@ -358,4 +369,55 @@ func TestHandleBadgeGrant_EmptyTerminalRole(t *testing.T) {
 	rec := driveBadgeGrant(t, s, bearer, BadgeGrantRequest{BadgeId: badgeId})
 	require.Equal(t, http.StatusForbidden, rec.Code, "body=%s", rec.Body.String())
 	require.Equal(t, "terminal_role_missing", decodeBadgeGrant(t, rec).ErrorCode)
+}
+
+// A badge signs in the person it names, so that person is active, as whoever signs in
+// another way is. A suspended person's badge is refused with a code of its own, and
+// when their account cannot be read there is no grant either.
+func TestHandleBadgeGrant_OperatorNotActive(t *testing.T) {
+	const badgeId = "04:A3:1B:9C"
+	hash := badge.HashBadgeId(badgeId)
+	for _, tc := range []struct {
+		name    string
+		arrange func(*badgeStubEngine)
+		status  int
+		code    string
+		audited []string // the reasons in the audit trail
+	}{
+		{"their account is suspended", func(e *badgeStubEngine) { e.operatorInactive = true },
+			http.StatusForbidden, "operator_account_inactive", []string{"operator_account_inactive"}},
+		{"their account cannot be read", func(e *badgeStubEngine) { e.operatorFailure = errors.New("connection reset") },
+			http.StatusServiceUnavailable, "operator_check_unavailable", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &badgeStubEngine{rows: map[string]map[string]any{
+				hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
+			}}
+			s := newBadgeGrantTestServer(t, engine)
+			audit := &capturingAudit{}
+			s.Audit = audit
+			bearer := mintTerminalBearer(t, s, "writer")
+			tc.arrange(engine)
+
+			rec := driveBadgeGrant(t, s, bearer, BadgeGrantRequest{BadgeId: badgeId})
+			require.Equal(t, tc.status, rec.Code, "body=%s", rec.Body.String())
+			resp := decodeBadgeGrant(t, rec)
+			require.Equal(t, tc.code, resp.ErrorCode)
+			require.Empty(t, resp.AccessToken, "no grant")
+			require.NotContains(t, rec.Body.String(), "connection reset")
+
+			var reasons []string
+			for _, ev := range audit.events {
+				reasons = append(reasons, ev.FailureReason)
+				require.Equal(t, "badge_grant_denied", ev.Action)
+				require.Equal(t, identity.AuditOutcomeBlocked, ev.Outcome)
+				require.Equal(t, badgeTerminalUser, ev.ActorUserId)
+				require.Equal(t, badgeOperatorUser, ev.Detail["operatorUserId"])
+			}
+			require.Equal(t, tc.audited, reasons)
+			for _, query := range engine.queries {
+				require.NotContains(t, query, "mutation ", "a badge that signs nobody in was not used")
+			}
+		})
+	}
 }

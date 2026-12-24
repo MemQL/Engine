@@ -28,6 +28,10 @@ type ExprRow struct {
 	CreatedAt                    time.Time
 	Provenance                   map[string]any
 	Payload                      map[string]any
+
+	// askedWhoMade, where a caller sets it, is set to true when an expression
+	// reads CreatedBy.
+	askedWhoMade *bool
 }
 
 // NewExprRow builds the ExprRow of a stored node: its columns as the
@@ -79,6 +83,9 @@ func (r ExprRow) exprMember(field string) any {
 		case intrinsicFieldType:
 			return r.Type
 		case intrinsicFieldCreatedBy:
+			if r.askedWhoMade != nil {
+				*r.askedWhoMade = true
+			}
 			return r.CreatedBy
 		case intrinsicFieldCreatedAt:
 			if r.CreatedAt.IsZero() {

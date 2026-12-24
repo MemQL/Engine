@@ -28,8 +28,8 @@ package automations
 // WARN log they land in. Every caller that quotes a rejected value runs it
 // through argValueForMessage / quotedArgValueForMessage, which print
 // <redacted> for a field the loader stamped Secret. See args_secret.go for how
-// the flag is resolved (trigger topic -> concept -> SecretFields) without
-// reaching for memql.
+// the flag is resolved: trigger topic -> concept -> the fields that
+// memql.SecretFieldsKnownIn gives for the automation's file.
 
 import (
 	"fmt"

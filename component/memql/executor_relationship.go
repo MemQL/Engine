@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +15,13 @@ func (e *MemQLEngine) evaluateRelationshipExpression(ctx context.Context, expr *
 		return nil, fmt.Errorf("relationship expression is nil")
 	}
 
-	innerNodes, err := e.evaluateExpression(ctx, expr.Target, timestamp, limit, nil)
+	// The rows that a relation starts from are another read's. ids() leads nowhere: it
+	// hands on the rows of its condition, so those are the statement's own.
+	start := ctx
+	if expr.Function != RelIds {
+		start = contextOfAnotherRead(ctx)
+	}
+	innerNodes, err := e.evaluateExpression(start, expr.Target, timestamp, limit, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -65,23 +72,48 @@ func (e *MemQLEngine) evaluateRelationshipExpression(ctx context.Context, expr *
 		err = fmt.Errorf("relationship function %q is not supported", expr.Function)
 	}
 
-	if err != nil {
-		return nil, err
-	}
+	return related, err
+}
 
-	deduped := nodesToMap(related)
-	result, err := mapToSortedSlice(deduped, nil)
-	if err != nil {
-		return nil, err
+// THE RESOLVERS below collect everything the rows lead to before anything is
+// cut. Who is shown a row is asked of the row that is reached (fetchNodesByIds,
+// executeFilterQuery), so an id that is left out on the way there could be one
+// of the reader's, and one that is taken could be nobody's they are shown. Each
+// hands back the newest rows, no more than limit (newestOf).
+
+// relationshipQueryKey is one place where rows of a kind name other rows: a field
+// of the payload, or a column of the table.
+type relationshipQueryKey struct {
+	targetConcept string
+	field         string
+	fieldSource   string
+}
+
+// fetchNodesNaming answers the incoming half of a relationship: the rows that
+// name one of the given ids, each kind and field with the ids it is asked for.
+func (e *MemQLEngine) fetchNodesNaming(ctx context.Context, queries map[relationshipQueryKey][]string, timestamp *time.Time, limit int) ([]memorynodes.MemoryNode, error) {
+	var naming []memorynodes.MemoryNode
+	for key, ids := range queries {
+		var nodes []memorynodes.MemoryNode
+		var err error
+		if key.fieldSource == memorynodes.FieldSourceTable {
+			nodes, err = e.fetchNodesByNodeFieldValues(ctx, key.targetConcept, key.field, ids, timestamp, limit)
+		} else {
+			path, pathErr := splitRelationshipField(key.field)
+			if pathErr != nil {
+				return nil, fmt.Errorf("relationship field %q for concept %q is invalid: %w", key.field, key.targetConcept, pathErr)
+			}
+			nodes, err = e.fetchNodesByJSONFieldValues(ctx, key.targetConcept, path, ids, timestamp, limit)
+		}
+		if err != nil {
+			return nil, err
+		}
+		naming = append(naming, nodes...)
 	}
-	if limit > 0 && len(result) > limit {
-		result = result[:limit]
-	}
-	return result, nil
+	return naming, nil
 }
 
 func (e *MemQLEngine) resolveContains(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
-	idSet := make(map[string]struct{})
 	allowed := make(map[string]map[string]struct{})
 
 	for _, node := range nodes {
@@ -135,36 +167,16 @@ func (e *MemQLEngine) resolveContains(ctx context.Context, nodes []memorynodes.M
 
 			for _, childId := range values {
 				addAllowedConcept(allowed, childId, targetConcept)
-				idSet[childId] = struct{}{}
-				if limit > 0 && len(idSet) >= limit {
-					break
-				}
 			}
 		}
-		if limit > 0 && len(idSet) >= limit {
-			break
-		}
 	}
 
-	if len(idSet) == 0 {
-		return nil, nil
-	}
-
-	ids := make([]string, 0, len(idSet))
-	for id := range idSet {
-		ids = append(ids, id)
-		if limit > 0 && len(ids) >= limit {
-			break
-		}
-	}
-
-	return e.fetchNodesByIds(ctx, ids, timestamp, allowed, limit)
+	return e.fetchNodesByIds(ctx, keys(allowed), timestamp, allowed, limit)
 }
 
 func (e *MemQLEngine) resolveOwns(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
-	idSet := make(map[string]struct{})
 	allowed := make(map[string]map[string]struct{})
-	collected := make([]memorynodes.MemoryNode, 0)
+	incomingQueries := make(map[relationshipQueryKey][]string)
 
 	for _, node := range nodes {
 		// Skip nodes with empty payloads (e.g., from ids() results)
@@ -217,59 +229,18 @@ func (e *MemQLEngine) resolveOwns(ctx context.Context, nodes []memorynodes.Memor
 				if exists {
 					for _, ownedId := range values {
 						addAllowedConcept(allowed, ownedId, targetConcept)
-						idSet[ownedId] = struct{}{}
-						if limit > 0 && len(idSet) >= limit {
-							break
-						}
 					}
 				}
 			}
 
 			if direction == relationshipDirectionIncoming {
-				incoming, err := e.fetchNodesByJSONFieldValues(ctx, targetConcept, path, []string{strings.TrimSpace(node.ID)}, timestamp, limit)
-				if err != nil {
-					return nil, err
-				}
-				collected = append(collected, incoming...)
-			}
-			if limit > 0 && len(collected) >= limit {
-				break
+				key := relationshipQueryKey{targetConcept: targetConcept, field: strings.TrimSpace(def.Field)}
+				incomingQueries[key] = append(incomingQueries[key], strings.TrimSpace(node.ID))
 			}
 		}
-		if limit > 0 && len(collected) >= limit && len(idSet) >= limit {
-			break
-		}
 	}
 
-	if len(idSet) > 0 {
-		ids := make([]string, 0, len(idSet))
-		for id := range idSet {
-			ids = append(ids, id)
-			if limit > 0 && len(ids) >= limit {
-				break
-			}
-		}
-
-		nodes, err := e.fetchNodesByIds(ctx, ids, timestamp, allowed, limit)
-		if err != nil {
-			return nil, err
-		}
-		collected = append(collected, nodes...)
-	}
-
-	if len(collected) == 0 {
-		return nil, nil
-	}
-
-	if limit > 0 && len(collected) > limit {
-		collected = collected[:limit]
-	}
-
-	sorted, err := mapToSortedSlice(nodesToMap(collected), nil)
-	if err != nil {
-		return nil, err
-	}
-	return sorted, nil
+	return e.fetchBothWays(ctx, allowed, incomingQueries, timestamp, limit)
 }
 
 func (e *MemQLEngine) resolveParentOf(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
@@ -324,36 +295,19 @@ func (e *MemQLEngine) resolveParentOf(ctx context.Context, nodes []memorynodes.M
 			parentId := strings.TrimSpace(value)
 			addAllowedConcept(parentTargets, parentId, def.TargetConcept)
 		}
-		if limit > 0 && len(parentTargets) >= limit {
-			break
-		}
 	}
 
-	parentIds := keys(parentTargets)
-	if len(parentIds) == 0 {
-		// An empty traversal is an empty answer, not an error.
-		// "Who is this row's parent" asked about a root row is an ordinary
-		// question and "none" is its ordinary answer -- and parentOf is the
-		// most-reached function on this surface. Failing the whole query
-		// instead would bite only when NO row in the set had a parent, which
-		// is why a mixed set would hide it. The labelled and unlabelled forms
-		// agree.
-		return nil, nil
-	}
-
-	if limit > 0 && len(parentIds) > limit {
-		parentIds = parentIds[:limit]
-	}
-
-	return e.fetchNodesByIds(ctx, parentIds, timestamp, parentTargets, limit)
+	// An empty traversal is an empty answer, not an error.
+	// "Who is this row's parent" asked about a root row is an ordinary
+	// question and "none" is its ordinary answer -- and parentOf is the
+	// most-reached function on this surface. Failing the whole query
+	// instead would bite only when NO row in the set had a parent, which
+	// is why a mixed set would hide it. The labelled and unlabelled forms
+	// agree.
+	return e.fetchNodesByIds(ctx, keys(parentTargets), timestamp, parentTargets, limit)
 }
 
 func (e *MemQLEngine) resolveChildOf(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
-	type relationshipQueryKey struct {
-		targetConcept string
-		field         string
-	}
-
 	queries := make(map[relationshipQueryKey][]string)
 
 	for _, node := range nodes {
@@ -387,55 +341,18 @@ func (e *MemQLEngine) resolveChildOf(ctx context.Context, nodes []memorynodes.Me
 				field:         strings.TrimSpace(def.Field),
 			}
 			queries[key] = append(queries[key], strings.TrimSpace(node.ID))
-			if limit > 0 && len(queries[key]) >= limit {
-				break
-			}
-		}
-		if limit > 0 && len(queries) >= limit {
-			break
 		}
 	}
 
-	if len(queries) == 0 {
-		// A traversal that found nothing is an empty answer, not an error,
-		// labelled or not. The per-node filter above already skips a node
-		// whose definitions carry no matching label; refusing the empty
-		// collection it produced here would fail the whole query on a label
-		// miss.
-		return nil, nil
-	}
-
-	var results []memorynodes.MemoryNode
-
-	for key, ids := range queries {
-		path, err := splitRelationshipField(key.field)
-		if err != nil {
-			return nil, fmt.Errorf("relationship field %q for concept %q is invalid: %w", key.field, key.targetConcept, err)
-		}
-
-		children, err := e.fetchNodesByJSONFieldValues(ctx, key.targetConcept, path, ids, timestamp, limit)
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, children...)
-		if limit > 0 && len(results) >= limit {
-			break
-		}
-	}
-
-	if limit > 0 && len(results) > limit {
-		results = results[:limit]
-	}
-
-	return results, nil
+	// A traversal that found nothing is an empty answer, not an error,
+	// labelled or not. The per-node filter above already skips a node
+	// whose definitions carry no matching label; refusing the empty
+	// collection it produced here would fail the whole query on a label
+	// miss.
+	return e.fetchBothWays(ctx, nil, queries, timestamp, limit)
 }
 
 func (e *MemQLEngine) resolveAliasOrEquals(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, relType string, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
-	type relationshipQueryKey struct {
-		targetConcept string
-		field         string
-	}
-
 	queries := make(map[relationshipQueryKey][]string)
 	canonicalTargets := make(map[string]map[string]struct{})
 
@@ -505,69 +422,20 @@ func (e *MemQLEngine) resolveAliasOrEquals(ctx context.Context, nodes []memoryno
 			queries[key] = append(queries[key], canonical)
 			addAllowedConcept(canonicalTargets, canonical, targetConcept)
 			addAllowedConcept(canonicalTargets, canonical, conceptMeta.Name)
-
-			if limit > 0 && len(queries[key]) >= limit {
-				break
-			}
-		}
-		if limit > 0 && len(canonicalTargets) >= limit {
-			break
 		}
 	}
 
-	if len(queries) == 0 {
-		// A traversal that found nothing is an empty answer, not an error,
-		// labelled or not. The per-node filter above already skips a node
-		// whose definitions carry no matching label; refusing the empty
-		// collection it produced here would fail the whole query on a label
-		// miss. Reached when every node's pointer key is ABSENT; the
-		// present-but-blank spelling is skipped above and lands here too, which
-		// is the point -- both mean "points nowhere".
-		return nil, nil
-	}
-
-	var related []memorynodes.MemoryNode
-	for key, values := range queries {
-		path, err := splitRelationshipField(key.field)
-		if err != nil {
-			return nil, fmt.Errorf("relationship field %q for concept %q is invalid: %w", key.field, key.targetConcept, err)
-		}
-
-		nodes, err := e.fetchNodesByJSONFieldValues(ctx, key.targetConcept, path, values, timestamp, limit)
-		if err != nil {
-			return nil, err
-		}
-		related = append(related, nodes...)
-		if limit > 0 && len(related) >= limit {
-			break
-		}
-	}
-
-	canonicalIds := keys(canonicalTargets)
-	if len(canonicalIds) > 0 {
-		if limit > 0 && len(canonicalIds) > limit {
-			canonicalIds = canonicalIds[:limit]
-		}
-		canonicalNodes, err := e.fetchNodesByIds(ctx, canonicalIds, timestamp, canonicalTargets, limit)
-		if err != nil {
-			return nil, err
-		}
-		related = append(related, canonicalNodes...)
-	}
-
-	if limit > 0 && len(related) > limit {
-		related = related[:limit]
-	}
-
-	return related, nil
+	// A traversal that found nothing is an empty answer, not an error,
+	// labelled or not. The per-node filter above already skips a node
+	// whose definitions carry no matching label; refusing the empty
+	// collection it produced here would fail the whole query on a label
+	// miss. So is one where every node's pointer key is ABSENT; the
+	// present-but-blank spelling is skipped above and lands here too, which
+	// is the point -- both mean "points nowhere".
+	return e.fetchBothWays(ctx, canonicalTargets, queries, timestamp, limit)
 }
 
 func (e *MemQLEngine) resolveReferences(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
-	type relationshipQueryKey struct {
-		targetConcept string
-		field         string
-	}
-
 	incomingQueries := make(map[relationshipQueryKey][]string)
 	outgoingTargets := make(map[string]map[string]struct{})
 
@@ -627,9 +495,6 @@ func (e *MemQLEngine) resolveReferences(ctx context.Context, nodes []memorynodes
 				}
 				targetId := strings.TrimSpace(value)
 				addAllowedConcept(outgoingTargets, targetId, targetConcept)
-				if limit > 0 && len(outgoingTargets) >= limit {
-					break
-				}
 			}
 
 			if direction == relationshipDirectionIncoming {
@@ -638,58 +503,27 @@ func (e *MemQLEngine) resolveReferences(ctx context.Context, nodes []memorynodes
 					field:         strings.TrimSpace(def.Field),
 				}
 				incomingQueries[key] = append(incomingQueries[key], strings.TrimSpace(node.ID))
-				if limit > 0 && len(incomingQueries[key]) >= limit {
-					break
-				}
 			}
 		}
-		if limit > 0 && len(outgoingTargets) >= limit && len(incomingQueries) >= limit {
-			break
-		}
 	}
 
-	var results []memorynodes.MemoryNode
+	return e.fetchBothWays(ctx, outgoingTargets, incomingQueries, timestamp, limit)
+}
 
-	if len(outgoingTargets) > 0 {
-		targetIds := keys(outgoingTargets)
-		nodes, err := e.fetchNodesByIds(ctx, targetIds, timestamp, outgoingTargets, limit)
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, nodes...)
-		if limit > 0 && len(results) >= limit {
-			results = results[:limit]
-			return results, nil
-		}
+// fetchBothWays reads the rows that were named and the rows that name.
+func (e *MemQLEngine) fetchBothWays(ctx context.Context, named map[string]map[string]struct{}, naming map[relationshipQueryKey][]string, timestamp *time.Time, limit int) ([]memorynodes.MemoryNode, error) {
+	outgoing, err := e.fetchNodesByIds(ctx, keys(named), timestamp, named, limit)
+	if err != nil {
+		return nil, err
 	}
-
-	for key, ids := range incomingQueries {
-		path, err := splitRelationshipField(key.field)
-		if err != nil {
-			return nil, fmt.Errorf("relationship field %q for concept %q is invalid: %w", key.field, key.targetConcept, err)
-		}
-
-		nodes, err := e.fetchNodesByJSONFieldValues(ctx, key.targetConcept, path, ids, timestamp, limit)
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, nodes...)
-		if limit > 0 && len(results) >= limit {
-			results = results[:limit]
-			break
-		}
+	incoming, err := e.fetchNodesNaming(ctx, naming, timestamp, limit)
+	if err != nil {
+		return nil, err
 	}
-
-	return results, nil
+	return newestOf(append(outgoing, incoming...), limit)
 }
 
 func (e *MemQLEngine) resolveCreatedBy(ctx context.Context, nodes []memorynodes.MemoryNode, timestamp *time.Time, labels []string, limit int) ([]memorynodes.MemoryNode, error) {
-	type relationshipQueryKey struct {
-		targetConcept string
-		field         string
-		fieldSource   string
-	}
-
 	incomingQueries := make(map[relationshipQueryKey][]string)
 	outgoingTargets := make(map[string]map[string]struct{})
 
@@ -752,13 +586,7 @@ func (e *MemQLEngine) resolveCreatedBy(ctx context.Context, nodes []memorynodes.
 					if err != nil {
 						continue // Skip nodes with missing createdBy pointers
 					}
-					targetId := strings.TrimSpace(value)
-					if targetId != "" {
-						addAllowedConcept(outgoingTargets, targetId, targetConcept)
-						if limit > 0 && len(outgoingTargets) >= limit {
-							break
-						}
-					}
+					addAllowedConcept(outgoingTargets, value, targetConcept)
 				}
 
 				if direction == relationshipDirectionIncoming {
@@ -768,9 +596,6 @@ func (e *MemQLEngine) resolveCreatedBy(ctx context.Context, nodes []memorynodes.
 						fieldSource:   def.FieldSource,
 					}
 					incomingQueries[key] = append(incomingQueries[key], strings.TrimSpace(node.ID))
-					if limit > 0 && len(incomingQueries[key]) >= limit {
-						break
-					}
 				}
 			case memorynodes.FieldSourceTable:
 				if direction == relationshipDirectionOutgoing {
@@ -778,13 +603,7 @@ func (e *MemQLEngine) resolveCreatedBy(ctx context.Context, nodes []memorynodes.
 					if err != nil {
 						return nil, err
 					}
-					targetId := strings.TrimSpace(value)
-					if targetId != "" {
-						addAllowedConcept(outgoingTargets, targetId, targetConcept)
-						if limit > 0 && len(outgoingTargets) >= limit {
-							break
-						}
-					}
+					addAllowedConcept(outgoingTargets, value, targetConcept)
 				}
 
 				if direction == relationshipDirectionIncoming {
@@ -794,85 +613,23 @@ func (e *MemQLEngine) resolveCreatedBy(ctx context.Context, nodes []memorynodes.
 						fieldSource:   def.FieldSource,
 					}
 					incomingQueries[key] = append(incomingQueries[key], strings.TrimSpace(node.ID))
-					if limit > 0 && len(incomingQueries[key]) >= limit {
-						break
-					}
 				}
 			default:
 				return nil, fmt.Errorf("relationship fieldSource %q is invalid", def.FieldSource)
 			}
 		}
-		if limit > 0 && len(outgoingTargets) >= limit && len(incomingQueries) >= limit {
-			break
-		}
 	}
 
-	var results []memorynodes.MemoryNode
-
-	if len(outgoingTargets) > 0 {
-		targetIds := keys(outgoingTargets)
-		nodes, err := e.fetchNodesByIds(ctx, targetIds, timestamp, outgoingTargets, limit)
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, nodes...)
-		if limit > 0 && len(results) >= limit {
-			results = results[:limit]
-			return results, nil
-		}
-	}
-
-	for key, ids := range incomingQueries {
-		var nodes []memorynodes.MemoryNode
-		var err error
-		if key.fieldSource == memorynodes.FieldSourceTable {
-			nodes, err = e.fetchNodesByNodeFieldValues(ctx, key.targetConcept, key.field, ids, timestamp, limit)
-		} else {
-			path, pathErr := splitRelationshipField(key.field)
-			if pathErr != nil {
-				return nil, fmt.Errorf("relationship field %q for concept %q is invalid: %w", key.field, key.targetConcept, pathErr)
-			}
-			nodes, err = e.fetchNodesByJSONFieldValues(ctx, key.targetConcept, path, ids, timestamp, limit)
-		}
-		if err != nil {
-			return nil, err
-		}
-		results = append(results, nodes...)
-		if limit > 0 && len(results) >= limit {
-			results = results[:limit]
-			break
-		}
-	}
-
-	return results, nil
+	return e.fetchBothWays(ctx, outgoingTargets, incomingQueries, timestamp, limit)
 }
 
 func (e *MemQLEngine) resolveIds(nodes []memorynodes.MemoryNode, limit int) ([]memorynodes.MemoryNode, error) {
-	if len(nodes) == 0 {
-		return nil, nil
+	stripped := slices.Clone(nodes)
+	for i := range stripped {
+		stripped[i].Schema = nil
+		stripped[i].Payload = nil
 	}
-
-	result := make(map[string]memorynodes.MemoryNode, len(nodes))
-	for _, node := range nodes {
-		id := strings.TrimSpace(node.ID)
-		if id == "" {
-			continue
-		}
-		if _, exists := result[id]; exists {
-			continue
-		}
-
-		stripped := node
-		stripped.Schema = nil
-		stripped.Payload = nil
-
-		result[id] = stripped
-		if limit > 0 && len(result) >= limit {
-			break
-		}
-	}
-
-	return mapToSortedSlice(result, nil)
+	return newestOf(stripped, limit)
 }
 
 // relationshipDefinitionsForConcept is the read side of e.relationships, which a

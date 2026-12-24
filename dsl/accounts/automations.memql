@@ -54,16 +54,19 @@ automation seedSelfAccount {
   }
 }
 
-// ---- The account's own group ----
+// ---- An account's groups ----
 //
-// Every account gets one, and the two writers below are the whole lifecycle:
-// created with the account, archived with it. The third writer is the boot
-// backfill in component/memql/seed_materializer.go, which calls the SAME
-// builtin for every active account -- so the property that matters is
-// idempotency, and it comes from the derived id acct-<accountShortId> rather
-// than from any of the three callers being careful.
+// Every account gets one, and the writers below are the whole lifecycle: its
+// own group is created with the account and renamed with it, and every group it
+// has is archived with it. One more caller is the boot sweep in
+// component/memql/account_group_backfill.go, which calls the SAME two builtins:
+// the one for every active account and the other for every archived one. So the
+// property that matters is idempotency, and it is the builtins': the derived id
+// acct-<accountShortId> for the one, and nothing left to archive for the other,
+// rather than any of the callers being careful. No person has either to call:
+// each is the server's alone, by the origin it asks for.
 
-// ---- Why these two fire rarely and leave nothing behind when they write nothing ----
+// ---- Why the first two fire rarely and leave nothing behind when they write nothing ----
 //
 // EVERY WRITE TO AN ACCOUNT PUBLISHES node.created, carrying `firstVersion`
 // (the store is append-only: component/memql/executor_mutation.go), and every
@@ -111,13 +114,13 @@ automation refreshAccountGroup {
 /// Archive an account's groups when the account is archived, and remove their
 /// memberships.
 ///
-/// THE FILTER IS WHAT MAKES THIS CORRECT, not a refinement of it. `node.updated`
-/// fires on every write to an account -- the domain walk alone restamps
-/// domainLastCheckedAt every thirty minutes while an unverified account's check
-/// keeps failing -- so without the status test this would run a cascade on a
-/// live account dozens of times a day, and each run would find nothing to do
-/// only because the groups it walks are already active. The one time it
-/// mattered would be indistinguishable from the noise.
+/// THE FILTER IS WHAT MAKES THIS QUIET, and the builtin what makes it correct.
+/// `node.updated` fires on every write to an account -- the domain walk alone
+/// restamps domainLastCheckedAt every thirty minutes while an unverified
+/// account's check keeps failing -- so without the status test this would ask
+/// for a cascade on a live account dozens of times a day. Each of them would be
+/// refused, because the builtin asks for the account's stored status itself, and
+/// the one that failed for a reason would be indistinguishable from the noise.
 @trigger(event="node.updated", concept="v1:accounts:account")
 @filter(row => row.status == "archived")
 automation archiveAccountGroup {

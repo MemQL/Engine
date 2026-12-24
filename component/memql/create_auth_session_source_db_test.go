@@ -27,6 +27,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	languageParser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/core/id"
 )
@@ -36,6 +37,9 @@ func TestCreateAuthSession_EveryDeclaredSourceIsWritable(t *testing.T) {
 	if eng == nil {
 		return // skipped: no database
 	}
+	// A session is written by the server, which is how the identity service's
+	// store writes one.
+	ctx = auth.ContextWithInternalOrigin(ctx)
 	fn, _ := eng.functions.Get("createAuthSession")
 	require.NotNil(t, fn, "createAuthSession must be registered from the embedded tree")
 	require.NotNil(t, fn.ArgsSchema)

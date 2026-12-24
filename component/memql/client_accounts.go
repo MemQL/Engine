@@ -80,7 +80,8 @@ func membershipAccountRole(payload map[string]any) auth.AccountRole {
 //
 // A FAILED READ ANSWERS NOTHING (nobody is in anything) and is noted with
 // auth.NoteReadFailure, activeGroupIdsForUser's rule: the tolerant answer for
-// a gate that widens, and a caller that would rather refuse can see the note.
+// a gate that widens, and a caller that would rather refuse can see the note,
+// also one that the memo answers.
 func (e *MemQLEngine) clientAccountRoles(ctx context.Context, userID string) map[string]auth.AccountRole {
 	roles, _ := e.accountRolesForBoundary(ctx, userID)
 	return roles
@@ -100,14 +101,12 @@ func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string
 		entry = memo.clientRolesEntry(userID)
 	}
 	entry.once.Do(func() {
-		roles, err := e.readAccountRoles(ctx, userID, &entry.primary)
-		if err != nil {
-			auth.NoteReadFailure(ctx, err)
+		entry.roles, entry.err = e.readAccountRoles(ctx, userID, &entry.primary, false)
+		if entry.err != nil {
 			entry.primary = primaryAccess{split: true}
-			return
 		}
-		entry.roles = roles
 	})
+	auth.NoteReadFailure(ctx, entry.err)
 	out := make(map[string]auth.AccountRole, len(entry.roles))
 	for k, v := range entry.roles {
 		out[k] = v
@@ -129,9 +128,13 @@ func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string
 // Under accountAuthorityLock it reads on the lock holder's transaction
 // (authorityReader, authority_tx.go says why).
 func (e *MemQLEngine) readClientAccountRoles(ctx context.Context, userID string) (map[string]auth.AccountRole, error) {
-	return e.readAccountRoles(ctx, userID, nil)
+	return e.readAccountRoles(ctx, userID, nil, false)
 }
-func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, primary *primaryAccess) (map[string]auth.AccountRole, error) {
+
+// readAccountRoles answers an active person's roles. With anyState it answers
+// where a person who is suspended is placed as well: it is for asking whose
+// they are (MayManageClientPerson), never for what they may do.
+func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, primary *primaryAccess, anyState bool) (map[string]auth.AccountRole, error) {
 	out := map[string]auth.AccountRole{}
 	if e == nil {
 		return out, nil
@@ -154,7 +157,8 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		return nil, err
 	}
 	userPayload := accountRowPayload(user)
-	if (!found || !activeAuthorityUser(userPayload)) && primary == nil {
+	found = found && (anyState || activeAuthorityUser(userPayload))
+	if !found && primary == nil {
 		return out, nil
 	}
 	operator := auth.IsClusterOperator(auth.Role(stringFromAny(userPayload["role"])))
@@ -171,7 +175,7 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		p := accountRowPayload(row)
 		if id == "self" && primary != nil && boolFromAny(p["separateOwnership"]) {
 			primary.split = true
-			if found && activeAuthorityUser(userPayload) && p["status"] == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), userID) {
+			if found && p["status"] == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), userID) {
 				primary.role = auth.AccountOwner
 			}
 		}
@@ -184,7 +188,7 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		}
 	}
 
-	if !found || !activeAuthorityUser(userPayload) {
+	if !found {
 		return map[string]auth.AccountRole{}, nil
 	}
 	members, err := authorityMembershipsForUser(ctx, db, userID)

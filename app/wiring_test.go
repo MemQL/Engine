@@ -12,8 +12,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/component/node"
 )
 
@@ -257,4 +259,33 @@ func TestReaderRefusesAConceptItCannotRead(t *testing.T) {
 	require.ErrorContains(t, err, "is not a field name")
 	_, _, err = r.Get(context.Background(), "v1:watchtest:other", "id")
 	require.ErrorContains(t, err, "does not read v1:watchtest:other")
+}
+
+// TestReaderRefusesAKindThatKeepsRowsFromTheInstance: a row that the kind does not show
+// it would read like one that is not there. The refusal names the kind, and what its rule
+// lacks.
+func TestReaderRefusesAKindThatKeepsRowsFromTheInstance(t *testing.T) {
+	a, w := wiringOn(t, "notices")
+	kinds := map[string]*memorynodes.Concept{}
+	kind := func(name string, rule langparser.RowAuthzDecl) string {
+		name = "v1:watchtest:" + name
+		kinds[name] = &memorynodes.Concept{Name: name, RowAuthz: &rule}
+		return name
+	}
+	everybodys := kind("everybodys", langparser.RowAuthzDecl{Tier: langparser.RowAuthzPublic})
+	theInstances := kind("theInstances", langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId", ClusterOwnerBypass: true})
+	hidden := []string{
+		kind("somebodys", langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId"}),
+		kind("askedFor", langparser.RowAuthzDecl{Tier: langparser.RowAuthzGatedQueries}),
+	}
+	a.registry = memorynodes.NewRegistry(kinds)
+
+	_, err := w.Reader(everybodys, theInstances)
+	require.NoError(t, err)
+	for _, name := range hidden {
+		_, err := w.Reader(everybodys, name)
+		require.ErrorContains(t, err, name)
+		require.ErrorContains(t, err, "clusterOwner")
+		require.NotContains(t, err.Error(), everybodys)
+	}
 }

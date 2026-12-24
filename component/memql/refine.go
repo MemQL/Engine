@@ -129,11 +129,15 @@ func (e *MemQLEngine) applyRefine(ctx context.Context, refine *RefineExpression,
 		if err != nil {
 			return nil, fmt.Errorf("refine %s: %w", ast.FormatExpr(refine.Lambda), err)
 		}
+		asked := false
+		row.askedWhoMade = &asked
 		ok, err := EvalCondition(ctx, refine.Lambda.Body, refineScope{param: param, row: row, bindings: bindings}, opts)
 		if err != nil {
 			return nil, fmt.Errorf("refine %s over row %s: %w", ast.FormatExpr(refine.Lambda), node.ID, err)
 		}
-		if ok {
+		// A row whose maker this reader is not told is not found by the maker
+		// either (rowauthz_maker.go).
+		if ok && !(asked && !toldWhoMade(ctx, node.Concept)) {
 			kept = append(kept, node)
 		}
 	}

@@ -155,6 +155,50 @@ func TestALapsedOwnerInvitationIsRefusedWithNothingWritten(t *testing.T) {
 	require.Equal(t, "pending", row.Status, "a refused accept spent the invitation")
 }
 
+// The invited address is that of somebody who is suspended by the time the
+// invitation is accepted. They come back when the suspension is lifted, not as
+// somebody new (identity.ErrPersonSuspended). Neither way of spending an
+// invitation writes anything, and it stays pending.
+func TestAnInvitationToASuspendedPersonsAddressIsRefusedWithNothingWritten(t *testing.T) {
+	c := issueOwnerInvitation(t, "suspended")
+	person := "v1:identity:user:c4-suspended-person-" + c.account
+	t.Cleanup(func() {
+		_, err := c.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, person)
+		require.NoError(t, err)
+	})
+	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", c.invitee, "reader", false, identity.UserProfileSeed{}))
+	_, err := c.eng.Execute(auth.ContextWithInternalOrigin(c.system),
+		`mutation updateUser(userId: "`+person+`", payload: {active: false, suspendedAt: "2026-05-02T08:00:00Z", suspendedReason: "left"})`)
+	require.NoError(t, err)
+
+	placed := []string{}
+	deps := invitation.AcceptDeps{
+		Store: c.store, Enrolments: c.enrolments, InternalEmail: func(string) bool { return false },
+		AccountAcceptable: func(ctx context.Context, row *identity.InvitationRow) error {
+			return c.eng.AccountInvitationAcceptable(ctx, row.ID)
+		},
+		PlaceInAccount: func(context.Context, string, *identity.InvitationRow) { placed = append(placed, "account") },
+		PlaceInGroups:  func(context.Context, string, *identity.InvitationRow) { placed = append(placed, "groups") },
+	}
+	_, err = invitation.Accept(c.system, deps, c.token, "203.0.113.7")
+	require.ErrorIs(t, err, identity.ErrPersonSuspended)
+	row, err := c.store.LookupInvitationByTokenHash(c.system, invitation.Hash(c.token))
+	require.NoError(t, err)
+	confirmed, err := invitation.PrepareConfirmed(c.system, deps, row.ID, c.invitee)
+	require.NoError(t, err)
+	require.ErrorIs(t, confirmed.Spend(c.system, "c4-somebody-new-"+c.account, "Somebody"), identity.ErrPersonSuspended)
+
+	require.Empty(t, placed, "a refused accept placed somebody")
+	people, err := c.store.UsersByEmailIncludingInactive(c.system, c.invitee)
+	require.NoError(t, err)
+	require.Len(t, people, 1, "a refused accept wrote a user row")
+	require.Equal(t, person, people[0].ID)
+	row, err = c.store.LookupInvitationByTokenHash(c.system, invitation.Hash(c.token))
+	require.NoError(t, err)
+	require.True(t, row.Active)
+	require.Equal(t, "pending", row.Status, "a refused accept spent the invitation")
+}
+
 // The order the accept seam promises: the account is asked about before the
 // user row exists, the person is placed in it after the user row and the
 // accepted stamp, and the groups placer runs after that. Wired to the real

@@ -27,7 +27,7 @@ func (e *logoutEngine) Execute(ctx context.Context, q string) (*memqlengine.Exec
 	case strings.HasPrefix(q, "mutation createAuthSession("):
 		id := extractField(q, "sessionId")
 		row := map[string]any{"id": "v1:identity:authSession:" + id}
-		for _, key := range []string{"userId", "subject", "tokenHash", "source", "expiresAt"} {
+		for _, key := range []string{"userId", "subject", "tokenHash", "refreshTokenHash", "source", "expiresAt"} {
 			row[key] = extractField(q, key)
 		}
 		e.sessions[id] = row
@@ -113,6 +113,90 @@ func TestLogoutRevokesRotatedRefreshAndSurfacesStorageFailure(t *testing.T) {
 				require.Equal(t, http.StatusNoContent, out.Code)
 				require.NotEmpty(t, row["revokedAt"])
 			}
+		})
+	}
+}
+
+// THE TRAIL NAMES THE PERSON, also of a session that names them by its subject alone,
+// as an older engine wrote it.
+func TestASignOutNamesThePersonOfTheSession(t *testing.T) {
+	for _, field := range []string{"userId", "subject"} {
+		t.Run(field, func(t *testing.T) {
+			s, base := newPasskeyLoginServer(t)
+			audit := &recordingAudit{}
+			s.Audit = audit
+			s.Store.Engine = &logoutEngine{passkeyLoginEngine: *base, sessions: map[string]map[string]any{"session": {
+				"id": "v1:identity:authSession:session", field: passkeyTestUserId, "refreshTokenHash": refresh.HashRefreshToken("token")}}}
+			r := httptest.NewRequest("POST", "https://identity.test/auth/logout", nil)
+			r.AddCookie(&http.Cookie{Name: refreshCookieName, Value: "token"})
+			out := httptest.NewRecorder()
+			s.handleLogout(out, r)
+			require.Equal(t, http.StatusNoContent, out.Code)
+			events := audit.snapshot()
+			require.Len(t, events, 1)
+			require.Equal(t, "session_revoked", events[0].Action)
+			require.Equal(t, passkeyTestUserId, events[0].ActorUserId)
+		})
+	}
+}
+
+// A SESSION ENDS ONCE, and it is on the trail as whoever ended it wrote it. Somebody
+// else may do so at the very moment that a person signs out. The person gets what
+// they asked for, and the trail does not say that it was them.
+func TestASignOutIsOnTheTrailOnlyWhenItEndedTheSession(t *testing.T) {
+	signsOut := func(e *exchanging, token string) {
+		e.t.Helper()
+		require.Equal(e.t, http.StatusNoContent, e.browse("/auth/logout", cookie(refreshCookieName, token)).Code)
+	}
+	for name, tc := range map[string]struct {
+		first  func(e *exchanging, token, session string)
+		reason string
+		events int
+	}{
+		"nobody else ends it":   {func(*exchanging, string, string) {}, "user_action", 1},
+		"another sign-out does": {func(e *exchanging, token, _ string) { signsOut(e, token) }, "user_action", 1},
+		"a replay does": {func(e *exchanging, _, session string) {
+			endsElsewhere(e.t, e.node, session, "reuse_detected")
+		}, "reuse_detected", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newExchanging(t)
+			if e == nil {
+				return
+			}
+			token := e.signInBrowser()
+			session := e.held()[0].ID
+			e.node.Store.Engine = &interrupted{e.node.Store.Engine, "mutation revokeAuthSession(", func() { tc.first(e.at(1), token, session) }}
+			signsOut(e, token)
+			require.Equal(t, tc.reason, e.held()[0].RevokedReason)
+			require.Len(t, e.events("session_revoked"), tc.events)
+		})
+	}
+}
+
+// A browser may be closed right after "Sign out". Both of its sessions end all the
+// same: the one that is left would sign the person straight in again.
+func TestASignOutGoesToItsEndThoughTheBrowserIsClosed(t *testing.T) {
+	for _, moment := range []string{"before query authSessionByRefreshTokenHash(", "after mutation revokeAuthSession("} {
+		t.Run(strings.TrimSuffix(moment, "("), func(t *testing.T) {
+			e := newExchanging(t)
+			if e == nil {
+				return
+			}
+			client := e.givenToThePerson(e.signIn())
+			page, err := e.startInBrowser(context.Background())
+			require.NoError(t, err)
+			rec := e.hangsUp(e.browses("/auth/logout", func(r *http.Request) {
+				cookie(refreshCookieName, client)(r)
+				cookie(adminCookieName, cookiesOf(page)[adminCookieName])(r)
+			}), moment)
+			require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+			sessions := e.held()
+			require.Len(t, sessions, 2)
+			for _, session := range sessions {
+				require.Equal(t, "user_action", session.RevokedReason)
+			}
+			require.Len(t, e.events("session_revoked"), 2)
 		})
 	}
 }

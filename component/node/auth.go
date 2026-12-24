@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/component/metrics"
 )
@@ -105,6 +106,13 @@ func NodeClassStreamInterceptor(v *verifier.Verifier, logger *slog.Logger) grpc.
 		if err != nil {
 			if logger != nil {
 				logger.Warn("node auth: token verification failed", "error", err, "method", info.FullMethod)
+			}
+			// A good token of a kind the verifier itself refuses is answered
+			// and counted here as on the stream clients open. The code stays
+			// Unauthenticated.
+			if errors.Is(err, identity.ErrNotAPersonsSession) {
+				verifier.RecordStandingReject(metrics.SurfaceNode, err)
+				return verifier.StandingStatus(err)
 			}
 			// Unknown-kid answers with its own cause (memql#3400); every
 			// other failure keeps the deliberately-vague message. The mesh

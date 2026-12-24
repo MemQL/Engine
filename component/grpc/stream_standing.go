@@ -4,9 +4,15 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"strings"
 	"time"
 
+	"google.golang.org/grpc/status"
+
+	"github.com/MemQL/Engine/component/auth"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/metrics"
 )
 
@@ -36,7 +42,15 @@ import (
 //     reconnects together do not all read at the same instant afterwards;
 //   - at every in-stream rotation, for the token being rotated in
 //     (handleRotateAuth), and at once for the credential in place when a
-//     rotation is refused.
+//     rotation is refused;
+//   - before every restricted message, in one place (handleMessage). Which
+//     those are stands in message_kinds.go. What one of them changes is still
+//     changed when the stream is over, so whoever was suspended a moment ago
+//     does not wait for the timer there;
+//   - at every operation and every write of a request that changes who may do
+//     what, for the same reason. The engine knows which those are
+//     (component/memql/authority_changes.go), and the question is on the
+//     context of each request (bindStanding).
 //
 // "Current" matters. Rotation replaces the credential and cannot touch the
 // stream context, so a check that kept asking about the stream-open token
@@ -44,6 +58,12 @@ import (
 // change: the open-time token is behind the counter and the rotated one is
 // not. The session holds the credential for that reason (streamSession
 // .credential), and this file is the only reader.
+//
+// An app that runs for somebody (class app_session) has neither a session nor
+// a counter in its token, which says for whom it runs and lasts for hours. So
+// that person is what is asked about: whether they are active, and, because no
+// counter tells of it, whether their role is still the one that the stream
+// acts with (standingOf).
 //
 // # What happens when it fails
 //
@@ -62,11 +82,21 @@ import (
 //     consecutive failures is the stream ended, as Unavailable. That bounds
 //     how long a stream can run unchecked to one interval plus the retries.
 //
+//   - Neither a restricted message nor a change of who may do what is carried
+//     out in either case. A verdict ends the stream as above, once the answer
+//     is out. A check that could not be made leaves it open and spends none of
+//     the timer's retries, and the caller may ask again.
+//
+//   - One thing is carried out all the same: whoever ends a session of their own
+//     while their role has changed and nothing else (standingBeforeAdministration).
+//
 // # The cost
 //
 // Two one-row reads per open stream per interval, both by id
 // (component/identity/session_standing.go). At the default interval that is
-// two reads every five minutes for each open stream.
+// two reads every five minutes for each open stream, and two for each
+// restricted message and each change of who may do what. For an app's run both
+// of them are its person's row.
 //
 // # What survives a retry, a pause or a replica change
 //
@@ -93,8 +123,8 @@ const (
 )
 
 // currentCredential returns the credential this stream currently runs on, or
-// nil when the verifier admitted none: a stream admitted by the operator,
-// service-account or anonymous interceptor, or on a node with no verifier.
+// nil when the verifier admitted none: a stream admitted by the operator or
+// the anonymous interceptor, or on a node with no verifier.
 func (s *streamSession) currentCredential() *verifier.VerifiedClaims {
 	s.accessMu.Lock()
 	defer s.accessMu.Unlock()
@@ -116,17 +146,87 @@ func (s *streamSession) currentCredentialLocked() *verifier.VerifiedClaims {
 	return s.credential
 }
 
+// bindCredentialOf puts the stream's current credential on a request of ac's,
+// and with it the question whether it still stands.
+//
+// The stream's context still holds the one it opened with, and says by its
+// token who wrote what the request writes, and by its claims whether this is a
+// person's own session or a badge. A request that ac made before a rotation
+// keeps the credential it has, as does a stream that no verifier admitted.
+func (s *streamSession) bindCredentialOf(ctx context.Context, ac *auth.AccessContext) context.Context {
+	s.accessMu.Lock()
+	vc, current := s.currentCredentialLocked(), s.access == ac
+	s.accessMu.Unlock()
+	if opened, _ := verifier.VerifiedFromContext(ctx); vc != nil && vc != opened && current {
+		ctx = verifier.AttachToContext(ctx, vc)
+	}
+	return s.bindStanding(ctx, ac)
+}
+
+// bindStanding puts on a request the question whether its credential still
+// stands, for the engine to ask where the request changes who may do what
+// (auth.CredentialStands). It is about the credential of the request and the
+// actor that it was made as, not about the stream's current ones: a request that
+// was under way when the person's role changed goes on with the old role. It is
+// asked with the stream's context, so that nothing the request has put on its own
+// takes part in the reads.
+func (s *streamSession) bindStanding(ctx context.Context, ac *auth.AccessContext) context.Context {
+	vc, admitted := verifier.VerifiedFromContext(ctx)
+	if !admitted || s.service == nil || s.service.verifier == nil {
+		return ctx
+	}
+	return auth.ContextWithCredentialStanding(ctx, vc.UserId, func() error {
+		return s.standingOf(s.stream.Context(), vc, ac)
+	})
+}
+
+// standingOf asks whether a credential of this stream still stands for the actor
+// that it acts as, which is nil while nothing has asked for one.
+//
+// Where the token has no counter to say that its person was given another role,
+// the role itself is compared.
+func (s *streamSession) standingOf(ctx context.Context, vc *verifier.VerifiedClaims, ac *auth.AccessContext) error {
+	if err := s.service.verifier.CheckStanding(ctx, vc); err != nil || ac == nil || vc.Class != verifier.ClassAppSession {
+		return err
+	}
+	now, err := s.accessNow(ctx, vc, ac)
+	if err == nil && now.Role != ac.Role {
+		return verifier.ErrTokenSuperseded
+	}
+	return err
+}
+
+// accessNow is ac, whom the credential vc acts as, with what their row says at this
+// moment. A stream goes on with what it read when it opened (ensureAccess), and this is
+// for what may not go by that. Whoever is known by no row stays who they are: the
+// operator's key, a machine, a node without a resolver.
+func (s *streamSession) accessNow(ctx context.Context, vc *verifier.VerifiedClaims, ac *auth.AccessContext) (*auth.AccessContext, error) {
+	if vc == nil || ac == nil || s.service.identityResolver == nil || !strings.HasPrefix(ac.UserId, "v1:identity:user:") {
+		return ac, nil
+	}
+	now, err := s.service.identityResolver.LoadFromClaims(memqlengine.ContextWithFreshRead(ctx), vc.ClaimsMap)
+	switch {
+	case errors.Is(err, auth.ErrUserNotProvisioned):
+		return nil, verifier.ErrPersonInactive
+	case err != nil:
+		return nil, &verifier.StandingUnavailableError{Err: err}
+	}
+	return now, nil
+}
+
 // standingOfCurrentCredential asks whether the stream's current credential
 // still stands. Nil when it does, and when there is nothing to ask about.
 func (s *streamSession) standingOfCurrentCredential(ctx context.Context) error {
 	if s == nil || s.service == nil || s.service.verifier == nil {
 		return nil
 	}
-	vc := s.currentCredential()
+	s.accessMu.Lock()
+	vc, ac := s.currentCredentialLocked(), s.access
+	s.accessMu.Unlock()
 	if vc == nil {
 		return nil
 	}
-	return s.service.verifier.CheckStanding(ctx, vc)
+	return s.standingOf(ctx, vc, ac)
 }
 
 // endForStanding ends the stream with the status a failed check maps to. It
@@ -162,6 +262,56 @@ func (s *streamSession) recheckStandingNow() {
 	}
 	if err := s.standingOfCurrentCredential(s.stream.Context()); verifier.StandingRefused(err) {
 		s.endForStanding(err)
+	}
+}
+
+// standingBeforeAdministration asks about the current credential for a
+// restricted message, and ends the stream on a refusal.
+//
+// A CHANGE OF ROLE KEEPS NOBODY SIGNED IN. An ending goes by no role, and whoever
+// sends one with a token from before the change could send it with a new one a
+// moment later: their session stands. So it is carried out, and the stream ends
+// after it. Every other refusal holds for an ending too, and none is hidden behind
+// this one, because the counter is compared last (verifier.SessionStanding.Check).
+func (s *streamSession) standingBeforeAdministration(ctx context.Context, envelope *memqlv1.MemqlClientMessage) error {
+	err := s.standingOfCurrentCredential(ctx)
+	switch {
+	case verifier.StandingRefused(err):
+		s.endForStanding(err)
+	case err != nil:
+		verifier.RecordStandingReject(metrics.SurfaceGRPC, err)
+	}
+	if endsASession(envelope) && errors.Is(err, verifier.ErrTokenSuperseded) {
+		return nil
+	}
+	return err
+}
+
+// refuseForStanding answers a restricted message whose credential no longer
+// stands, or could not be asked about: nothing was done, and why. What an
+// administrator does to people is answered in its own words, as every refusal
+// of it is, and each other message as the badge gate answers it.
+func (s *streamSession) refuseForStanding(envelope *memqlv1.MemqlClientMessage, err error) error {
+	code, sentence := status.Code(verifier.StandingStatus(err)), "nothing was done: "+verifier.DescribeStanding(err)
+	if msg := envelope.GetIdentityAdmin(); msg != nil {
+		return s.replyIdentityAdmin(envelope, &memqlv1.IdentityAdminResult{
+			RequestId: msg.GetRequestId(), ErrorCode: int32(code), ErrorReason: verifier.StandingCode(err), ErrorMessage: "identity admin: " + sentence})
+	}
+	return s.sendQueryErrorWithMetadata(badgePayloadRequestId(envelope), envelope.GetMessageId(), code, sentence,
+		map[string]string{"code": verifier.StandingCode(err)})
+}
+
+// standingAfterAnswer is given what a request failed with, once its answer is
+// out. Where its credential no longer stands, the one that the stream runs on
+// now is asked about at once, as after a refused rotation, and the stream ends
+// with it.
+func (s *streamSession) standingAfterAnswer(failed error) {
+	if !verifier.StandingFailed(failed) {
+		return
+	}
+	verifier.RecordStandingReject(metrics.SurfaceGRPC, failed)
+	if verifier.StandingRefused(failed) {
+		s.recheckStandingNow()
 	}
 }
 

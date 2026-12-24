@@ -82,6 +82,58 @@ func TestDiscoverySessionBoundary(t *testing.T) {
 	}
 }
 
+// Somebody whose role holds in one account alone reads nothing of the cluster's
+// data, so the stream runs no call of theirs. They are told of none, also in that
+// account, where another person of it is.
+func TestDiscoveryTellsNothingToARoleOfOneAccount(t *testing.T) {
+	e := sessionAccountCast(t)
+	restoreGrantResolution(t)
+	e.InstallGrantResolution()
+	installScopedRole(t, "client-lead", "client")
+	told := func(person string, role auth.Role) (names []string) {
+		seedPrincipal(t, e, person, role)
+		seedMembership(t, e, "acct-client", person, "active")
+		ctx := discoveryPerson(person, role, "client")
+		require.True(t, e.OrganizationCapable(ctx, "client", auth.VerbRead, auth.ResourceData), person)
+		e.Functions().Range(func(name string, _ *Function) bool {
+			if _, ok := e.DiscoverableFunction(ctx, name); ok {
+				names = append(names, name)
+			}
+			return true
+		})
+		return names
+	}
+	require.NotEmpty(t, told("onlooker", auth.RoleReader))
+	require.Empty(t, told("lead", "client-lead"))
+}
+
+// A query's gate speaks for the kinds of its own tree. One that a mounted folder
+// brings over a kind of another tree reads it like a query that states nothing, so
+// the account its caller is in has a say in it.
+func TestDiscoveryAsksTheAccountAboutAQueryOfAnotherTree(t *testing.T) {
+	mountFolders(t, map[string]map[string]string{"annex": {"queries.memql": `use identity.concepts.{ invitation }
+
+/// Every open invitation.
+@requiresCapability("create", "admission")
+query invitation invitationsThere {
+  filter  row => row.status == "pending"
+}
+`}})
+	e, _, _ := readMergeTestEngine(t)
+	restoreGrantResolution(t)
+	e.InstallGrantResolution()
+	seedAccountOwnedBy(t, e, "host", auth.RoleAdmin, "theirs", "Theirs")
+	seedAccountOwnedBy(t, e, "guest", auth.RoleReader, "a-guests", "A guest's")
+	for account, looks := range map[string]bool{"theirs": true, "a-guests": false} {
+		ctx := discoveryPerson("host", auth.RoleAdmin, account)
+		require.Equal(t, looks, e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData), account)
+		_, told := e.DiscoverableFunction(ctx, "pendingUserInvitations")
+		require.True(t, told, account)
+		_, told = e.DiscoverableFunction(ctx, "annex.invitationsThere")
+		require.Equal(t, looks, told, account)
+	}
+}
+
 func TestDiscoveryRejectsAStaleAccountAfterSwitch(t *testing.T) {
 	e := sessionAccountCast(t)
 	restoreGrantResolution(t)

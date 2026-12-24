@@ -2,6 +2,8 @@
 # Bring up or remove one explicitly owned single-node development cluster.
 set -euo pipefail
 umask 077
+# A cd looks there first, and this script builds the source it stands in.
+unset CDPATH
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 action=${1:-}
@@ -77,6 +79,11 @@ if [[ -n ${LOCAL_REGISTRY_CONFIG:-} ]]; then
 fi
 if [[ -n ${LOCAL_REGISTRY_NETWORK:-} ]]; then
     registry_args+=(--network "$LOCAL_REGISTRY_NETWORK")
+fi
+if [[ -z $pins ]]; then
+    # The node is built from this source. Published images were checked before.
+    # Through a path: a function of the calling shell can have the name bash.
+    /usr/bin/env bash -p "$root/scripts/check-rules.sh"
 fi
 if [[ -z $owner ]]; then
     owner=$(openssl rand -hex 16)
@@ -171,7 +178,11 @@ else
     arch=$(k get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')
     case "$arch" in amd64|arm64) ;; *) fail "unsupported local node architecture" ;; esac
     mkdir "$tmp/image"
-    (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" "${GO:-go}" build -trimpath -o "$tmp/image/node" .)
+    # Built with the workspace and the flags of go that the rules were checked
+    # with.
+    flags=$(bash -p "$root/scripts/go-flags.sh")
+    (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" GOWORK="$root/go.work" GOFLAGS="$flags" \
+        "${GO:-go}" build -trimpath -o "$tmp/image/node" .)
     # The local image uses a non-root binary and standard CA roots. Release images
     # are built separately. Each imported image has its own content-addressed tag.
     cat > "$tmp/image/Dockerfile" <<'DOCKER'

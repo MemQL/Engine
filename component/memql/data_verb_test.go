@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
@@ -71,6 +72,41 @@ func TestDataVerbFor(t *testing.T) {
 				t.Fatalf("DataVerbFor(%q) = %q, want %q", tc.query, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDataVerbSaysWhatCannotBeRead: a caller that has to answer for a query
+// nobody can run asks DataVerb, which says why it cannot be read.
+func TestDataVerbSaysWhatCannotBeRead(t *testing.T) {
+	eng := classifierEngine(t)
+	for query, want := range map[string]error{
+		"query nothingOfTheKind()":              ErrFunctionNotFound,
+		"":                                      ErrEmptyQuery,
+		"!!! not memql !!!":                     nil,
+		"query clientAccountById(":              nil,
+		"query clientAccountById(accountId: 7)": nil,
+		"query clientAccountById()":             nil,
+	} {
+		verb, err := eng.DataVerb(t.Context(), query)
+		if err == nil || verb != "" {
+			t.Errorf("DataVerb(%q) = %q, %v, want an error and no verb", query, verb, err)
+		}
+		if want != nil && !errors.Is(err, want) {
+			t.Errorf("DataVerb(%q): %v, want %v", query, err, want)
+		}
+	}
+	for query, want := range map[string]string{
+		`query clientAccountById(accountId: "abc")`:                 auth.VerbRead,
+		`mutation createClientAccount(accountId: "abc", name: "X")`: auth.VerbCreate,
+	} {
+		if verb, err := eng.DataVerb(t.Context(), query); err != nil || verb != want {
+			t.Errorf("DataVerb(%q) = %q, %v, want %q", query, verb, err, want)
+		}
+	}
+	for _, none := range []*MemQLEngine{nil, {}} {
+		if _, err := none.DataVerb(t.Context(), "query clientAccountById()"); !errors.Is(err, ErrEngineNotInitialized) {
+			t.Errorf("an engine that is not there: %v", err)
+		}
 	}
 }
 

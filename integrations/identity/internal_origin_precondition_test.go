@@ -3,6 +3,7 @@ package identity
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -22,25 +23,17 @@ import (
 
 const transferSource = "ownership_transfer.go"
 
-func TestInternalOriginIsStampedOnlyInReassignRow(t *testing.T) {
+// Two writes take the server's origin: the one that gives a row its new owner,
+// and the audit entry that says so, whose concept the server alone writes. Each
+// further stamp is a separate decision and needs its own reason here.
+func TestInternalOriginIsStampedOnlyForTheMoveAndItsEntry(t *testing.T) {
 	src := readTransferSource(t)
-	stamps := regexp.MustCompile(`ContextWithInternalOrigin\(`).FindAllStringIndex(src, -1)
-	if len(stamps) == 0 {
-		t.Fatalf("%s no longer stamps internal origin at all. If that is deliberate, remove the "+
-			"`integrations/identity` entry from the allowlist in call_origin_conformance_test.go -- "+
-			"an entry nothing needs is a standing permission nobody is checking.", transferSource)
+	var stamped []string
+	for _, stamp := range regexp.MustCompile(`ContextWithInternalOrigin\(`).FindAllStringIndex(src, -1) {
+		stamped = append(stamped, functionBodyContaining(src, stamp[0]))
 	}
-	if len(stamps) != 1 {
-		t.Fatalf("%s stamps internal origin %d times; the allowlist entry argues for exactly ONE, "+
-			"in reassignRow. Each additional stamp is a separate decision and needs its own.",
-			transferSource, len(stamps))
-	}
-	// The stamp must live inside reassignRow -- the function that writes one
-	// row's new owner -- and nowhere else.
-	fn := functionBodyContaining(src, stamps[0][0])
-	if fn != "reassignRow" {
-		t.Fatalf("internal origin is stamped inside %q, not reassignRow. The allowlist entry names "+
-			"the write of one row's new owner as the whole of what this package may widen.", fn)
+	if want := []string{"reassignRow", "auditTransfer"}; !slices.Equal(stamped, want) {
+		t.Fatalf("%s stamps internal origin in %v, want one stamp in each of %v", transferSource, stamped, want)
 	}
 }
 

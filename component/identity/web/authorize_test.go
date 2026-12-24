@@ -1,0 +1,639 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"html"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/memql"
+)
+
+const (
+	instanceDoor = "https://api.example.test/mcp"
+	accountDoor  = "https://api.memql.acme.test/mcp"
+	issuerHost   = "identity.example.test"
+	doorHost     = "id.memql.acme.test"
+)
+
+// challenge is as long as a code challenge is.
+var challenge = strings.Repeat("c", 43)
+
+// helper is a made-up assistant.
+var helper = identity.RegisteredClient{ClientId: "https://assistant.example/client.json",
+	RedirectURIs: []string{"https://assistant.example/callback"}, Name: "Helper", Assistant: "helper"}
+
+// board is an ordinary client of the settings: no assistant.
+var board = identity.RegisteredClient{ClientId: "board", RedirectURIs: []string{"https://board.example.test/callback"}}
+
+// liveDoors stands one live front door in, memql.acme.test, and counts how
+// often it is read. With failure set nothing can be read.
+type liveDoors struct {
+	reads   int
+	failure error
+}
+
+func (d *liveDoors) Execute(context.Context, string) (*memql.ExecuteResult, error) {
+	d.reads++
+	if d.failure != nil {
+		return nil, d.failure
+	}
+	return memql.NewResultWithOutput([]any{
+		map[string]any{"reservedName": "memql.acme.test", "status": "live", "accountId": "v1:accounts:account:a2"},
+	}), nil
+}
+
+// testServer serves an instance named Example that accepts one assistant.
+func testServer(assistant identity.RegisteredClient) *Server {
+	return &Server{
+		Cfg: identity.Config{
+			BaseURL:           "https://" + issuerHost,
+			BrandName:         "Example",
+			AssistantDoorURL:  instanceDoor,
+			RegisteredClients: []identity.RegisteredClient{board, assistant},
+		},
+		Doors:  identity.NewDoorResolver(&liveDoors{}),
+		Logger: slog.New(slog.DiscardHandler),
+	}
+}
+
+// issuerOf is what the metadata of s calls it, as an assistant reads it.
+func issuerOf(t *testing.T, s *Server) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	identity.OAuthServerMetadataHandler(s.Cfg).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	var says struct{ Issuer string }
+	if err := json.Unmarshal(w.Body.Bytes(), &says); err != nil || says.Issuer == "" {
+		t.Fatalf("the metadata names no issuer: %v: %s", err, w.Body)
+	}
+	return says.Issuer
+}
+
+func get(s *Server, host, target string) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	s.Mount(mux)
+	r := httptest.NewRequest(http.MethodGet, "https://"+host+target, nil)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	return w
+}
+
+// authorize is a request the connect page answers, with change applied: a
+// parameter it names replaces the one here.
+func authorize(t *testing.T, change string) string {
+	t.Helper()
+	q := url.Values{
+		"client_id":             {helper.ClientId},
+		"redirect_uri":          {"https://assistant.example/callback"},
+		"response_type":         {"code"},
+		"state":                 {"s1"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}
+	changed, err := url.ParseQuery(change)
+	if err != nil {
+		t.Fatalf("change %q: %v", change, err)
+	}
+	maps.Copy(q, changed)
+	return "/authorize?" + q.Encode()
+}
+
+func TestAuthorize(t *testing.T) {
+	cases := []struct {
+		name, host, change    string
+		status                int
+		wantErr, wantLocation string
+	}{
+		{"unknown client gets a page", issuerHost, "client_id=https://other.example/c.json", 400, "", ""},
+		{"no client gets a page", issuerHost, "client_id=", 400, "", ""},
+		{"unlisted callback gets a page", issuerHost, "redirect_uri=https://assistant.example/else", 400, "", ""},
+		{"no callback gets a page", issuerHost, "redirect_uri=", 400, "", ""},
+		{"another client's callback gets a page", issuerHost, "redirect_uri=https://board.example.test/callback", 400, "", ""},
+		{"an ordinary client is refused", issuerHost, "client_id=board&redirect_uri=https://board.example.test/callback", 400, "", ""},
+		{"an unlisted callback is not told what else is wrong", issuerHost, "redirect_uri=https://assistant.example/else&response_type=token&code_challenge=", 400, "", ""},
+		{"wrong response type", issuerHost, "response_type=token", 302, "unsupported_response_type", ""},
+		{"no challenge", issuerHost, "code_challenge=", 302, "invalid_request", ""},
+		{"plain challenge", issuerHost, "code_challenge_method=plain", 302, "invalid_request", ""},
+		{"no challenge method", issuerHost, "code_challenge_method=", 302, "invalid_request", ""},
+		{"wrong response type before no challenge", issuerHost, "response_type=token&code_challenge=", 302, "unsupported_response_type", ""},
+		{"wrong response type before another resource", issuerHost, "response_type=token&resource=https://api.other.test/mcp", 302, "unsupported_response_type", ""},
+		{"no challenge before another resource", issuerHost, "code_challenge=&resource=https://api.other.test/mcp", 302, "invalid_request", ""},
+		{"two clients", issuerHost, "client_id=" + helper.ClientId + "&client_id=board", 400, "", ""},
+		{"two callbacks", issuerHost, "redirect_uri=https://assistant.example/callback&redirect_uri=https://assistant.example/else", 400, "", ""},
+		{"two states", issuerHost, "state=s1&state=s2", 302, "invalid_request", ""},
+		{"two challenges", issuerHost, "code_challenge=" + challenge + "&code_challenge=other", 302, "invalid_request", ""},
+		{"two challenge methods", issuerHost, "code_challenge_method=S256&code_challenge_method=S256", 302, "invalid_request", ""},
+		{"two scopes", issuerHost, "scope=one&scope=two", 302, "invalid_request", ""},
+		{"wrong response type on the door", doorHost, "response_type=token&resource=" + accountDoor, 302, "unsupported_response_type", ""},
+		{"a response type twice before a wrong one", issuerHost, "response_type=token&response_type=token", 302, "invalid_request", ""},
+		{"another host's resource", issuerHost, "resource=https://api.other.test/mcp", 302, "invalid_target", ""},
+		{"another path", issuerHost, "resource=https://api.example.test/other", 302, "invalid_target", ""},
+		{"a resource of no live door", issuerHost, "resource=https://api.memql.ghost.test/mcp", 302, "invalid_target", ""},
+		{"two resources", issuerHost, "resource=" + instanceDoor + "&resource=" + accountDoor, 302, "invalid_target", ""},
+		{"a door's resource goes to the door", issuerHost, "resource=" + accountDoor, 302, "", "https://id.memql.acme.test/authorize?"},
+		{"the instance's resource goes to the issuer", doorHost, "resource=" + instanceDoor, 302, "", "https://identity.example.test/authorize?"},
+		{"no resource is the instance's", doorHost, "", 302, "", "https://identity.example.test/authorize?"},
+		{"the page", issuerHost, "", 200, "", ""},
+		{"the page for the instance's resource", issuerHost, "resource=" + instanceDoor, 200, "", ""},
+		{"the page on the door", doorHost, "resource=" + accountDoor, 200, "", ""},
+		{"the page on a host written another way", "IDENTITY.example.test.:443", "", 200, "", ""},
+		{"a host that is no live door", "id.memql.ghost.test", "", 404, "", ""},
+		{"a host that is no live door, and its own resource", "id.memql.ghost.test", "resource=https://api.memql.ghost.test/mcp", 404, "", ""},
+		{"another host of the door", "api.memql.acme.test", "resource=" + accountDoor, 404, "", ""},
+		{"a host that holds the issuer's name", issuerHost + ".other.test", "", 404, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := authorize(t, tc.change)
+			s := testServer(helper)
+			w := get(s, tc.host, target)
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body)
+			}
+			location := w.Header().Get("Location")
+			switch {
+			case tc.wantErr != "":
+				if want := "https://assistant.example/callback?error=" + tc.wantErr + "&iss=" + url.QueryEscape(issuerOf(t, s)) + "&state=s1"; location != want {
+					t.Errorf("sent to %q, want %q", location, want)
+				}
+			case tc.wantLocation != "":
+				_, query, _ := strings.Cut(target, "?")
+				if location != tc.wantLocation+query {
+					t.Errorf("sent to %q, want %q with the same query", location, tc.wantLocation)
+				}
+			case location != "":
+				t.Errorf("sent to %q, want no redirect", location)
+			}
+			if refused := strings.Contains(w.Body.String(), "This app is not allowed to connect here."); refused != (tc.status == 400) {
+				t.Errorf("a %d that says the app is not allowed: %v", tc.status, refused)
+			}
+		})
+	}
+}
+
+func TestThePagesAreAbsentWhenAssistantsAreOff(t *testing.T) {
+	noDoor, noAssistant, noAddress := testServer(helper), testServer(board), testServer(helper)
+	noDoor.Cfg.AssistantDoorURL = ""
+	noAddress.Cfg.BaseURL = "ftp://" + issuerHost
+	for name, s := range map[string]*Server{"no door": noDoor, "no assistant": noAssistant, "nowhere to sign in": noAddress} {
+		for _, target := range []string{authorize(t, ""), "/connections", "/assistant/static/connect.js", "/assistant/static/pages.css"} {
+			if w := get(s, issuerHost, target); w.Code != http.StatusNotFound {
+				t.Errorf("%s: GET %s = %d, want 404", name, target, w.Code)
+			}
+		}
+	}
+}
+
+// A refusal that goes back to the callback keeps what the callback's own
+// address holds, and makes up no state.
+func TestARefusalGoesBackToTheCallbackAsListed(t *testing.T) {
+	listed := helper
+	listed.RedirectURIs = []string{"https://assistant.example/callback?from=here"}
+	s := testServer(listed)
+	w := get(s, issuerHost,
+		authorize(t, "redirect_uri=https://assistant.example/callback?from=here&state=&response_type=token"))
+	if got, want := w.Header().Get("Location"),
+		"https://assistant.example/callback?error=unsupported_response_type&from=here&iss="+url.QueryEscape(issuerOf(t, s)); got != want {
+		t.Errorf("sent to %q, want %q", got, want)
+	}
+}
+
+// An assistant is connected to many instances. It compares who answered with the
+// issuer it knows, letter by letter. So what goes back to it names the issuer as
+// the metadata does, however the settings write it and on whichever host the page
+// was drawn.
+func TestWhatGoesBackNamesTheIssuerLetterByLetter(t *testing.T) {
+	for _, issuer := range []string{"https://identity.example.test/", "https://IDENTITY.example.test", "https://identity.example.test:8443", "http://identity.example.test"} {
+		for host, resource := range map[string]string{issuerHost: instanceDoor, doorHost: accountDoor} {
+			s := testServer(helper)
+			s.Cfg.BaseURL = issuer
+			refused := get(s, host, authorize(t, "code_challenge=&resource="+resource))
+			cancel := cancelLink.FindStringSubmatch(get(s, host, authorize(t, "resource="+resource)).Body.String())
+			if refused.Code != http.StatusFound || cancel == nil {
+				t.Fatalf("%s on %s: refused with a %d, and the page's way back is %q", issuer, host, refused.Code, cancel)
+			}
+			for _, back := range []string{refused.Header().Get("Location"), html.UnescapeString(cancel[1])} {
+				if u, err := url.Parse(back); err != nil || u.Query().Get("iss") != issuerOf(t, s) {
+					t.Errorf("%s on %s: %q does not name the issuer %q", issuer, host, back, issuerOf(t, s))
+				}
+			}
+		}
+	}
+}
+
+func TestALoopbackCallbackMayUseAnyPort(t *testing.T) {
+	local := helper
+	local.RedirectURIs = []string{"http://127.0.0.1/callback"}
+	s := testServer(local)
+
+	w := get(s, issuerHost, authorize(t, "redirect_uri=http://127.0.0.1:53122/callback"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", w.Code)
+	}
+	if got := dataOf(w)["callback"]; got != "http://127.0.0.1:53122/callback" {
+		t.Errorf("the page holds the callback %q, without the port it was asked for", got)
+	}
+
+	for _, callback := range []string{
+		"http://127.0.0.1:53122/else",
+		"http://user@127.0.0.1:53122/callback",
+		"http://127.0.0.1:53122/callback%23part",
+		"http://127.0.0.1:53122/callback?code=x",
+		"https://assistant.example/callback",
+	} {
+		if w := get(s, issuerHost, authorize(t, "redirect_uri="+callback)); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400", callback, w.Code)
+		}
+	}
+}
+
+var (
+	dataAttribute = regexp.MustCompile(`\sdata-([a-z-]+)="([^"]*)"`)
+	cancelLink    = regexp.MustCompile(`<a [^>]*href="([^"]*)"[^>]*>Cancel</a>`)
+)
+
+// dataOf returns the page's data- attributes as a script reads them.
+func dataOf(w *httptest.ResponseRecorder) map[string]string {
+	out := map[string]string{}
+	for _, m := range dataAttribute.FindAllStringSubmatch(w.Body.String(), -1) {
+		out[m[1]] = html.UnescapeString(m[2])
+	}
+	return out
+}
+
+func TestConnectPageSaysWhoAndWhere(t *testing.T) {
+	for _, tc := range []struct{ host, change, connections string }{
+		{issuerHost, "", "identity.example.test/connections"},
+		{doorHost, "resource=" + accountDoor, "id.memql.acme.test/connections"},
+	} {
+		s := testServer(helper)
+		w := get(s, tc.host, authorize(t, tc.change))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status %d, want 200", tc.host, w.Code)
+		}
+		if got := w.Header().Get("Content-Type"); got != "text/html; charset=utf-8" {
+			t.Errorf("%s: Content-Type %q", tc.host, got)
+		}
+		body := w.Body.String()
+		for _, want := range []string{
+			"<h1>Example</h1>",
+			"<bdi>Helper</bdi> wants to connect to <bdi>Example</bdi> and act as you.",
+			"It will see and do what your role allows, in the apps offered to assistants.",
+			"It returns to assistant.example. You can end this at any time at " + tc.connections + ".",
+			"Approve with your passkey</button>",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: the page does not say %q:\n%s", tc.host, want, body)
+			}
+		}
+		cancel := cancelLink.FindStringSubmatch(body)
+		if cancel == nil {
+			t.Fatalf("%s: the page has no link to cancel", tc.host)
+		}
+		if got, want := html.UnescapeString(cancel[1]),
+			"https://assistant.example/callback?error=access_denied&iss="+url.QueryEscape(issuerOf(t, s))+"&state=s1"; got != want {
+			t.Errorf("%s: Cancel goes to %q, want %q", tc.host, got, want)
+		}
+	}
+}
+
+// What the instance and the assistant are called when the settings do not say.
+func TestConnectPageNamesWhatHasNoName(t *testing.T) {
+	unnamed := helper
+	unnamed.Name = ""
+	s := testServer(unnamed)
+	s.Cfg.BrandName = ""
+	body := get(s, issuerHost, authorize(t, "")).Body.String()
+	for _, want := range []string{"<h1>MemQL</h1>", "<bdi>helper</bdi> wants to connect to <bdi>MemQL</bdi> and act as you."} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page does not say %q:\n%s", want, body)
+		}
+	}
+}
+
+// A name may be written from right to left, or hold characters that turn whatever
+// comes after it. It stands apart from the page's words and turns none of them.
+func TestConnectPageKeepsNamesApartFromItsWords(t *testing.T) {
+	turning := helper
+	turning.Name = " Helper\u2069\u202e"
+	s := testServer(turning)
+	s.Cfg.BrandName = "\u202eExample\u2069"
+	w := get(s, issuerHost, authorize(t, ""))
+	for _, want := range []string{"<h1>Example</h1>", "<bdi>Helper</bdi> wants to connect to <bdi>Example</bdi> and act as you."} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("the page does not hold %q:\n%s", want, w.Body)
+		}
+	}
+	if got := dataOf(w)["assistant"]; got != "Helper" {
+		t.Errorf("the page's script is given the name %+q", got)
+	}
+}
+
+// The page's script reads what was checked from one element. The callback has
+// to come through as it was sent, because the next request is compared with it.
+func TestConnectPageHoldsWhatWasChecked(t *testing.T) {
+	const callback = "https://assistant.example/callback?to=a%2fb&n='1'&m=<2>"
+	listed := helper
+	listed.RedirectURIs = []string{callback}
+	state := `s1"><script>x</script>&'`
+
+	for _, tc := range []struct{ host, asked, held string }{
+		{issuerHost, "", instanceDoor},
+		{issuerHost, instanceDoor, instanceDoor},
+		{doorHost, accountDoor, accountDoor},
+	} {
+		q := url.Values{"redirect_uri": {callback}, "state": {state}, "resource": {tc.asked}}
+		w := get(testServer(listed), tc.host, authorize(t, q.Encode()))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s asking for %q: status %d, want 200", tc.host, tc.asked, w.Code)
+		}
+		want := map[string]string{
+			"client-id":             helper.ClientId,
+			"callback":              callback,
+			"state":                 state,
+			"code-challenge":        challenge,
+			"code-challenge-method": "S256",
+			"resource":              tc.held,
+			"assistant":             "Helper",
+		}
+		if got := dataOf(w); !maps.Equal(got, want) {
+			t.Errorf("%s asking for %q: the page holds\n%v\nwant\n%v", tc.host, tc.asked, got, want)
+		}
+		if n := strings.Count(w.Body.String(), "data-client-id="); n != 1 {
+			t.Errorf("%d elements hold the parameters, want one", n)
+		}
+	}
+}
+
+func TestConnectPageEscapesWhatItShows(t *testing.T) {
+	marked := helper
+	marked.Name = "<b>x</b>"
+	s := testServer(marked)
+	s.Cfg.BrandName = "<i>y</i>"
+	body := get(s, issuerHost, authorize(t, "state="+url.QueryEscape(`"><script>z</script>`))).Body.String()
+	for _, markup := range []string{"<b>", "<i>", "<script>"} {
+		if strings.Contains(body, markup) {
+			t.Errorf("the page holds the markup %s:\n%s", markup, body)
+		}
+	}
+	if want := "<bdi>&lt;b&gt;x&lt;/b&gt;</bdi> wants to connect to <bdi>&lt;i&gt;y&lt;/i&gt;</bdi> and act as you."; !strings.Contains(body, want) {
+		t.Errorf("the page does not show the names as text:\n%s", body)
+	}
+}
+
+// Every answer forbids whatever is not the instance's own file, is kept
+// nowhere, and tells no other site which address led to it: the address holds
+// what the assistant sent.
+func TestEveryAnswerHasTheHeadersOfAPage(t *testing.T) {
+	for name, tc := range map[string]struct {
+		host, target string
+		status       int
+	}{
+		"the page":              {issuerHost, authorize(t, ""), 200},
+		"the page of a refusal": {issuerHost, authorize(t, "client_id=x"), 400},
+		"the page of a failure": {doorHost, authorize(t, ""), 500},
+		"back to the callback":  {issuerHost, authorize(t, "response_type=token"), 302},
+		"on to the door":        {issuerHost, authorize(t, "resource="+accountDoor), 302},
+		"no live door":          {"id.memql.ghost.test", authorize(t, ""), 404},
+		"the connections":       {issuerHost, "/connections", 200},
+		"the connections, else": {"id.memql.ghost.test", "/connections", 404},
+		"the script":            {issuerHost, "/assistant/static/connect.js", 200},
+		"no such file":          {issuerHost, "/assistant/static/else.js", 404},
+	} {
+		s := testServer(helper)
+		if tc.status == 500 {
+			s.Doors = identity.NewDoorResolver(&liveDoors{failure: errors.New("no list")})
+		}
+		w := get(s, tc.host, tc.target)
+		if w.Code != tc.status {
+			t.Errorf("%s: status %d, want %d", name, w.Code, tc.status)
+		}
+		for header, want := range map[string]string{
+			"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+			"Cache-Control":           "no-store",
+			"Referrer-Policy":         "no-referrer",
+			"X-Content-Type-Options":  "nosniff",
+			"X-Frame-Options":         "DENY",
+		} {
+			if got := w.Header().Get(header); got != want {
+				t.Errorf("%s: %s is %q, want %q", name, header, got, want)
+			}
+		}
+	}
+}
+
+// The policy allows no inline script or style, so a page that held one would
+// lose it, and the instance's pages show nobody's logo.
+func TestPagesHoldNothingInline(t *testing.T) {
+	inline := regexp.MustCompile(`(?i)<style|<img|<svg|\sstyle\s*=|\son[a-z]+\s*=|javascript:`)
+	scripts := regexp.MustCompile(`(?i)<script[^>]*>([^<]*)`)
+	links := regexp.MustCompile(`(?:src|<link rel="stylesheet" href)="([^"]+)"`)
+	for name, target := range map[string]string{
+		"the connect page":     authorize(t, ""),
+		"a refusal":            authorize(t, "client_id=x"),
+		"the connections page": "/connections",
+	} {
+		s := testServer(helper)
+		body := get(s, issuerHost, target).Body.String()
+		if found := inline.FindString(body); found != "" {
+			t.Errorf("%s holds %q:\n%s", name, found, body)
+		}
+		for _, script := range scripts.FindAllStringSubmatch(body, -1) {
+			if !strings.Contains(script[0], " src=") || script[1] != "" {
+				t.Errorf("%s holds an inline script: %q", name, script[0])
+			}
+		}
+		files := links.FindAllStringSubmatch(body, -1)
+		if len(files) == 0 {
+			t.Errorf("%s loads no file", name)
+		}
+		for _, file := range files {
+			if w := get(s, issuerHost, file[1]); w.Code != http.StatusOK {
+				t.Errorf("%s loads %s, which answers %d", name, file[1], w.Code)
+			}
+		}
+	}
+}
+
+func TestStaticFilesHaveTheirTypes(t *testing.T) {
+	for file, want := range map[string]string{
+		"connect.js":     "text/javascript; charset=utf-8",
+		"connections.js": "text/javascript; charset=utf-8",
+		"pages.css":      "text/css; charset=utf-8",
+	} {
+		w := get(testServer(helper), issuerHost, "/assistant/static/"+file)
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != want || w.Body.Len() == 0 {
+			t.Errorf("%s: status %d, type %q, %d bytes; want 200, %q and its text",
+				file, w.Code, w.Header().Get("Content-Type"), w.Body.Len(), want)
+		}
+	}
+	for _, file := range []string{"", "connect", "connect.html", "..%2Fpages%2Fconnect.html", "%2e%2e%2fweb.go"} {
+		if w := get(testServer(helper), issuerHost, "/assistant/static/"+file); w.Code != http.StatusNotFound {
+			t.Errorf("%q: status %d, want 404", file, w.Code)
+		}
+	}
+}
+
+// reference finds the reference of a line of the log on a page.
+var reference = regexp.MustCompile(`ERR-[0-9a-f]{32}`)
+
+// A refusal leaves one line, which says what was wrong with the request. The
+// page of one gives the person the line's reference. No line holds the state
+// or the challenge: they are the assistant's.
+func TestARefusalLeavesOneLineOnTheLog(t *testing.T) {
+	for name, tc := range map[string]struct{ change, says string }{
+		"unknown client":      {"client_id=https://other.example/c.json", "https://other.example/c.json"},
+		"unlisted callback":   {"redirect_uri=https://assistant.example/else", "https://assistant.example/else"},
+		"wrong response type": {"response_type=token", "unsupported_response_type"},
+		"no challenge":        {"code_challenge_method=plain", "invalid_request"},
+		"another resource":    {"resource=https://api.other.test/mcp", "https://api.other.test/mcp"},
+		"two clients":         {"client_id=one&client_id=two", "invalid_request"},
+		"two states":          {"state=first", "invalid_request"},
+	} {
+		var log bytes.Buffer
+		s := testServer(helper)
+		s.Logger = slog.New(slog.NewTextHandler(&log, nil))
+		w := get(s, issuerHost, authorize(t, tc.change+"&state=kept-back"))
+		if n := strings.Count(log.String(), "\n"); n != 1 || !strings.Contains(log.String(), tc.says) {
+			t.Errorf("%s: want one line that says %q, got %d:\n%s", name, tc.says, n, log.String())
+		}
+		if strings.Contains(log.String(), "kept-back") || strings.Contains(log.String(), challenge) {
+			t.Errorf("%s: the line holds what is the assistant's:\n%s", name, log.String())
+		}
+		if w.Code == http.StatusBadRequest {
+			if ref := reference.FindString(w.Body.String()); ref == "" || !strings.Contains(log.String(), ref) {
+				t.Errorf("%s: the page's reference %q is not the line's:\n%s", name, ref, log.String())
+			}
+		}
+	}
+
+	var log bytes.Buffer
+	s := testServer(helper)
+	s.Logger = slog.New(slog.NewTextHandler(&log, nil))
+	get(s, issuerHost, authorize(t, ""))
+	if log.Len() != 0 {
+		t.Errorf("a page that was drawn left a line:\n%s", log.String())
+	}
+}
+
+// NOT READ IS NOT "NO SUCH DOOR". While the front doors cannot be read, nobody can
+// say that a host or an address is none of them. That is this node's failure: the
+// person is asked to try again, with the reference of the one line that says why, and
+// the assistant is told nothing. It works once the list can be read.
+func TestAPageThatNeedsAnUnreadableListAsksForAnotherTry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		host, target string
+		then         int // what the same request gets once the list is there
+	}{
+		"the page for a front door, on the issuer's host": {issuerHost, authorize(t, "state=kept-back&resource="+accountDoor), 302},
+		"the page for a front door, on its own host":      {doorHost, authorize(t, "state=kept-back&resource="+accountDoor), 200},
+		"the page for no door, on a front door's host":    {doorHost, authorize(t, "state=kept-back"), 302},
+		"the connections, on a front door's host":         {doorHost, "/connections", 200},
+	} {
+		var log bytes.Buffer
+		doors, s := &liveDoors{failure: errors.New("the list is locked")}, testServer(helper)
+		s.Doors, s.Logger = identity.NewDoorResolver(doors), slog.New(slog.NewTextHandler(&log, nil))
+		w := get(s, tc.host, tc.target)
+		body := w.Body.String()
+		if w.Code != http.StatusInternalServerError || w.Header().Get("Location") != "" {
+			t.Errorf("%s: status %d, sent to %q; want a 500 page", name, w.Code, w.Header().Get("Location"))
+		}
+		if !strings.Contains(body, "<h1>Example</h1>") || !strings.Contains(body, ">Something went wrong. Please try again.</p>") || strings.Contains(body, "not allowed") {
+			t.Errorf("%s: the page does not ask for another try:\n%s", name, body)
+		}
+		ref := reference.FindString(body)
+		if n := strings.Count(log.String(), "\n"); n != 1 || ref == "" || !strings.Contains(log.String(), ref) || !strings.Contains(log.String(), "the list is locked") {
+			t.Errorf("%s: want one line that says why, under the page's reference %q, got %d:\n%s", name, ref, n, log.String())
+		}
+		if strings.Contains(log.String(), "kept-back") || strings.Contains(log.String(), challenge) {
+			t.Errorf("%s: the line holds what is the assistant's:\n%s", name, log.String())
+		}
+		doors.failure = nil
+		if w := get(s, tc.host, tc.target); w.Code != tc.then {
+			t.Errorf("%s: status %d once the list can be read, want %d", name, w.Code, tc.then)
+		}
+	}
+}
+
+// What the instance has of its own needs no list, and so no list that can be read:
+// its door, and its sign-in host, also where that host is named as a front door's
+// would be. An address that could be no door is still told so.
+func TestTheInstancesOwnPagesNeedNoList(t *testing.T) {
+	for _, issuer := range []string{issuerHost, "id.example.test"} {
+		for target, want := range map[string]int{
+			authorize(t, ""):                          200,
+			authorize(t, "resource="+instanceDoor):    200,
+			authorize(t, "resource=https://x.test/y"): 302,
+			"/connections":                            200,
+		} {
+			s := testServer(helper)
+			s.Cfg.BaseURL = "https://" + issuer
+			s.Doors = identity.NewDoorResolver(&liveDoors{failure: errors.New("no list")})
+			if w := get(s, issuer, target); w.Code != want {
+				t.Errorf("%s: %s: status %d, want %d", issuer, target, w.Code, want)
+			}
+		}
+	}
+}
+
+// A stranger chooses what a request holds, and how much of it. The line of a
+// refusal keeps the start of each value, cut between two characters.
+func TestALongRequestLeavesAShortLine(t *testing.T) {
+	long := "x" + strings.Repeat("é", 100_000)
+	for name, sent := range map[string]url.Values{
+		"a client and its callback": {"client_id": {long}, "redirect_uri": {long}},
+		"a callback":                {"redirect_uri": {long}},
+		"a response type":           {"response_type": {long}},
+		"a challenge method":        {"code_challenge_method": {long}},
+		"a resource":                {"resource": {long}},
+		"two resources":             {"resource": {long, long}},
+		"two clients":               {"client_id": {long, long}},
+		"two callbacks":             {"redirect_uri": {long, long}},
+		"a name, twice":             {long: {"1", "2"}},
+	} {
+		var log bytes.Buffer
+		s := testServer(helper)
+		s.Logger = slog.New(slog.NewTextHandler(&log, nil))
+		get(s, issuerHost, authorize(t, sent.Encode()))
+		if n := strings.Count(log.String(), "\n"); n != 1 || log.Len() > 1000 {
+			t.Errorf("%s: %d lines of %d bytes, want one short line", name, n, log.Len())
+			continue
+		}
+		// 200 bytes end in the middle of the hundredth é.
+		if !strings.Contains(log.String(), "x"+strings.Repeat("é", 99)+"...") || strings.Contains(log.String(), `\x`) {
+			t.Errorf("%s: the line does not hold the start of what was sent, marked as cut:\n%s", name, log.String())
+		}
+	}
+}
+
+// A stranger chooses the Host header and the resource, so neither may cost a
+// read of its own: the live doors are read once for all of them, and not at all
+// for the instance's own host and door.
+func TestPagesReadTheLiveDoorsOnce(t *testing.T) {
+	doors := &liveDoors{}
+	s := testServer(helper)
+	s.Doors = identity.NewDoorResolver(doors)
+
+	get(s, issuerHost, authorize(t, ""))
+	get(s, issuerHost, authorize(t, "resource="+instanceDoor))
+	if doors.reads != 0 {
+		t.Errorf("the instance's own page took %d reads of the live doors", doors.reads)
+	}
+	for _, name := range []string{"memql.acme.test", "memql.ghost.test", "one.test", "two.test"} {
+		get(s, issuerHost, authorize(t, "resource=https://api."+name+"/mcp"))
+		get(s, "id."+name, authorize(t, "resource=https://api."+name+"/mcp"))
+	}
+	if doors.reads != 1 {
+		t.Errorf("the live doors were read %d times, want once", doors.reads)
+	}
+}

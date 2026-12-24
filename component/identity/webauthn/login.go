@@ -37,7 +37,8 @@ import (
 	gowebauthn "github.com/go-webauthn/webauthn/webauthn"
 )
 
-// CeremonyLogin tags a challenge minted for an assertion ceremony.
+// CeremonyLogin tags the challenge of a sign-in. A touch for anything else has a tag
+// of its own (OAuthContext.ceremony).
 const CeremonyLogin = "login"
 
 var (
@@ -74,11 +75,11 @@ var (
 // the assertion can end in the SAME auth code a magic-link click
 // produces.
 //
-// These are exactly the five fields IssueMagicLink stamps onto a
+// The first five fields are exactly the ones IssueMagicLink stamps onto a
 // magic-link row's oauthCtx (component/identity/magiclink/issuer.go).
 // Carrying the identical set is the entire point of the design: what
 // reaches /oauth/token is an auth code, and no client can tell which
-// factor minted it.
+// factor minted it. The other two are for what no magic link serves.
 type OAuthContext struct {
 	// ClientId is the registered OAuth client the code is minted for.
 	ClientId string
@@ -98,6 +99,38 @@ type OAuthContext struct {
 	// matching verifier, exactly as it does for a magic-link code.
 	CodeChallenge       string
 	CodeChallengeMethod string
+
+	// Resource is the address an assistant asked to work at (RFC 8707). Only
+	// an assistant's challenge holds one, and its code is good for no other.
+	Resource string `json:",omitempty"`
+
+	// Purpose names what the touch is for when it is no sign-in and no approval.
+	// A challenge that holds one names no client and ends in no code.
+	Purpose string `json:",omitempty"`
+}
+
+// ceremony is the tag of a touch's challenge. A touch has the tag of a kind when it holds
+// that kind's fields and nothing else, and any other touch has a tag that is no kind's.
+//
+// Nodes of two releases share the challenges while an instance is updated. A sign-in is
+// kept in the one form that they all read, so any of them finishes it. A node leaves out
+// a field that it does not know. Where the rest is of a kind, that kind's tag is not the
+// challenge's, and the node finds nothing to finish. Touches of no kind share one tag, so
+// a new field that comes into use needs a kind of its own here.
+func (o OAuthContext) ceremony() string {
+	signIn := OAuthContext{ClientId: o.ClientId, RedirectURI: o.RedirectURI, State: o.State,
+		CodeChallenge: o.CodeChallenge, CodeChallengeMethod: o.CodeChallengeMethod}
+	approval := signIn
+	approval.Resource = o.Resource
+	switch o {
+	case signIn:
+		return CeremonyLogin
+	case approval:
+		return "approval"
+	case OAuthContext{Purpose: o.Purpose}:
+		return "purpose:" + o.Purpose
+	}
+	return "other"
 }
 
 // HasClient reports whether a relying party is in scope for this
@@ -178,7 +211,7 @@ type CredentialResolver func(credentialId string) (*Row, error)
 // gesture proves possession of a device and nothing about who is
 // holding it.
 func (c *Ceremony) BeginLogin(oauth OAuthContext) (*LoginChallenge, error) {
-	return c.beginAssertion(ChallengeEntry{Ceremony: CeremonyLogin, OAuth: oauth})
+	return c.beginAssertion(ChallengeEntry{Ceremony: oauth.ceremony(), OAuth: oauth})
 }
 
 func (c *Ceremony) beginAssertion(entry ChallengeEntry) (*LoginChallenge, error) {
@@ -229,7 +262,7 @@ func (c *Ceremony) FinishLogin(challengeId string, body io.Reader, resolve Crede
 	if resolve == nil {
 		return nil, errors.New("webauthn: FinishLogin requires a credential resolver")
 	}
-	entry, err := c.challenges.Take(challengeId, CeremonyLogin)
+	entry, err := c.challenges.take(challengeId, func(e *ChallengeEntry) string { return e.OAuth.ceremony() })
 	if err != nil {
 		return nil, err
 	}

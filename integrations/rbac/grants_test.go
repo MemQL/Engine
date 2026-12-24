@@ -339,6 +339,71 @@ func TestGrantRevokeGuardsAndWrite(t *testing.T) {
 	})
 }
 
+// A PERSON WHO IS NOT ACTIVE IS GIVEN NOTHING, AND WHAT THEY WERE GIVEN IS TAKEN BACK by the
+// same rank as an active person's. It would reach them again when a suspension is lifted.
+func TestAGrantOfAPersonWhoIsNotActiveIsTakenBackByRankAndGivenByNobody(t *testing.T) {
+	const app = "app:first"
+	for _, state := range []string{"", "suspended", "deleted", "inactive"} {
+		for subject, refused := range map[string]string{
+			"member": "", "admin2": "", "dev": codeGrantSubjectOutranksCaller, "ghost": codeGrantSubjectOutranksCaller,
+			"caller": codeGrantSelf, "nobody": codeGrantUnknownSubject,
+		} {
+			t.Run(fmt.Sprintf("%s %s", subject, state), func(t *testing.T) {
+				i, eng := grantsEngine(t)
+				eng.states = map[string]string{subject: state}
+				eng.grant = &testGrant{id: componentAuth.GrantRowID("user", subject, "read", app),
+					kind: "user", subject: subject, verb: "read", resource: app, effect: "allow", active: true}
+				ok, code, _ := revokeDecision(t, i, asRole("admin"), map[string]any{"grantId": eng.grant.id})
+				if ok != (refused == "") || code != refused {
+					t.Fatalf("taken back: ok=%v code=%q, want the code %q", ok, code, refused)
+				}
+				if eng.wrote("mutation deactivateGrant") != ok {
+					t.Fatalf("taken back: ok=%v, and what was written does not say so", ok)
+				}
+				if state == "" {
+					return
+				}
+				if ok, code, _ := setDecision(t, i, asRole("admin"), setArgs("user", subject, "read", app, "deny")); ok || code != codeGrantUnknownSubject {
+					t.Fatalf("given: ok=%v code=%q, want %q", ok, code, codeGrantUnknownSubject)
+				}
+				if eng.wrote("mutation writeGrant") {
+					t.Fatal("given: a refused set wrote a grant")
+				}
+			})
+		}
+	}
+}
+
+// A GROUP RANKS AS ITS HIGHEST MEMBER WHO IS IN IT, AND A SUSPENDED ONE IS: what the group is
+// given or loses reaches them when they come back. Somebody deleted, or inactive without a
+// suspension that could be lifted, does not come back.
+func TestAGroupsRankCountsItsSuspendedMembers(t *testing.T) {
+	const app = "app:first"
+	for state, refused := range map[string]string{
+		"": codeGrantSubjectOutranksCaller, "suspended": codeGrantSubjectOutranksCaller, "deleted": "", "inactive": "",
+	} {
+		t.Run("an owner who is "+state, func(t *testing.T) {
+			i, eng := grantsEngine(t)
+			eng.states = map[string]string{"theowner": state}
+			eng.grant = &testGrant{id: componentAuth.GrantRowID("group", "board", "read", app),
+				kind: "group", subject: "board", verb: "read", resource: app, effect: "allow", active: true}
+			if ok, code, _ := setDecision(t, i, asRole("admin"), setArgs("group", "board", "read", app, "deny")); ok != (refused == "") || code != refused {
+				t.Fatalf("given to the group: ok=%v code=%q, want the code %q", ok, code, refused)
+			}
+			if ok, code, _ := revokeDecision(t, i, asRole("admin"), map[string]any{"grantId": eng.grant.id}); ok != (refused == "") || code != refused {
+				t.Fatalf("taken from the group: ok=%v code=%q, want the code %q", ok, code, refused)
+			}
+		})
+	}
+	t.Run("a suspended member whose role ranks nowhere", func(t *testing.T) {
+		i, eng := grantsEngine(t)
+		eng.states = map[string]string{"ghost": "suspended"}
+		if ok, code, _ := setDecision(t, i, asRole("owner"), setArgs("group", "haunted", "read", app, "allow")); ok || code != codeGrantSubjectOutranksCaller {
+			t.Fatalf("ok=%v code=%q, want %q", ok, code, codeGrantSubjectOutranksCaller)
+		}
+	})
+}
+
 // TestEffectiveCapabilitiesAnswersTheCallerOnly: the read takes no subject,
 // answers the caller's own set with provenance, and refuses a call carrying
 // no caller.

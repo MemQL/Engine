@@ -46,6 +46,17 @@ type pushdownScope struct {
 	bindingsResolved bool
 }
 
+// judge runs one check of the construct of origin in the scope, and where it fails for
+// one of a mounted folder by the declarations of a concept that were left out
+// (one_declaration.go).
+func (s pushdownScope) judge(origin string, check func(pushdownScope) error) error {
+	return JudgedInItsFolder(s.concepts, origin, func(concepts memoryNodes.Registry) error {
+		in := s
+		in.concepts = concepts
+		return check(in)
+	})
+}
+
 // pushdownFailure is one construct the lowering refused, and at which step.
 // Exactly one of spec and fn is set.
 type pushdownFailure struct {
@@ -105,7 +116,7 @@ func lowerPushdownSet(specs []*Spec, queries []*Function, scope pushdownScope) [
 		if spec == nil || spec.Lambda == nil || skip[spec] {
 			continue
 		}
-		if err := lowerSpecBody(spec, scope); err != nil {
+		if err := scope.judge(spec.Origin, func(in pushdownScope) error { return lowerSpecBody(spec, in) }); err != nil {
 			fail(pushdownFailure{spec: spec, phase: "lower", err: err})
 			continue
 		}
@@ -115,12 +126,19 @@ func lowerPushdownSet(specs []*Spec, queries []*Function, scope pushdownScope) [
 		if !lowered[spec] {
 			continue
 		}
-		if err := checkLoweredSpec(spec, scope); err != nil {
+		if err := scope.judge(spec.Origin, func(in pushdownScope) error { return checkLoweredSpec(spec, in) }); err != nil {
 			fail(pushdownFailure{spec: spec, phase: "lower:dry-compile", err: err})
 		}
 	}
 	for _, fn := range queries {
-		if phase, err := checkQueryConstruct(fn, scope); err != nil {
+		phase := ""
+		if err := scope.judge(fn.Origin, func(in pushdownScope) error {
+			at, err := checkQueryConstruct(fn, in)
+			if phase == "" {
+				phase = at // of the refusal that is reported, the first one
+			}
+			return err
+		}); err != nil {
 			fail(pushdownFailure{fn: fn, phase: phase, err: err})
 		}
 	}

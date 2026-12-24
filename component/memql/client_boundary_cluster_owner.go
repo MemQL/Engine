@@ -74,7 +74,7 @@ package memql
 // read's lowering replaces it with clusterOwnerArmPredicate, so a page is cut
 // before its window. The row gate: rowAuthzAdmitsMode lets the arm admit a row
 // only when the same lowered expression admits it (clusterOwnerArmAdmitsRow),
-// which also decides unbound reads, graph expansion, a builtin's rows and live
+// which also decides graph expansion, a builtin's rows and live
 // events (AdmitSubscriptionRow). The write guard: guardRowAuthzWrite takes no
 // cluster-owner escape for a stored row the arm does not admit
 // (clusterOwnerEscapeHeld), and the tier then decides through the row gate.
@@ -276,7 +276,7 @@ func (e *MemQLEngine) primaryOwnerActs(ctx context.Context) bool {
 	if entry == nil {
 		return e.resolvePrimaryOwnerActs(ctx, ac)
 	}
-	entry.ownerOnce.Do(func() { entry.owner = e.resolvePrimaryOwnerActs(ctx, ac) })
+	entry.ownerOnce.read(ctx, func(ctx context.Context) { entry.owner = e.resolvePrimaryOwnerActs(ctx, ac) })
 	return entry.owner
 }
 

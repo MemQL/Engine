@@ -295,6 +295,7 @@ func TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer(t *testing.T) {
 	require.False(t, e.humanContentOperator(flip()), "precondition: a writer's stand-in is not judged")
 	unjudged := e.planCacheSignature(flip(), plan)
 	require.True(t, rootsVisibleTo(t, e, flip(), call)["offer-flip"], "not judged, the arm opens the offer")
+	e.cache.cache.Wait() // the cache takes an entry in asynchronously
 	start := hits()
 	require.True(t, rootsVisibleTo(t, e, flip(), call)["offer-flip"])
 	require.Equal(t, start+1, hits(), "precondition: the read is answered from the cache")

@@ -14,8 +14,12 @@ package memql
 // CLOCK-DEPENDENT data (the live tip of the append-only stream), so the
 // loaded query metadata is marked time-dependent (Function.LatestMode)
 // and consumers can see the result is not reproducible. `asOf <explicit
-// timestamp>` is DETERMINISTIC (historical state is immutable) and is
-// NOT marked.
+// timestamp>` names a time that the clock does not move, and is NOT marked.
+//
+// The mark is about the clock alone. The answer to `asOf <explicit timestamp>`
+// changes too: a row is shown to whoever is shown it as it was and as it stands
+// now (shownAsItStands), so it changes when a row goes to somebody else, and a
+// sweep can delete a version of it.
 
 // findTemporalAccess walks an engine expression tree and returns the
 // first TimestampExpression (the compiled `asOf` clause) it finds, or
@@ -74,18 +78,17 @@ func findTemporalAccess(expr ExpressionNode) *TimestampExpression {
 
 // queryLatestMode reports whether a query expression CAN read the live tip
 // -- i.e. it may return clock-dependent (non-reproducible) data, so its
-// contract must be marked time-dependent. An `asOf <explicit timestamp>` is
-// deterministic and returns false.
+// contract must be marked time-dependent. An `asOf <explicit timestamp>` reads
+// at a time that does not move, and returns false.
 //
 // FallbackLatest counts. `asOf args.asOf ?? latest` reads the live tip for
 // every caller who omits the argument. This runs at LOAD time on the
 // UNEXPANDED node, long before resolveAsOfArg decides which branch a given
 // call takes, so the loaded contract has to describe what the query MAY do,
-// not what one invocation did. Reading only UseLatest would silently flip a
-// query's marker from time-dependent to deterministic while its behaviour is
-// unchanged: adopting the fallback form must be behaviour-identical to
-// `asOf latest`, and the contract marker is part of the behaviour a consumer
-// sees.
+// not what one invocation did. Reading only UseLatest would silently take the
+// mark off a query while its behaviour is unchanged: adopting the fallback form
+// must be behaviour-identical to `asOf latest`, and the contract marker is part
+// of the behaviour a consumer sees.
 func queryLatestMode(expr ExpressionNode) bool {
 	ts := findTemporalAccess(expr)
 	return ts != nil && (ts.UseLatest || ts.FallbackLatest)

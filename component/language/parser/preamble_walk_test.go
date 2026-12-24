@@ -103,7 +103,7 @@ func TestPreambleIgnoresAnInlineFieldAnnotation(t *testing.T) {
 
 // TestDeclarationSliceKeepsAnnotationsAboveAMultiLineAnnotation: the slice a
 // loader parses carries @rowAuthz above a multi-line @description -- without
-// it the concept loads on the undeclared row-authz tier.
+// it the concept says nothing about who reads its rows, and is not loaded.
 func TestDeclarationSliceKeepsAnnotationsAboveAMultiLineAnnotation(t *testing.T) {
 	src := "@rowAuthz(owner=\"ownerUserId\")\n@description(\n  \"A ticket.\"\n)\nconcept ticket {\n  ownerUserId string\n}\n"
 	slices := ExtractDeclarationSlices(src, regexp.MustCompile(`(?m)^concept[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\{`))

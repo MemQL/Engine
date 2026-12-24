@@ -595,11 +595,11 @@ func TestTheRosterSaysWhoMayChangeTheOwner(t *testing.T) {
 			requireNoPeople(t, state)
 		}
 	}
-	// The primary account keeps its own transfer: its owner transfers it, and
-	// there is no owner of it to replace.
+	// The primary account is handed on at the ownership page: its own owner does
+	// not do it here, and there is no owner of it to replace.
 	state, err := hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "self", nil)
 	require.NoError(t, err)
-	require.Equal(t, true, state["canTransfer"])
+	require.Equal(t, false, state["canTransfer"])
 	require.Equal(t, false, state["canReplaceOwner"])
 }
 
@@ -676,6 +676,4 @@ func TestThePreviewRefusesWhatTheChangeRefuses(t *testing.T) {
 		require.Error(t, err, "%s was answered", name)
 		require.Empty(t, preview.Notices, name)
 	}
-	_, err := e.PreviewAccountOwnerChange(rankActorCtx("primary-owner", auth.RoleOwner), "self", "member")
-	require.ErrorContains(t, err, "account_owner_change_preview_refused", "the primary account's own transfer has no preview")
 }

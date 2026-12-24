@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -33,6 +34,10 @@ const maxPageWalk = 1000
 // arrive together with the guard that makes it safe -- a bare revoke
 // invites a caller that removes a user's only passkey with nothing
 // checking whether they still have a way in.
+//
+// THE ROWS IT WRITES ARE THE SERVER'S (@serverWritten on
+// v1:identity:identity), so each write stamps internal origin, for that one
+// call.
 type Store struct {
 	Engine identity.EngineExecutor
 	Logger *slog.Logger
@@ -110,7 +115,7 @@ func (s *Store) Create(ctx context.Context, identityId, userId, label string, cr
 		cred.SignCount, dslString(cred.AAGUID), string(transports),
 		cred.BackupEligible, cred.BackupState, dslString(registeredBy),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("webauthn.Store.Create: %w", err)
 	}
 	return nil
@@ -133,7 +138,7 @@ func (s *Store) LookupByCredentialId(ctx context.Context, credentialId string) (
 		return nil, nil
 	}
 	q := fmt.Sprintf(`query passkeyByCredentialId(credentialId:%s)`, dslString(credentialId))
-	rows, err := s.executeAndExtract(ctx, q)
+	rows, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), q)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn.Store.LookupByCredentialId: %w", err)
 	}
@@ -221,7 +226,7 @@ func (s *Store) RecordAssertion(ctx context.Context, row *Row, signCount uint32,
 		row.BackupEligible, backupState, dslString(row.RegisteredBy),
 		dslString(at.UTC().Format(time.RFC3339Nano)),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("webauthn.Store.RecordAssertion: %w", err)
 	}
 	return nil

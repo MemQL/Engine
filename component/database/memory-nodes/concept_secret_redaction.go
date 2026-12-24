@@ -122,6 +122,10 @@ var valueInterpolatingKeywords = map[string]valueInterpolatingKeyword{
 //     INHERITED by everything below it, so a violation at /creds/apiKey is
 //     redacted when `creds` itself is @secret.
 //
+// A folder of MEMQL_DSL_PATH may declare the same id, and its declaration is left out
+// (Concept.LeftOut). It judges no write, but a row may hold what only that one calls a
+// secret, so its marks count here like the concept's own.
+//
 // The returned error is the same *jsonschema.ValidationError with its leaf
 // messages rewritten in place; the caller's %w chain and any errors.As on it
 // keep working. Non-jsonschema errors are returned untouched.
@@ -147,11 +151,11 @@ func (c *Concept) redactSecretValidationError(err error) error {
 	if !ok {
 		return err
 	}
-	root := c.definitionSchemaObject()
-	if root == nil {
-		return err
+	for _, declared := range append([]*Concept{c}, c.LeftOut...) {
+		if root := declared.definitionSchemaObject(); root != nil {
+			redactValidationErrorTree(ve, root) // a message without its value stays as it is
+		}
 	}
-	redactValidationErrorTree(ve, root)
 	return err
 }
 

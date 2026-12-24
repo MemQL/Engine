@@ -18,10 +18,10 @@ package memql
 //     signed in to an account acts in it, so a row they create records that
 //     account, whichever of their accounts is oldest. "The account they
 //     belong to" (rule 6) becomes "the account they signed in to". Whatever
-//     set it (default, chosen, door, work, forwarded), a bound account counts;
-//     it answers only while the context's actor is the person it was bound for
-//     (auth.SessionAccountFromContext), so borrowed authority never inherits
-//     it. A binding with no account (a person in none)
+//     set it (default, chosen, door, work, forwarded, connection), a bound
+//     account counts; it answers only while the context's actor is the person
+//     it was bound for (auth.SessionAccountFromContext), so borrowed authority
+//     never inherits it. A binding with no account (a person in none)
 //     states nothing and falls through to the rules below, so the day-one list
 //     still decides for them. An entry point's statement (rule 1) still wins:
 //     it is the server's own word about the row, the session is the person's.
@@ -339,11 +339,8 @@ func primaryAccountBareId() string { return BareShortId(selfAccountId) }
 // The membership reader itself answers no groups when its read fails, which is
 // the tolerant answer a gate wants: a row withheld for one request. Here the
 // same answer would decide where the person's rows go, which asserts something.
-// So the read runs under a holder that hears a failure.
-//
-// What the holder cannot hear is a failure from EARLIER in the same request:
-// the memo keeps the answer and not whether its read succeeded, so a membership
-// answer memoised before this call is taken as it stands.
+// So the read runs under a holder that hears a failure, one from EARLIER in the
+// same request too: the memo keeps it with the answer (membershipsFor).
 //
 // The day-one list is held to the same rule, and its read says so itself: it
 // answers an error when it fails, never "not listed" (dayOneListed), and the

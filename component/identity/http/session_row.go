@@ -19,6 +19,10 @@ import (
 //	startBrowserSession  the first-party cookie (magic link, passkey web login,
 //	                     upstream OIDC)
 //
+// An ASSISTANT'S session is the one that does not (startConnection in
+// assistant_token.go). It is no sign-in: it has a limit of its own, and it
+// accepts no legal documents. Its person is told of it by the same notice.
+//
 // One function rather than two call sites, because two would drift on the
 // first change and the drift would be invisible: a session that skipped the
 // notification looks exactly like a session nobody signed in to. That is not
@@ -38,6 +42,7 @@ type sessionRowInput struct {
 	UserId      string
 	IdentityId  string
 	TokenHash   string
+	RefreshHash string // of the first refresh token
 	Source      string
 	ClientLabel string
 	ExpiresAt   string
@@ -49,6 +54,21 @@ type sessionRowInput struct {
 	ClientId string
 }
 
+// toItsEnd returns the request for what is left to do once a code is being made or
+// used up, or a session written or ended (identity.ContextToItsEnd).
+//
+// Before a sign-in begins with that, the end of its request is the end of it. Where
+// the step before tolerates a failure, the caller asks whether the request is over.
+//
+// Every caller of createSessionRow goes on with it. So do an assistant's exchange, its
+// approval and the ending of its connection, a sign-out, and what records the use of
+// a passkey. A sign-out over a stream goes on in the same way
+// (component/grpc/auth_session_handlers.go).
+func toItsEnd(r *http.Request) (*http.Request, context.CancelFunc) {
+	ctx, cancel := identity.ContextToItsEnd(r.Context())
+	return r.WithContext(ctx), cancel
+}
+
 // createSessionRow persists the row and notifies the account.
 //
 // A PERSIST FAILURE IS FATAL to the sign-in and a NOTIFY FAILURE IS NOT, and
@@ -56,6 +76,10 @@ type sessionRowInput struct {
 // revoked by the person it belongs to, so minting one silently is worse than
 // refusing to sign in. A session nobody was emailed about is a session that
 // works, held by somebody who will find it on their profile page instead.
+//
+// THE FIRST REFRESH TOKEN GOES ON THE ROW IN THE SAME WRITE. In a second one it
+// could fail on its own, and the person would be signed out without a word when
+// their first access token ran out.
 //
 // A session issued to a registered client is held to the client's session
 // limit: at the limit the row is not written, the error is
@@ -65,15 +89,16 @@ func (s *Server) createSessionRow(ctx context.Context, r *http.Request, in sessi
 		return nil
 	}
 	if err := s.Store.CreateClientAuthSession(ctx, s.sessionLimit(ctx, in.ClientId), identity.NewAuthSession{
-		SessionId:   in.SessionId,
-		Subject:     in.Subject,
-		TokenHash:   in.TokenHash,
-		Source:      in.Source,
-		UserId:      in.UserId,
-		IdentityId:  in.IdentityId,
-		ClientLabel: in.ClientLabel,
-		ExpiresAt:   in.ExpiresAt,
-		ClientId:    in.ClientId,
+		SessionId:        in.SessionId,
+		Subject:          in.Subject,
+		TokenHash:        in.TokenHash,
+		RefreshTokenHash: in.RefreshHash,
+		Source:           in.Source,
+		UserId:           in.UserId,
+		IdentityId:       in.IdentityId,
+		ClientLabel:      in.ClientLabel,
+		ExpiresAt:        in.ExpiresAt,
+		ClientId:         in.ClientId,
 	}); err != nil {
 		return err
 	}

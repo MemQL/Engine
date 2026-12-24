@@ -50,21 +50,7 @@ func enrolmentRows(t *testing.T, s *Server) int {
 
 func TestALocalInstanceIsClaimedFromOutsideThroughSetup(t *testing.T) {
 	first, second, e := bootstrapServers(t, "docker-local")
-	w := postSetup(t, first, "https://identity.test", ownerDetails)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var answer SetupResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &answer))
-	require.NotEmpty(t, answer.BootstrapToken)
-
-	// The token is the one the passkey routes take, on any server.
-	begin := bootstrapRegister(t, second, answer.BootstrapToken, false, map[string]string{})
-	require.Equal(t, http.StatusOK, begin.Code, begin.Body.String())
-	challenge := decodeBegin(t, begin)
-	a := newHTTPSoftwareAuthenticator(t)
-	done := bootstrapRegister(t, first, answer.BootstrapToken, true, WebAuthnRegisterFinishRequest{
-		ChallengeId: challenge.ChallengeId, Credential: a.create(challenge.CreationOptions.Response.Challenge.String()),
-	})
-	require.Equal(t, http.StatusOK, done.Code, done.Body.String())
+	claimsThroughSetup(t, first, second, ownerDetails)
 	require.Equal(t, 1, e.users, "the claim made one owner")
 	require.Equal(t, "Example Organization", e.organization, "the claim set up the owner's organization")
 

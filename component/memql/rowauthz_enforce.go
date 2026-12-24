@@ -10,29 +10,35 @@ package memql
 // owner is not the actor. It shares this file's rowAuthzAdmits, so "who owns
 // this row" has one answer in both directions.
 //
-// Two mechanisms, and they answer different questions.
+// Three mechanisms, and they answer different questions.
 //
 //  1. FILTER INJECTION, resolved from the construct's DECLARED BINDING
 //     (plan.BoundConcept). The tier's predicate is ANDed into the plan
 //     root before the read runs, so the narrowing pushes down into SQL.
 //     This is the mechanism for every named construct.
 //
-//  2. ROW ADMISSION, resolved from THE ROW'S OWN concept. Every row on
+//  2. THE RULE OF EACH KIND A READ CAN REACH, put in where the read is
+//     built (rowauthz_readable.go). This is the mechanism for a read that
+//     has no declared binding to resolve from: a raw client-supplied query
+//     string, a part of a plan that is read by itself, the rows a
+//     relationship leads to. It narrows in SQL as the first does.
+//
+//  3. ROW ADMISSION, resolved from THE ROW'S OWN concept. Every row on
 //     its way out of the engine is checked against the tier its own
-//     concept declares. This is the mechanism for reads that have no
-//     declared binding to resolve from -- a raw client-supplied query
-//     string, passed straight through -- and
+//     concept declares, whatever the read was narrowed by. It is
 //     the ONLY mechanism available to two paths with no filter to AND
 //     anything into: graph expansion, which reaches rows through
 //     relationship definitions, and a TOP-LEVEL BUILTIN CALL, whose
 //     rows come out of a Go handler rather than a query.
 //
-// Neither mechanism reads the filter to decide whether to engage.
+// None of them reads the filter to decide whether to engage.
 // `extractConceptFromExpression` answers "" for anything that is not a
 // top-level `concept==<id>` equality, so a filter-read engagement would let
 // naming a row by id, a top-level `||`, or a negated concept each turn
 // enforcement off -- from a raw query string AND from authored DSL, since an
-// authored `filter a || b` lowers to a top-level OR.
+// authored `filter a || b` lowers to a top-level OR. The second reads it for
+// which kinds a read can reach at all, and takes every kind where the filter
+// does not say.
 
 import (
 	"context"
@@ -72,6 +78,12 @@ func rowAuthzPredicateExpr(decl *langparser.RowAuthzDecl) (ExpressionNode, error
 	switch decl.Tier {
 	case langparser.RowAuthzPublic:
 		return nil, nil
+
+	case langparser.RowAuthzGatedQueries:
+		// Nobody. A gated query over the kind never gets here
+		// (enforceRowAuthzOnPlan), and there is no author's spelling to parse
+		// for a read that has no rows.
+		return &constantBoolExpression{value: false}, nil
 
 	case langparser.RowAuthzGranted:
 		spec := strings.TrimSpace(decl.Spec)
@@ -223,9 +235,10 @@ func stampRowAuthzConcept(expr ExpressionNode, conceptName string) {
 // enforceRowAuthzOnPlan ANDs the plan's declared tier into its root.
 //
 // Resolution is from plan.BoundConcept. A plan with no bound concept --
-// a raw query string, an inline expression -- is left alone HERE and
-// enforced per-row instead (rowAuthzAdmits); there is no filter-text
-// fallback, deliberately.
+// a raw query string, an inline expression -- is left alone HERE. Its reads
+// get the rule of each kind they can reach where they are built
+// (rowauthz_readable.go), and every row meets the row gate (rowAuthzAdmits).
+// The filter's text never decides whether a rule applies.
 //
 // Precedence: the predicate is ANDed at the ROOT, so an author's
 // `a || b` becomes `((a) || (b)) && (authz)` rather than binding to the
@@ -238,6 +251,30 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 	if conceptName == "" {
 		return nil
 	}
+	terms, tier, err := rowAuthzReadTerms(conceptName, plan.RowAuthzGated)
+	if err != nil {
+		return fmt.Errorf("query over %s: %w", conceptName, err)
+	}
+	for _, term := range terms {
+		plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: term}
+	}
+	if tier {
+		plan.RowAuthzInjected = true
+		plan.RowAuthzConcept = conceptName
+	}
+	return nil
+}
+
+// rowAuthzReadTerms is what a kind's declaration asks of its rows in a read:
+// the terms a condition over the kind is ANDed with, each for every caller,
+// with symbolic nodes where the caller's own answer goes in.
+//
+// tier says that the terms are the declared tier's: one term then, with all
+// that narrows it inside. Without it they are the boundary and the rule for
+// rows with no account alone, each a term of its own, for a kind that states
+// no tier and for a read that the kind leaves to the gate of its query
+// (gated). The public tier has no term.
+func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, tier bool, err error) {
 	decl := rowAuthzDeclFor(conceptName)
 	// THE CLIENT BOUNDARY (client_boundary.go) is one more AND on every bound
 	// read of a kind that records an account, whatever the kind declares. The
@@ -269,25 +306,29 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 	// owner arm, so every reader the rule binds lowers it alike and its shared
 	// entries stay shared, a reader the rule exempts being kept apart by the
 	// `unplaced:` term of planCacheSignature instead.
+	//
+	// A GATED QUERY over a kind that leaves it to its gate is read like a kind
+	// with no tier: nothing of the tier is injected, and the two rules above
+	// still take their rows away (rowauthz_gated_queries.go).
 	content := accountContentConcept(conceptName)
 	unplaced := unplacedRuleConcept(conceptName)
-	if decl == nil {
+	if decl == nil || gated {
 		if content {
-			plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: &AccountScopeExpression{ContentConcept: conceptName}}
+			terms = append(terms, &AccountScopeExpression{ContentConcept: conceptName})
 		}
 		if unplaced {
-			plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: &AccountScopeExpression{UnplacedConcept: conceptName}}
+			terms = append(terms, &AccountScopeExpression{UnplacedConcept: conceptName})
 		}
-		return nil
+		return terms, false, nil
 	}
 	predicate, err := rowAuthzPredicateExpr(decl)
 	if err != nil {
-		return fmt.Errorf("query over %s: %w", conceptName, err)
+		return nil, false, err
 	}
 	if predicate == nil {
 		// The public tier, and only the public tier. It is never a boundary
 		// kind: its rows are everybody's by declaration.
-		return nil
+		return nil, false, nil
 	}
 	if clusterOwnerArmConcept(conceptName) {
 		// THE CLUSTER-OWNER ARM INSIDE A CLIENT ACCOUNT
@@ -363,10 +404,7 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 		}
 	}
 	stampRowAuthzConcept(predicate, conceptName)
-	plan.Root = &LogicalExpression{Op: LogicalAnd, Left: plan.Root, Right: predicate}
-	plan.RowAuthzInjected = true
-	plan.RowAuthzConcept = conceptName
-	return nil
+	return []ExpressionNode{predicate}, true, nil
 }
 
 // refuseRowAuthzWithoutActor refuses a read whose injected term compares
@@ -446,10 +484,10 @@ const (
 // rowAuthzAdmits decides whether one row may be returned to the caller,
 // from THE ROW'S OWN concept declaration.
 //
-// This is the half of enforcement that cannot be steered by how the
+// This is the part of enforcement that cannot be steered by how the
 // filter was spelled, because it never looks at the filter. It is what
-// covers a raw query string (which has no declared binding to resolve a
-// tier from) and graph expansion (which has no filter at all).
+// covers graph expansion, which has no filter at all, and it has the last
+// word on every row of a read.
 func rowAuthzAdmits(ctx context.Context, conceptName string, id string, payload []byte) rowAuthzAdmission {
 	return rowAuthzAdmitsMode(ctx, conceptName, id, payload, false)
 }
@@ -512,9 +550,9 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	// in is refused whatever the tier, the cluster-owner escape, the rank floor
 	// or the account grant would say. A kind that declares no tier is covered
 	// too, which is why it cannot wait for the `decl == nil` branch. It
-	// evaluates the predicate the read's SQL carries (enforceRowAuthzOnPlan),
+	// evaluates the predicate the read's SQL carries (rowAuthzReadTerms),
 	// so a row the filter selected is never dropped here, and it is what
-	// decides the reads that carry no filter: an unbound query, graph
+	// decides the rows that no filter selected: graph
 	// expansion, a builtin's rows, a subscription. For anybody the boundary
 	// does not judge it is the constant true, and so it is on an operator
 	// record for a person who acts in the owner role by their stored role
@@ -580,8 +618,10 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	}
 	decl := rowAuthzDeclFor(conceptName)
 	if decl == nil {
-		// UNDECLARED. Not "safe" and not "unchanged" -- unmeasured, in the
-		// undeclared gate's own words. Admitting unconditionally is fine
+		// UNDECLARED. Not "safe" and not "unchanged" -- unmeasured: nobody
+		// has said who reads it. The loader leaves such a concept to a mounted
+		// bundle alone (rowauthz_stated.go), and the rows a builtin makes up
+		// come here too. Admitting unconditionally is fine
 		// for a concept whose rows carry nothing personal, and a hole for
 		// one whose rows carry @pii fields. One narrowing, on the unbound
 		// read path only: rowauthz_pii_unbound.go.
@@ -590,9 +630,18 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		}
 		return rowAuthzAdmit
 	}
+	// THE ROWS OF A GATED QUERY, where the kind leaves them to its gate
+	// (rowauthz_gated_queries.go). Below everything that takes a row away
+	// whatever the tier says, and for reads alone: a write asks the tier.
+	if !write && decl.AdmitsGatedQueries() && rowAuthzReadIsGated(ctx, conceptName) {
+		return rowAuthzAdmit
+	}
 	switch decl.Tier {
 	case langparser.RowAuthzPublic:
 		return rowAuthzAdmit
+
+	case langparser.RowAuthzGatedQueries:
+		return rowAuthzDeny
 
 	case langparser.RowAuthzClusterOwner:
 		// The tier is the cluster-owner arm alone, and inside a client account
@@ -892,44 +941,35 @@ func admitRowAuthzBuiltinResult(ctx context.Context, node memorynodes.MemoryNode
 // It filters the SLICE, before nodesToMap, rather than the map afterwards.
 // The two are equivalent today -- nodesToMap only dedups by id and drops
 // blank ids -- but gating the handler's OWN output means the gate cannot be
-// routed around by a later change to how that output is keyed. Returns the
-// slice unchanged when nothing was denied, so the common case (no declared
-// concept in the result, which is every synthetic result envelope)
-// allocates nothing.
+// routed around by a later change to how that output is keyed. The rows left are
+// told as this reader is told them (asTold), and the handler's slice stays as it
+// was.
 func filterRowAuthzBuiltinNodes(ctx context.Context, nodes []memorynodes.MemoryNode) []memorynodes.MemoryNode {
 	if len(nodes) == 0 {
 		return nodes
 	}
-	denied := 0
-	for _, node := range nodes {
-		if !admitRowAuthzBuiltinResult(ctx, node) {
-			denied++
-		}
-	}
-	if denied == 0 {
-		return nodes
-	}
-	admitted := make([]memorynodes.MemoryNode, 0, len(nodes)-denied)
+	admitted := make([]memorynodes.MemoryNode, 0, len(nodes))
 	for _, node := range nodes {
 		if admitRowAuthzBuiltinResult(ctx, node) {
-			admitted = append(admitted, node)
+			admitted = append(admitted, asTold(ctx, node))
 		}
 	}
 	return admitted
 }
 
 // filterRowAuthzSet drops every row of the fetched set the caller may
-// not see. Returns the set unchanged when nothing was denied, so the
-// common case (no declared concept in the result) allocates nothing.
+// not see, in place, and tells the others as this caller is told them (asTold).
 func filterRowAuthzSet(ctx context.Context, set map[string]memorynodes.MemoryNode) map[string]memorynodes.MemoryNode {
 	if len(set) == 0 {
 		return set
 	}
 	var denied []string
 	for key, node := range set {
-		if !admitRowAuthzNode(ctx, node) {
+		if asksWhatItIsNotTold(ctx, node.Concept) || !admitRowAuthzNode(ctx, node) {
 			denied = append(denied, key)
+			continue
 		}
+		set[key] = asTold(ctx, node)
 	}
 	if len(denied) == 0 {
 		return set

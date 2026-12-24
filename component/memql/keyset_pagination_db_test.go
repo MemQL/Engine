@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -22,7 +23,8 @@ import (
 //     absent — keyset continues from a fixed (createdAt, id) position);
 //   - the cursor path pushes a SQL keyset WHERE predicate (deep pages do not
 //     scan-and-discard N+offset rows);
-//   - a cursor replayed under a different sort is rejected (typed error).
+//   - a cursor replayed under a different sort is rejected (typed error);
+//   - a read that does not go on from a cursor gives none.
 //
 // A cursor carries no server session state, so a cursor minted on one replica
 // resolves on another by construction.
@@ -30,11 +32,11 @@ import (
 // Postgres-gated: skips when no DB is reachable, reusing sharedReadMergeEngine.
 
 // keysetConcept is the concept the fixtures write under. Nothing about keyset
-// pagination is specific to it -- any append-only, ungated concept proves the
-// same property -- but two things about the choice ARE load-bearing:
-// v1:cluster:spawnEvent declares no @rowAuthz tier, so a read is not narrowed
-// by the actor before the cursor is even consulted (on a gated concept a short
-// page would be indistinguishable from a page the actor was not admitted to),
+// pagination is specific to it -- any append-only concept proves the same
+// property -- but two things about the choice ARE load-bearing:
+// v1:cluster:spawnEvent has no owner, and its tier admits the cluster owner,
+// whom every read here is made as, to every row, so no page is short because
+// the actor was not admitted to a row,
 // and the fixtures write RAW rows straight through bun, so no automation fires
 // on anything seeded here.
 const keysetConcept = "v1:cluster:spawnEvent"
@@ -375,6 +377,65 @@ func TestKeysetPagination_LoadBoundedFirstPageWalksFullSet(t *testing.T) {
 	require.Equal(t, want, got,
 		"keyset walk over %d rows must reconstruct the full descending-createdAt set with no overlap / no gap", total)
 	require.Len(t, dedupe(got), total, "no id may appear twice across the %d-row walk", total)
+}
+
+// TestKeysetPagination_NoCursorWhereNoneIsTaken: what a relation leads to and what a
+// builtin hands back are read by themselves, and neither goes on from a cursor. A full
+// page of one, or of a condition that one of them is a part of, says that there may be
+// more and gives no cursor: whoever followed one would be given the same page for ever,
+// or an end while rows are left. What one scan finds goes on from page to page, however
+// many parts the condition has, and ends.
+func TestKeysetPagination_NoCursorWhereNoneIsTaken(t *testing.T) {
+	eng := lendingEngine(t)
+	ctx := ContextWithFreshRead(ownSession(t, eng, "wri", auth.RoleWriter))
+	began := time.Now().Add(-time.Hour)
+	var versions []memorynodes.MemoryNode
+	for i := range 7 { // seven shelves, and later seven books on the last of them
+		versions = append(versions,
+			aVersion(t, shelfKind, fmt.Sprintf("shelf-%d", i), began.Add(time.Duration(i)*time.Second), map[string]any{"label": "a shelf"}),
+			aVersion(t, bookKind, fmt.Sprintf("book-%d", i), began.Add(time.Duration(i+1)*time.Minute),
+				aHolder{person: "wri"}.of(map[string]any{"title": "a book", "shelfId": shelfKind + ":shelf-6"})))
+	}
+	writeVersions(t, eng, versions)
+
+	books, shelves := "concept=="+bookKind, "concept=="+shelfKind
+	onAShelf := "childOf(" + shelves + ")"
+	for _, tc := range []struct {
+		name, asks string
+		pages      []int
+		more       bool // the last page says that there may be more
+	}{
+		{"what a relation leads to", `paginate(` + onAShelf + `, 3)`, []int{3}, true},
+		{"what a relation leads to, the oldest first", `sort(paginate(` + onAShelf + `, 3), "createdAt", "asc")`, []int{3}, true},
+		{"a condition and a relation", `paginate(` + books + ` && ` + onAShelf + `, 3)`, []int{3}, true},
+		{"a relation or a condition", `paginate(` + onAShelf + ` || ` + shelves + `, 3)`, []int{3}, true},
+		{"a relation in a spec", `paginate(query standing(), 3)`, []int{3}, true},
+		{"a condition or a builtin", `paginate(` + shelves + ` || builtin help(name: "currentUser"), 3)`, []int{3}, true},
+		{"the ids of what a relation leads to", `paginate(ids(parentOf(` + books + `)), 1)`, []int{1}, true},
+		{"a condition", `paginate(` + books + `, 3)`, []int{3, 3, 1}, false},
+		{"a condition and another", `paginate(` + books + ` && payload.title=="a book", 3)`, []int{3, 3, 1}, false},
+		{"a condition or another", `paginate(` + books + ` || ` + shelves + `, 4)`, []int{4, 4, 4, 2}, false},
+		{"the ids of a condition's rows", `paginate(ids(` + shelves + `), 3)`, []int{3, 3, 1}, false},
+		{"the ids of a condition's rows, the oldest first", `sort(paginate(ids(` + shelves + `), 3), "createdAt", "asc")`, []int{3}, true},
+		{"the ids of a condition's rows, by their id", `sort(paginate(ids(` + shelves + `), 3), "id", "asc")`, []int{3}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var pages []int
+			var read []string
+			more, cursor := false, ""
+			for n := 0; n == 0 || cursor != ""; n++ {
+				require.Less(t, n, 10, "%s has no last page: %v", tc.asks, read)
+				got, err := eng.Execute(ContextWithCursor(ctx, cursor), tc.asks)
+				require.NoError(t, err, tc.asks)
+				ids := got.Bundle.GetRootIds()
+				pages, read = append(pages, len(ids)), append(read, ids...)
+				more, cursor = got.Meta.HasMore, got.Meta.Cursor
+			}
+			require.Equal(t, tc.pages, pages, "%s: %v", tc.asks, read)
+			require.Len(t, dedupe(read), len(read), "%s: a row is on two pages", tc.asks)
+			require.Equal(t, tc.more, more, tc.asks)
+		})
+	}
 }
 
 func dedupe(in []string) []string {

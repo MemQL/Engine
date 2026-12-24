@@ -78,3 +78,25 @@ func SourceOf(tree fs.FS, path string) Source {
 	}
 	return SourceUnknown
 }
+
+// SameTree reports whether two files of the DSL tree, as slash paths from its root,
+// were written as one piece: both in the engine's own domains, or both under one
+// domain directory that an app or a mounted folder brings. A path with no directory
+// is in no tree.
+//
+// It goes by the directory a domain is mounted under, which SourceOf goes by too.
+// The namespace of a file is no answer, because a namespace.pin says it, and so does
+// a directory inside the domain's.
+func SameTree(a, b string) bool {
+	x, y := mountedUnder(a), mountedUnder(b)
+	return x != "" && y != "" && (x == y || IsCoreDomain(x) && IsCoreDomain(y))
+}
+
+// mountedUnder is the first directory of a path, or "" where it has none.
+func mountedUnder(path string) string {
+	domain, file := splitFirst(strings.TrimPrefix(path, "./"))
+	if file == "" || domain == "." {
+		return ""
+	}
+	return domain
+}

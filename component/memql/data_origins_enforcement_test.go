@@ -92,8 +92,12 @@ func TestConnectorRowAdmissionIsScopedToTheConceptsThatNameIt(t *testing.T) {
 	// AN UNDECLARED CONCEPT. This is the case that makes the rule
 	// targeted rather than a bypass: an undeclared concept admits
 	// everyone, so a connector falling through to the ordinary tiers
-	// would inherit that.
-	undeclared := firstUndeclaredNonMirrorConcept(t)
+	// would inherit that. No concept of the tree is one, so the test
+	// brings its own, and asks first whether it admits everyone.
+	undeclared := registerProbeConcept(t, "v1:probe:undeclaredRow", nil)
+	if got := rowAuthzAdmits(callerCtx("u1"), undeclared, "x", []byte(`{}`)); got != rowAuthzAdmit {
+		t.Fatalf("%s is here to admit everyone, and an ordinary caller got admission=%d", undeclared, got)
+	}
 	if got := rowAuthzAdmits(probe, undeclared, "x", []byte(`{}`)); got != rowAuthzDeny {
 		t.Errorf("the probe connector reached %s, an UNDECLARED concept that does not name it (admission=%d). "+
 			"Falling through to the tier would hand a connector everything the tree has not gated",
@@ -104,25 +108,6 @@ func TestConnectorRowAdmissionIsScopedToTheConceptsThatNameIt(t *testing.T) {
 	if got := rowAuthzAdmits(connectorCtx("acme"), testMirrorConcept, "p1", []byte(`{}`)); got != rowAuthzDeny {
 		t.Errorf("the acme connector reached the probe connector's mirror (admission=%d)", got)
 	}
-}
-
-// firstUndeclaredNonMirrorConcept finds a concept declaring no row-authz
-// tier -- the population that admits everyone.
-func firstUndeclaredNonMirrorConcept(t *testing.T) string {
-	t.Helper()
-	best := ""
-	for _, c := range memoryNodes.List() {
-		if c == nil || c.RowAuthz != nil || c.IsMirror() {
-			continue
-		}
-		if best == "" || c.Name < best {
-			best = c.Name
-		}
-	}
-	if best == "" {
-		t.Skip("no undeclared concept in the tree; the fall-through case cannot be measured here")
-	}
-	return best
 }
 
 // An ordinary caller is completely unaffected by the connector branch:
@@ -209,7 +194,7 @@ func TestARelaxedPlanStillFoldsTheCallerIntoTheCacheKey(t *testing.T) {
 		Root:         &ComparisonExpression{Field: FieldReference{Raw: "present", Parts: []string{"present"}}, Operator: OpEq, Value: true},
 	}
 	if canonicalExpression(plan.Root) != canonicalExpression(plain.Root) {
-		t.Skip("the relaxed root is not identical to a plain one here; the collision this guards is not reachable in this shape")
+		t.Fatal("the relaxed root is not identical to a plain one, so nothing here collides and this asks nothing: re-aim the two plans")
 	}
 	relaxed := e.planCacheSignature(ctx, plan)
 	other := e.planCacheSignature(callerCtx("u1"), plain)
@@ -265,12 +250,9 @@ func TestDataOriginsProjectsEveryConceptFromTheLiveRegistry(t *testing.T) {
 
 // The inventory is OWNER-ONLY.
 //
-// v1:platform:dataOrigin is a virtual projection: it is never persisted,
-// so there is no row for a @rowAuthz tier to gate, and the concept
-// declares none. An undeclared concept is delivered to every caller, so
-// without the check in the executor the full map of every external system
-// this deployment mirrors from and pushes to would be readable by anyone
-// who could reach a builtin at all.
+// The projection is the full map of every external system this deployment
+// mirrors from and pushes to. The executor refuses anybody else in a sentence
+// of its own, and the concept's tier says the same of the rows.
 func TestDataOriginsIsOwnerOnly(t *testing.T) {
 	e := testEngineOverLoadedTree(t)
 

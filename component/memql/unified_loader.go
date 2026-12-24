@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
-	"sort"
 	"strings"
 
 	memoryNodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -40,27 +39,36 @@ type ConceptSkip struct {
 // String leads with the CONSEQUENCE rather than the cause. The wrapped error
 // already names the concept and the offending property; what it does not say,
 // and what the author needs first, is that the whole concept is gone -- not
-// the property.
+// the property. An id declared a second time has no such consequence: the first
+// declaration is there.
 func (s ConceptSkip) String() string {
 	if s.Refusal != nil {
 		return skipDiagnostic(*s.Refusal)
+	}
+	if s.declaresAgain() {
+		return s.Err.Error()
 	}
 	return fmt.Sprintf("concept %q DROPPED, so every query, mutation and shape bound to it "+
 		"will fail at runtime: %v", s.Concept, s.Err)
 }
 
 // ConceptSkipsHeading names what a list of concept skips holds, for the line
-// a refused boot leads with. A domain whose language line
-// the engine refuses and a malformed concept are different things to fix, so
-// the heading counts each: refused DOMAINS (one may carry two refusals) and
-// malformed CONCEPTS.
+// a refused boot leads with. A domain whose language line the engine refuses, a
+// malformed concept, one that does not say who reads and who writes its rows, and
+// one whose id is declared already are different things to fix, so the heading
+// counts each: refused DOMAINS (one may carry two refusals) and CONCEPTS.
 func ConceptSkipsHeading(skips []ConceptSkip) string {
 	refusedDomains := map[string]bool{}
-	malformed := 0
+	malformed, unstated, repeated := 0, 0, 0
 	for _, s := range skips {
-		if s.Refusal != nil {
+		switch {
+		case s.Refusal != nil:
 			refusedDomains[s.Refusal.Name] = true
-		} else {
+		case s.isUnstated():
+			unstated++
+		case s.declaresAgain():
+			repeated++
+		default:
 			malformed++
 		}
 	}
@@ -71,15 +79,39 @@ func ConceptSkipsHeading(skips []ConceptSkip) string {
 	if malformed > 0 {
 		parts = append(parts, fmt.Sprintf("%d malformed concept(s)", malformed))
 	}
+	if unstated > 0 {
+		parts = append(parts, fmt.Sprintf("%d concept(s) without a whole rule about who reads and who writes their rows", unstated))
+	}
+	if repeated > 0 {
+		parts = append(parts, fmt.Sprintf("%d concept(s) that declare an id a second time", repeated))
+	}
 	return strings.Join(parts, ", and ")
 }
 
 // LoadUnifiedConcepts loads every concept in the mounted tree and
 // registers it. See LoadUnifiedConceptsWithSkips for the variant that
-// also reports which concepts were dropped.
+// also reports which concepts were dropped. A concept that does not say who
+// reads and who writes its rows (rowauthz_stated.go), and one whose id is
+// declared already (one_declaration.go), are an error here, because a caller of
+// this one has no list to find them in.
 func LoadUnifiedConcepts(logger *slog.Logger) (int, error) {
-	n, _, err := LoadUnifiedConceptsWithSkips(logger)
-	return n, err
+	n, skips, err := LoadUnifiedConceptsWithSkips(logger)
+	if err != nil {
+		return n, err
+	}
+	return n, refusedForTheirRule(skips)
+}
+
+// refusedForTheirRule is the refusals of the concepts that are well formed and
+// were not loaded, as one error, or nil.
+func refusedForTheirRule(skips []ConceptSkip) error {
+	var all []error
+	for _, skip := range skips {
+		if skip.isUnstated() || skip.declaresAgain() {
+			all = append(all, fmt.Errorf("%s: %w", skip.File, skip.Err))
+		}
+	}
+	return errors.Join(all...)
 }
 
 // LoadUnifiedConceptsWithSkips walks the unified DSL tree at dsl.Tree(),
@@ -109,9 +141,10 @@ func LoadUnifiedConcepts(logger *slog.Logger) (int, error) {
 // full concept coverage from the tree.
 //
 // LoadUnifiedConceptsWithSkips is LoadUnifiedConcepts plus the list of
-// concepts that failed to parse or to build. Boot refuses on any of them
-// unless the operator sets MEMQL_DSL_ALLOW_SKIPS, and the offline passes
-// turn each entry into a diagnostic.
+// concepts that failed to parse or to build, that do not say who reads and
+// who writes their rows, or whose id is declared already. Boot refuses on any of
+// them unless the operator sets MEMQL_DSL_ALLOW_SKIPS, and the offline passes turn
+// each entry into a diagnostic.
 func LoadUnifiedConceptsWithSkips(logger *slog.Logger) (int, []ConceptSkip, error) {
 	concepts, skips, err := BuildUnifiedConcepts(logger, memqldsl.Tree())
 	if err != nil {
@@ -126,7 +159,7 @@ func LoadUnifiedConceptsWithSkips(logger *slog.Logger) (int, []ConceptSkip, erro
 		logger.Info("unified loader: registered concepts",
 			"component", "memql.unifiedLoader",
 			"count", len(concepts))
-		warnUndeclaredRowAuthz(logger, concepts)
+		warnUnstatedRules(logger, concepts)
 	}
 
 	return len(concepts), skips, nil
@@ -200,7 +233,8 @@ func buildUnifiedConceptsWithOrigins(logger *slog.Logger, tree fs.FS) (map[strin
 		uses  []*languageParser.UseDeclaration
 	}
 	var files []conceptFile
-	index := make(map[string]map[string]string) // dir -> conceptName -> canonicalId
+	index := make(map[string]map[string]string)       // dir -> conceptName -> canonicalId
+	declared := make(map[string][]conceptDeclaration) // canonicalId -> its declarations, in the order they are read
 
 	for _, p := range paths {
 		if line, ok := lines.For(p); ok && line.Refused {
@@ -274,6 +308,7 @@ func buildUnifiedConceptsWithOrigins(logger *slog.Logger, tree fs.FS) (map[strin
 				index[dir] = make(map[string]string)
 			}
 			index[dir][decl.Name] = id
+			declared[id] = append(declared[id], conceptDeclaration{file: p, decl: decl})
 		}
 	}
 
@@ -281,6 +316,11 @@ func buildUnifiedConceptsWithOrigins(logger *slog.Logger, tree fs.FS) (map[strin
 	// register each concept.
 	concepts := make(map[string]*memoryNodes.Concept)
 	origins := make(map[string]string)
+
+	// Which declaration of an id is the one that counts (one_declaration.go).
+	sourceOf := func(file string) memqldsl.Source { return memqldsl.SourceOf(tree, file) }
+	standing := standingDeclarations(declared, sourceOf)
+	var leftOut []*memoryNodes.Concept
 
 	for _, cf := range files {
 		for _, decl := range cf.decls {
@@ -310,11 +350,51 @@ func buildUnifiedConceptsWithOrigins(logger *slog.Logger, tree fs.FS) (map[strin
 				}
 				continue
 			}
+			concept.DeclaredIn = cf.path
+
+			// Nor is one whose id is declared already. A mounted bundle's is left
+			// out and told, and a program's is refused.
+			if stands := standing[id]; stands.decl != decl {
+				if sourceOf(cf.path) == memqldsl.SourceRuntime {
+					leftOut = append(leftOut, concept)
+					continue
+				}
+				again := declaredTwice(id, stands, conceptDeclaration{file: cf.path, decl: decl}, namespacePin(tree, cf.dir))
+				skips = append(skips, ConceptSkip{File: cf.path, Concept: id, Err: again})
+				if logger != nil {
+					logger.Warn("unified loader: skipping a concept whose id is declared already",
+						"component", "memql.unifiedLoader",
+						"file", cf.path,
+						"concept", id,
+						"error", again)
+				}
+				continue
+			}
+
+			// A concept that leaves unsaid who reads or who writes its rows is
+			// not loaded either, but for a mounted bundle's (rowauthz_stated.go).
+			if unstated := unstatedRule(concept); unstated != nil && sourceOf(cf.path) != memqldsl.SourceRuntime {
+				skips = append(skips, ConceptSkip{File: cf.path, Concept: id, Err: unstated})
+				if logger != nil {
+					logger.Warn("unified loader: skipping a concept that does not say who reads and who writes its rows",
+						"component", "memql.unifiedLoader",
+						"file", cf.path,
+						"concept", id,
+						"error", unstated)
+				}
+				continue
+			}
 
 			concepts[id] = concept
 			origins[id] = cf.path
 		}
 	}
+	for _, left := range leftOut {
+		if stands := concepts[left.Name]; stands != nil {
+			stands.LeftOut = append(stands.LeftOut, left)
+		}
+	}
+	warnLeftOut(logger, leftOut, standing, concepts)
 
 	return concepts, origins, skips, nil
 }
@@ -334,41 +414,6 @@ func conceptIdRefusal(decl *languageAst.ConceptDecl, err error) error {
 		return fmt.Errorf("concept %q: %w", decl.Name, ref)
 	}
 	return err
-}
-
-// warnUndeclaredRowAuthz reports every concept that entered the tree
-// without declaring who may see its rows.
-//
-// A WARNING, not an error. An UNDECLARED concept loads, and its reads
-// return whatever the query matches, because there is no tier to AND in;
-// a DECLARED tier is enforced on the read path and on the write path --
-// so declaring one changes what the concept returns, and the hint below,
-// read by operators off a boot log, says so.
-//
-// Emitted ONCE with the full list rather than once per concept. The
-// list is the actionable part, and dozens of separate warning lines at
-// every boot is how a signal gets filtered out of the log and stops
-// being read at all.
-func warnUndeclaredRowAuthz(logger *slog.Logger, concepts map[string]*memoryNodes.Concept) {
-	undeclared := make([]string, 0)
-	for id, c := range concepts {
-		if c != nil && c.RowAuthz == nil {
-			undeclared = append(undeclared, id)
-		}
-	}
-	if len(undeclared) == 0 {
-		return
-	}
-	sort.Strings(undeclared)
-	logger.Warn("unified loader: concepts with no declared row-authz tier",
-		"component", "memql.unifiedLoader",
-		"count", len(undeclared),
-		"total", len(concepts),
-		"concepts", strings.Join(undeclared, ", "),
-		"hint", `declare a tier with @rowAuthz(public|clusterOwner|owner="<field>"|via="<spec>"). `+
-			"A declared tier IS enforced -- on reads "+
-			"and on writes -- so declaring one changes what that "+
-			"concept returns. Adjudicate each; do not bulk-annotate.")
 }
 
 // resolveRelationshipTargets rewrites every @relationship target that is

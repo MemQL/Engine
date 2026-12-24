@@ -117,6 +117,15 @@ var maintenanceAutomations = map[string]string{
 		"boot forever and overwrite a person's edits to the row, which a seed must never do. " +
 		"@createOnly on createClientAccount is the second guard, and it would hold -- but a probe that is " +
 		"wrong on every call is not something to leave standing behind a guard",
+	"bootstrapCluster": "the first start of a deployment, which writes v1:cluster:cluster:self once. It reads " +
+		"existingCluster to decide whether the row is there, and the concept's rows are the deployment's own, read " +
+		"from admin up: the ordinary reader actor would be answered none at every start. That reads as the row being " +
+		"ABSENT, and absent means CREATE, as for seedSelfAccount: a restart would write the whole row again, with the " +
+		"version of the node that happened to start",
+	"pruneStaleClusterNodes": "the prune of nodes that left without saying so, every ten minutes. It reads every " +
+		"node of the deployment that is not stopped through staleClusterNodes, and v1:cluster:node's rows are the " +
+		"deployment's own, read from admin up. The ordinary reader actor would find none, so a node that is gone " +
+		"would stay listed as healthy, with nothing said: a prune that finds nothing looks the same",
 }
 
 // AutomationOrigin is where an automation's definition came from, as the

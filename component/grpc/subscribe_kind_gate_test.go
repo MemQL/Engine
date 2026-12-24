@@ -5,9 +5,9 @@ package memql
 // TELEMETRY, MESSAGE and AI_STREAM carry node-level events with no row
 // owner to decide by, so the fan-out row gate has nothing to ask about
 // them -- there is no row. ALL (`#`) is worse than either: it includes
-// every graph topic AND every node-level one. The only honest place to
-// decide these is SUBSCRIBE time, against the one thing they do have: the
-// caller's role.
+// every graph topic AND every node-level one. They are decided against the
+// one thing they do have, the caller's role: when a subscription is taken,
+// and for each event by the role the stream has then.
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
 
@@ -175,4 +176,52 @@ func TestNonGraphSubscriptionResolvesTheIdentityRatherThanReadingIt(t *testing.T
 		"an owner whose FIRST stream message was the subscribe was refused (%s). The role is a "+
 			"fact about the caller, not about which message they sent first.", message)
 	require.Equal(t, 1, subscriptionCount(s))
+}
+
+// AN EVENT THAT IS NO ROW has no kind to say who is told of it, so it goes to
+// whoever is the owner or an administrator at that moment. A subscription to one is
+// taken from them alone, as the tests above say, and it lives on when the stream is
+// given another token, for the role its person has by then or for somebody else. What
+// it brings goes by the role the stream has now.
+func TestAnEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
+	issue, v := newRotateAuthFixture(t)
+	happened := []events.Event{
+		{Topic: "telemetry.channel.fill", Kind: events.KindTelemetry, Payload: map[string]any{"channel": "engine", "depth": 3}},
+		{Topic: events.TopicSessionOpened, Kind: events.KindSessionOpened, Payload: map[string]any{"email": "somebody@example.test"}},
+		{Topic: "graph.rebuilt", Payload: map[string]any{"concept": "v1:identity:user"}},
+	}
+	for _, kind := range []memqlv1.SubscriptionKind{
+		memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_ALL,
+		memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_DOMAIN_EVENTS,
+		memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_UNSPECIFIED,
+	} {
+		t.Run(kind.String(), func(t *testing.T) {
+			rec := newRecordingClientStream(context.Background())
+			s := newTestStreamSession(&service{logger: testLogger(), verifier: v}, rec)
+			told := func() int {
+				before := len(notificationsOf(t, rec))
+				for _, event := range happened {
+					s.handleBusEvent(event)
+				}
+				return len(notificationsOf(t, rec)) - before
+			}
+			becomes := func(role auth.Role) {
+				require.NoError(t, s.handleRotateAuth(&memqlv1.MemqlClientMessage{MessageId: "rotate"},
+					&memqlv1.RotateAuthMsg{AccessToken: issue("v1:identity:user:ana", "ana@example.test", string(role))}))
+				require.Equal(t, role, s.currentAccess().Role)
+			}
+
+			becomes(auth.RoleAdmin)
+			require.NoError(t, s.handleSubscribe(&memqlv1.MemqlClientMessage{MessageId: "subscribe"},
+				&memqlv1.SubscribeMsg{SubscriptionId: "sub-1", Kind: kind, Filter: "#"}))
+			require.Equal(t, 1, subscriptionCount(s))
+			require.Equal(t, len(happened), told(), "an administrator was not told")
+			for _, role := range []auth.Role{auth.RoleDeveloper, auth.RoleWriter, auth.RoleReader} {
+				becomes(role)
+				require.Zero(t, told(), "somebody who is a %s now was told what is for whoever runs the node", role)
+			}
+			becomes(auth.RoleOwner)
+			require.Equal(t, len(happened), told(), "the owner was not told")
+		})
+	}
 }

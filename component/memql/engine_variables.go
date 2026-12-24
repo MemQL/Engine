@@ -12,14 +12,8 @@ import (
 	"github.com/MemQL/Engine/component/secret"
 )
 
-// The concepts that hold the deployment's plaintext variables, global and per
-// partition, as the write guard names them. The resolvers below name every
-// concept they read as a literal, which is what
+// The resolvers below name every concept they read as a literal, which is what
 // TestEveryConceptAResolverReadsHasItsWritersDecided reads.
-const (
-	conceptGlobalVariable    = "v1:platform:globalVariable"
-	conceptPartitionVariable = "v1:platform:partitionVariable"
-)
 
 // ResolveVariable fetches a plaintext variable value from the partition's
 // variables, falling back to the global ones.

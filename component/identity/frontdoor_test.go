@@ -2,14 +2,17 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/core/baseregistry"
 )
 
 // doorEngine answers `query accountFrontDoorsOpen()` from a fixture.
 type doorEngine struct {
 	rows  []map[string]any
+	cut   bool // there are more rows than these, and no way on to them
 	calls int
 	err   error
 }
@@ -28,7 +31,9 @@ func (e *doorEngine) Execute(_ context.Context, _ string) (*memqlengine.ExecuteR
 	for _, r := range e.rows {
 		out = append(out, r)
 	}
-	return memqlengine.NewResultWithOutput(out), nil
+	res := memqlengine.NewResultWithOutput(out)
+	res.SetHasMore(e.cut)
+	return res, nil
 }
 
 func liveDoorRows(names ...string) []map[string]any {
@@ -133,5 +138,236 @@ func TestAFailedRefreshKeepsTheLastGoodSet(t *testing.T) {
 
 	if _, ok := d.ReservedNameFor(context.Background(), "id.memql.acme.com"); !ok {
 		t.Error("a live door stopped resolving because a refresh failed; the last good set must survive a transient outage")
+	}
+}
+
+// ===========================================================================
+// The account behind a door
+// ===========================================================================
+
+// What is done through a door is done in its account, so a door is answered
+// with it: by the reserved name as written, for a live row that names one.
+func TestALiveDoorIsAnsweredWithItsAccount(t *testing.T) {
+	eng := &doorEngine{rows: []map[string]any{
+		{"reservedName": "memql.acme.com", "status": "live", "accountId": "v1:accounts:account:acme"},
+		{"reservedName": "memql.bare.com", "status": "live", "accountId": "bare"},
+		{"reservedName": "memql.new.com", "status": "issuing", "accountId": "v1:accounts:account:new"},
+		{"reservedName": "memql.nameless.com", "status": "live"},
+	}}
+	d := NewDoorResolver(eng)
+
+	for name, want := range map[string]string{
+		"memql.acme.com":     "acme", // the bare id, whichever form the row holds
+		"memql.bare.com":     "bare",
+		"memql.new.com":      "", // not serving yet
+		"memql.nameless.com": "", // serving, for no account anybody can name
+		"memql.nobody.com":   "",
+		"MEMQL.ACME.COM":     "",
+		"":                   "",
+	} {
+		account, ok := d.LiveDoor(context.Background(), name)
+		if account != want || ok != (want != "") {
+			t.Errorf("LiveDoor(%q) = %q, %v; want %q, %v", name, account, ok, want, want != "")
+		}
+	}
+
+	// A door whose row names no account still scopes a ceremony.
+	if _, ok := d.ReservedNameFor(context.Background(), "id.memql.nameless.com"); !ok {
+		t.Error("a live door without an account stopped resolving for its ceremony host")
+	}
+	if eng.calls != 1 {
+		t.Errorf("the door set was read %d times; the name and the account come from one read a minute", eng.calls)
+	}
+}
+
+func TestALiveDoorKeepsItsAccountThroughAFailedRefresh(t *testing.T) {
+	eng := &doorEngine{rows: []map[string]any{
+		{"reservedName": "memql.acme.com", "status": "live", "accountId": "v1:accounts:account:acme"},
+	}}
+	d := NewDoorResolver(eng)
+	if account, ok := d.LiveDoor(context.Background(), "memql.acme.com"); !ok || account != "acme" {
+		t.Fatalf("LiveDoor = %q, %v before the failure", account, ok)
+	}
+
+	eng.err = context.DeadlineExceeded
+	d.loaded = d.loaded.Add(-2 * doorCacheTTL) // force the refresh
+
+	if account, ok := d.LiveDoor(context.Background(), "memql.acme.com"); !ok || account != "acme" {
+		t.Errorf("LiveDoor = %q, %v after a failed refresh; the last good set must survive it", account, ok)
+	}
+}
+
+func TestNoDoorIsLiveWhileTheSetCannotBeRead(t *testing.T) {
+	for name, d := range map[string]*DoorResolver{
+		"no resolver":   nil,
+		"no engine":     NewDoorResolver(nil),
+		"a failed read": NewDoorResolver(&doorEngine{err: context.DeadlineExceeded}),
+	} {
+		if account, ok := d.LiveDoor(context.Background(), "memql.acme.com"); ok {
+			t.Errorf("%s: LiveDoor answered the account %q", name, account)
+		}
+	}
+}
+
+// NOT READ IS NOT EMPTY, and an old set is not the set of now. A resolver that
+// never had the set answers like one whose set is empty, and one that could not
+// read it again answers from the old one. A caller that turns somebody away for
+// what is not in it asks Load first.
+func TestLoadTellsAnUnreadSetFromAnEmptyOne(t *testing.T) {
+	eng := &doorEngine{err: context.DeadlineExceeded}
+	d := NewDoorResolver(eng)
+	if err := d.Load(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Load = %v before any read worked, want the failure", err)
+	}
+	eng.err = nil
+	if err := d.Load(context.Background()); err != nil {
+		t.Errorf("Load = %v once the set could be read", err)
+	}
+
+	// For a minute it is as good as a new one.
+	eng.err = context.DeadlineExceeded
+	if err := d.Load(context.Background()); err != nil || eng.calls != 2 {
+		t.Errorf("Load = %v after %d reads; a set of less than a minute ago is not read again", err, eng.calls)
+	}
+	// After that it is read again, and each failure is said.
+	d.loaded = d.loaded.Add(-2 * doorCacheTTL)
+	for range 2 {
+		if err := d.Load(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Load = %v for an old set that could not be read again, want the failure", err)
+		}
+	}
+	eng.err = nil
+	if err := d.Load(context.Background()); err != nil || eng.calls != 5 {
+		t.Errorf("Load = %v after %d reads, once the set could be read again", err, eng.calls)
+	}
+
+	for name, d := range map[string]*DoorResolver{"no resolver": nil, "no engine": NewDoorResolver(nil)} {
+		if err := d.Load(context.Background()); err != nil {
+			t.Errorf("%s: Load = %v, and there is nothing to read", name, err)
+		}
+	}
+}
+
+// The same of the host a request came to: that it is no front door's is told from a
+// list that was read. A host that can be none is told so whatever the list says.
+func TestAHostIsNotTurnedAwayByAListThatCannotBeRead(t *testing.T) {
+	unread := context.DeadlineExceeded
+	eng := &doorEngine{err: unread, rows: liveDoorRows("memql.acme.com")}
+	d := NewDoorResolver(eng)
+	told := func(when, host, want string, wantErr error) {
+		t.Helper()
+		if name, err := d.NameAt(context.Background(), host); name != want || !errors.Is(err, wantErr) {
+			t.Errorf("%s: NameAt(%q) = %q, %v; want %q, %v", when, host, name, err, want, wantErr)
+		}
+	}
+	for _, host := range []string{"", "example.test", "id.localhost", "app.memql.acme.com", "api.memql.acme.com"} {
+		told("before any read worked", host, "", nil)
+	}
+	told("before any read worked", "id.memql.acme.com", "", unread)
+
+	eng.err = nil
+	told("once it was read", "ID.memql.acme.com.:443", "memql.acme.com", nil)
+	told("once it was read", "id.memql.ghost.com", "", nil)
+
+	eng.err, d.loaded = unread, d.loaded.Add(-2*doorCacheTTL)
+	told("when it is old and cannot be read again", "id.memql.acme.com", "memql.acme.com", nil)
+	told("when it is old and cannot be read again", "id.memql.ghost.com", "", unread)
+
+	d = nil // where nothing knows of front doors there are none
+	told("with no resolver", "id.memql.acme.com", "", nil)
+}
+
+// declaringEngine is a doorEngine that says what is declared on it.
+type declaringEngine struct {
+	*doorEngine
+	declared *memqlengine.FunctionRegistry
+}
+
+func (e declaringEngine) Functions() *memqlengine.FunctionRegistry { return e.declared }
+
+// AN APP DECLARES THE QUERY. Where none does there are no front doors, and that is
+// an answer like any other. A query that somebody declares and that fails is a
+// failure, also when two declare it and the engine cannot tell which is meant.
+func TestAnInstanceThatDeclaresNoDoorsHasNone(t *testing.T) {
+	declared := func(files ...string) *memqlengine.FunctionRegistry {
+		registry := &memqlengine.FunctionRegistry{Registry: baseregistry.New[memqlengine.Function]("function", nil, nil)}
+		add := func(name, file string) {
+			if err := registry.Upsert(&memqlengine.Function{Name: name, Origin: file}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add("accountFrontDoors", "shop/queries.memql")
+		for _, file := range files {
+			add("accountFrontDoorsOpen", file)
+		}
+		return registry
+	}
+	for name, tc := range map[string]struct {
+		declared *memqlengine.FunctionRegistry
+		want     error
+	}{
+		"nobody declares it":        {declared(), nil},
+		"an app declares it":        {declared("shop/queries.memql"), context.DeadlineExceeded},
+		"two apps do":               {declared("shop/queries.memql", "desk/queries.memql"), context.DeadlineExceeded},
+		"the engine has not loaded": {nil, context.DeadlineExceeded},
+	} {
+		d := NewDoorResolver(declaringEngine{&doorEngine{err: context.DeadlineExceeded}, tc.declared})
+		if err := d.Load(context.Background()); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Load = %v, want %v", name, err, tc.want)
+		}
+		if account, live := d.LiveDoor(context.Background(), "memql.acme.com"); live {
+			t.Errorf("%s: a front door of the account %q", name, account)
+		}
+		// So a connection that was made at another address is refused there for good.
+		cfg := Config{AssistantDoorURL: "https://api.example.test/mcp"}
+		if open, err := cfg.AssistantDoorOpen(context.Background(), d, "https://api.memql.acme.com/mcp", "a1"); open || !errors.Is(err, tc.want) {
+			t.Errorf("%s: AssistantDoorOpen = %v, %v, want an error %v", name, open, err, tc.want)
+		}
+	}
+}
+
+type answersDoors func(ctx context.Context) *memqlengine.ExecuteResult
+
+func (f answersDoors) Execute(ctx context.Context, _ string) (*memqlengine.ExecuteResult, error) {
+	return f(ctx), nil
+}
+
+// THE ANSWER IS FROM THE LIST THAT WAS READ FOR IT. Another request may put the first
+// page in its place at any moment, and that knows less.
+func TestADoorIsFoundThoughAnotherRequestReadsAPart(t *testing.T) {
+	doors := NewDoorResolver(answersDoors(func(ctx context.Context) *memqlengine.ExecuteResult {
+		first := map[string]any{"reservedName": "memql.acme.test", "status": "live", "accountId": "a1"}
+		last := map[string]any{"reservedName": "memql.ghost.test", "status": "live", "accountId": "a2"}
+		if memqlengine.FreshReadFromContext(ctx) {
+			return memqlengine.NewResultWithOutput([]any{first, last})
+		}
+		res := memqlengine.NewResultWithOutput([]any{first})
+		res.SetHasMore(true)
+		return res
+	}))
+	cfg := Config{AssistantDoorURL: "https://api.example.test/mcp"}
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				_ = doors.refresh(context.Background())
+			}
+		}
+	}()
+	refused := 0
+	const asked = 20000
+	for range asked {
+		if open, err := cfg.AssistantDoorOpen(context.Background(), doors, "https://api.memql.ghost.test/mcp", "a2"); !open || err != nil {
+			refused++
+		}
+	}
+	close(done)
+	<-stopped
+	if refused > 0 {
+		t.Errorf("the live door was refused %d times of %d", refused, asked)
 	}
 }

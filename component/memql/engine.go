@@ -66,6 +66,18 @@ type MemQLEngine struct {
 	// the first successful load, which is exactly the window the compiled
 	// mirror in component/auth answers. See rbac_catalog.go.
 	rbacCatalog atomic.Pointer[rbacCatalog]
+	// rbacReloads takes the requests to read it again, once
+	// StartCapabilityCatalog has run. rbacSeedsSwept is set when this node's own
+	// sweep has been through every global seed. rbacReading lets one read run at
+	// a time, and guards rbacCatalogSaid, what the log said last about them.
+	// rbacRereadInterval is rbacCatalogRereadInterval unless it is set.
+	rbacReloads        atomic.Pointer[coalescedReloader]
+	rbacSeedsSwept     atomic.Bool
+	rbacReading        sync.Mutex
+	rbacCatalogSaid    string
+	rbacRereadInterval time.Duration
+	// life is the context the engine runs under, once it does. See lifetime.
+	life atomic.Pointer[context.Context]
 	// configSnapshot is the bus-distributed ConfigSnapshot that
 	// backs ctx.config.* inside spec bodies. Optional; nil
 	// resolves every allow-listed key to its zero value (sensitive
@@ -515,6 +527,11 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	startTime := time.Now()
 	metricName := ""
 	defer func() { metrics.QueryDuration(metricName, time.Since(startTime), err != nil) }()
+	// Whoever is given the error can tell a call a handler made (OwnError).
+	defer func() { err = endOfCall(ctx, err) }()
+	// The cursor that came with the call is for this statement. It is off the context
+	// before anything is asked, so no read that is made on the way sees it (cursor.go).
+	ctx, cursor := contextOfStatement(ctx)
 	if err := auth.ValidateRoleTestContext(ctx); err != nil {
 		return nil, err
 	}
@@ -544,6 +561,9 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	// install finds them and hands the same resolution down.
 	ctx = contextWithAccountScopeMemo(ctx, e)
 	ctx = auth.ContextWithGrantMemo(ctx)
+
+	// A call made while a gated query reads is a read of its own.
+	ctx = contextWithoutGatedRead(ctx)
 
 	if !e.canResolve() {
 		return nil, ErrEngineNotInitialized
@@ -864,15 +884,18 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 
 	// Record HOW this read resolved its concept, for the row gate
 	// downstream. A plan with no declared binding is a raw
-	// client-supplied query string -- the generic concept browse -- and
-	// the row gate is the only enforcement it gets, since filter
+	// client-supplied query string -- the generic concept browse. Filter
 	// injection above resolves from plan.BoundConcept and therefore does
-	// nothing for it.
+	// nothing for it, and a kind can say something else of its rows to a
+	// query over it than to such a read.
 	//
 	// Stamped HERE so "unbound" means exactly what enforceRowAuthzOnPlan
 	// means by it: one field, read at one seam, rather than two places
 	// re-deriving boundness and drifting.
 	ctx = contextWithRowAuthzBinding(ctx, plan.BoundConcept)
+	if plan.RowAuthzGated {
+		ctx = contextWithGatedRead(ctx, plan.BoundConcept)
+	}
 
 	// One rank resolution for this whole read.
 	//
@@ -888,6 +911,9 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	// ONE resolution, or a paginated read drops rows its own filter
 	// selected and the cursor reads that as exhaustion.
 	ctx = contextWithAccountScopeMemo(ctx, e)
+	// A plan over one kind carries the kind's rule. Every other read gets it
+	// where it is built (rowauthz_readable.go).
+	ctx = e.contextWithRuledPlan(ctx, plan)
 
 	effectiveTimestamp := plan.Timestamp
 
@@ -917,19 +943,21 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		}
 	}
 
-	// Keyset cursor: lift an opaque inbound cursor from the request
-	// context onto the plan, decode it against the query's sort signature, and
+	// Keyset cursor: lift the opaque inbound cursor that came with this
+	// statement onto its plan, decode it against the query's sort signature, and
 	// stash the resolved keyset position so the executor pushes a
 	// `WHERE (createdAt, id) <keyset> (?, ?)` predicate into SQL. A cursor
 	// minted under a different ordering is rejected with a typed error rather
 	// than silently returning a wrong page. A continuation supersedes the
 	// first-page LIMIT window.
-	if plan.After == nil {
-		if c := cursorFromContext(ctx); c != "" {
-			plan.After = &c
-		}
+	//
+	// The position goes with the read of the root. What is read of the rows
+	// afterwards, or beside them, has no place among them.
+	if plan.After == nil && cursor != "" {
+		plan.After = &cursor
 	}
 	keysetActive := false
+	rootCtx := ctx
 	if plan.After != nil && strings.TrimSpace(*plan.After) != "" {
 		pos, decErr := decodePageCursor(*plan.After, sorter)
 		if decErr != nil {
@@ -937,7 +965,7 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		}
 		eligible, _ := keysetEligibleSort(sorter)
 		if eligible {
-			ctx = contextWithKeyset(ctx, pos)
+			rootCtx = contextWithKeyset(ctx, pos)
 			keysetActive = true
 		}
 	}
@@ -956,7 +984,7 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 			// query string reaching here is refused on the same terms.
 			return nil, fmt.Errorf("refine cannot be combined with count: count reads no page for refine to run over")
 		}
-		return e.executeCountPlan(ctx, plan, effectiveTimestamp, sorter, startTime)
+		return e.executeCountPlan(rootCtx, plan, effectiveTimestamp, sorter, startTime)
 	}
 
 	var cacheKey string
@@ -1016,7 +1044,7 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		cacheEpoch = e.cache.snapshot()
 	}
 
-	page, err := e.evaluateExpression(ctx, plan.Root, effectiveTimestamp, limit, sorter)
+	page, err := e.evaluateExpression(rootCtx, plan.Root, effectiveTimestamp, limit, sorter)
 	if err != nil {
 		return nil, err
 	}
@@ -1043,17 +1071,18 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	// nextCursor from the last row's keyset position so the caller can continue.
 	// An exhausted set (a short page) leaves the cursor empty. Only emit for
 	// keyset-eligible orderings; payload-sorted full-scan queries fall back to
-	// the in-memory path and carry no SQL keyset cursor.
+	// the in-memory path and carry no SQL keyset cursor. Nor does a page of what a
+	// relation leads to or a builtin hands back (goesOnFromACursor).
 	//
 	// The SQL PAGE decides, not what refine kept: a page refine thinned (or
 	// emptied) still continues from the last row the database returned, so a
 	// caller paging through a refined query never skips the rows that follow.
 	if limit > 0 && len(page) >= limit {
-		// A full bounded page cannot prove exhaustion, even when its sort
+		// A full bounded page cannot prove exhaustion, even when its read
 		// cannot produce a cursor. Callers requiring a complete traversal
 		// must refuse that boundary instead of accepting a truncated set.
 		result.SetHasMore(true)
-		if eligible, _ := keysetEligibleSort(sorter); eligible && (keysetActive || plan.After != nil || len(plan.Sort) > 0 || plan.Limit != nil) {
+		if e.goesOnFromACursor(plan.Root, sorter) && (keysetActive || plan.After != nil || len(plan.Sort) > 0 || plan.Limit != nil) {
 			if next, encErr := encodePageCursor(page[len(page)-1], sorter); encErr == nil {
 				result.SetCursor(next)
 			}
@@ -1077,7 +1106,7 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		result.setIncludeBundle(plan.IncludeBundle)
 	}
 
-	if useCache && result.Bundle != nil {
+	if useCache && result.Bundle != nil && !holdsWhatItsKeyDoesNotSay(plan, result.Bundle) {
 		if ttl := e.cacheTTLForBundle(result.Bundle, plan.CacheHints); ttl > 0 {
 			// Record the concept(s) this result depends on so a write to
 			// any of them evicts the key (via the cache.invalidate.*
@@ -1132,7 +1161,7 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 		return ""
 	}
 	signature := canonicalExpression(plan.Root)
-	if plan.RowAuthzInjected || plan.RowAuthzRelaxedForConnector || e.planReferencesActor(plan.Root) || planIsUnbound(plan) {
+	if plan.RowAuthzInjected || plan.RowAuthzGated || plan.RowAuthzRelaxedForConnector || e.planReferencesActor(plan.Root) || planIsUnbound(plan) {
 		signature = "actor:" + actorCacheKeyComponent(ctx) + "\x1f" + signature
 	}
 	// A RANK TERM NEEDS MORE THAN THE ACTOR IN THE KEY.
@@ -1145,9 +1174,10 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// for the rest of the TTL -- stale in the direction of showing too
 	// much, which is the one direction this must never be stale in.
 	//
-	// Appended only when the plan actually carries a rank term, so every
-	// other read's key is byte-identical to one built without it.
-	if treeHasRankScope(plan.Root) {
+	// Appended when the plan carries a rank term, and for a statement of no
+	// kind, whose rows ranks can decide about without a word of it in the
+	// plan. Every other read's key is byte-identical to one built without it.
+	if treeHasRankScope(plan.Root) || planIsUnbound(plan) {
 		signature = "rank:" + e.rankScopeFor(ctx).fingerprint + "\x1f" + signature
 	}
 	// The account grant's fingerprint, on the same terms: adding somebody to
@@ -1215,6 +1245,9 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// while it is in force for no kind, gets no term, so their keys carry
 	// nothing of the rule; two readers it binds share an entry wherever they
 	// would without it.
+	if keyedByWhoIsTold(plan) {
+		signature = fmt.Sprintf("told:%t\x1f", mayReadPeople(ctx)) + signature
+	}
 	if fp := e.unplacedFingerprint(ctx, plan.Root); fp != "" {
 		signature = "unplaced:" + fp + "\x1f" + signature
 	}
@@ -1443,6 +1476,7 @@ func (e *MemQLEngine) executeMutationFunctionCall(ctx context.Context, call *Fun
 		return nil, fmt.Errorf("function %q: %w", fn.Name, err)
 	}
 	mutation.Name = fn.Name
+	mutation.Construct = QualifyConstruct(ConstructNamespaceForOrigin(fn.Origin), fn.Name)
 
 	// Stamp default provenance on ctx if the caller didn't already
 	// supply one. The default {kind: "mutation", name: <mutationName>}
@@ -1861,6 +1895,9 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 		return fmt.Errorf("memory engine database not configured")
 	}
 
+	ctx = common.EnsureContext(ctx)
+	e.life.Store(&ctx)
+
 	// Start the bus handler goroutine if wiring is configured
 	if e.wiring != nil {
 		go e.runBus(ctx)
@@ -1897,6 +1934,15 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 	<-common.EnsureContext(ctx).Done()
 
 	return nil
+}
+
+// lifetime ends when the engine stops. It has no end for an engine that nobody
+// has started.
+func (e *MemQLEngine) lifetime() context.Context {
+	if life := e.life.Load(); life != nil {
+		return *life
+	}
+	return context.Background()
 }
 
 func (e *MemQLEngine) onStarted() {

@@ -1,5 +1,6 @@
 /// Returns all registered cluster node types (bff, ...)
 @unbounded("node-type registry -- a tiny bounded topology set consumed whole")
+@requiresRank("admin")
 query nodeType clusterNodeTypes {
 }
 
@@ -12,6 +13,7 @@ query nodeType clusterNodeTypes {
 
 /// Returns all cluster node rows (callers dedupe to latest per id)
 @unbounded("registered cluster nodes -- a bounded topology set consumed whole")
+@requiresRank("admin")
 query node clusterNodes {
 }
 
@@ -22,14 +24,14 @@ query node clusterNodes {
 // state), mirroring staleClusterNodes -- so this returns the live
 // membership of the deployment, not every historical health row.
 //
-// Authz: no user-scope field is referenced (filters on row.deploymentId,
-// infrastructure topology), so this lands in the conformance "other" bucket
-// alongside clusterNodes / staleClusterNodes -- no caller-check
-// needed.
+// Authz: v1:cluster:node's own tier says who reads a node (admin and up, and
+// the deployment itself), so no query over it names a caller. Each asks for
+// that rank too, so that nobody below it is told that there are no nodes.
 
 /// Latest-per-id cluster node rows for one deploymentId -- the live topology of that deployment.
 /// asOf latest collapses the append-only node stream to current state per node.
 @unbounded("nodes in one deployment -- a bounded topology set consumed whole")
+@requiresRank("admin")
 query node nodesForDeployment {
   args {
     deploymentId  string!
@@ -47,13 +49,13 @@ query node nodesForDeployment {
 // consumer and passed in). `asOf latest` -> current state per node so a
 // node that has since re-registered under the current deployment drops out.
 //
-// Authz: filters on row.deploymentId only (infrastructure topology, no
-// user-scope field) -> conformance "other" bucket, same as clusterNodes.
+// Authz: the concept's tier, as for nodesForDeployment.
 
 /// Latest-per-id cluster nodes outside the supplied current deployment
 /// (`row.deploymentId != args.deploymentId`) -- orphans
 /// from a previous deploy, for the reaper to reconcile.
 @unbounded("nodes outside a deployment -- a bounded topology set for drain/cutover, consumed whole")
+@requiresRank("admin")
 query node nodesNotInDeployment {
   args {
     deploymentId  string!
@@ -66,6 +68,7 @@ query node nodesNotInDeployment {
 // Read to discover nodes via their spawn history.
 
 /// Returns all cluster spawn events
+@requiresRank("admin")
 query spawnEvent clusterSpawnEvents {
   // Pagination: bounded first page + keyset cursor over
   // (createdAt, id) instead of a full-table pull. Literal page size -- the
@@ -79,6 +82,7 @@ query spawnEvent clusterSpawnEvents {
 
 /// Returns the existing cluster record, if any
 @unbounded("the cluster singleton row -- bounded to a single row")
+@requiresRank("admin")
 query cluster existingCluster {
 }
 
@@ -109,6 +113,7 @@ query cluster existingCluster {
 /// supplied, restricts to rows whose lastSeen is strictly before it (RFC3339 cutoff). Drives the
 /// stale-node prune cron.
 @unbounded("stale-node reaper sweep -- an internal sweep that must see all stale nodes")
+@requiresRank("admin")
 query node staleClusterNodes {
   args {
     olderThan  string

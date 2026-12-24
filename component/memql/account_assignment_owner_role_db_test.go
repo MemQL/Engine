@@ -72,14 +72,8 @@ func TestTheAssignmentWaitsForTheRoleCatalog(t *testing.T) {
 	auth.SetCapabilityCatalog(nil)
 	t.Cleanup(func() { auth.SetCapabilityCatalog(catalog) })
 
-	call := func() {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), accountOwnershipDeadline)
-		defer cancel()
-		require.NoError(t, e.runAccountAssignmentBatch(ctx))
-	}
 	for i := 0; i < 20; i++ {
-		call()
+		callTheJob(t, e)
 		_, has := recordedAccount(t, e, catalogSheet, sheet)
 		require.False(t, has, "call %d: the job filed a row by its owner's role with no role catalog", i)
 	}
@@ -90,7 +84,7 @@ func TestTheAssignmentWaitsForTheRoleCatalog(t *testing.T) {
 
 	auth.SetCapabilityCatalog(catalog)
 	for i := 0; i < 200; i++ {
-		call()
+		callTheJob(t, e)
 		if account, has := recordedAccount(t, e, catalogSheet, sheet); has {
 			require.Equal(t, "client", account, "the row's owner is the client's Viewer")
 			return

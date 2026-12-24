@@ -65,6 +65,10 @@ const (
 	// SessionAccountForwarded: stated by the originating node on a forwarded
 	// request.
 	SessionAccountForwarded = "forwarded"
+	// SessionAccountConnection: the one account an assistant's connection was
+	// made for, which its credential names. It is stored nowhere and cannot be
+	// switched.
+	SessionAccountConnection = "connection"
 )
 
 // SessionAccount is the one account a context acts in: the account a person's
@@ -73,7 +77,8 @@ type SessionAccount struct {
 	// Account is the bare account id. Empty means no account, a real answer
 	// (a person in no account acts in none) and not the same as "not bound".
 	Account string
-	// SetBy is "default", "chosen", "door", "work" or "forwarded".
+	// SetBy is "default", "chosen", "door", "work", "forwarded" or
+	// "connection".
 	SetBy string
 }
 
@@ -81,7 +86,7 @@ type SessionAccount struct {
 func validSessionAccountSetBy(v string) bool {
 	switch v {
 	case SessionAccountDefault, SessionAccountChosen, SessionAccountDoor,
-		SessionAccountWork, SessionAccountForwarded:
+		SessionAccountWork, SessionAccountForwarded, SessionAccountConnection:
 		return true
 	}
 	return false
@@ -97,7 +102,7 @@ type sessionAccountBinding struct {
 // ContextWithSessionAccount binds a to ctx for the person actorUserID, in
 // either id spelling. The innermost binding wins.
 //
-// An empty actorUserID, or a SetBy outside the five values, binds nothing and
+// An empty actorUserID, or a SetBy outside the six values, binds nothing and
 // returns ctx unchanged, as ContextWithUnattendedAccount does for a blank
 // account. Both are caller mistakes, and the safe reading of a mistake is "not
 // bound": the context is then judged by the rules that held before account

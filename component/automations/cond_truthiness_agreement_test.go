@@ -105,7 +105,7 @@ func TestTernaryConditionIsBooleanOnly(t *testing.T) {
 // failed: it never looked at anything except the one function it wanted to
 // vouch for. Its own comment claimed "nothing here can assert 'no such function
 // exists' at runtime"; that is untrue, and this repo already does exactly this
-// scan in component/automations/actor_envelope_invariant_test.go and
+// scan in component/automations/actor_envelope_invariant_gate_test.go and
 // component/database/memory-nodes/concept_rowauthz_test.go.
 //
 // What a truthiness rule looks like, and why the shape is worth matching on: a

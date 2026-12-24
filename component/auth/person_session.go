@@ -74,9 +74,10 @@ func IsPersonSessionRequired(err error) bool { return errors.Is(err, errPersonSe
 // The reasons more than one path gives. A badge is a person signed in under a
 // role ceiling someone granted them, not a machine, and is told so.
 const (
-	badgeRefusal   = "a badge session acts under a ceiling granted to it, so sign in as yourself"
-	patRefusal     = "a personal access token is not a session; sign in"
-	machineRefusal = "a machine credential is not a person"
+	badgeRefusal     = "a badge session acts under a ceiling granted to it, so sign in as yourself"
+	continuedRefusal = "work continued on a person's behalf is not that person's session"
+	patRefusal       = "a personal access token is not a session; sign in"
+	machineRefusal   = "a machine credential is not a person"
 )
 
 func refusePersonSession(why string) error {
@@ -149,6 +150,30 @@ func RequirePersonSession(ctx context.Context) (string, error) {
 	return ac.UserId, nil
 }
 
+// MayChangeAuthority refuses a change of who may do what to a call that has only
+// part of somebody's authority, for a while: a badge at a shared terminal, which
+// acts under the terminal's ceiling and ends within minutes, and work carried on
+// without a recorded grant (AccessContext.RoleStandIn). A role, a place in an
+// account, a grant, an invitation or a credential lasts longer than either.
+//
+// NARROWER THAN RequirePersonSession, whose words and code it uses: a personal
+// access token and an assistant's token pass, because the rules about people say
+// what their owner may change. So do the cluster's own work and a call with no
+// actor. The badge's mark travels with a forwarded hop and with work that is
+// carried on under a badge's grant.
+func MayChangeAuthority(ctx context.Context) error {
+	ac, _ := AccessFromContext(ctx)
+	switch {
+	case ac == nil:
+		return nil
+	case ac.badgeCredential:
+		return refusePersonSession(badgeRefusal)
+	case ac.RoleStandIn:
+		return refusePersonSession(continuedRefusal)
+	}
+	return nil
+}
+
 // personSession is RequirePersonSession's checks: the one implementation that
 // it and RoleIsOwnSession share, so that the two can never disagree about what
 // a person's own session is. It answers the session's actor and "", or the
@@ -174,7 +199,7 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 	case !hasClaims:
 		return nil, "this call carries no sign-in"
 	case ac.RoleStandIn || restoredWork(ctx):
-		return nil, "work continued on a person's behalf is not that person's session"
+		return nil, continuedRefusal
 	}
 	if sub, _ := claims["sub"].(string); sub != id || id != strings.TrimSpace(id) {
 		return nil, "this call acts on somebody's behalf"
@@ -326,7 +351,7 @@ func carriedOwnSession(ctx context.Context) (*AccessContext, string) {
 	}
 	switch {
 	case ac.Synthetic || ac.Unranked || ac.RoleStandIn || restoredWork(ctx):
-		return nil, "work continued on a person's behalf is not that person's session"
+		return nil, continuedRefusal
 	}
 	return ac, ""
 }

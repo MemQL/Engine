@@ -562,10 +562,9 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 		})
 	}
 
-	// A HOLDER BRINGS A GRANT MEMO OF ITS OWN. The request's memo was filled
-	// before the holder, by a read whose failure nobody heard; served under the
-	// holder, that entry would answer from the failure without the holder ever
-	// hearing of it.
+	// A HOLDER BRINGS A GRANT MEMO OF ITS OWN. What the request read before the
+	// holder is read again for it: a read that still fails is heard, and one that
+	// answers by now leaves nothing to hear.
 	installGrantFake(t, unreadableSource{user: unreadable})
 	request := ContextWithGrantMemo(context.Background())
 	CapableFor(request, subject, VerbRead, app)
@@ -573,6 +572,12 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 	CapableFor(ctx, subject, VerbRead, app)
 	if failures.Err() == nil {
 		t.Fatal("the read was served from a memo filled before the holder, so its failure went unheard")
+	}
+	installGrantFake(t, &countingGrantSource{})
+	ctx, failures = ContextWithReadFailures(request)
+	CapableFor(ctx, subject, VerbRead, app)
+	if failures.Err() != nil {
+		t.Fatalf("failures = %v: the holder was told of a read that the request made before it", failures.Err())
 	}
 
 	// And it IS a memo: the reads made under the holder cost what they cost
@@ -591,6 +596,49 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 	var none *ReadFailures
 	if none.Err() != nil {
 		t.Fatal("a nil holder reported a failure")
+	}
+}
+
+// TestTheGrantMemoTellsEveryHolderOfTheReadThatFailed: a request's memo answers
+// every question after the first from what the first one read, and says of a read
+// that failed so at each of them, to a holder that was installed after it too.
+func TestTheGrantMemoTellsEveryHolderOfTheReadThatFailed(t *testing.T) {
+	grantTestCatalog(t)
+	const app = "app:first"
+	subject := Subject{Role: "user", UserId: "u1", GroupIds: []string{"g1"}}
+	unreadable := errors.New("the grant rows could not be read")
+
+	for name, src := range map[string]unreadableSource{
+		"the user level":  {user: unreadable},
+		"the group level": {group: unreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			installGrantFake(t, src)
+			request := ContextWithGrantMemo(context.Background())
+			CapableFor(request, subject, VerbRead, app)
+			for _, when := range []string{"a second question", "a third"} {
+				ctx, failures := ContextHearingReadFailures(request)
+				CapableFor(ctx, subject, VerbRead, app)
+				if !errors.Is(failures.Err(), unreadable) {
+					t.Fatalf("%s: failures = %v, want the read that failed at the first", when, failures.Err())
+				}
+			}
+		})
+	}
+
+	// The memo is the request's: nothing is read again, and what was read says
+	// nothing of a failure.
+	counting := &countingGrantSource{}
+	installGrantFake(t, counting)
+	request := ContextWithGrantMemo(context.Background())
+	CapableFor(request, subject, VerbRead, app)
+	ctx, failures := ContextHearingReadFailures(request)
+	CapableFor(ctx, subject, VerbRead, app)
+	if counting.reads != 2 {
+		t.Fatalf("two questions of one request cost %d reads, want 2 (one of each level)", counting.reads)
+	}
+	if failures.Err() != nil {
+		t.Fatalf("failures = %v, want none", failures.Err())
 	}
 }
 

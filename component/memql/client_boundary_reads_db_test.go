@@ -65,7 +65,7 @@ func userRef(id string) string {
 }
 
 // rawRead is the unbound read of a whole concept, the generic browse a client
-// sends as a query string. Only the row gate decides it.
+// sends as a query string. No plan carries the kind's rule for it.
 func rawRead(concept string) string {
 	return fmt.Sprintf(`concept==%s`, langparser.QuoteString(concept))
 }
@@ -98,8 +98,8 @@ func sortedSetKeys(set map[string]struct{}) []string {
 
 // boundaryReadsDomain holds the bound reads the boundary tests make over the
 // catalog kinds (mountCatalogKinds), which declare no reads of their own. A
-// bound read carries the tier and the boundary in its SQL; a raw read
-// (rawRead) has only the row gate.
+// bound read carries the tier and the boundary in its plan. A raw read
+// (rawRead) gets them where it is built.
 const boundaryReadsDomain = "boundaryreads"
 
 const boundaryReadsQueries = `use catalog.concepts.{ board, sheet, item, supplier, category, listing, offer }
@@ -743,6 +743,7 @@ func TestAClientsDenyOnItsOwnGroupBindsAPlacedPrimaryPersonsReads(t *testing.T) 
 	first, _ := page("")
 	require.True(t, hasClientGroup(first), "precondition: the account the person is placed in shows them its groups")
 	require.True(t, gateAdmitsStored(t, b, reader(), conceptIdentityGroup, "h00-client"), "precondition: the gate admits the account's group")
+	b.cache.cache.Wait() // the cache takes an entry in asynchronously
 	before := hits()
 	page("")
 	require.Equal(t, before+1, hits(), "precondition: the first page is answered from B's cache")
@@ -911,25 +912,40 @@ func TestAnInvitationRecordedUnderAnAccountIsReadThroughBothHalves(t *testing.T)
 		require.Equal(t, want, boundaryRowsAdmittedByTheGate(t, e, ctx(), invitation, stored), "%s: the row gate", reader.name)
 	}
 
-	// The reads primary staff make: the pending list and the one by id are
-	// bound reads, cut in SQL; the raw read has only the row gate.
+	// The reads primary staff make: the pending list and the one by id, each cut
+	// in SQL.
 	pending := rootsVisibleTo(t, e, owner(), `query pendingUserInvitations()`)
 	require.Equal(t, want, pending, "the pending list holds the invitations of the accounts the primary owner is in, and no other")
 	for _, id := range stored {
 		byID := rootsVisibleTo(t, e, owner(), fmt.Sprintf(`query invitationById(invitationId: %s)`, langparser.QuoteString(invitation+":"+id)))
 		require.Equal(t, want[id], byID[id], "invitationById %s", id)
 	}
-	raw := rootsVisibleTo(t, e, owner(), rawRead(invitation))
-	for _, id := range stored {
-		require.Equal(t, want[id], raw[id], "the raw read of %s", id)
+
+	// A judged person in no client account reads the primary account's only, in
+	// the pending list and in the list of one account.
+	for name, ctx := range map[string]context.Context{
+		"a primary developer": ownSession(t, e, "dev", auth.RoleDeveloper), "a primary admin": ownSession(t, e, "adm", auth.RoleAdmin),
+	} {
+		require.Equal(t, map[string]bool{"inv-self": true}, rootsVisibleTo(t, e, ctx, `query pendingUserInvitations()`), "%s in no client account", name)
+		require.Equal(t, map[string]bool{"inv-self": true}, rootsVisibleTo(t, e, ctx, `query invitationsForAccount(accountId: "v1:identity:account:self")`), "%s, of the primary account", name)
+		require.Empty(t, rootsVisibleTo(t, e, ctx, `query invitationsForAccount(accountId: "v1:identity:account:client")`), "%s, of a client's", name)
 	}
 
-	// A judged person in no client account reads the primary account's only.
-	devPending := rootsVisibleTo(t, e, ownSession(t, e, "dev", auth.RoleDeveloper), `query pendingUserInvitations()`)
-	require.Equal(t, map[string]bool{"inv-self": true}, devPending, "a primary developer in no client account")
+	// Nobody the boundary does not judge is cut by it.
+	member := func() context.Context { return ownSession(t, e, "member", clientOwnerRole) }
+	all := map[string]bool{"inv-self": true, "inv-client": true, "inv-third": true}
+	require.Equal(t, all, boundaryRowsSelectedBySQL(t, e, member(), invitation, stored), "a client's own member: the SQL half")
+	require.Equal(t, all, boundaryRowsAdmittedByTheGate(t, e, member(), invitation, stored), "a client's own member: the row gate")
 
-	// Nobody the boundary does not judge is cut: the kind declares no tier, and
-	// a client's own member reads every invitation.
-	member := rootsVisibleTo(t, e, ownSession(t, e, "member", clientOwnerRole), rawRead(invitation))
-	require.True(t, member["inv-self"] && member["inv-client"] && member["inv-third"], "a client's own member")
+	// The kind leaves its rows to the queries that state who may call them, so
+	// that member may not call one, and a raw read has rows for nobody.
+	for _, statement := range []string{`query pendingUserInvitations()`, `query invitationsForAccount(accountId: "v1:identity:account:client")`} {
+		_, err := e.Execute(member(), statement)
+		require.ErrorContains(t, err, "requires the create on admission capability", statement)
+	}
+	for name, ctx := range map[string]context.Context{
+		"the primary owner": owner(), "a primary developer": ownSession(t, e, "dev", auth.RoleDeveloper), "a client's own member": member(),
+	} {
+		require.Empty(t, rootsVisibleTo(t, e, ctx, rawRead(invitation)), "the raw read of %s", name)
+	}
 }

@@ -220,6 +220,25 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		s.writeCodedError(w, r, http.StatusInternalServerError, "badge_unowned", "badge row carries no owner")
 		return
 	}
+	// THE OPERATOR IS ACTIVE. A grant has no session that a node could look
+	// up, so whether its person may act at all is settled here, by the read that
+	// settles it for the terminal's person. When it cannot be made there is no
+	// grant, for the reason given above.
+	active, _, err := s.Store.PersonStanding(ctx, operatorUserId)
+	if err != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("badge grant: the badge's person could not be read; no grant", "badge", row.ID, "error", err)
+		}
+		w.Header().Set("Retry-After", "1")
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "operator_check_unavailable",
+			"the badge's person could not be checked just now; tap again")
+		return
+	}
+	if !active {
+		s.auditBadgeGrant(ctx, terminalUserId, row.ID, operatorUserId, sourceIP, identity.AuditOutcomeBlocked, "operator_account_inactive")
+		s.writeCodedError(w, r, http.StatusForbidden, "operator_account_inactive", "the badge's person is not active")
+		return
+	}
 
 	ttl := badgeGrantTTL(body.TTLSeconds)
 	now := time.Now().UTC()
@@ -296,7 +315,7 @@ func badgeGrantTTL(requestSeconds int64) time.Duration {
 // auditBadgeGrant emits the grant-exchange audit event. failureReason
 // is empty on success.
 // auditBadgeGrant records a denial / non-success grant event (no
-// operator resolved, no expiry).
+// expiry, and the operator only when the badge names one).
 func (s *Server) auditBadgeGrant(ctx context.Context, terminalUserId, badgeIdentityId, operatorUserId, sourceIP string, outcome identity.AuditOutcome, failureReason string) {
 	s.auditBadgeGrantAt(ctx, terminalUserId, badgeIdentityId, operatorUserId, sourceIP, time.Time{}, outcome, failureReason)
 }

@@ -2,12 +2,16 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/language/compiler"
@@ -277,8 +281,7 @@ func newTestExecutor(t *testing.T, bus *events.Bus) *Executor {
 // A precondition miss must (a) abort the run with status "skipped" so NO
 // step fires, and (b) emit a healing.precondition.missed signal carrying
 // the construct identity + the failed check + the asserted literal + the
-// triggering event payload (the value that did not satisfy the check on
-// this machine).
+// row that triggered the run, by its concept and id.
 func TestExecutor_PreconditionMiss_AbortsAndEmits(t *testing.T) {
 	bus := events.NewBus()
 	defer bus.Close()
@@ -310,7 +313,7 @@ func TestExecutor_PreconditionMiss_AbortsAndEmits(t *testing.T) {
 
 	// Trigger payload WITHOUT imageDigest -> the precondition misses.
 	ev := events.NewEvent("graph.node.updated.v1:cluster:deployment", events.KindNodeUpdated,
-		map[string]any{"imageDigest": ""})
+		map[string]any{"concept": "v1:cluster:deployment", "id": "v1:cluster:deployment:d1", "imageDigest": ""})
 
 	result, err := exec.ExecuteWithEvent(context.Background(), automation, "test", &ev)
 	if err != nil {
@@ -343,7 +346,52 @@ func TestExecutor_PreconditionMiss_AbortsAndEmits(t *testing.T) {
 	assertPayload(t, got.Payload, "literal", "imageDigest")
 	assertPayload(t, got.Payload, "check", `event.payload.imageDigest != nil`)
 	if got.Payload["triggerPayload"] == nil {
-		t.Errorf("miss signal must carry the triggering event payload")
+		t.Errorf("miss signal must name the row that triggered the run")
+	}
+}
+
+// What the row holds is told by the row itself, to those who read it. The signal is
+// no row and goes to others, so it says which row it was and nothing that is in it.
+// An event that is no row has none to name.
+func TestAMissedPreconditionNamesTheRowAndNothingItHolds(t *testing.T) {
+	const kind, held = "v1:library:loan", "what the row holds"
+	row := map[string]any{"borrower": held, "secretHash": held}
+	envelope := map[string]any{"concept": kind, "id": kind + ":l1", "nodeId": kind + ":l1", "actor": held, "payload": row}
+	maps.Copy(envelope, row)
+	named := map[string]any{"concept": kind, "id": kind + ":l1"}
+	for name, tc := range map[string]struct {
+		event events.Event
+		names any
+	}{
+		"a new row":              {events.NewEvent(events.TopicNodeCreated(kind), events.KindNodeCreated, envelope), named},
+		"a changed row":          {events.NewEvent(events.TopicNodeUpdated(kind), events.KindNodeUpdated, envelope), named},
+		"a row that has no name": {events.NewEvent(events.TopicNodeUpdated(kind), events.KindNodeUpdated, row), map[string]any{}},
+		"what is no row":         {events.NewEvent(events.TopicSessionOpened, events.KindSessionOpened, map[string]any{"id": held, "email": held}), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bus := events.NewBus()
+			defer bus.Close()
+			missed := make(chan events.Event, 1)
+			bus.Subscribe(events.TopicPreconditionMissed, func(ev events.Event) { missed <- ev })
+			result, err := newTestExecutor(t, bus).ExecuteWithEvent(context.Background(), &Automation{
+				Name:          "remindTheBorrower",
+				Preconditions: []*Precondition{{ID: "deskIsOpen", Check: `event.payload.deskIsOpen == true`, Literal: "deskIsOpen"}},
+				Steps:         []*Step{{ID: "run", Type: StepTypeFunction}},
+			}, "test", &tc.event)
+			require.NoError(t, err)
+			require.Equal(t, "skipped", result.Status)
+
+			select {
+			case ev := <-missed:
+				require.Equal(t, tc.names, ev.Payload["triggerPayload"])
+				require.Equal(t, tc.event.Topic, ev.Payload["triggerTopic"])
+				told, err := json.Marshal(ev)
+				require.NoError(t, err)
+				require.NotContains(t, string(told), held)
+			case <-time.After(2 * time.Second):
+				t.Fatal("no healing.precondition.missed signal")
+			}
+		})
 	}
 }
 

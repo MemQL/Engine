@@ -592,7 +592,7 @@ func undeclaredBelongsTo(all []*memorynodes.Concept) []string {
 // The linter reports undeclared concepts through its own scan
 // (ConceptsDeclaringNoBelongsTo), per file and line, where an author reads it.
 //
-// ONE LINE, for the reason warnUndeclaredRowAuthz gives: the list is the
+// ONE LINE, for the reason warnUnstatedRules gives: the list is the
 // actionable part, and a line per concept at every boot of every node is how a
 // signal gets filtered out of a log and stops being read.
 //

@@ -66,6 +66,8 @@ concept Person {
   phone        string  @pii
   age          int     @pii
   tenantId     string
+  health       object  @open  @pii  { notes string }
+  home         { street string  @pii }
 }
 `)
 
@@ -74,9 +76,10 @@ concept Person {
 		t.Fatalf("ParseConceptMemQL failed: %v", err)
 	}
 
+	// The fields of the row alone: a marked block is one, a field marked within one is not.
 	got := c.PIIFields()
 	sort.Strings(got)
-	want := []string{"age", "displayName", "email", "phone"}
+	want := []string{"age", "displayName", "email", "health", "phone"}
 	if len(got) != len(want) {
 		t.Fatalf("PIIFields() = %v, want %v", got, want)
 	}

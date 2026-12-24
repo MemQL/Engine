@@ -11,6 +11,7 @@ import (
 
 func TestGraphReadsResolveTheStoredSchemaVersion(t *testing.T) {
 	eng, db, ctx := sharedReadMergeEngine(t)
+	ctx = theDeployment(ctx)
 	id := runMutation(t, ctx, eng, "createNode", map[string]any{
 		"id": uniqueSuffix("schema-version"), "nodeType": "bff", "address": "schema-test:50051", "health": "healthy",
 	})

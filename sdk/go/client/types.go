@@ -153,8 +153,11 @@ type Event struct {
 	Timestamp      time.Time
 	Payload        map[string]any
 	// PayloadOmitted marks an ID-ONLY notification: Payload carries the
-	// row's identity (concept / id / createdAt, plus the topic and kind
-	// naming the action) and NOT the row (memql#4309).
+	// row's identity (`concept`, `id`, `nodeId` and `createdAt`) and the
+	// action (`topic` and `eventKind`), and NOT the row (memql#4309).
+	//
+	// `nodeId` is the `id` once more. In a notification that carries the row,
+	// a field of the row's own with that name stands in its place.
 	//
 	// It happens when the row's concept declares the `granted` row-authz
 	// tier, whose predicate is a relationship spec: deciding it needs a

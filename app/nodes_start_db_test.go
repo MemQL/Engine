@@ -33,6 +33,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
+	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/server"
 	"github.com/MemQL/Engine/integrations/groups"
@@ -63,71 +64,15 @@ const nodesRedirectURI = "http://127.0.0.1:7421/callback"
 // sign-in node's key set over HTTP. The claim set up the owner's organization
 // through the groups plug-in the sign-in node registered at start, and the API
 // node answers for it.
-//
-// The claim waits for each node's start-up seeding. A node is ready before its
-// seeds are written, and until the role rows are all in, the role catalog
-// built from them misses grants: a claim that early reads the owner's
-// organization as absent and answers bootstrap_incomplete, for a retry.
-//
-// It waits for the start-up automations too. Each node emits system.startup
-// once it is ready, and its scheduler fires the automations on it: every node
-// writes its own node row, and the API node writes the cluster row and the
-// self account, a starter nobody has configured. The claim then configures
-// that account as the owner's organization.
 func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.T) {
-	keepProcessState(t)
-	dsn := dbtest.EmptyDatabase(t, "two nodes on a brand-new database")
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 
-	seed := make([]byte, 32)
-	_, err := rand.Read(seed)
-	require.NoError(t, err)
-	for name, value := range map[string]string{
-		"MEMQL_SERVICE_NAME":              "memql",
-		"MEMQL_DATABASE_DSN":              dsn,
-		"MEMQL_DEPLOY_PROVIDER":           "docker-local",
-		"MEMQL_IDENTITY_ENABLED":          "true",
-		"MEMQL_IDENTITY_BASE_URL":         nodesIdentityOrigin,
-		"MEMQL_IDENTITY_SIGNING_KEY_B64":  base64.StdEncoding.EncodeToString(seed),
-		"MEMQL_IDENTITY_BRAND_NAME":       "Example Organization",
-		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN": "test",
-		// A client the installation declares, with its loopback callback.
-		"MEMQL_IDENTITY_REGISTERED_CLIENTS": `[{"clientId":"example-client","redirectURIs":["` + nodesRedirectURI + `"]}]`,
-	} {
-		t.Setenv(name, value)
-	}
-
-	// 1. THE SIGN-IN NODE. The node type comes from MEMQL_NODE_TYPE, because a
-	// test binary carries no build tag.
-	signInHTTP := loopbackAddress(t)
-	nodeEnv(t, "identity", signInHTTP)
-	signIn := startNode(t, ctx, "sign-in", buildSignInNode)
-
-	// 2. THE API NODE, which verifies bearers against the sign-in node's key
-	// set, as a deployment points it there.
-	nodeEnv(t, "bff", loopbackAddress(t))
-	t.Setenv("MEMQL_IDENTITY_VERIFIER_BASE_URL", "http://"+signInHTTP)
-	t.Setenv("MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER", nodesIdentityOrigin)
-	t.Setenv("MEMQL_IDENTITY_VERIFIER_AUDIENCE", "memql")
-	api := startNode(t, ctx, "API", buildAPINode)
-	require.NotNil(t, api.identityVerifier, "the API node verifies bearers")
-	apiStream := os.Getenv("MEMQL_GRPC_ADDRESS")
-
-	// Both nodes' seeds are written; each engine now reads the role catalog
-	// from the finished rows rather than waiting for its next reload.
-	for _, node := range []*App{signIn, api} {
-		require.NoError(t, node.engine.ReloadCapabilityCatalog(ctx))
-	}
-
-	// The start-up automations' rows: each node's own, the cluster's and the
-	// self account, which the seed leaves unconfigured and ownerless.
+	// 1. and 2. THE SIGN-IN NODE AND THE API NODE.
+	instance := startFreshInstance(t, ctx, "two nodes on a brand-new database")
+	signIn, api, signInHTTP, apiStream := instance.signIn, instance.api, instance.signInHTTP, instance.apiStream
 	db := signIn.BunDB()
-	for _, node := range []*App{signIn, api} {
-		waitForStartupRow(t, ctx, db, "v1:cluster:node", node.nodeIdentity.ID)
-	}
-	waitForStartupRow(t, ctx, db, "v1:cluster:cluster", "self")
-	seeded := waitForStartupRow(t, ctx, db, "v1:accounts:account", "self")
+	seeded := startupRow(t, ctx, db, "v1:accounts:account", "self")
 	require.Equal(t, "My company", seeded["name"])
 	require.Empty(t, seeded["configuredAt"], "the seed leaves the account unconfigured")
 	require.Empty(t, seeded["ownerUserId"], "the seed leaves the account ownerless")
@@ -210,46 +155,13 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	// person enrols a passkey with it on the sign-in node, signs in as the
 	// owner did, and the API node answers them as a developer.
 	const developerID = "developer-one"
-	_, err = queries.CreateUser(ctx, client.CreateUserArgs{
+	developerKey, developerHandle := bringIn(t, ctx, conn, signInHTTP, client.CreateUserArgs{
 		UserId:       developerID,
 		DisplayName:  "Grace Developer",
 		PrimaryEmail: "developer@example.test",
 		Role:         "developer",
 	})
-	require.NoError(t, err)
-	reply, err := conn.Dispatcher().SendAndWait(ctx, &memqlv1.MemqlClientMessage{
-		Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: &memqlv1.IdentityAdminMsg{
-			RequestId: "enrol-the-developer",
-			Request: &memqlv1.IdentityAdminMsg_IssueEnrolmentLink{
-				IssueEnrolmentLink: &memqlv1.IssueEnrolmentLinkRequest{UserId: developerID},
-			},
-		}},
-	})
-	require.NoError(t, err)
-	issued := reply.GetIdentityAdminResult()
-	require.NotNil(t, issued, "the API node answered the enrolment link with %v", reply)
-	require.True(t, issued.GetOk(), issued.GetErrorMessage())
-	link, err := url.Parse(issued.GetEnrolmentUrl())
-	require.NoError(t, err)
-	enrolmentCode := link.Query().Get("code")
-	require.NotEmpty(t, enrolmentCode, "the link carries its code: %s", link.Redacted())
-
-	developerKey := newNodesPasskey(t)
-	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
-	require.Equal(t, http.StatusOK, status, string(body))
-	var developerCreation identityhttp.WebAuthnRegisterBeginResponse
-	require.NoError(t, json.Unmarshal(body, &developerCreation))
-	encodedDeveloper, ok := developerCreation.CreationOptions.Response.User.ID.(string)
-	require.True(t, ok, "the user handle is sent as base64url text")
-	developerHandle, err := base64.RawURLEncoding.DecodeString(encodedDeveloper)
-	require.NoError(t, err)
-	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Enrolment "+enrolmentCode, identityhttp.WebAuthnRegisterFinishRequest{
-		ChallengeId: developerCreation.ChallengeId,
-		Credential:  developerKey.create(t, developerCreation.CreationOptions.Response.Challenge.String()),
-	})
-	require.Equal(t, http.StatusOK, status, string(body))
-
-	developerTokens := passkeySignIn(t, ctx, signInHTTP, developerKey, string(developerHandle), "developer")
+	developerTokens := passkeySignIn(t, ctx, signInHTTP, developerKey, developerHandle, "developer")
 	developerConn, err := client.Connect(ctx, client.ConnectConfig{
 		Endpoint: apiStream,
 		Token:    developerTokens.AccessToken,
@@ -278,11 +190,220 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 
 	// 9. THE SIGN-OUT, through the sign-in node's logout: the same token,
 	// still within its life, now reads as a sign-in that has ended.
-	status, body = postToNode(t, signInHTTP, "/auth/logout", "", map[string]string{"refresh_token": tokens.RefreshToken})
+	status, body := postToNode(t, signInHTTP, "/auth/logout", "", map[string]string{"refresh_token": tokens.RefreshToken})
 	require.Equal(t, http.StatusNoContent, status, string(body))
 	standing, err = client.ReadStanding(ctx, nil, signInNode, tokens.AccessToken)
 	require.NoError(t, err)
 	require.Equal(t, client.Standing{SignedOut: true}, standing)
+
+	// 10. AN ASSISTANT, connected by the owner, who is signed in nowhere by now.
+	// The passkey alone approves it, and the code is for the one account the
+	// owner is in.
+	code := connectHelper(t, signInHTTP, passkey, string(handle))
+	approved, err := store.LookupAuthCodeByCodeHash(identity.ContextWithSystemActor(ctx), identity.HashSessionToken(code))
+	require.NoError(t, err)
+	require.NotNil(t, approved, "the sign-in node kept no code")
+	require.Equal(t, "self", approved.Account)
+	require.Equal(t, helperDoor, approved.Resource)
+	require.Equal(t, string(handle), memql.BareShortId(approved.UserId))
+	// The list it comes from, which a person in several accounts picks from.
+	accounts, err := signIn.accountChoices(ctx, approved.UserId)
+	require.NoError(t, err)
+	require.Equal(t, []identity.AccountChoice{{ID: "self", Name: "Example Organization"}}, accounts)
+
+	// It exchanges the code for a session of its own, and refreshes it.
+	given := tokensForHelper(t, ctx, signInHTTP, helperExchanges(code))
+	refreshed := tokensForHelper(t, ctx, signInHTTP, helperRefreshes(given.RefreshToken))
+	sessionOfHelper := func() identity.AuthSessionRow {
+		connections, err := store.ListAssistantSessions(identity.ContextWithSystemActor(ctx), approved.UserId)
+		require.NoError(t, err)
+		require.Len(t, connections, 1, "an exchange makes one session, and a refresh none")
+		return connections[0]
+	}
+	connection := sessionOfHelper()
+	require.Equal(t, []string{"assistant", "https://assistant.example/client.json", "Helper", "helper", "self", helperDoor, approved.UserId, approved.IdentityId},
+		[]string{connection.Source, connection.ClientId, connection.ClientLabel, connection.Assistant, connection.Account, connection.Resource, connection.UserId, connection.IdentityId})
+	require.True(t, connection.LastRefreshedAt.After(connection.FirstAuthAt), "a refresh is a use of the connection")
+
+	// The API node takes both tokens for an assistant's, of a session that stands,
+	// and neither for the owner's own.
+	for name, token := range map[string]string{"the first token": given.AccessToken, "a refreshed one": refreshed.AccessToken} {
+		says, err := api.identityVerifier.VerifyAssistant(ctx, token)
+		require.NoError(t, err, name)
+		require.NoError(t, api.identityVerifier.CheckStanding(ctx, says), name)
+		require.Equal(t, []string{approved.UserId, "owner", helperDoor, "helper", "self", "Example Organization", memql.BareShortId(connection.ID)},
+			[]string{says.UserId, says.Role, says.Door, says.Assistant, says.Account, says.AccountName, says.SessionId}, name)
+		_, err = api.identityVerifier.VerifyBearer(ctx, token)
+		require.ErrorIs(t, err, identity.ErrNotAPersonsSession, name)
+	}
+
+	// Every refresh asks for the door again. An address that is no door of this
+	// instance gets nothing, and the session is not ended by that. To say so the
+	// node needs the list of front doors: one that was wired without it answers
+	// with a 500.
+	moveTo := func(address string) {
+		_, err := db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{resource}', to_jsonb(?::text))
+			WHERE concept = 'v1:identity:authSession' AND payload->>'source' = 'assistant'`, address)
+		require.NoError(t, err)
+	}
+	moveTo("https://api.memql.elsewhere.test/mcp")
+	status, body = answerToHelper(t, ctx, signInHTTP, helperRefreshes(refreshed.RefreshToken))
+	require.Equal(t, http.StatusBadRequest, status, string(body))
+	require.Contains(t, string(body), `"invalid_grant"`)
+	var why string
+	require.NoError(t, db.NewRaw(`SELECT payload->>'failureReason' FROM "MemoryNodes" WHERE concept = 'v1:identity:authActivity'
+		AND payload->>'action' = 'session_refresh_blocked' ORDER BY "createdAt" DESC LIMIT 1`).Scan(ctx, &why))
+	require.Equal(t, "invalid_target", why)
+	moveTo(helperDoor)
+	refreshed = tokensForHelper(t, ctx, signInHTTP, helperRefreshes(refreshed.RefreshToken))
+
+	// A ticket that the node never gave approves nothing.
+	status, body = postToNode(t, signInHTTP, "/authorize/approve", "", identityhttp.AssistantApproveRequest{Ticket: "made-up", AccountId: "self"})
+	require.Equal(t, http.StatusBadRequest, status, string(body))
+
+	// The owner sees what their assistants hold, and ends it. The passkey alone
+	// shows it.
+	status, body = touchFor(t, signInHTTP, passkey, string(handle), identityhttp.WebAuthnLoginBeginRequest{Purpose: "connections"})
+	require.Equal(t, http.StatusOK, status, string(body))
+	var shown identityhttp.WebAuthnLoginFinishResponse
+	require.NoError(t, json.Unmarshal(body, &shown))
+	connection = sessionOfHelper()
+	require.Equal(t, []identityhttp.ConnectionView{{ID: memql.BareShortId(connection.ID), Assistant: "Helper", Account: "Example Organization", Door: "api.test",
+		Since: connection.FirstAuthAt.UTC().Format(time.RFC3339), LastUsed: connection.LastRefreshedAt.UTC().Format(time.RFC3339)}}, shown.Connections)
+	end := identityhttp.EndConnectionRequest{Ticket: shown.Ticket, SessionId: shown.Connections[0].ID}
+	status, body = postToNode(t, signInHTTP, "/connections/end", "", end)
+	require.Equal(t, http.StatusOK, status, string(body))
+	require.JSONEq(t, `{"success": true, "connections": []}`, string(body), "nothing is left")
+	ended, err := store.LookupAuthSessionById(identity.ContextWithSystemActor(ctx), connection.ID)
+	require.NoError(t, err)
+	require.Equal(t, "user_action", ended.RevokedReason)
+
+	// The assistant still holds its tokens. The API node takes the one no more, and
+	// the other gets it nothing.
+	says, err := api.identityVerifier.VerifyAssistant(ctx, refreshed.AccessToken)
+	require.NoError(t, err)
+	require.ErrorIs(t, api.identityVerifier.CheckStanding(ctx, says), verifier.ErrSessionRevoked)
+	status, body = answerToHelper(t, ctx, signInHTTP, helperRefreshes(refreshed.RefreshToken))
+	require.Equal(t, http.StatusBadRequest, status, string(body))
+	require.Contains(t, string(body), `"invalid_grant"`)
+
+	// The owner connects it again.
+	refreshed = tokensForHelper(t, ctx, signInHTTP, helperExchanges(connectHelper(t, signInHTTP, passkey, string(handle))))
+	require.NotEqual(t, connection.ID, sessionOfHelper().ID)
+
+	// Once the owner is no longer active, the same passkey connects nothing, and they
+	// are told why. What they connected gets nothing more, and the ticket from before
+	// ends nothing.
+	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || '{"active": false}' WHERE concept = 'v1:identity:user' AND id = ?`, approved.UserId)
+	require.NoError(t, err)
+	status, body = touchForHelper(t, signInHTTP, passkey, string(handle))
+	require.Equal(t, http.StatusForbidden, status, string(body))
+	require.Contains(t, string(body), `"person_inactive"`)
+	status, body = answerToHelper(t, ctx, signInHTTP, helperRefreshes(refreshed.RefreshToken))
+	require.Equal(t, http.StatusBadRequest, status, string(body))
+	require.Contains(t, string(body), `"invalid_grant"`)
+	status, body = postToNode(t, signInHTTP, "/connections/end", "", end)
+	require.Equal(t, http.StatusForbidden, status, string(body))
+	require.Contains(t, string(body), `"person_inactive"`)
+
+	// Each answer is on the audit trail.
+	var trail []string
+	require.NoError(t, db.NewRaw(`SELECT concat_ws(' ', payload->>'action', nullif(payload->>'failureReason', '')) FROM "MemoryNodes"
+		WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' LIKE 'assistant_connect%' ORDER BY "createdAt"`).Scan(ctx, &trail))
+	require.Equal(t, []string{
+		"assistant_connect_approved", "assistant_connect_refused ticket_unknown", "assistant_connection_ended",
+		"assistant_connect_approved", "assistant_connect_refused person_inactive", "assistant_connections_refused person_inactive",
+	}, trail)
+}
+
+// freshInstance is an instance on a brand-new database: its sign-in node and its
+// API node.
+type freshInstance struct {
+	signIn, api *App
+	// signInHTTP and apiHTTP are where their HTTP servers listen, and apiStream
+	// where the API node serves its stream.
+	signInHTTP, apiHTTP, apiStream string
+}
+
+// startFreshInstance starts one, each node built by the builder its program's
+// Build calls and run by the loop Run runs. built is done with each of them
+// before it runs.
+//
+// The claim of an instance waits for each node's start-up seeding, and so does
+// this. A node is ready before its seeds are written, and until the role rows
+// are all in, the role catalog built from them misses grants: a claim that early
+// reads the owner's organization as absent and answers bootstrap_incomplete, for
+// a retry.
+//
+// It waits for the start-up automations too. Each node emits system.startup
+// once it is ready, and its scheduler fires the automations on it: every node
+// writes its own node row, and the API node writes the cluster row and the
+// self account, a starter nobody has configured. The claim then configures
+// that account as the owner's organization.
+func startFreshInstance(t *testing.T, ctx context.Context, why string, built ...func(*App)) *freshInstance {
+	t.Helper()
+	keepProcessState(t)
+	seed := make([]byte, 32)
+	_, err := rand.Read(seed)
+	require.NoError(t, err)
+	for name, value := range map[string]string{
+		"MEMQL_SERVICE_NAME":              "memql",
+		"MEMQL_DATABASE_DSN":              dbtest.EmptyDatabase(t, why),
+		"MEMQL_DEPLOY_PROVIDER":           "docker-local",
+		"MEMQL_IDENTITY_ENABLED":          "true",
+		"MEMQL_IDENTITY_BASE_URL":         nodesIdentityOrigin,
+		"MEMQL_IDENTITY_SIGNING_KEY_B64":  base64.StdEncoding.EncodeToString(seed),
+		"MEMQL_IDENTITY_BRAND_NAME":       "Example Organization",
+		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN": "test",
+		// A client the installation declares, with its loopback callback, and an
+		// assistant it accepts.
+		"MEMQL_IDENTITY_REGISTERED_CLIENTS": `[{"clientId":"example-client","redirectURIs":["` + nodesRedirectURI + `"]}]`,
+		"MEMQL_ASSISTANT_CLIENTS":           "[" + helperClient + "]",
+		"MEMQL_ASSISTANT_DOOR_URL":          helperDoor,
+	} {
+		t.Setenv(name, value)
+	}
+	start := func(name string, build func(*slog.Logger, string, Overrides) *App) *App {
+		return startNode(t, ctx, name, func(logger *slog.Logger, version string, overrides Overrides) *App {
+			a := build(logger, version, overrides)
+			for _, do := range built {
+				do(a)
+			}
+			return a
+		})
+	}
+
+	// THE SIGN-IN NODE. The node type comes from MEMQL_NODE_TYPE, because a
+	// test binary carries no build tag.
+	i := &freshInstance{signInHTTP: loopbackAddress(t), apiHTTP: loopbackAddress(t)}
+	nodeEnv(t, "identity", i.signInHTTP)
+	i.signIn = start("sign-in", buildSignInNode)
+
+	// THE API NODE, which verifies bearers against the sign-in node's key set,
+	// as a deployment points it there.
+	nodeEnv(t, "bff", i.apiHTTP)
+	t.Setenv("MEMQL_IDENTITY_VERIFIER_BASE_URL", "http://"+i.signInHTTP)
+	t.Setenv("MEMQL_IDENTITY_VERIFIER_EXPECTED_ISSUER", nodesIdentityOrigin)
+	t.Setenv("MEMQL_IDENTITY_VERIFIER_AUDIENCE", "memql")
+	i.api = start("API", buildAPINode)
+	require.NotNil(t, i.api.identityVerifier, "the API node verifies bearers")
+	i.apiStream = os.Getenv("MEMQL_GRPC_ADDRESS")
+
+	// Both nodes' seeds are written; each engine now reads the role catalog
+	// from the finished rows rather than waiting for its next reload.
+	for _, node := range []*App{i.signIn, i.api} {
+		require.NoError(t, node.engine.ReloadCapabilityCatalog(ctx))
+	}
+
+	// The start-up automations' rows: each node's own, the cluster's and the
+	// self account, which the seed leaves unconfigured and ownerless.
+	db := i.signIn.BunDB()
+	for _, node := range []*App{i.signIn, i.api} {
+		waitForStartupRow(t, ctx, db, "v1:cluster:node", node.nodeIdentity.ID)
+	}
+	waitForStartupRow(t, ctx, db, "v1:cluster:cluster", "self")
+	waitForStartupRow(t, ctx, db, "v1:accounts:account", "self")
+	return i
 }
 
 // claimFreshOwner exercises the public setup and passkey registration routes.
@@ -354,6 +475,55 @@ func completeOwnerPasskey(t *testing.T, signInHTTP, enrolment string) (*nodesPas
 	return passkey, handle
 }
 
+// bringIn has the owner bring in a person with no mail: the owner creates them
+// on the API node and issues an enrolment link there, and the person enrols a
+// passkey with it on the sign-in node. It returns the passkey and the handle that
+// it answers with.
+func bringIn(t *testing.T, ctx context.Context, owner *client.Connection, signInHTTP string, person client.CreateUserArgs) (*nodesPasskey, string) {
+	t.Helper()
+	_, err := client.NewQueryClient(owner.Dispatcher()).CreateUser(ctx, person)
+	require.NoError(t, err)
+	issued := administer(t, ctx, owner, &memqlv1.IdentityAdminMsg{
+		RequestId: "enrol-" + person.UserId,
+		Request: &memqlv1.IdentityAdminMsg_IssueEnrolmentLink{
+			IssueEnrolmentLink: &memqlv1.IssueEnrolmentLinkRequest{UserId: person.UserId},
+		},
+	})
+	link, err := url.Parse(issued.GetEnrolmentUrl())
+	require.NoError(t, err)
+	enrolmentCode := link.Query().Get("code")
+	require.NotEmpty(t, enrolmentCode, "the link carries its code: %s", link.Redacted())
+
+	passkey := newNodesPasskey(t)
+	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
+	require.Equal(t, http.StatusOK, status, string(body))
+	var creation identityhttp.WebAuthnRegisterBeginResponse
+	require.NoError(t, json.Unmarshal(body, &creation))
+	encodedHandle, ok := creation.CreationOptions.Response.User.ID.(string)
+	require.True(t, ok, "the user handle is sent as base64url text")
+	handle, err := base64.RawURLEncoding.DecodeString(encodedHandle)
+	require.NoError(t, err)
+	status, body = postToNode(t, signInHTTP, "/auth/webauthn/register/finish", "Enrolment "+enrolmentCode, identityhttp.WebAuthnRegisterFinishRequest{
+		ChallengeId: creation.ChallengeId,
+		Credential:  passkey.create(t, creation.CreationOptions.Response.Challenge.String()),
+	})
+	require.Equal(t, http.StatusOK, status, string(body))
+	return passkey, string(handle)
+}
+
+// administer has the owner do something to another person on the API node.
+func administer(t *testing.T, ctx context.Context, owner *client.Connection, does *memqlv1.IdentityAdminMsg) *memqlv1.IdentityAdminResult {
+	t.Helper()
+	reply, err := owner.Dispatcher().SendAndWait(ctx, &memqlv1.MemqlClientMessage{
+		Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: does},
+	})
+	require.NoError(t, err)
+	result := reply.GetIdentityAdminResult()
+	require.NotNil(t, result, "the API node answered with %v", reply)
+	require.True(t, result.GetOk(), result.GetErrorMessage())
+	return result
+}
+
 // passkeySignIn signs a person in on the sign-in node as a client does: the
 // passkey on its page, an auth code on the client's loopback callback, and
 // the code redeemed with the PKCE verifier only the client holds.
@@ -385,11 +555,22 @@ func passkeySignIn(t *testing.T, ctx context.Context, signInHTTP string, passkey
 	require.True(t, signedIn.Success, "passkey sign-in was refused")
 	callback, err := url.Parse(signedIn.RedirectTo)
 	require.True(t, err == nil, "invalid sign-in callback")
-	require.Equal(t, state, callback.Query().Get("state"))
+	require.Equal(t, nodesRedirectURI, strings.TrimSuffix(signedIn.RedirectTo, "?"+callback.RawQuery))
+	sent := callback.Query()
+	code := sent.Get("code")
+	require.NotEmpty(t, code)
+	// Beside the code comes the state, and who answers where the node's metadata
+	// announces it. A client may take these alone, so nothing else comes.
+	sent.Del("code")
+	want := url.Values{"state": {state}}
+	if issuer, named := namesItself(t, signInHTTP); named {
+		want.Set("iss", issuer)
+	}
+	require.Equal(t, want, sent)
 
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
-		"code":          {callback.Query().Get("code")},
+		"code":          {code},
 		"client_id":     {"example-client"},
 		"redirect_uri":  {nodesRedirectURI},
 		"code_verifier": {codeVerifier},
@@ -437,6 +618,21 @@ func startNode(t *testing.T, ctx context.Context, name string, build func(*slog.
 
 // startNodeLogging is startNode, and the node's log, for a test that reads it.
 func startNodeLogging(t *testing.T, ctx context.Context, name string, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
+	t.Helper()
+	a, logs := runNode(t, ctx, name, build)
+
+	// The start-up seeding runs beside the ready node. Start is idempotent
+	// and holds its lock for the whole sweep, so this returns once the
+	// node's own sweep is done.
+	seeds := a.engine.SeedMaterializer()
+	require.NotNil(t, seeds, "the %s node seeds its rows at start", name)
+	require.NoError(t, seeds.Start(ctx))
+	return a, logs
+}
+
+// runNode is startNodeLogging without the wait for the node's start-up seeding,
+// for a test that has something to ask in the meantime.
+func runNode(t *testing.T, ctx context.Context, name string, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
 	t.Helper()
 	logs := &lockedBuffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -486,13 +682,6 @@ func startNodeLogging(t *testing.T, ctx context.Context, name string, build func
 	readyCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	require.NoError(t, waitForDependenciesReady(readyCtx, a.Dependencies, logger), "the %s node did not become ready", name)
-
-	// The start-up seeding runs beside the ready node. Start is idempotent
-	// and holds its lock for the whole sweep, so this returns once the
-	// node's own sweep is done.
-	seeds := a.engine.SeedMaterializer()
-	require.NotNil(t, seeds, "the %s node seeds its rows at start", name)
-	require.NoError(t, seeds.Start(readyCtx))
 	return a, logs
 }
 
@@ -531,14 +720,16 @@ func waitForStartupRow(t *testing.T, ctx context.Context, db *bun.DB, concept, i
 
 // keepProcessState puts back, when the test ends, what a running node sets for
 // the whole process: the role catalog and the grant and membership sources its
-// engine installs, the sign-in node's door resolver, the draining flag its
-// shutdown raises and the default logger. Later tests in this package run
-// engines on another database, which must not answer through these.
+// engine installs, the kinds of record it loads, the sign-in node's door
+// resolver, the draining flag its shutdown raises and the default logger. Later
+// tests in this package run engines on another database, and some over another
+// tree, which must not answer through these.
 func keepProcessState(t *testing.T) {
 	t.Helper()
 	catalog := auth.InstalledCapabilityCatalog()
 	grants := auth.InstalledGrantSource()
 	memberships := auth.InstalledMembershipSource()
+	kinds := memorynodes.All()
 	doors := identity.Doors()
 	draining := server.IsDraining()
 	logger := slog.Default()
@@ -546,6 +737,7 @@ func keepProcessState(t *testing.T) {
 		auth.SetCapabilityCatalog(catalog)
 		auth.SetGrantSource(grants)
 		auth.SetMembershipSource(memberships)
+		memorynodes.ReplaceAll(kinds)
 		identity.InstallDoorResolver(doors)
 		server.SetDraining(draining)
 		slog.SetDefault(logger)
@@ -612,6 +804,24 @@ func (b *lockedBuffer) linesWith(s string) []string {
 	return out
 }
 
+// lastWith is the newest line written that holds s, "" when there is none. It
+// looks from the end, so a test that asks after every refusal does not read the
+// whole log for each.
+func (b *lockedBuffer) lastWith(s string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	written := b.buf.Bytes()
+	at := bytes.LastIndex(written, []byte(s))
+	if at < 0 {
+		return ""
+	}
+	line := written[bytes.LastIndexByte(written[:at], '\n')+1:]
+	if end := bytes.IndexByte(line, '\n'); end >= 0 {
+		line = line[:end]
+	}
+	return string(line)
+}
+
 // tail is the last n lines written.
 func (b *lockedBuffer) tail(n int) string {
 	b.mu.Lock()
@@ -632,30 +842,37 @@ const (
 )
 
 // nodesPasskey is a software authenticator: an ES256 key pair that answers a
-// WebAuthn creation and an assertion for the sign-in node's relying party as a
-// browser's authenticator would. It is identity/http's test authenticator,
-// trimmed to the two calls this test makes. origin is the page it is used on.
+// WebAuthn creation and an assertion for one relying party as a browser's
+// authenticator would. It is identity/http's test authenticator, trimmed to the
+// two calls these tests make. relyingParty is whose it is, and origin the page it
+// is used on.
 type nodesPasskey struct {
-	key          *ecdsa.PrivateKey
-	credentialID []byte
-	signCount    uint32
-	origin       string
+	key                  *ecdsa.PrivateKey
+	credentialID         []byte
+	signCount            uint32
+	relyingParty, origin string
 }
 
+// newNodesPasskey is one for the sign-in node's own pages.
 func newNodesPasskey(t *testing.T) *nodesPasskey {
+	t.Helper()
+	return newPasskeyAt(t, "identity.test", nodesIdentityOrigin)
+}
+
+func newPasskeyAt(t *testing.T, relyingParty, origin string) *nodesPasskey {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	credentialID := make([]byte, 32)
 	_, err = rand.Read(credentialID)
 	require.NoError(t, err)
-	return &nodesPasskey{key: key, credentialID: credentialID, origin: nodesIdentityOrigin}
+	return &nodesPasskey{key: key, credentialID: credentialID, relyingParty: relyingParty, origin: origin}
 }
 
 // authenticatorData is the relying party id's hash, the flags and the
 // signature counter, followed by what a creation attests.
 func (p *nodesPasskey) authenticatorData(flags byte, attested []byte) []byte {
-	rpIDHash := sha256.Sum256([]byte("identity.test"))
+	rpIDHash := sha256.Sum256([]byte(p.relyingParty))
 	data := append(rpIDHash[:], flags)
 	data = binary.BigEndian.AppendUint32(data, p.signCount)
 	return append(data, attested...)

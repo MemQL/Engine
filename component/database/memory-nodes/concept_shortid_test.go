@@ -1,8 +1,13 @@
 package memoryNodes
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/provenance"
 )
 
 // TestValidateShortId pins the contract for node ids. Post-#56 phase 6 the
@@ -84,5 +89,42 @@ func TestValidateShortId(t *testing.T) {
 				t.Fatalf("validateShortId(%q) returned unexpected error: %v", tc.nodeId, err)
 			}
 		})
+	}
+}
+
+// TestARowIsStoredUnderTheIdThatIsCompared pins what Create makes of a blank. Whoever
+// compares an id leaves out the blanks around it, so a row is stored without them, and
+// an id with a blank after the concept's name is no id.
+func TestARowIsStoredUnderTheIdThatIsCompared(t *testing.T) {
+	book := aBookOfBlocks(t)
+	ctx := provenance.ContextWithProvenance(context.Background(), provenance.Direct("test"))
+	for given, stored := range map[string]string{
+		"self":                       "v1:library:book:self",
+		" self":                      "v1:library:book:self",
+		"self ":                      "v1:library:book:self",
+		"\t\u00a0self\n":             "v1:library:book:self",
+		" v1:library:book:self ":     "v1:library:book:self",
+		"v1:library:book: self":      "",
+		" v1:library:book: self ":    "",
+		"v1:library:book:\tself":     "",
+		"v1:library:book:\u00a0self": "",
+		"v1:library:book:\u2003self": "",
+	} {
+		for where, params := range map[string]CreateParams{
+			"beside the fields": {ID: given, Payload: map[string]any{"title": "First"}},
+			"among the fields":  {Payload: map[string]any{"id": given, "title": "First"}},
+		} {
+			params.Actor = "ana"
+			store := &capturingStore{}
+			node, err := book.Create(ctx, store, params)
+			if stored == "" {
+				require.ErrorContains(t, err, "v1:library:book:<short>", "%q %s", given, where)
+				require.Nil(t, store.written, "%q %s", given, where)
+				continue
+			}
+			require.NoError(t, err, "%q %s", given, where)
+			require.Equal(t, stored, node.ID, "%q %s", given, where)
+			require.Equal(t, stored, store.written.ID, "%q %s", given, where)
+		}
 	}
 }

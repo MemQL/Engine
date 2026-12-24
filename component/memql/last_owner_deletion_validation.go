@@ -17,9 +17,9 @@ import (
 //
 // # THE RISK
 //
-// `accountDeletionSweep` runs daily and calls `deleteUserHard`
-// unconditionally for every user whose 30-day cooldown has elapsed. If the
-// last owner were among them and nothing counted owners on the deletion path,
+// `accountDeletionSweep` runs daily and calls `deleteUserHard` for every user
+// whose 30-day cooldown has elapsed, whoever they are. If the last owner were
+// among them and nothing counted owners on the deletion path,
 // the cluster would wake up with no owner at all -- and no owner means no
 // route back to owner, because promoting somebody requires an owner.
 //
@@ -58,42 +58,61 @@ import (
 // It deliberately does NOT consult the actor. A system-actor carve-out is what
 // several sibling guards have, and it would defeat this one entirely: the
 // sweep IS a system actor, and the sweep is the caller this exists to stop.
+//
+// # AND THE REQUEST THAT COMES BEFORE IT
+//
+// A person asks for the deletion of their own account a cooldown ahead of it
+// (scheduleMyAccountDeletion). Taken from the last owner, that request would
+// promise what the sweep then refuses every night, so it is refused as well, in
+// a sentence that says what to do first. A request already on the row changes
+// nothing about its other edits: only a write that puts one there is refused.
+// Somebody who owns a client account is refused both as well, by the store
+// (account_authority_store.go).
 
 const conceptIdentityUser = "v1:identity:user"
 
 // ErrLastOwnerDeletion is returned when a write would remove the final owner.
 var ErrLastOwnerDeletion = errors.New("refusing to deactivate the cluster's last owner")
 
-// validateLastOwnerNotDeleted refuses a write that would leave no active owner.
+// CodeLastOwner is what the last owner is told when they ask for the deletion of
+// their account. A client keys its own words on it.
+const CodeLastOwner = "last_owner"
+
+// asksForDeletion reports whether a write to a person's row puts a request for
+// the deletion of their account on it: a first one, or a later one over it. The
+// write is what it changes, or the row as it leaves it.
+func asksForDeletion(stored, written map[string]any) bool {
+	at := strings.TrimSpace(stringFromAny(written["deletionScheduledAt"]))
+	return at != "" && at != strings.TrimSpace(stringFromAny(stored["deletionScheduledAt"]))
+}
+
+// validateLastOwnerNotDeleted refuses a write that would leave no active owner,
+// now or once the sweep carries out the request it makes.
 //
 // Contract:
-//   - payload does not deactivate (no `active`, or `active` true): pass. This
-//     guard is about deletion, not about every user write.
-//   - the row being deactivated is not an owner: pass.
+//   - payload does not deactivate (no `active`, or `active` true) and the write
+//     asks for no deletion: pass. This guard is about deletion, not about every
+//     user write.
+//   - the row is not an owner's: pass.
 //   - another active owner remains: pass.
 //   - it is the last active owner: refuse.
 //
-// priorRole is the role read off the prior row during the read-merge, so a
+// meta holds the role read off the prior row during the read-merge, so a
 // partial update that deactivates without re-passing `role` is still judged
 // correctly. `deleteUserHard` is exactly that shape -- it writes `active:
 // false` and nothing else.
-func (e *MemQLEngine) validateLastOwnerNotDeleted(ctx context.Context, payload map[string]any, rowID, priorRole string) error {
-	if payload == nil {
-		return nil
-	}
-	rawActive, present := payload["active"]
-	if !present {
-		return nil
-	}
-	if deactivating, ok := rawActive.(bool); !ok || deactivating {
-		// Not a deactivation. A non-bool `active` is a schema problem the
-		// validator will report; it is not this guard's to diagnose.
+func (e *MemQLEngine) validateLastOwnerNotDeleted(ctx context.Context, payload map[string]any, rowID string, meta writeMeta) error {
+	// A non-bool `active` is a schema problem the validator will report. It is
+	// not this guard's to diagnose.
+	active, stated := payload["active"].(bool)
+	deactivates := stated && !active
+	if !deactivates && !meta.asksForDeletion {
 		return nil
 	}
 
 	role := strings.ToLower(strings.TrimSpace(stringFromAny(payload["role"])))
 	if role == "" {
-		role = strings.ToLower(strings.TrimSpace(priorRole))
+		role = strings.ToLower(strings.TrimSpace(meta.priorUserRole))
 	}
 	if role != "owner" {
 		return nil
@@ -111,6 +130,14 @@ func (e *MemQLEngine) validateLastOwnerNotDeleted(ctx context.Context, payload m
 	}
 	if remaining > 0 {
 		return nil
+	}
+	if !deactivates {
+		return &BuiltinRefusal{
+			Status: 9, // FailedPrecondition
+			Code:   CodeLastOwner,
+			Sentence: rowID + " is the only active owner, so this account cannot be deleted and the request is not taken. " +
+				"Hand the ownership to somebody else first",
+		}
 	}
 
 	return fmt.Errorf(

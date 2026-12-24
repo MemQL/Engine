@@ -19,6 +19,7 @@ import (
 	"github.com/MemQL/Engine/component/identity/pat"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
 	"github.com/MemQL/Engine/component/identity/refresh"
+	"github.com/MemQL/Engine/component/identity/web"
 	"github.com/MemQL/Engine/integrations/groups"
 )
 
@@ -227,11 +228,13 @@ func (a *App) integrationsIdentity() {
 		Logger:            a.Logger,
 	}
 	rotator := &refresh.Rotator{
-		Cfg:    cfg,
-		Store:  store,
-		Issuer: svc.Issuer(),
-		Audit:  auditLogger,
-		Logger: a.Logger,
+		Cfg:      cfg,
+		Store:    store,
+		Issuer:   svc.Issuer(),
+		Accounts: a.accountChoices,
+		Doors:    identity.Doors(),
+		Audit:    auditLogger,
+		Logger:   a.Logger,
 	}
 	// Anti-abuse middleware in front of POST /auth/magic-link: a per-IP rate
 	// limit, MX-record validation and risk scoring. Each rejection emits an
@@ -288,6 +291,9 @@ func (a *App) integrationsIdentity() {
 		// The standing read's access revision, resolved by this node's engine,
 		// which puts grant resolution in place when it starts.
 		Access: a.engine,
+		// Where a person may let an assistant work: the accounts the engine
+		// says they are in, the list every client shows them.
+		Accounts: a.accountChoices,
 	}
 	// UPSTREAM FEDERATION. Wired unconditionally: both hooks are inert unless
 	// MEMQL_IDENTITY_OIDC_ENABLED is set, and the routes answer 404 without a
@@ -320,6 +326,9 @@ func (a *App) integrationsIdentity() {
 		a.Dependencies = append(a.Dependencies, life)
 	}
 	svc.SetHTTPMounter(httpSrv)
+	// The pages an assistant sends a person to. They mount nothing where the
+	// settings allow no assistant.
+	svc.SetWebMounter(&web.Server{Cfg: cfg, Doors: identity.Doors(), Logger: a.Logger})
 
 	// Personal access tokens. They live under the v1:identity:identity
 	// concept (the api_key variant); the pat package wraps the engine with
@@ -366,6 +375,20 @@ func (a *App) integrationsIdentity() {
 	a.ensureOwnerRecoveryKey(context.Background(), store)
 
 	a.startAuthActivityRetention(cfg)
+}
+
+// accountChoices is the engine's list of a person's accounts, as an assistant's
+// approval, the exchange of its code and each refresh ask for it.
+func (a *App) accountChoices(ctx context.Context, userID string) ([]identity.AccountChoice, error) {
+	accounts, err := a.engine.PersonAccounts(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	choices := make([]identity.AccountChoice, 0, len(accounts))
+	for _, account := range accounts {
+		choices = append(choices, identity.AccountChoice{ID: account.AccountID, Name: account.Name})
+	}
+	return choices, nil
 }
 
 // startAuthActivityRetention arms the daily hard-delete over

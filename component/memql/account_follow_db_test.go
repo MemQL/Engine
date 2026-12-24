@@ -128,10 +128,7 @@ func runJobUntil(t *testing.T, engine *MemQLEngine, db *bun.DB, what string, don
 		if done() {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), accountOwnershipDeadline)
-		err := engine.runAccountAssignmentBatch(ctx)
-		cancel()
-		require.NoError(t, err)
+		callTheJob(t, engine)
 	}
 	t.Fatalf("the job never got to: %s", what)
 }

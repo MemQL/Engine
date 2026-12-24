@@ -109,8 +109,10 @@ func resolveShapeBoundConcept(concepts memoryNodes.Registry, shape *ShapeDefinit
 //     ambiguous binding was a Warn on the default-projection path and
 //     nothing at all on the explicit-body path.
 //  2. Every projected PAYLOAD property must be a declared field of that
-//     concept. Row intrinsics (`row.X`, stored bare) and actor paths are out
-//     of scope here -- the actor set is closed by validateShapeBody.
+//     concept, or for a mounted folder's shape one that a folder declares under
+//     its id (one_declaration.go). Row intrinsics (`row.X`, stored bare) and
+//     actor paths are out of scope here -- the actor set is closed by
+//     validateShapeBody.
 //
 // An UNBOUND shape is skipped on purpose, not missed: the trait scaffolds in
 // dsl/common/shapes.memql (activeRowTrait, statusRowTrait, ...) are
@@ -159,7 +161,7 @@ func validateShapeConceptBindings(shapes *ShapeRegistry, concepts memoryNodes.Re
 		}
 
 		declared := make(map[string]bool, 32)
-		for _, f := range concept.DeclaredFields() {
+		for _, f := range fieldsKnownIn(concept, shape.Origin) {
 			declared[f] = true
 		}
 		for _, key := range sortedTemplateKeys(shape.Template) {

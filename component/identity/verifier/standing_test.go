@@ -189,6 +189,8 @@ func TestAFailedCheckMapsToTwoDifferentAnswers(t *testing.T) {
 // standingFixture is a real issuer and a real verifier over one signing key,
 // with the rows the verifier's checker reads.
 type standingFixture struct {
+	km   *identity.KeyManager
+	url  string // the issuer's
 	iss  *identity.JWTIssuer
 	v    *verifier.Verifier
 	rows *standingRows
@@ -204,7 +206,7 @@ func newStandingFixture(t *testing.T) *standingFixture {
 	rows := liveRows()
 	v := newVerifier(t, srv.URL)
 	v.SetStanding(verifier.SessionStanding{Source: rows})
-	return &standingFixture{iss: iss, v: v, rows: rows}
+	return &standingFixture{km: km, url: srv.URL, iss: iss, v: v, rows: rows}
 }
 
 // session mints a person's session token at the given counter.
@@ -217,8 +219,8 @@ func (f *standingFixture) session(t *testing.T, epoch int64) string {
 	return tok
 }
 
-// The credentials that carry no session pass without a read: they have no
-// row to revoke and no counter to compare, on any node.
+// The credentials that are a machine's or a terminal's pass without a read: they
+// have no row to revoke and no counter to compare, on any node.
 func TestStandingIsAskedOnlyOfAPersonsOwnSession(t *testing.T) {
 	f := newStandingFixture(t)
 	// Nothing below may be saved by the rows: there are none.
@@ -227,14 +229,12 @@ func TestStandingIsAskedOnlyOfAPersonsOwnSession(t *testing.T) {
 
 	machine, _, err := f.iss.IssueServiceAccountAccessToken(identity.ServiceAccountIssueInput{Subject: "system:deploy-gate", Label: "gate"}, now)
 	require.NoError(t, err)
-	appSession, _, err := f.iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{Subject: standingUser, Label: "run-1"}, now)
-	require.NoError(t, err)
 	badge, _, err := f.iss.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{UserId: standingUser, RoleCeiling: "writer"}, now)
 	require.NoError(t, err)
 	node, _, err := f.iss.IssueNodeAccessToken(identity.NodeIssueInput{IdentityId: "v1:identity:identity:n1", NodeId: "bff-1", NodeType: "bff"}, now)
 	require.NoError(t, err)
 
-	for name, token := range map[string]string{"service account": machine, "app session": appSession, "badge grant": badge, "node": node} {
+	for name, token := range map[string]string{"service account": machine, "badge grant": badge, "node": node} {
 		vc, err := f.v.VerifyBearer(context.Background(), token)
 		require.NoError(t, err, name)
 		assert.False(t, verifier.CarriesSession(vc), name)
@@ -248,6 +248,46 @@ func TestStandingIsAskedOnlyOfAPersonsOwnSession(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, verifier.CarriesSession(vc))
 	assert.ErrorIs(t, f.v.CheckStanding(context.Background(), vc), verifier.ErrSessionUnknown)
+}
+
+// AN APP'S RUN ACTS FOR A PERSON, SO THE PERSON IS ASKED ABOUT. Its token names no session
+// and carries no counter, which leaves one row to read: whether they are active. What they
+// may do by now is for whoever has given the run a role (component/grpc/stream_standing.go).
+func TestAnAppsRunStandsWhileItsPersonIsActive(t *testing.T) {
+	f := newStandingFixture(t)
+	token, _, err := f.iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{Subject: standingUser, Label: "run-1"}, time.Now().UTC())
+	require.NoError(t, err)
+	vc, err := f.v.VerifyBearer(context.Background(), token)
+	require.NoError(t, err)
+	assert.False(t, verifier.CarriesSession(vc))
+	overHTTP := func() *httptest.ResponseRecorder {
+		recorder, request := httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/memql/query", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		verifier.HTTPMiddleware(f.v, verifier.MiddlewareOptions{})(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(recorder, request)
+		return recorder
+	}
+
+	f.rows.revoked, f.rows.epochs[standingUser] = map[string]bool{}, 3
+	require.NoError(t, f.v.CheckStanding(context.Background(), vc))
+	sessions, people := f.rows.reads()
+	assert.Equal(t, [2]int{0, 1}, [2]int{sessions, people}, "how many sessions and people were read")
+	assert.Equal(t, http.StatusOK, overHTTP().Code)
+
+	f.rows.personErr = errors.New("statement timeout")
+	var unavailable *verifier.StandingUnavailableError
+	assert.ErrorAs(t, f.v.CheckStanding(context.Background(), vc), &unavailable)
+	assert.Equal(t, http.StatusServiceUnavailable, overHTTP().Code)
+
+	f.rows.personErr, f.rows.epochs = nil, map[string]int64{}
+	assert.ErrorIs(t, f.v.CheckStanding(context.Background(), vc), verifier.ErrPersonInactive)
+	refused := overHTTP()
+	assert.Equal(t, http.StatusUnauthorized, refused.Code)
+	assert.Contains(t, refused.Body.String(), `"code":"account_not_active"`)
+
+	f.v.SetStanding(verifier.SessionStanding{})
+	assert.ErrorAs(t, f.v.CheckStanding(context.Background(), vc), &unavailable, "no source is a check that cannot be made")
+	f.v.SetStanding(nil)
+	assert.ErrorIs(t, f.v.CheckStanding(context.Background(), vc), verifier.ErrStandingNotConfigured)
 }
 
 // THE DEFAULT IS TO REFUSE. The check this replaces was an option, and no node

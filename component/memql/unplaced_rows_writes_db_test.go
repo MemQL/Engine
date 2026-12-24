@@ -26,7 +26,7 @@ import (
 // finished a pass of bins, sheets and attachments at vt, an hour ago. A row
 // planted at vt - 1h is OLD, one the job has judged; at vt + 1m it is FRESH,
 // one the job has not judged yet. The kinds are the catalog's bin, created
-// through the rule's test domain (mountUnplacedKinds), and the tree's own
+// through the rule's test domain (mountUnplacedKinds), its sheet and its
 // attachment.
 
 // unplacedWriteBin plants a bin member owns, recording no account, whose only
@@ -43,7 +43,7 @@ func unplacedWriteBin(t *testing.T, e *MemQLEngine, id string, at time.Time) {
 // sent the file, not an owner field.
 func unplacedWriteAttachment(t *testing.T, e *MemQLEngine, id string, at time.Time) {
 	t.Helper()
-	seedRowAt(t, e, unplacedAttachment, id, "", "", "", at, map[string]any{
+	seedRowAt(t, e, catalogAttachment, id, "", "", "", at, map[string]any{
 		"fileName": id + ".txt", "fileSize": 12, "blobUrl": "https://example.test/files/" + id,
 		"mimeType": "text/plain", "status": "ready", "uploadedBy": "member",
 	})
@@ -52,7 +52,7 @@ func unplacedWriteAttachment(t *testing.T, e *MemQLEngine, id string, at time.Ti
 // unplacedWriteAttachmentEdit is a raw write over a stored attachment, the
 // surface its kind has: no mutation is bound to it.
 func unplacedWriteAttachmentEdit(t *testing.T, id, status string) string {
-	return rawInsertOf(t, unplacedAttachment, id, map[string]any{"status": status})
+	return rawInsertOf(t, catalogAttachment, id, map[string]any{"status": status})
 }
 
 // unplacedWriteNewest is the newest stored version of a row, with its own
@@ -95,7 +95,7 @@ func unplacedWritesCast(t *testing.T) (*MemQLEngine, time.Time) {
 	seedPrincipal(t, e, "own2", auth.RoleOwner)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
 	vt := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
-	for _, concept := range []string{catalogBin, catalogSheet, unplacedAttachment} {
+	for _, concept := range []string{catalogBin, catalogSheet, catalogAttachment} {
 		seedVerifiedThrough(t, e, concept, vt)
 	}
 	require.NoError(t, e.refreshUnplacedRowState(context.Background(), e.database()))
@@ -181,7 +181,7 @@ func TestARowTheJobHasNotJudgedIsWrittenAsWithNoRule(t *testing.T) {
 	require.Equal(t, "Renamed by own2", storedVersionOf(t, e, catalogBin, "bin-fresh")["name"])
 	unplacedWriteAttachment(t, e, "attachment-fresh", fresh)
 	require.NoError(t, writeOn(e, ownSession(t, e, "dev", auth.RoleDeveloper), unplacedWriteAttachmentEdit(t, "attachment-fresh", "error")))
-	require.Equal(t, "error", storedVersionOf(t, e, unplacedAttachment, "attachment-fresh")["status"])
+	require.Equal(t, "error", storedVersionOf(t, e, catalogAttachment, "attachment-fresh")["status"])
 
 	// A row that records an account is no leftover, however old.
 	seedRowAt(t, e, catalogBin, "bin-self", "ownerUserId", userRef("member"), "self", old, map[string]any{"name": "bin-self"})
@@ -203,11 +203,11 @@ func TestACreateIsNotJudged(t *testing.T) {
 	require.NoError(t, writeOn(e, own2(), `mutation createBin(binId: "bin-new", name: "New")`))
 	require.Equal(t, "New", storedVersionOf(t, e, catalogBin, "bin-new")["name"])
 	// Nor on a kind with no owner for the rule to admit.
-	require.NoError(t, writeOn(e, own2(), rawInsertOf(t, unplacedAttachment, "attachment-new", map[string]any{
+	require.NoError(t, writeOn(e, own2(), rawInsertOf(t, catalogAttachment, "attachment-new", map[string]any{
 		"fileName": "new.txt", "blobUrl": "https://example.test/files/attachment-new", "mimeType": "text/plain",
 		"status": "processing", "uploadedBy": "own2",
 	})))
-	require.Equal(t, "processing", storedVersionOf(t, e, unplacedAttachment, "attachment-new")["status"])
+	require.Equal(t, "processing", storedVersionOf(t, e, catalogAttachment, "attachment-new")["status"])
 }
 
 func TestAnUndeclaredLeftoverIsRefusedToEverybodyButThePrimaryOwnerAndTheCluster(t *testing.T) {
@@ -229,7 +229,7 @@ func TestAnUndeclaredLeftoverIsRefusedToEverybodyButThePrimaryOwnerAndTheCluster
 	for i, tc := range people {
 		id := fmt.Sprintf("attachment-refused-%d", i)
 		unplacedWriteAttachment(t, e, id, old)
-		before := unplacedWriteNewest(t, e, unplacedAttachment, id)
+		before := unplacedWriteNewest(t, e, catalogAttachment, id)
 		require.ErrorIs(t, writeOn(e, tc.ctx(), unplacedWriteAttachmentEdit(t, id, "error")), ErrUnplacedRowRefused, "%s changed a leftover", tc.name)
 		requireUnplacedWriteLeftNoVersion(t, e, before, tc.name)
 	}
@@ -245,7 +245,7 @@ func TestAnUndeclaredLeftoverIsRefusedToEverybodyButThePrimaryOwnerAndTheCluster
 		id := fmt.Sprintf("attachment-accepted-%d", i)
 		unplacedWriteAttachment(t, e, id, old)
 		require.NoError(t, writeOn(e, tc.ctx(), unplacedWriteAttachmentEdit(t, id, "error")), "%s was refused a leftover", tc.name)
-		require.Equal(t, "error", storedVersionOf(t, e, unplacedAttachment, id)["status"], tc.name)
+		require.Equal(t, "error", storedVersionOf(t, e, catalogAttachment, id)["status"], tc.name)
 	}
 
 	// A fresh one is written by everybody, as with no rule.
@@ -277,8 +277,8 @@ func TestTheWriteAndTheReadAgree(t *testing.T) {
 	}{
 		{catalogBin, vt.Add(-time.Hour), unplacedWriteBin, func(id string) string { return renameBinCall(t, id, "Renamed") }},
 		{catalogBin, vt.Add(time.Minute), unplacedWriteBin, func(id string) string { return renameBinCall(t, id, "Renamed") }},
-		{unplacedAttachment, vt.Add(-time.Hour), unplacedWriteAttachment, func(id string) string { return unplacedWriteAttachmentEdit(t, id, "error") }},
-		{unplacedAttachment, vt.Add(time.Minute), unplacedWriteAttachment, func(id string) string { return unplacedWriteAttachmentEdit(t, id, "error") }},
+		{catalogAttachment, vt.Add(-time.Hour), unplacedWriteAttachment, func(id string) string { return unplacedWriteAttachmentEdit(t, id, "error") }},
+		{catalogAttachment, vt.Add(time.Minute), unplacedWriteAttachment, func(id string) string { return unplacedWriteAttachmentEdit(t, id, "error") }},
 	}
 	actors := []struct {
 		name string

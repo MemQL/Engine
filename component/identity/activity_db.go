@@ -25,7 +25,7 @@ type ActivitySink struct {
 // WriteAuditEvent implements AuditDBSink.
 //
 // THE ACTOR IS BORROWED, and that is the load-bearing part. authActivity
-// declares @rowAuthz(owner="actorUserId", clusterOwner), so createAuthActivity
+// declares @rowAuthz(owner="actorUserId", gatedQueries), so createAuthActivity
 // stamps the owner field from actor.userId and never accepts it from args --
 // TestDeclaredOwnerFieldsAreServerStamped hard-fails any declared owner field a
 // mutation writes from caller args, and its exemption list is empty.
@@ -38,12 +38,13 @@ type ActivitySink struct {
 // here can name a user the caller could not: the id comes off a session row the
 // verification path already resolved, never off a request field.
 //
-// A blank ActorUserId leaves the context untouched (ContextWithUserActor
-// returns it unchanged), so the row lands with an empty owner and is a cluster
-// owner's to read. That is the session_not_found case, where nothing resolved
-// and there is no user to attribute the attempt to.
+// AN EVENT THAT NAMES NOBODY IS LEFT, because a row of this log is always
+// somebody's. That is the session_not_found case, where nothing resolved and there
+// is no user to attribute the attempt to. Anybody can make one without signing in,
+// as often as they like. So it is on the node's own log alone, and the engine is
+// not asked: its refusal would read there like a fault of the node.
 func (s *ActivitySink) WriteAuditEvent(ctx context.Context, ev AuditEvent) error {
-	if s == nil || s.Engine == nil {
+	if s == nil || s.Engine == nil || strings.TrimSpace(ev.ActorUserId) == "" {
 		return nil
 	}
 	if ev.OccurredAt.IsZero() {
@@ -51,10 +52,7 @@ func (s *ActivitySink) WriteAuditEvent(ctx context.Context, ev AuditEvent) error
 	}
 	activityId := id.NewShortId()
 
-	writeCtx := ctx
-	if strings.TrimSpace(ev.ActorUserId) != "" {
-		writeCtx = auth.ContextWithUserActor(ctx, ev.ActorUserId)
-	}
+	writeCtx := auth.ContextWithUserActor(ctx, ev.ActorUserId)
 	// INTERNAL ORIGIN, and it is not optional. createAuthActivity is
 	// @serverOnly, auth.OriginFromContext DEFAULTS to OriginClient, and
 	// component/memql/engine.go refuses a @serverOnly construct on any origin
@@ -78,10 +76,10 @@ func (s *ActivitySink) WriteAuditEvent(ctx context.Context, ev AuditEvent) error
 // mutations shipped rendering a form the parser had rejected for months
 // (memql#4256).
 //
-// TargetId carries the session id: every activity writer sets TargetType
-// "session", so reusing the field keeps one AuditEvent shape across both
-// streams instead of adding a second session-id member that only one sink
-// reads.
+// An event about a session carries the session's id in TargetId, so reusing the
+// field keeps one AuditEvent shape across both streams instead of adding a second
+// session-id member that only one sink reads. A request with a personal access
+// token is about the token and has no session. ActorIdentity names the token.
 func (s *ActivitySink) statementFor(ev AuditEvent, activityId string) string {
 	var b strings.Builder
 	b.WriteString(`mutation createAuthActivity(`)
@@ -89,7 +87,9 @@ func (s *ActivitySink) statementFor(ev AuditEvent, activityId string) string {
 	writeKVString(&b, "occurredAt", ev.OccurredAt.UTC().Format(time.RFC3339Nano), false)
 	writeKVString(&b, "action", ev.Action, false)
 	writeKVString(&b, "outcome", string(ev.Outcome), false)
-	writeKVStringOpt(&b, "sessionId", ev.TargetId)
+	if ev.TargetType == "session" {
+		writeKVStringOpt(&b, "sessionId", ev.TargetId)
+	}
 	writeKVStringOpt(&b, "actorEmail", ev.ActorEmail)
 	writeKVStringOpt(&b, "actorRole", ev.ActorRole)
 	writeKVStringOpt(&b, "actorIdentityId", ev.ActorIdentity)

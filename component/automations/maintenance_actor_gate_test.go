@@ -55,8 +55,16 @@ func TestMaintenanceAutomationsAreArgued(t *testing.T) {
 	// its create on the probe being empty, so a probe that cannot see the row
 	// reports "absent" and the seed runs again on every boot, overwriting the
 	// name a person typed into the first-run card.
+	//
+	// bootstrapCluster is seedSelfAccount's case again: v1:cluster:cluster:self
+	// has no owner either, its concept is read from admin up, and the create is
+	// gated on the probe being empty. pruneStaleClusterNodes is a sweep: it
+	// reads every node of the deployment, and no node has an owner whose
+	// authority could be borrowed.
 	want := []string{
 		"auditEventRetentionSweep",
+		"bootstrapCluster",
+		"pruneStaleClusterNodes",
 		// reclaimClosedChunkSpace is not a cross-owner read: the closed-chunk
 		// compaction reads no row through the graph (it sums column sizes and
 		// rewrites a chunk's storage as it stands), and what needs the

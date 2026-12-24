@@ -12,6 +12,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/pat"
 	"github.com/MemQL/Engine/core/num"
 )
@@ -34,11 +35,13 @@ const (
 // metrics ReasonUnknownKID so the auth-reject-rate alert can name it.
 var ErrUnknownKID = errors.New("verifier: unknown kid")
 
-// JWT `class` claim values. Duplicated from
-// component/identity.Class* constants so the verifier package
-// doesn't need to import the identity package (which would invert
-// the layering -- identity is the issuer, verifier is the per-node
-// reader). See #105 / #109.
+// errNotAnAssistant is VerifyAssistant's answer to a good token of another
+// class.
+var errNotAnAssistant = errors.New("verifier: not an assistant's token")
+
+// JWT `class` claim values, as component/identity.Class* mints them.
+// Repeated here so a per-node reader can switch on a class without
+// importing the issuer. See #105 / #109.
 const (
 	ClassUser           = "user"
 	ClassNode           = "node"
@@ -48,6 +51,9 @@ const (
 	// from every other machine class. See component/identity.ClassAppSession
 	// for the full reason.
 	ClassAppSession = "app_session"
+	// ClassAssistant is a named assistant's token. VerifyBearer refuses it and
+	// VerifyAssistant accepts no other. See component/identity.ClassAssistant.
+	ClassAssistant = "assistant"
 )
 
 // VerifiedClaims is the unified shape both the JWT and PAT paths
@@ -88,6 +94,14 @@ type VerifiedClaims struct {
 	// to impersonate another.
 	NodeId   string
 	NodeType string
+	// Door, Assistant, Account and AccountName are populated for
+	// Class == ClassAssistant tokens: the one address that honours the token,
+	// the assistant's label, and the one account the connection works in.
+	// Empty for any other class.
+	Door        string
+	Assistant   string
+	Account     string
+	AccountName string
 
 	// ClaimsMap is the value handed to auth.ContextWithClaims +
 	// auth.BuildTokenInfo. Reflects the original JWT body for the
@@ -180,6 +194,20 @@ func New(cfg Config, cache *JWKSCache, patVerifier PATVerifier, logger *slog.Log
 // VerifyBearer validates a bearer token and returns the unified
 // claims shape. PAT tokens (mql_pat_*) route through PATVerifier;
 // everything else is treated as a JWT.
+//
+// IT TAKES THE CLASSES OF TOKEN IT NAMES, AND NO OTHER: a person's (a token that
+// names no class is one), a node's, a service account's, an app session's and a
+// badge grant's. An assistant's token is refused. So is one of a class this node
+// does not know: a newer sign-in node signed it, and what its holder may do is
+// not known here. The refusal is identity.ErrNotAPersonsSession, so no place
+// that asks who is calling has to remember to refuse such a token.
+//
+// A token is told so only once its signature, issuer, audience and times are
+// good. Any other gets the error every bad token gets, an assistant's for the
+// instance's own audience too (identity.CheckAudience). The error names the
+// token's class, person and session, for the log of the place that asked: it
+// gets no claims to read them from. VerifyAssistant is the one function that
+// accepts an assistant's.
 func (v *Verifier) VerifyBearer(ctx context.Context, token string) (*VerifiedClaims, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -194,7 +222,42 @@ func (v *Verifier) VerifyBearer(ctx context.Context, token string) (*VerifiedCla
 	if pat.IsPATToken(token) {
 		return v.verifyPAT(ctx, token)
 	}
-	return v.verifyJWT(ctx, token)
+	vc, err := v.verifyJWT(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	switch vc.Class {
+	case ClassUser, ClassNode, ClassServiceAccount, ClassAppSession, identity.ClassBadge:
+		return vc, nil
+	}
+	return nil, fmt.Errorf("verifier: a token of class %q is not accepted here (person %s, session %s): %w",
+		vc.Class, vc.UserId, vc.SessionId, identity.ErrNotAPersonsSession)
+}
+
+// VerifyAssistant validates an assistant's token (ClassAssistant) and accepts
+// no other credential. It is for the one door that takes such a token, and it
+// is the caller's to check that the token names that door, and that its
+// session still stands (CheckStanding).
+//
+// A token that leaves out its door, label, account, person or session is
+// refused, so whoever is handed these claims never meets an empty one.
+func (v *Verifier) VerifyAssistant(ctx context.Context, token string) (*VerifiedClaims, error) {
+	vc, err := v.verifyJWT(ctx, strings.TrimSpace(token))
+	if err != nil {
+		return nil, err
+	}
+	if vc.Class != ClassAssistant {
+		return nil, errNotAnAssistant
+	}
+	// stringClaim reads an empty, blank or non-string claim as "".
+	for _, part := range []struct{ name, value string }{
+		{"door", vc.Door}, {"label", vc.Assistant}, {"account", vc.Account}, {"person", vc.UserId}, {"session", vc.SessionId},
+	} {
+		if part.value == "" {
+			return nil, fmt.Errorf("verifier: the assistant's token names no %s", part.name)
+		}
+	}
+	return vc, nil
 }
 
 func (v *Verifier) verifyPAT(ctx context.Context, token string) (*VerifiedClaims, error) {
@@ -268,7 +331,7 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 		return ed25519.PublicKey(pub), nil
 	},
 		jwt.WithIssuer(v.issuer),
-		jwt.WithAudience(v.audience),
+		jwt.WithAudience(v.audience, identity.AssistantAudience(v.audience)),
 		jwt.WithValidMethods([]string{"EdDSA"}),
 		jwt.WithLeeway(30*time.Second),
 		jwt.WithTimeFunc(func() time.Time { return now }),
@@ -288,10 +351,18 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 
 	// Resolve the class claim with the backward-compat fallback:
 	// missing -> ClassUser. Centralized so downstream filters can
-	// switch on it without re-applying the fallback.
+	// switch on it without re-applying the fallback. A class that is not a
+	// string is not a missing one: the token is malformed.
+	if _, isString := cm["class"].(string); !isString && cm["class"] != nil {
+		return nil, errors.New("verifier: the class claim is not a string")
+	}
 	class := stringClaim(cm, "class")
 	if class == "" {
 		class = ClassUser
+	}
+	audience, _ := mc.GetAudience() // the parser has read it: it refuses one it cannot read
+	if err := identity.CheckAudience(class, audience, v.audience); err != nil {
+		return nil, fmt.Errorf("verifier: validate token: %w", err)
 	}
 	out := &VerifiedClaims{
 		UserId:          stringClaim(cm, "sub"),
@@ -304,6 +375,10 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 		Class:           class,
 		NodeId:          stringClaim(cm, "node_id"),
 		NodeType:        stringClaim(cm, "node_type"),
+		Door:            stringClaim(cm, "door"),
+		Assistant:       stringClaim(cm, "assistant"),
+		Account:         stringClaim(cm, "account"),
+		AccountName:     stringClaim(cm, "account_name"),
 		Source:          SourceJWT,
 		ClaimsMap:       cm,
 	}
@@ -353,8 +428,8 @@ type verifiedClaimsKey struct{}
 // recoverable from the claims map for a credential that is not a JWT.
 //
 // Absent on any context this package did not attach to: a stream admitted by
-// the operator, service-account or anonymous interceptors carries none, and
-// has no session to re-check.
+// the operator or the anonymous interceptor carries none, and there is nobody
+// to ask about.
 func VerifiedFromContext(ctx context.Context) (*VerifiedClaims, bool) {
 	if ctx == nil {
 		return nil, false

@@ -37,3 +37,49 @@ func TestARelyingPartyRefusesAnUnusableName(t *testing.T) {
 		}
 	}
 }
+
+// ===========================================================================
+// The sign-in node's own pages
+// ===========================================================================
+
+// Each door has one origin for them. A page is drawn there and a touch counts
+// only there, so where there is no such origin there is "", which is no page's.
+func TestSignInOriginIsWhereADoorsPeopleTouchTheirPasskeys(t *testing.T) {
+	const issuer = "https://identity.example.test"
+	for _, tc := range []struct{ baseURL, reservedName, want string }{
+		{issuer, "", issuer},
+		{issuer + "/", "", issuer},
+		{"http://localhost:8080", "", "http://localhost:8080"},
+		{issuer, "memql.acme.test", "https://id.memql.acme.test"},
+		{"", "", ""},
+		{"identity.example.test", "", ""},
+		{issuer, "acme", ""},
+	} {
+		if got := SignInOrigin(tc.baseURL, tc.reservedName); got != tc.want {
+			t.Errorf("SignInOrigin(%q, %q) = %q, want %q", tc.baseURL, tc.reservedName, got, tc.want)
+		}
+	}
+}
+
+// The proxy in front of the node has the port and the scheme, and a host may be
+// written in capitals or with the dot a full name ends in. None of that makes it
+// another host.
+func TestOnHostComparesNamesAlone(t *testing.T) {
+	for _, tc := range []struct {
+		origin, host string
+		want         bool
+	}{
+		{"https://id.memql.acme.test", "id.memql.acme.test", true},
+		{"https://ID.memql.acme.test:8443", "id.memql.acme.test", true},
+		{"http://id.memql.acme.test", "ID.memql.acme.test.:443", true},
+		{"http://[::1]:8080", "[::1]", true},
+		{"https://id.memql.acme.test", "app.memql.acme.test", false},
+		{"https://id.memql.acme.test", "id.memql.acme.test.other.test", false},
+		{"https://id.memql.acme.test", "", false},
+		{"", "", false}, // "" is no page's origin, and no host
+	} {
+		if got := OnHost(tc.origin, tc.host); got != tc.want {
+			t.Errorf("OnHost(%q, %q) = %v, want %v", tc.origin, tc.host, got, tc.want)
+		}
+	}
+}

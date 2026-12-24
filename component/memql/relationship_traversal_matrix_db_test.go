@@ -89,6 +89,7 @@ const (
 //     declared from both ends and satisfy it.
 const traversalFixtureConcepts = `/// Fixture container. Declares the INCOMING side of a parent relationship,
 /// so childOf(folder) resolves.
+@rowAuthz(clusterOwner)
 concept folder {
   label string @description("Human label, so fixture rows are legible in a failure dump.")
 
@@ -97,6 +98,7 @@ concept folder {
 
 /// The fixture's workhorse row: outgoing parent, outgoing references and
 /// outgoing payload-sourced createdBy, all on scalar fields.
+@rowAuthz(clusterOwner)
 concept doc {
   folderId  string @description("The v1:reltrav:folder.id this doc hangs off.")
   authorId  string @description("The v1:reltrav:person.id this doc interacts with.")
@@ -110,6 +112,7 @@ concept doc {
 
 /// The far side of doc's references / createdBy edges and of roster's owns
 /// edge. Three INCOMING declarations -- the reverse-lookup shape.
+@rowAuthz(clusterOwner)
 concept person {
   label string @description("Human label.")
 
@@ -119,6 +122,7 @@ concept person {
 }
 
 /// owns over a SCALAR field, outgoing. The reverse of person's owns edge.
+@rowAuthz(clusterOwner)
 concept roster {
   ownerPersonId string @description("The v1:reltrav:person.id this roster is owned by.")
   label         string @description("Human label.")
@@ -128,6 +132,7 @@ concept roster {
 
 /// owns over an ARRAY field, outgoing. Exercises extractStringValueOrArrayFromMap's
 /// []any branch, which the scalar roster above never reaches.
+@rowAuthz(clusterOwner)
 concept team {
   memberIds []string @description("The v1:reltrav:person.ids this team owns.")
   label     string   @description("Human label.")
@@ -139,6 +144,7 @@ concept team {
 /// this, and contains is outgoing-only by construction (normalizeRelationshipDefinition
 /// rejects the incoming form).
 @type("collection")
+@rowAuthz(clusterOwner)
 concept bundle {
   memberIds []string @description("The v1:reltrav:doc.ids this bundle contains.")
   label     string   @description("Human label.")
@@ -148,6 +154,7 @@ concept bundle {
 
 /// alias -- a reference row pointing at its canonical doc.
 @type("reference")
+@rowAuthz(clusterOwner)
 concept docAlias {
   targetId string @description("The v1:reltrav:doc.id this alias names.")
   label    string @description("Human label.")
@@ -158,6 +165,7 @@ concept docAlias {
 /// equals -- the sibling of alias, resolved by the same function under a
 /// different relationship type.
 @type("reference")
+@rowAuthz(clusterOwner)
 concept docMirror {
   sameAsId string @description("The v1:reltrav:doc.id this mirror equals.")
   label    string @description("Human label.")
@@ -169,6 +177,7 @@ concept docMirror {
 /// reserved payload field, so deriveRelationshipFieldSource routes it to the
 /// MemoryNodes column rather than the payload -- the FieldSourceTable branch
 /// of resolveCreatedBy, which the payload-sourced doc/person pair never reaches.
+@rowAuthz(clusterOwner)
 concept signer {
   label string @description("Human label.")
 
@@ -176,6 +185,7 @@ concept signer {
 }
 
 /// A row whose creator is named by the createdBy COLUMN, not by a payload field.
+@rowAuthz(clusterOwner)
 concept auditEntry {
   label string @description("Human label.")
 
@@ -185,6 +195,7 @@ concept auditEntry {
 /// squad/cadet is owns declared from both ends over an ARRAY field; the
 /// incoming half is the subject of
 /// traversalOwnsIncomingArrayFieldFindsEveryOwner.
+@rowAuthz(clusterOwner)
 concept squad {
   memberIds []string @description("The v1:reltrav:cadet.ids this squad owns.")
   label     string   @description("Human label.")
@@ -193,6 +204,7 @@ concept squad {
 }
 
 /// The reverse-lookup side of squad.memberIds.
+@rowAuthz(clusterOwner)
 concept cadet {
   label string @description("Human label.")
 

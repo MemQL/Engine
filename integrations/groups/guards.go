@@ -7,21 +7,16 @@ package groups
 // whole security argument of this package: the caller's authority decides, the
 // engine's identity writes, and nothing in between can widen the first.
 //
-// # Where a builtin's caller gate lives, and it is TWO PLACES
+// # Where a builtin's caller gate lives
 //
-// A builtin's annotation set carries no `@requiresRank`, so an actor-RANK
-// floor has to live in the handler. It DOES carry `@requiresCapability` (epic
-// memql#5288): the builtin executor asks that question itself, before the
-// handler runs, because a top-level builtin call returns from the engine's own
-// branch before the plan-level refusal does.
-//
-// So the five person-facing verbs check their capability HERE, where the same
-// pass also reads the rank rule and the target's row; and the two
-// account-lifecycle builtins -- groupEnsureForAccount, groupArchiveForAccount
-// -- declare theirs in dsl/identity/builtins.memql, because the engine's gate
-// passes INTERNAL ORIGIN and their only callers are the engine itself. Nothing
-// in this package is gated by the absence of `@sdk`, which is a generator
-// marker with no engine effect.
+// IN ITS HANDLER, for every builtin of this package. The person-facing verbs
+// check their capability HERE, where the same pass also reads the rank rule and
+// the target's row; an annotation could ask neither of those. The lifecycle's
+// builtins (ensure.go, setup.go) are the server's: their handlers ask for
+// INTERNAL ORIGIN and for nothing else, because the automations and the sweeps
+// that call them are no principals and hold no capability. Nothing in this
+// package is gated by the absence of `@sdk`, which is a generator marker with
+// no engine effect.
 //
 // The codes below are constants rather than sentences because they are the
 // contract a client keys its copy on: a refusal that reworded would still be
@@ -138,7 +133,8 @@ func (c caller) requireCapability(ctx context.Context, verb string) error {
 //
 // An OWNER target is refused for anyone but an owner, the carve-out
 // canManagePrincipal makes for the same reason: rank alone would admit a
-// custom role authored above owner.
+// custom role authored above owner. So is somebody whose role this node does
+// not know, which is auth.CompareRank's rule.
 func (c caller) requireTargetBelow(targetUserID, targetRole string) error {
 	slug := strings.ToLower(strings.TrimSpace(targetRole))
 	targetIsOwner := slug == string(auth.RoleOwner)
@@ -146,7 +142,8 @@ func (c caller) requireTargetBelow(targetUserID, targetRole string) error {
 		return refusal(CodeRankNotBelowCaller,
 			fmt.Sprintf("%s holds the owner role, and only an owner may place or remove an owner", targetUserID))
 	}
-	if auth.RoleRank(auth.Role(slug)) < c.rank {
+	actor := auth.Principal{UserId: c.userID, Rank: c.rank, IsOwner: c.isOwner}
+	if auth.CompareRank(actor, auth.PrincipalOf(targetUserID, slug)) > 0 {
 		return nil
 	}
 	return refusal(CodeRankNotBelowCaller,

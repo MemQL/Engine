@@ -32,6 +32,13 @@ const (
 	seedWriteBaseBackoff = 300 * time.Millisecond
 )
 
+// What a sweep could not do is tried again after seedRetryFirst, and from then
+// on after twice as long each time, up to seedRetryMost. See tryAgain.
+const (
+	seedRetryFirst = 5 * time.Second
+	seedRetryMost  = time.Minute
+)
+
 // seedMaterializerActor is the synthetic actor every materializer
 // mutation runs as. Mutations require an actor (for createdBy
 // stamping); the materializer runs from a Go startup goroutine with
@@ -80,9 +87,11 @@ func systemActorContext(ctx context.Context) context.Context {
 
 // ContextAsInstance is the context of the instance's own work under a system
 // actor of the caller's naming, such as "system:app:<name>": the context the
-// start-up seeding runs under, owned by no person and holding no rank. A read
-// under it sees every row, so it is for trusted work only, such as an app
-// serving what it has published. An actor outside "system:" is refused.
+// start-up seeding runs under, owned by no person and holding no rank. It is for
+// trusted work only, such as an app serving what it has published. A read under
+// it goes by the kind's rule like anybody's, with the owner role: it sees every row
+// of a kind that ShowsTheInstanceEveryRow, and of any other some of them or none.
+// An actor outside "system:" is refused.
 func ContextAsInstance(ctx context.Context, actor string) (context.Context, error) {
 	actor = strings.TrimSpace(actor)
 	if !auth.IsSystemActorId(actor) || actor == strings.TrimSpace(seedMaterializerActor) {
@@ -153,19 +162,82 @@ type SeedMaterializer struct {
 	mu          sync.Mutex
 	started     bool
 	unsubscribe func()
+	// stopTrying ends what is still tried again, and trying is that of the
+	// sweep. retryFirst and retryMost are seedRetryFirst and seedRetryMost:
+	// nothing sets them outside a test.
+	stopTrying            context.CancelFunc
+	trying                sync.WaitGroup
+	retryFirst, retryMost time.Duration
 }
 
 // NewSeedMaterializer wires a materializer to the engine + registry.
 // Both must be non-nil; the materializer doesn't usefully exist
 // without a write path or a list of seeds.
 func NewSeedMaterializer(engine *MemQLEngine, registry *SeedRegistry) *SeedMaterializer {
-	return &SeedMaterializer{engine: engine, registry: registry}
+	return &SeedMaterializer{engine: engine, registry: registry, retryFirst: seedRetryFirst, retryMost: seedRetryMost}
+}
+
+// undone is a piece of a sweep that could not be done: what it is, why, and how
+// it is tried again, which answers what is left of it then.
+type undone struct {
+	what  string
+	why   error
+	again func(context.Context) []undone
+}
+
+// attempt does one thing, which is itself what is left when it fails.
+func attempt(ctx context.Context, what string, thing func(context.Context) error) []undone {
+	err := thing(ctx)
+	if err == nil {
+		return nil
+	}
+	return []undone{{what, err, func(ctx context.Context) []undone { return attempt(ctx, what, thing) }}}
+}
+
+// tryAgain does what a sweep has left until nothing is, for as long as ctx
+// lasts. THE LOG NAMES WHAT IS LEFT, AND WHY, once: when this begins, and when it
+// is no longer the same. So a row that can never be written, or never be looked
+// at, is named there and not repeated. One more line says that nothing is left.
+//
+// What is still to be written counts for the catalog as the program ships it
+// (rbac_catalog_shipped.go), and each round may have written some: so the
+// catalog's rows are read again after it.
+func (m *SeedMaterializer) tryAgain(ctx context.Context, left []undone) {
+	logger, named := m.engine.Logger, ""
+	for wait := m.retryFirst; len(left) > 0; wait = min(2*wait, m.retryMost) {
+		var names, reasons []string
+		for _, u := range left {
+			names, reasons = append(names, u.what), append(reasons, u.what+": "+u.why.Error())
+		}
+		if now := strings.Join(names, "\n"); now != named && ctx.Err() == nil {
+			named = now
+			if logger != nil {
+				logger.Warn("seed materializer: not everything could be done; what is left is tried again until it is",
+					"count", len(left), "left", reasons, "next", wait.String())
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		todo := left
+		left = nil
+		for _, u := range todo {
+			left = append(left, u.again(ctx)...)
+		}
+		m.engine.globalSeedsSwept()
+	}
+	if named != "" && logger != nil {
+		logger.Info("seed materializer: what was left is done")
+	}
 }
 
 // Start runs the startup sweep + sets up the runtime user-create
 // hook. Idempotent (calling twice is a no-op). The sweep is
-// synchronous; it returns once every seed has been materialized
-// (or skipped with a logged error).
+// synchronous; it returns once every seed has been materialized or
+// has failed to be. What failed is tried again, by tryAgain, for as
+// long as the engine runs, and not only for as long as ctx lasts.
 func (m *SeedMaterializer) Start(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -191,59 +263,21 @@ func (m *SeedMaterializer) Start(ctx context.Context) error {
 	}
 
 	// Global seeds first -- they don't depend on user state.
+	var left []undone
 	for _, def := range allSeeds {
-		if def.Scope != "global" {
-			continue
-		}
-		if err := m.materializeGlobal(ctx, def); err != nil {
-			if logger != nil {
-				logger.Error("seed materializer: global materialization failed",
-					"seed", def.Name, "concept", def.UseConcept, "error", err)
-			}
-			continue
-		}
-		if logger != nil {
-			// One line per seed on every boot sweep, so Debug.
-			logger.Debug("seed materializer: global row written",
-				"seed", def.Name, "concept", def.UseConcept)
+		if def.Scope == "global" {
+			left = append(left, attempt(ctx, "seed "+def.Name, func(ctx context.Context) error { return m.materializeGlobal(ctx, def) })...)
 		}
 	}
+	m.engine.globalSeedsSwept()
 
 	// Per-user seeds: walk the existing user list and materialize each.
 	if len(perUser) > 0 {
-		users, err := m.listUserIds(ctx)
-		if err != nil {
-			if logger != nil {
-				logger.Error("seed materializer: failed to list users for startup sweep",
-					"error", err)
-			}
-		} else {
-			if logger != nil {
-				logger.Info("seed materializer: per-user sweep",
-					"userCount", len(users),
-					"perUserSeedCount", len(perUser),
-					"rowsToWrite", len(users)*len(perUser))
-			}
-			rowsWritten := 0
-			for _, userId := range users {
-				for _, def := range perUser {
-					if err := m.materializePerUser(ctx, def, userId); err != nil {
-						if logger != nil {
-							logger.Error("seed materializer: per-user materialization failed",
-								"seed", def.Name, "userId", userId, "error", err)
-						}
-						continue
-					}
-					rowsWritten++
-				}
-			}
-			if logger != nil {
-				logger.Info("seed materializer: per-user sweep complete",
-					"rowsWritten", rowsWritten,
-					"expected", len(users)*len(perUser))
-			}
-		}
+		left = append(left, m.sweepUsers(ctx)...)
 	}
+
+	running, stop := context.WithCancel(m.engine.lifetime())
+	m.stopTrying = stop
 
 	// Runtime hook: re-run perUser materialization on every new user.
 	if bus := m.engine.EventBus(); bus != nil && len(perUser) > 0 {
@@ -258,14 +292,7 @@ func (m *SeedMaterializer) Start(ctx context.Context) error {
 				// canceled by Start's ctx going away. The bus's
 				// own lifecycle wraps this.
 				bgCtx := context.Background()
-				for _, def := range m.registry.PerUser() {
-					if err := m.materializePerUser(bgCtx, def, userId); err != nil {
-						if logger != nil {
-							logger.Warn("seed materializer: per-user runtime materialization failed",
-								"seed", def.Name, "userId", userId, "error", err)
-						}
-					}
-				}
+				m.tryAgain(running, m.seedsOfUser(bgCtx, userId))
 			},
 		)
 	}
@@ -278,21 +305,10 @@ func (m *SeedMaterializer) Start(ctx context.Context) error {
 	//
 	// Idempotent by the derived id rather than by this call site, so it is
 	// a read per account and no writes on every boot after the first.
-	// Best-effort: a failure is logged, boot continues.
-	if report, err := m.reconcileAccountGroups(ctx); err != nil {
-		if logger != nil {
-			logger.Warn("seed materializer: account group backfill failed", "error", err)
-		}
-	} else if logger != nil {
-		if len(report.Errors) > 0 {
-			logger.Warn("seed materializer: account group backfill had per-account failures",
-				"scanned", report.Scanned, "created", report.Created, "errors", report.Errors)
-		} else if report.Created > 0 {
-			logger.Info("seed materializer: account group backfill",
-				"scanned", report.Scanned, "created", report.Created)
-		}
-	}
+	// Best-effort: boot continues past a failure, which is tried again.
+	left = append(left, m.sweepAccounts(ctx)...)
 
+	m.trying.Go(func() { m.tryAgain(running, left) })
 	m.started = true
 	if logger != nil {
 		logger.Info("seed materializer: startup sweep complete",
@@ -302,11 +318,42 @@ func (m *SeedMaterializer) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop tears down the runtime event subscription. Safe to call
+// sweepUsers writes the seeds of every user there is.
+func (m *SeedMaterializer) sweepUsers(ctx context.Context) (left []undone) {
+	users, err := m.listUserIds(ctx)
+	if err != nil {
+		return []undone{{"the per-user seeds", err, m.sweepUsers}}
+	}
+	for _, userId := range users {
+		left = append(left, m.seedsOfUser(ctx, userId)...)
+	}
+	if m.engine.Component != nil && m.engine.Logger != nil {
+		m.engine.Logger.Info("seed materializer: per-user sweep",
+			"userCount", len(users),
+			"perUserSeedCount", len(m.registry.PerUser()),
+			"left", len(left))
+	}
+	return left
+}
+
+// seedsOfUser writes one user's seeds.
+func (m *SeedMaterializer) seedsOfUser(ctx context.Context, userId string) (left []undone) {
+	for _, def := range m.registry.PerUser() {
+		left = append(left, attempt(ctx, "seed "+def.Name+" of "+userId, func(ctx context.Context) error { return m.materializePerUser(ctx, def, userId) })...)
+	}
+	return left
+}
+
+// Stop tears down the runtime event subscription, and returns when
+// nothing of the sweep is tried again any more. Safe to call
 // without Start.
 func (m *SeedMaterializer) Stop(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopTrying != nil {
+		m.stopTrying()
+		m.trying.Wait()
+	}
 	if m.unsubscribe != nil {
 		m.unsubscribe()
 		m.unsubscribe = nil
@@ -327,7 +374,17 @@ func (m *SeedMaterializer) materializeGlobal(ctx context.Context, def *SeedDefin
 		return fmt.Errorf("global seed %q must declare a string `id` field", def.Name)
 	}
 	args := buildArgsFromBody(def.Body, def.UseConcept, idVal.str, "")
-	if m.seedRowIsCurrent(ctx, def, idVal.str, args) {
+	return m.writeUnlessCurrent(ctx, def, idVal.str, args)
+}
+
+// writeUnlessCurrent writes a seed's row, unless it stands there as the seed has
+// it already.
+func (m *SeedMaterializer) writeUnlessCurrent(ctx context.Context, def *SeedDefinition, rowId string, args map[string]any) error {
+	current, err := m.seedRowIsCurrent(ctx, def, rowId, args)
+	if err != nil {
+		return fmt.Errorf("look at the row: %w", err)
+	}
+	if current {
 		return nil
 	}
 	ctx = provenance.ContextWithProvenance(ctx, provenance.Seed(def.Name))
@@ -338,59 +395,52 @@ func (m *SeedMaterializer) materializeGlobal(ctx context.Context, def *SeedDefin
 // holds, key for key, everything the write would carry -- in which case the
 // write is skipped. Without it every boot appends a fresh VERSION of every
 // seed row, and each version raises the catalog-reload event on every node
-// for a change that has not happened. A missing row, an unreadable one, or
-// any key the row lacks or disagrees on answers false: write.
-func (m *SeedMaterializer) seedRowIsCurrent(ctx context.Context, def *SeedDefinition, rowId string, args map[string]any) bool {
+// for a change that has not happened. A missing row, or any key the row lacks
+// or disagrees on, answers false: write.
+//
+// A LOOK THAT FAILS IS AN ERROR, AND NO REASON TO WRITE. The row may hold what
+// somebody changed, a right that was switched off for one, and a write over it
+// would be the end of that.
+//
+// NOR IS A ROW THAT THE KIND KEEPS FROM THE INSTANCE A MISSING ONE. A statement of the
+// instance's own goes by the kind's rule, so this look goes by the row's id past every
+// rule, as the write looks at what it writes over (loadPriorRow), and for its reason.
+// Nobody is shown the row.
+func (m *SeedMaterializer) seedRowIsCurrent(ctx context.Context, def *SeedDefinition, rowId string, args map[string]any) (bool, error) {
 	if m == nil || m.engine == nil || def == nil || rowId == "" {
-		return false
+		return false, nil
 	}
 	conceptId, err := m.canonicalSeedConceptID(def)
-	if err != nil || conceptId == "" {
-		return false
+	if err != nil {
+		return false, err
 	}
 	id := rowId
 	if !strings.HasPrefix(id, conceptId+":") {
 		id = conceptId + ":" + id
 	}
-	// The raw filter form the dedup lookup already uses; `concept==<rowId>`
-	// alone is a CONCEPT lookup and answers "not found in registry".
-	//
-	// `&&`, not `;`. This string is PARSED, and the parser refuses the `;`
-	// connective: the lookup would return an error, seedRowIsCurrent would
-	// answer false, and EVERY sweep would append a fresh version of an
-	// unchanged row -- the very thing this function exists to prevent, and
-	// silently, because a failed freshness check is indistinguishable from a
-	// row that really did change.
-	result, err := m.engine.Execute(ContextWithFreshRead(systemActorContext(ctx)), "concept=="+conceptId+" && row.id=="+dslStringLiteral(id))
-	if err != nil || result == nil || result.Bundle == nil {
-		return false
+	stored, err := m.engine.loadLatestNodes(ctx, []string{id}, nil)
+	if err != nil {
+		return false, err
 	}
-	// A graph result includes related rows too. Only the seed's own row is
-	// evidence of freshness; linked rows must neither hide nor replace it.
-	var node *memqlv1.MemoryNode
-	for _, candidate := range result.Bundle.Nodes {
-		if candidate.GetId() == id && candidate.GetConcept() == conceptId {
-			if node != nil {
-				return false
-			}
-			node = candidate
-		}
+	node, ok := stored[id]
+	if !ok || node.Concept != conceptId {
+		return false, nil
 	}
-	if node == nil || node.GetPayload() == nil {
-		return false
+	var payload map[string]any
+	if err := json.Unmarshal(node.Payload, &payload); err != nil {
+		return false, fmt.Errorf("read what %s holds: %w", id, err)
 	}
 	// Seeds use bare relationship ids; the stored payload carries canonical
 	// ids. Compare the same representation the write path produces, or every
 	// replica appends a version of an unchanged relationship on every boot.
 	expected := cloneAnyMap(args)
-	payload := node.GetPayload().AsMap()
 	if err := m.engine.canonicalizeRelationshipFields(ctx, conceptId, expected); err != nil {
-		return false
+		return false, err
 	}
 	if err := m.engine.canonicalizeRelationshipFields(ctx, conceptId, payload); err != nil {
-		return false
+		return false, nil // it names what the seed cannot: the two differ
 	}
-	return seedArgsMatchPayload(expected, payload, def.UseConcept+"Id")
+	return seedArgsMatchPayload(expected, payload, def.UseConcept+"Id"), nil
 }
 
 // seedArgsMatchPayload compares every arg the create mutation would receive
@@ -461,11 +511,7 @@ func (m *SeedMaterializer) materializePerUser(ctx context.Context, def *SeedDefi
 		return fmt.Errorf("dedup lookup: %w", err)
 	}
 	args := buildArgsFromBody(def.Body, def.UseConcept, rowId, userId)
-	if m.seedRowIsCurrent(ctx, def, rowId, args) {
-		return nil
-	}
-	ctx = provenance.ContextWithProvenance(ctx, provenance.Seed(def.Name))
-	return m.invokeCreateMutation(ctx, def.UseConcept, args)
+	return m.writeUnlessCurrent(ctx, def, rowId, args)
 }
 
 // lookupOrMintPerUserId returns the existing perUser-seed row id for
@@ -483,38 +529,23 @@ func (m *SeedMaterializer) materializePerUser(ctx context.Context, def *SeedDefi
 // The lookup comes first so re-runs after the first successful
 // materialization (subsequent startup sweeps, user-create re-fires)
 // keep returning the row's original id, even one that is not the
-// deterministic id (an opaque UUID). Lookup failure falls through to
-// the deterministic id rather than another UUID -- any subsequent
-// retry then converges on that same value.
+// deterministic id (an opaque UUID). So a lookup that fails is an
+// error and not "no row": a second row beside that one would be the
+// user's for good.
 func (m *SeedMaterializer) lookupOrMintPerUserId(ctx context.Context, def *SeedDefinition, userId string) (string, error) {
 	conceptId, err := m.canonicalSeedConceptID(def)
 	if err != nil {
-		// Cannot resolve the canonical concept id (e.g. the
-		// signature-form binding left UseNamespace empty AND the bare
-		// name doesn't resolve). Surface LOUDLY rather than firing a
-		// malformed "v1::<concept>" lookup that silently fails; the
-		// deterministic-id fallback keeps seeding correct.
-		if m.engine != nil && m.engine.Component != nil && m.engine.Logger != nil {
-			m.engine.Logger.Error("seed materializer: cannot resolve canonical concept id for per-user seed dedup; using deterministic id (dedup guard skipped)",
-				"seed", def.Name, "concept", def.UseConcept, "namespace", def.UseNamespace, "error", err.Error())
-		}
-		return deterministicPerUserSeedId(def, userId), nil
+		return "", err
 	}
 	query := buildPerUserDedupQuery(def, userId, conceptId)
 	result, err := m.engine.Execute(systemActorContext(ctx), query)
 	if err != nil {
-		if m.engine != nil && m.engine.Component != nil && m.engine.Logger != nil {
-			// Capture the EXACT built query string on the WARN so a
-			// parse failure is self-diagnosing -- the log names the
-			// failing input (e.g. a divergent concept id or a
-			// lexer-tripping bare colon RHS) instead of just the opaque
-			// "unexpected token after expression" error. Benign fallback
-			// (fallback id == canonical deterministic id), so logging the
-			// query carries no security concern (no user secrets).
-			m.engine.Logger.Warn("seed materializer: dedup lookup failed; falling back to deterministic id",
-				"seed", def.Name, "userId", userId, "query", query, "error", err)
-		}
-		return deterministicPerUserSeedId(def, userId), nil
+		// With the EXACT built query string, so that a parse failure is
+		// self-diagnosing: the log names the failing input (e.g. a
+		// divergent concept id or a lexer-tripping bare colon RHS)
+		// instead of just the opaque "unexpected token after
+		// expression" error. It holds no secret.
+		return "", fmt.Errorf("%s: %w", query, err)
 	}
 	if result != nil && result.Bundle != nil {
 		for _, node := range result.Bundle.Nodes {
@@ -576,9 +607,9 @@ func buildPerUserDedupQuery(def *SeedDefinition, userId, conceptId string) strin
 // namespace (Form B `use <ns>.<concept>`) it is honoured directly; for
 // the signature form, where UseNamespace is empty, the bare
 // concept name is resolved through the registry by the same trailing-
-// segment match the loader's ConceptResolver uses. Returns a loud error
-// (never a malformed "v1::<concept>") so the caller can fall back to the
-// deterministic id rather than firing a doomed registry lookup.
+// segment match the loader's ConceptResolver uses. Where two domains have a
+// concept of that name, it is the one that create<Concept> writes. Returns an
+// error (never a malformed "v1::<concept>") when there is none.
 func (m *SeedMaterializer) canonicalSeedConceptID(def *SeedDefinition) (string, error) {
 	if def == nil || def.UseConcept == "" {
 		return "", fmt.Errorf("seed has no concept binding")
@@ -605,6 +636,11 @@ func (m *SeedMaterializer) canonicalSeedConceptID(def *SeedDefinition) (string, 
 	}
 	id, err := NewConceptResolver(reg).resolveBareConceptName(def.UseConcept)
 	if err != nil {
+		if m.engine.functions != nil {
+			if write, ok := m.engine.functions.Lookup("create" + ucFirst(def.UseConcept)); ok && write.BoundConcept != "" {
+				return write.BoundConcept, nil
+			}
+		}
 		return "", fmt.Errorf("resolve bare concept %q: %w", def.UseConcept, err)
 	}
 	return id, nil
@@ -835,22 +871,27 @@ func seedNames(defs []*SeedDefinition) []string {
 // shape resolution, global-scope handling, and trait filtering --
 // we only materialize per-user rows for active users, not
 // soft-deleted ones.
+func (m *SeedMaterializer) listUserIds(ctx context.Context) ([]string, error) {
+	return m.everyId(ctx, "usersForSeedSweep")
+}
+
+// everyId lists the ids that one of the sweeps' own queries answers with, all of them.
 //
 // systemActorContext is required because the query's underlying
 // executor stamps an actor on the request envelope; an empty actor
 // produces a "no actor found in context" failure even for read paths
 // that touch global concepts.
 //
-// usersForSeedSweep returns bounded pages. Walk them at one fixed asOf
+// Such a query returns bounded pages. Walk them at one fixed asOf
 // instant so concurrent logins cannot move an older user behind our cursor.
 // The engine collapses physical versions before pagination; @unbounded is
 // still a bounded request and is never evidence of a complete set.
-func (m *SeedMaterializer) listUserIds(ctx context.Context) ([]string, error) {
+func (m *SeedMaterializer) everyId(ctx context.Context, query string) ([]string, error) {
 	ctx = auth.ContextWithInternalOrigin(systemActorContext(ctx))
-	query := fmt.Sprintf(`query usersForSeedSweep(asOf: "%s")`, time.Now().UTC().Format(time.RFC3339Nano))
+	call := fmt.Sprintf(`query %s(asOf: "%s")`, query, time.Now().UTC().Format(time.RFC3339Nano))
 	var ids []string
 	seen := map[string]bool{}
-	err := WalkQueryPages(ctx, m.engine.Execute, query, 10000, func(result *ExecuteResult) error {
+	err := WalkQueryPages(ctx, m.engine.Execute, call, 10000, func(result *ExecuteResult) error {
 		for _, id := range extractRowIds(result) {
 			if !seen[id] {
 				seen[id] = true
@@ -860,7 +901,7 @@ func (m *SeedMaterializer) listUserIds(ctx context.Context) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("usersForSeedSweep: %w", err)
+		return nil, fmt.Errorf("%s: %w", query, err)
 	}
 	return ids, nil
 }

@@ -33,7 +33,17 @@ var (
 	ErrUnsupportedQueryShape = errors.New("query shape not supported by current runtime parser")
 	// ErrExecutionNotImplemented indicates execution is not yet available.
 	ErrExecutionNotImplemented = errors.New("execution not implemented")
+	// ErrFunctionNotFound is what a call that names no function matches with
+	// errors.Is. The error itself names the function (functionNotFoundError).
+	ErrFunctionNotFound = errors.New("function not found")
 )
+
+// functionNotFoundError is a call that names no function.
+type functionNotFoundError struct{ name string }
+
+func (e *functionNotFoundError) Error() string { return fmt.Sprintf("function %q not found", e.name) }
+
+func (*functionNotFoundError) Is(target error) bool { return target == ErrFunctionNotFound }
 
 // ErrorCode is a fixed enumeration of structured error codes.
 type ErrorCode string

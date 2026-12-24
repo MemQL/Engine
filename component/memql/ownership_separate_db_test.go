@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -257,9 +259,9 @@ func TestTheSeparationIsUndoneOnlyWhileOnePersonHoldsBothRoles(t *testing.T) {
 }
 
 // While the roles are separate, a role in the organization says nothing about
-// the instance. Once they are one again, an Admin or Developer of the
-// organization would choose instance roles, so the undo waits until nobody
-// holds one by the organization alone.
+// the instance. Once they are one again, everybody is in the organization what
+// their instance role is, so the undo waits until nobody is an Admin or
+// Developer by the organization alone.
 func TestTheUndoWaitsForRolesOfTheOrganizationAlone(t *testing.T) {
 	e, _ := claimedInstance(t)
 	ctx := context.Background()
@@ -282,4 +284,211 @@ func TestTheUndoWaitsForRolesOfTheOrganizationAlone(t *testing.T) {
 	}
 	give("member")
 	require.NoError(t, e.UndoSeparateOwnership(ctx, nothingToRecord))
+}
+
+// TestARoleOnTheInstanceIsNoPlaceInTheOrganization: with separate ownership a place is
+// the organization's to give. While somebody has an operator's role on the instance, and
+// when they have it no more, they are in the organization what somebody there made them,
+// and nothing if nobody did: whatever the role wrote by itself, or was given with. They
+// are then among the people in no account, and the organization's owner takes them in
+// like anybody.
+func TestARoleOnTheInstanceIsNoPlaceInTheOrganization(t *testing.T) {
+	installSeededCatalog(t)
+	e, other := claimedInstance(t)
+	ctx := context.Background()
+	seedGroup(t, e, "team", "Team", "custom", "self")
+	in := func(group, user string, says map[string]any) {
+		t.Helper()
+		row := map[string]any{"groupId": conceptIdentityGroup + ":" + group, "userId": userRef(user), "accountId": conceptAccount + ":self", "status": "active"}
+		maps.Copy(row, says)
+		seedAuthorityFixture(t, e, conceptIdentityGroupMembership, group+"-"+user, row)
+	}
+	byItself := func(user string) map[string]any { return map[string]any{"origin": "added", "addedBy": user} }
+	places := func(by, user, role string) {
+		t.Helper()
+		_, err := accessChange(t, e, by, auth.RoleOwner, "self", map[string]any{"operation": "members", "role": role, "userIds": []string{user}})
+		require.NoError(t, err)
+	}
+	is := func(user string, role auth.Role) string {
+		t.Helper()
+		s, session := boundaryState(t, other, "self"), ownSession(t, other, user, role)
+		accounts, err := other.PersonAccounts(ctx, user)
+		require.NoError(t, err)
+		people, err := other.AccountlessPeople(ctx)
+		require.NoError(t, err)
+		groups := other.membershipsFor(ctx, user).groupIds
+		require.Len(t, other.accessGrantGroups(ctx, user, nil), len(groups), "%s: the groups their own access lists", user)
+		return fmt.Sprintf("%q opens %t in %d accounts and %d groups, waits %t", s.role(user), other.MayAccessAccountContent(session, "self"), len(accounts), len(groups),
+			slices.ContainsFunc(people, func(p AccountlessPerson) bool { return p.ID == user }))
+	}
+
+	const (
+		admin     = `"admin" opens true in 1 accounts and 1 groups, waits false`
+		developer = `"developer" opens true in 1 accounts and 1 groups, waits false`
+		member    = `"member" opens true in 1 accounts and 1 groups, waits false`
+		viewer    = `"viewer" opens true in 1 accounts and 1 groups, waits false`
+		none      = `"" opens false in 1 accounts and 1 groups, waits false`
+		waiting   = `"" opens false in 0 accounts and 0 groups, waits true`
+
+		inTheTeamToo = `"admin" opens true in 1 accounts and 2 groups, waits false`
+	)
+
+	seedPrincipal(t, e, "appointed", auth.RoleWriter)
+	places("operator", "appointed", "admin")
+	seedPrincipal(t, e, "suspended", auth.RoleWriter)
+	places("operator", "suspended", "admin")
+	in("team", "suspended", map[string]any{"origin": "added", "addedBy": "operator"})
+	seedInactivePerson(t, e, "suspended", auth.RoleAdmin)
+	seedInactivePerson(t, e, "hired-and-suspended", auth.RoleDeveloper)
+	in("acct-self", "hired-and-suspended", byItself("hired-and-suspended"))
+	seedPrincipal(t, e, "suspended-member", auth.RoleWriter)
+	places("operator", "suspended-member", "member")
+	seedInactivePerson(t, e, "suspended-member", auth.RoleWriter)
+	given := membershipRow(t, e, "acct-self", "suspended-member")
+	// They keep what they are when the ownership is separated, like everybody, and find
+	// it when they are active again.
+	//
+	// As long as it is not separate, whoever loses a role is in the organization what
+	// their row says, and that they keep.
+	seedPrincipal(t, e, "set-back", auth.RoleWriter)
+	in("acct-self", "set-back", byItself("set-back"))
+	require.Equal(t, member, is("set-back", auth.RoleWriter))
+	require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+	require.Equal(t, given, membershipRow(t, e, "acct-self", "suspended-member"), "a place that did not come with a role is written again")
+	seedPrincipal(t, e, "suspended-member", auth.RoleWriter)
+	require.Equal(t, member, is("suspended-member", auth.RoleWriter))
+	in("acct-self", "hired", byItself("hired"))
+	in("acct-self", "invited-as-admin", map[string]any{"origin": "invitation", "addedBy": "operator", "organizationRole": "admin"})
+	in("acct-self", "joined", map[string]any{"origin": "domain", "addedBy": ""})
+	in("acct-self", "invited", map[string]any{"origin": "invitation", "addedBy": "operator", "organizationRole": "viewer"})
+	seedPrincipal(t, e, "chosen", auth.RoleWriter)
+	places("operator", "chosen", "member")
+
+	for _, person := range []struct{ user, with, without string }{
+		{"appointed", admin, admin},
+		{"chosen", member, member},
+		{"set-back", member, member},
+		{"joined", none, member},
+		{"invited", none, viewer},
+		{"hired", none, waiting},
+		{"suspended", inTheTeamToo, inTheTeamToo},
+		{"hired-and-suspended", developer, developer},
+		{"invited-as-admin", none, waiting},
+	} {
+		seedPrincipal(t, e, person.user, auth.RoleAdmin)
+		require.Equal(t, person.with, is(person.user, auth.RoleAdmin), "%s, an administrator of the instance", person.user)
+		seedPrincipal(t, e, person.user, auth.RoleWriter)
+		require.Equal(t, person.without, is(person.user, auth.RoleWriter), "%s, no operator any more", person.user)
+		places("operator", person.user, "member")
+		taken := member
+		if person.user == "suspended" { // and in the team again
+			taken = `"member" opens true in 1 accounts and 2 groups, waits false`
+		}
+		require.Equal(t, taken, is(person.user, auth.RoleWriter), "%s, once they are taken in", person.user)
+	}
+
+	// Its owner is in it by owning it.
+	seedPrincipal(t, e, "operator", auth.RoleWriter)
+	require.Equal(t, `"owner" opens true in 1 accounts and 1 groups, waits false`, is("operator", auth.RoleWriter))
+
+	// Whether they are cannot always be read, and then nobody is.
+	blind := &blindTo{names: []string{"'" + conceptAccount + ":self'"}}
+	other.database().AddQueryHook(blind)
+	blind.while.Store(true)
+	require.Empty(t, other.membershipsFor(ctx, "chosen").groupIds)
+	_, err := other.freshMemberships(ctx, "chosen")
+	require.Error(t, err, "that it could not be read is not told")
+	blind.while.Store(false)
+	require.Equal(t, member, is("chosen", auth.RoleWriter))
+}
+
+// TestSeparatingTheRolesAgainGivesNobodyWhatTheyLost: an administrator keeps their place
+// when the ownership is separated, by their owner's word. It is undone, and they are a
+// writer now. Separated again they are a member, whether they are active on that day or
+// suspended: what was given them once is not theirs again.
+func TestSeparatingTheRolesAgainGivesNobodyWhatTheyLost(t *testing.T) {
+	installSeededCatalog(t)
+	e, other := claimedInstance(t)
+	ctx := context.Background()
+	people := []string{"active", "suspended"}
+	are := func() map[string]auth.AccountRole {
+		t.Helper()
+		s, is := boundaryState(t, other, "self"), map[string]auth.AccountRole{}
+		for _, user := range people {
+			is[user] = s.role(user)
+		}
+		return is
+	}
+	for _, user := range people {
+		seedPrincipal(t, e, user, auth.RoleAdmin)
+		seedMembership(t, e, "acct-self", user, "active")
+	}
+	require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+	require.Equal(t, map[string]auth.AccountRole{"active": auth.AccountAdmin, "suspended": auth.AccountAdmin}, are())
+	require.NoError(t, e.UndoSeparateOwnership(ctx, nothingToRecord))
+	for _, user := range people {
+		seedPrincipal(t, e, user, auth.RoleWriter)
+	}
+	seedInactivePerson(t, e, "suspended", auth.RoleWriter)
+
+	require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+	require.Equal(t, map[string]auth.AccountRole{"active": auth.AccountMember, "suspended": ""}, are(), "nobody suspended has a place")
+	seedPrincipal(t, e, "suspended", auth.RoleWriter)
+	require.Equal(t, map[string]auth.AccountRole{"active": auth.AccountMember, "suspended": auth.AccountMember}, are())
+}
+
+// TestARoleOfTheOrganizationsOwnIsNoPlaceInItEither: a role that is good in the
+// organization alone is on the instance's side like every other. With separate ownership
+// whoever has one, and whom nobody in the organization took in, waits to be placed. A
+// role that is good in a client account alone is a place there, as it always is.
+func TestARoleOfTheOrganizationsOwnIsNoPlaceInItEither(t *testing.T) {
+	installSeededCatalog(t)
+	e, other := claimedInstance(t)
+	ctx := context.Background()
+	writesSeeds(t, e, nil)
+	seedAccountOwnedBy(t, e, "operator", auth.RoleOwner, "client", "Client")
+	seedGroup(t, e, "acct-client", "Client", "account", "client")
+	for role, account := range map[string]string{"billing": "self", "clerk": "client"} {
+		runServerMutation(t, systemActorContext(ctx), e, "createRole", map[string]any{"slug": role, "name": role, "rank": 60, "aliases": []string{}, "accountId": account})
+	}
+	require.NoError(t, e.ReloadCapabilityCatalog(ctx))
+	seedPrincipal(t, e, "of-a-client", "clerk")
+	waits := func() []string {
+		t.Helper()
+		people, err := other.AccountlessPeople(ctx)
+		require.NoError(t, err)
+		ids := []string{}
+		for _, p := range people {
+			ids = append(ids, p.ID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	seedPrincipal(t, e, "taken-in", auth.RoleWriter)
+	_, err := accessChange(t, e, "operator", auth.RoleOwner, "self", map[string]any{"operation": "members", "role": "member", "userIds": []string{"taken-in"}})
+	require.NoError(t, err)
+	for _, user := range []string{"taken-in", "was-an-administrator", "never-in-it"} {
+		seedPrincipal(t, e, user, "billing")
+	}
+	// What the instance wrote while they were an administrator.
+	seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-self-was-an-administrator", map[string]any{
+		"groupId": conceptIdentityGroup + ":acct-self", "userId": userRef("was-an-administrator"), "accountId": conceptAccount + ":self",
+		"status": "active", "origin": "added", "addedBy": "was-an-administrator",
+	})
+	// While the two owner roles are one, a role that names an account is the place.
+	require.Equal(t, []string{"recipient"}, waits())
+	require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+	seedPrincipal(t, e, "arrived-since", "billing")
+	require.Equal(t, []string{"arrived-since", "never-in-it", "recipient"}, waits(), "whoever was in it before keeps their place")
+	// What the instance wrote while somebody was an administrator is no place either.
+	seedAuthorityFixture(t, e, conceptIdentityGroupMembership, "acct-self-arrived-since", map[string]any{
+		"groupId": conceptIdentityGroup + ":acct-self", "userId": userRef("arrived-since"), "accountId": conceptAccount + ":self",
+		"status": "active", "origin": "added", "addedBy": "arrived-since",
+	})
+	require.Equal(t, []string{"arrived-since", "never-in-it", "recipient"}, waits())
+	for _, user := range []string{"arrived-since", "never-in-it"} {
+		_, err := accessChange(t, e, "operator", auth.RoleOwner, "self", map[string]any{"operation": "members", "role": "viewer", "userIds": []string{user}})
+		require.NoError(t, err)
+	}
+	require.Equal(t, []string{"recipient"}, waits())
 }

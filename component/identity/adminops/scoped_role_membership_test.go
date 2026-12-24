@@ -115,9 +115,10 @@ func (e *membershipEngine) Execute(ctx context.Context, q string) (*memqlengine.
 		}
 		return shapedRows(rows...), nil
 	case strings.HasPrefix(q, "query groupsForAccount"):
+		// It finds an organization's groups in either spelling of its id.
 		var rows []map[string]any
 		for _, g := range e.groups {
-			if strings.Contains(q, `"`+g["accountId"].(string)+`"`) {
+			if strings.Contains(q, `"`+memqlengine.BareShortId(g["accountId"].(string))+`"`) {
 				rows = append(rows, g)
 			}
 		}
@@ -371,6 +372,12 @@ func TestARoleChangeGivesAScopedRoleOnlyToAMemberOfItsOrganization(t *testing.T)
 			name:    "they are an active member of the organization's group",
 			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "active")},
 			members: []map[string]any{membership("acct-org-a", "target", "active")},
+		},
+		{
+			// Such a group is stored with the organization's id in full.
+			name:    "they are an active member of a group that was made in the organization",
+			groups:  []map[string]any{group("moderators", "v1:accounts:account:org-a", "custom", "active")},
+			members: []map[string]any{membership("moderators", "target", "active")},
 		},
 		{
 			name:    "they belong only to another organization",

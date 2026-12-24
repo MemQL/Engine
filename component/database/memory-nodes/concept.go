@@ -160,7 +160,8 @@ type (
 		// `@rowAuthz(...)`: who may see this concept's rows, stated
 		// once on the concept instead of as an `actor.*` term each
 		// author must remember to type into every filter over it.
-		// Nil when the concept declared no tier.
+		// Nil when the concept declared no tier, which a loaded one does
+		// only when a bundle mounted from MEMQL_DSL_PATH brought it.
 		//
 		// THE QUERY PATH READS THIS FIELD (Phase 3, memql#3172).
 		// component/memql/rowauthz_enforce.go ANDs the tier's
@@ -180,6 +181,14 @@ type (
 		// ServerWritten requires internal origin at the engine's common write
 		// boundary. Read admission remains the separate RowAuthz contract.
 		ServerWritten bool `json:"serverWritten,omitempty"`
+
+		// ClusterOwnerWritten and WrittenThrough are the writers a
+		// server-written concept admits beside the server's own code: the
+		// cluster owner, and the mutations of its own domain, by bare name, a
+		// client may write its rows with. Both are empty unless ServerWritten
+		// is set.
+		ClusterOwnerWritten bool     `json:"clusterOwnerWritten,omitempty"`
+		WrittenThrough      []string `json:"writtenThrough,omitempty"`
 
 		// Origin and MirroredTo carry the data-origins declaration
 		// (epic memql#4378): WHERE changes to this concept are made,
@@ -219,6 +228,19 @@ type (
 		// account and opens the row to nobody; sharing a row with an account's
 		// members is RowAuthz's `account=` argument.
 		BelongsTo *parser.BelongsToDecl `json:"belongsTo,omitempty"`
+
+		// DeclaredIn is the file of the DSL tree the declaration was read from,
+		// as the tree spells it: "common/concepts.memql". Empty for a concept
+		// that was not loaded from a tree.
+		DeclaredIn string `json:"-"`
+
+		// LeftOut is what folders mounted from MEMQL_DSL_PATH declare under this
+		// concept's id. An id has one declaration, so none of these is
+		// registered, and nothing reads a row or a write by one. They say which other
+		// fields the constructs of mounted folders may name, and which of them they do
+		// not quote (component/memql/one_declaration.go). The refusal of a value quotes
+		// none that one of them calls a secret (concept_secret_redaction.go).
+		LeftOut []*Concept `json:"-"`
 
 		contentIdSalt string // server-side salt for content-addressed ID derivation
 	}
@@ -332,7 +354,11 @@ func (c *Concept) Create(ctx context.Context, store Store, params CreateParams) 
 	}
 
 	validationPayload := clonePayload(payload)
-	if err := c.validate(definitionSchemaKey, validationPayload); err != nil {
+	err := c.validate(definitionSchemaKey, validationPayload)
+	if err != nil && len(params.Stored) > 0 {
+		err = c.validate(definitionSchemaKey, c.withoutStored(payload, params.Stored))
+	}
+	if err != nil {
 		// Already redacted by validate(): only the leaves that quote a
 		// @secret field's value are rewritten, every other message stays
 		// byte-identical. concept_secret_redaction.go, memql#3184.
@@ -1040,7 +1066,8 @@ func (c *Concept) validate(variant string, payload any) error {
 	// this schema themselves; they call RedactValidationError directly.
 	//
 	// Secrecy is always resolved against the DEFINITION schema, which is
-	// where @secret is recorded, whichever variant is being validated.
+	// where @secret is recorded, whichever variant is being validated: that of
+	// this concept, and of each declaration of its id that was left out.
 	return c.RedactValidationError(schema.Validate(payload))
 }
 

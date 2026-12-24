@@ -27,6 +27,15 @@ func TestValidateShortId(t *testing.T) {
 		// Legacy partition-prefixed form (retired in #56 phase 6) does not
 		// start with the concept name, so it stays rejected.
 		{"partition-prefixed rejected", "v1:tasks:task", "default:v1:tasks:task:abc", true},
+		// Whoever compares an id leaves out the blanks around it. Those around the
+		// whole id are not stored either, and nobody leaves out one after the prefix.
+		{"blanks around a bare id", "v1:tasks:task", " abc\t", false},
+		{"blanks around a qualified id", "v1:tasks:task", " v1:tasks:task:abc\n", false},
+		{"a blank within a short id", "v1:tasks:task", "v1:tasks:task:a b", false},
+		{"blank after the prefix rejected", "v1:tasks:task", "v1:tasks:task: abc", true},
+		{"no-break space after the prefix rejected", "v1:tasks:task", "v1:tasks:task:\u00a0abc", true},
+		{"line break after the prefix rejected", "v1:tasks:task", "v1:tasks:task:\nabc", true},
+		{"nothing but blanks after the prefix rejected", "v1:tasks:task", "v1:tasks:task:  ", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

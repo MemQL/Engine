@@ -67,6 +67,27 @@ func TestGovernPrincipalCapability(t *testing.T) {
 	}
 }
 
+// TestGovernPrincipalOfARoleThatIsNotKnown: a role with no row gives no rank to
+// compare, and a person who has it is an owner's to manage.
+func TestGovernPrincipalOfARoleThatIsNotKnown(t *testing.T) {
+	i := New(nil, nil)
+	for _, actor := range []struct {
+		rank int64
+		want bool
+	}{{200, false}, {300, false}, {400, true}} {
+		nodes, err := i.handleGovernPrincipal(context.Background(), map[string]any{
+			"actorUserId": "a", "actorRank": actor.rank, "actorIsOwner": actor.rank == 400,
+			"targetUserId": "p", "targetRank": nil, "targetRoleSlug": "support-lead", "verb": "update",
+		}, 0)
+		if err != nil || len(nodes) != 1 {
+			t.Fatalf("handleGovernPrincipal: err=%v nodes=%d", err, len(nodes))
+		}
+		if got := allowed(t, nodes[0].Payload); got != actor.want {
+			t.Errorf("an actor of rank %d manages a person whose role is not known = %v, want %v", actor.rank, got, actor.want)
+		}
+	}
+}
+
 // TestCanCreatePrincipalCapability pins the create != edit split at the
 // integration boundary.
 func TestCanCreatePrincipalCapability(t *testing.T) {

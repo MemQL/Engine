@@ -3,6 +3,7 @@ package identity
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -37,6 +38,16 @@ type OAuthServerMetadata struct {
 	GrantTypesSupported               []string `json:"grant_types_supported"`
 	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+	// ClientIDMetadataDocumentSupported says that a client id may be the
+	// address of the client's metadata document. It is set only where an
+	// instance lists such an assistant, and omitted everywhere else.
+	ClientIDMetadataDocumentSupported bool `json:"client_id_metadata_document_supported,omitempty"`
+	// AuthorizationResponseIssParameterSupported says that whatever goes back to
+	// a client's callback names this server: its iss is the Issuer above, letter
+	// by letter (RFC 9207). A client that reads this may refuse an answer without
+	// it, so it holds for every client. It is set only where an instance accepts
+	// assistants, and omitted everywhere else, where no answer has an iss.
+	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported,omitempty"`
 }
 
 // OAuthServerMetadataHandler returns an http.Handler that serves the
@@ -93,6 +104,9 @@ func OAuthServerMetadataHandler(cfg Config) http.Handler {
 			GrantTypesSupported:               []string{"authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"},
 			CodeChallengeMethodsSupported:     []string{"S256"},
 			TokenEndpointAuthMethodsSupported: []string{"none"},
+			ClientIDMetadataDocumentSupported: acceptsClientAddresses(cfg),
+			// Kept by buildClientCallback in http and by withError in web.
+			AuthorizationResponseIssParameterSupported: cfg.AssistantsOn(),
 		}
 		if cfg.OAuthDCREnabled {
 			doc.RegistrationEndpoint = base + "/register"
@@ -100,6 +114,14 @@ func OAuthServerMetadataHandler(cfg Config) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(doc)
+	})
+}
+
+// acceptsClientAddresses reports whether an accepted assistant is known by an
+// https address as its client id.
+func acceptsClientAddresses(cfg Config) bool {
+	return cfg.AssistantsOn() && slices.ContainsFunc(cfg.RegisteredClients, func(client RegisteredClient) bool {
+		return client.Assistant != "" && strings.HasPrefix(client.ClientId, "https://")
 	})
 }
 

@@ -87,6 +87,13 @@ type QueryPlan struct {
 	// rows to another.
 	RowAuthzInjected bool
 
+	// RowAuthzGated records that the plan is one call of a query that states
+	// who may call it, over a concept that leaves such a read to that
+	// statement (rowauthz_gated_queries.go). No tier predicate is injected, and
+	// the row gate admits the rows the query selects. What they lead to still
+	// depends on the caller, so the cache key folds the caller in.
+	RowAuthzGated bool
+
 	// RequiredRanks maps construct name -> the role slug its
 	// `@requiresRank` declares. Empty for nearly every plan.
 	//
@@ -562,6 +569,13 @@ type MutationNode struct {
 	// Name is the named mutation the node was rendered from, empty for a
 	// direct insert(). A concept's write guard is shown it.
 	Name string
+
+	// Construct is that mutation's registry key, `<domain>.<name>`, empty for a
+	// direct insert(). It tells the mutation a concept names as its writer
+	// (`@serverWritten(through=...)`) from one of the same name in another
+	// domain. Only executeMutationFunctionCall sets it, from the registered
+	// function it is running.
+	Construct string
 
 	Concept    string
 	ID         string

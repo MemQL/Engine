@@ -1,7 +1,8 @@
 package memql
 
-// session_subject_spellings_db_test.go -- a session row names its person in
-// one of two spellings, and every read keyed on `subject` finds both.
+// session_subject_spellings_db_test.go -- a session row's `subject` names its
+// person in one of two spellings, and every read of a person's sessions finds
+// both.
 //
 // # Where the two spellings come from
 //
@@ -16,21 +17,20 @@ package memql
 // person therefore holds one bare row, their first, and canonical rows after
 // it.
 //
-// # Why both reads ask for both
+// # How each read finds both
 //
-// A read that compared one spelling would miss rows. A client sends the bare
-// id (clients never compose a canonical one), so sessionsForSubjectAdmin,
-// compared literally, would list the one bare row and none of the canonical
-// ones. authSessionsForSelfIncludingRevoked compares against actor.userId,
-// which is canonical once a sign-in resolves its user row, so compared
-// literally the revoke handlers could not see the bare first session at all:
-// "sign out everywhere" would leave it live. A first session's first token
-// resolves to the bare id instead (the claims fallback), and would see only
-// that one row.
+// A read that compared `subject` with one spelling would miss rows. A client
+// sends the bare id (clients never compose a canonical one), so
+// sessionsForSubjectAdmin, compared literally, would list the one bare row and
+// none of the canonical ones. It asks for the canonical AND the bare spelling
+// of the id it is given.
 //
-// Both reads ask for the canonical AND the bare spelling of the id they are
-// given, so either spelling of the argument finds every row, whichever
-// spelling the row was written in.
+// authSessionsForSelfIncludingRevoked compares `userId` with actor.userId,
+// which is canonical once a sign-in resolves its user row and bare for a first
+// session's first token (the claims fallback). `userId` declares a
+// @relationship, so the engine stores it canonical and compares it with either
+// spelling: "sign out everywhere" ends the first session too, and is asked for
+// from it.
 
 import (
 	"context"
@@ -120,10 +120,10 @@ func TestSessionsForSubjectAdmin_ListsEverySessionOfThePersonInBothSpellings(t *
 }
 
 // The read the revoke handlers resolve against: "sign out everywhere" revokes
-// what it answers, and "end this session" refuses an id it does not answer. The actor is canonical for every resolved sign-in; a
-// token whose `sub` is bare (the first session's, until its first refresh)
-// resolves through auth.FallbackFromClaims to a bare actor, so both are
-// asked.
+// what it answers, and "end this session" refuses an id it does not answer.
+// The actor is canonical for every resolved sign-in; a token whose `sub` is
+// bare (the first session's, until its first refresh) resolves through
+// auth.FallbackFromClaims to a bare actor, so the read is made as both.
 func TestAuthSessionsForSelfIncludingRevoked_FindsTheCallersSessionsInBothSpellings(t *testing.T) {
 	eng, _, _ := sharedReadMergeEngine(t)
 	if eng == nil {

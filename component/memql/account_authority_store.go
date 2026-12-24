@@ -20,6 +20,11 @@ import (
 // guarding only the UI or the role-assignment builtin would leave other writers.
 const accountAuthorityLock = `SELECT pg_advisory_xact_lock(1297173610, 0)`
 
+// CodeAccountOwnerRequired is what a write is refused with that would leave an
+// account without its owner. Whoever asks for the deletion of their own account
+// while they own a client's is told it, and a client keys its own words on it.
+const CodeAccountOwnerRequired = "account_owner_required"
+
 type accountAuthorityMutationKey struct{}
 type accountAuthorityMutation struct {
 	primaryOwner string
@@ -53,6 +58,13 @@ func activeAuthorityUser(payload map[string]any) bool {
 	return boolFromAny(payload["active"]) && !boolFromAny(payload["deleted"])
 }
 
+// activeOwner reports whether a person's row says that they are active and that the
+// owner's role is theirs. Roles are compared without capitals and the blanks around them
+// (component/auth), so the owner's is the same however it is written.
+func activeOwner(payload map[string]any) bool {
+	return activeAuthorityUser(payload) && strings.ToLower(strings.TrimSpace(stringFromAny(payload["role"]))) == string(auth.RoleOwner)
+}
+
 func activePrimaryOwners(ctx context.Context, db bun.IDB) ([]string, error) {
 	rows, err := authorityRows(ctx, db, conceptIdentityUser)
 	if err != nil {
@@ -60,8 +72,7 @@ func activePrimaryOwners(ctx context.Context, db bun.IDB) ([]string, error) {
 	}
 	var owners []string
 	for _, row := range rows {
-		p := accountRowPayload(row)
-		if activeAuthorityUser(p) && stringFromAny(p["role"]) == "owner" {
+		if activeOwner(accountRowPayload(row)) {
 			owners = append(owners, BareShortId(row.ID))
 		}
 	}
@@ -128,8 +139,8 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				return err
 			}
 		}
-		isOwner := activeAuthorityUser(next) && stringFromAny(next["role"]) == "owner"
-		wasOwner := found && activeAuthorityUser(before) && stringFromAny(before["role"]) == "owner"
+		isOwner := activeOwner(next)
+		wasOwner := found && activeOwner(before)
 		if isOwner && !(authorized && change.primaryOwner == BareShortId(node.ID)) {
 			// Ordinary user writes cannot introduce an owner. Avoid scanning
 			// the directory on login/profile updates and batched user imports.
@@ -146,7 +157,12 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		if wasOwner && !isOwner && !(authorized && change.primaryOwner != "") {
 			return errors.New("account_owner_required: transfer ownership before changing the owner's role or status")
 		}
-		if found && activeAuthorityUser(before) && !activeAuthorityUser(next) {
+		// Whoever owns a client account that is active stays, because an account
+		// has an owner: it is handed on first. The deletion they ask for is
+		// refused like the one that is due, or they would be promised what the
+		// sweep then refuses every night (accountDeletionSweep).
+		leaves := activeAuthorityUser(before) && !activeAuthorityUser(next)
+		if found && (leaves || asksForDeletion(before, next)) {
 			accounts, err := authorityRows(ctx, db, "v1:accounts:account")
 			if err != nil {
 				return err
@@ -154,7 +170,11 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			for _, account := range accounts {
 				p := accountRowPayload(account)
 				if stringFromAny(p["status"]) == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), BareShortId(node.ID)) {
-					return errors.New("account_owner_required: transfer the person's active accounts before deactivating them")
+					return &BuiltinRefusal{
+						Status:   9, // FailedPrecondition
+						Code:     CodeAccountOwnerRequired,
+						Sentence: "transfer the person's active accounts before deactivating them",
+					}
 				}
 			}
 		}
@@ -166,7 +186,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			return errors.New("ownership_managed: use the verified ownership handoff")
 		}
 		if oldOwner != "" && owner != oldOwner && !authorized {
-			return errors.New("account_owner_transfer_required: use the account ownership transfer")
+			return errors.New("account_owner_transfer_required: a client account is handed on by its transfer, and the primary account at the ownership page")
 		}
 		if !authorized {
 			for _, field := range []string{"allowedApps", "accessRevision"} {
@@ -226,7 +246,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			if !exists || !activeAuthorityUser(accountRowPayload(user)) {
 				return errors.New("account_owner_required: choose an active person as the account owner")
 			}
-			if !split && BareShortId(node.ID) == "self" && stringFromAny(accountRowPayload(user)["role"]) != "owner" {
+			if !split && BareShortId(node.ID) == "self" && !activeOwner(accountRowPayload(user)) {
 				return errors.New("account_owner_required: the primary account belongs to the cluster owner")
 			}
 		}

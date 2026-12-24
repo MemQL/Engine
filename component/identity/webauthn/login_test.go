@@ -8,7 +8,11 @@ package webauthn
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +100,174 @@ func TestFinishLogin_ReturnsTheChallengesOAuthContext(t *testing.T) {
 	require.Equal(t, row.ID, asserted.Row.ID)
 	require.Equal(t, uint32(1), asserted.SignCount)
 	require.True(t, asserted.BackupState)
+}
+
+// aSignIn is what the challenge of a sign-in for a client holds, and an approval of
+// an assistant holds the assistant's address as well.
+var (
+	aSignIn    = OAuthContext{ClientId: "cockpit", RedirectURI: "http://127.0.0.1:7421/callback", State: "st-1", CodeChallenge: "chal-1", CodeChallengeMethod: "S256"}
+	anApproval = OAuthContext{ClientId: "https://assistant.example/client.json", RedirectURI: "https://assistant.example/callback",
+		CodeChallenge: "chal-1", CodeChallengeMethod: "S256", Resource: "https://api.example.test/mcp"}
+)
+
+// keptChallenges shows what was kept of a ceremony last.
+type keptChallenges struct {
+	ChallengeBackend
+	last *ChallengeEntry
+}
+
+func (k *keptChallenges) Put(key string, entry *ChallengeEntry, now time.Time) error {
+	k.last = entry
+	return k.ChallengeBackend.Put(key, entry, now)
+}
+
+func keepingCeremony(t *testing.T) (*Ceremony, *keptChallenges) {
+	t.Helper()
+	c := newTestCeremony(t)
+	kept := &keptChallenges{ChallengeBackend: c.challenges.backend}
+	c.challenges.backend = kept
+	return c, kept
+}
+
+// WHAT A TOUCH IS FOR NAMES ITS CHALLENGE. A sign-in is CeremonyLogin. An approval and
+// each purpose have a name that is theirs alone, also a purpose that is called like a
+// ceremony. So a node that does not know what a touch is for finds no sign-in to
+// finish, and a node that knows finishes it as what it is.
+func TestATouchIsKeptUnderWhatItIsFor(t *testing.T) {
+	names := map[string]OAuthContext{CeremonyRegister: {}, "ownership": {}}
+	for _, signIn := range []OAuthContext{{}, aSignIn} {
+		c, kept := keepingCeremony(t)
+		_, err := c.BeginLogin(signIn)
+		require.NoError(t, err)
+		require.Equal(t, CeremonyLogin, kept.last.Ceremony, "%+v", signIn)
+		names[CeremonyLogin] = signIn
+	}
+	touches := []OAuthContext{anApproval}
+	for _, purpose := range []string{"connections", "later", "approval", CeremonyLogin, CeremonyRegister, "ownership"} {
+		touches = append(touches, OAuthContext{Purpose: purpose})
+	}
+	for _, touch := range touches {
+		c, kept := keepingCeremony(t)
+		challenge, err := c.BeginLogin(touch)
+		require.NoError(t, err)
+		require.NotContains(t, names, kept.last.Ceremony, "%+v", touch)
+		names[kept.last.Ceremony] = touch
+
+		a := newSoftwareAuthenticator(t)
+		body := a.Assert(challenge.Options.Response.Challenge.String(), testRPID, testOrigin, testUserId)
+		asserted, err := c.FinishLogin(challenge.ChallengeId, bytes.NewReader(body), resolverFor(storedRow(a, testUserId, 0)))
+		require.NoError(t, err, "%+v", touch)
+		require.Equal(t, touch, asserted.OAuth)
+	}
+}
+
+// A TOUCH IS OF A KIND WITH THAT KIND'S FIELDS AND NOTHING MORE. A node of an earlier
+// release leaves out a field that it does not know. Under a kind's name it would finish
+// the rest: sign the person in, or give an assistant more than it asked for. So any
+// further field on a sign-in, an approval or a purpose gives the touch a name that is
+// none of theirs.
+//
+// The fields are read from the type and tried in every mixture, so one that is added
+// tomorrow is tried on each of the kinds too.
+func TestATouchWithAnyFurtherFieldIsOfNoKind(t *testing.T) {
+	ofASignIn := []string{"ClientId", "RedirectURI", "State", "CodeChallenge", "CodeChallengeMethod"}
+	fields := reflect.VisibleFields(reflect.TypeFor[OAuthContext]())
+	for mixture := range 1 << len(fields) {
+		var touch OAuthContext
+		var holds, beyond []string // its fields, and those of them that no sign-in has
+		for i, field := range fields {
+			if mixture>>i&1 == 0 {
+				continue
+			}
+			switch value := reflect.ValueOf(&touch).Elem().FieldByIndex(field.Index); value.Kind() {
+			case reflect.String:
+				value.SetString("something")
+			case reflect.Bool:
+				value.SetBool(true)
+			default:
+				t.Fatalf("%s needs a value here that is not its zero", field.Name)
+			}
+			holds = append(holds, field.Name)
+			if !slices.Contains(ofASignIn, field.Name) {
+				beyond = append(beyond, field.Name)
+			}
+		}
+		c, kept := keepingCeremony(t)
+		_, err := c.BeginLogin(touch)
+		require.NoError(t, err)
+		name := kept.last.Ceremony
+		switch {
+		case len(beyond) == 0:
+			require.Equal(t, CeremonyLogin, name, "a sign-in with %q", holds)
+		case slices.Equal(beyond, []string{"Resource"}):
+			require.Equal(t, "approval", name, "an approval with %q", holds)
+		case slices.Equal(holds, []string{"Purpose"}):
+			require.Equal(t, "purpose:something", name)
+		default:
+			require.NotContains(t, []string{CeremonyLogin, "approval", "purpose:something"}, name,
+				"a touch with %q: a node that does not know one of them would finish the rest", holds)
+		}
+	}
+}
+
+// A CHALLENGE UNDER ANY OTHER NAME IS NOBODY'S. The name and what the challenge holds
+// say the same, or the touch counts for nothing. So does one that a later release
+// began for something of which this node reads nothing but the name.
+func TestATouchUnderAnotherNameIsRefused(t *testing.T) {
+	connections := OAuthContext{Purpose: "connections"}
+	for name, entry := range map[string]ChallengeEntry{
+		"an approval, as a sign-in":                   {Ceremony: CeremonyLogin, OAuth: anApproval},
+		"a purpose, as a sign-in":                     {Ceremony: CeremonyLogin, OAuth: connections},
+		"a sign-in, as an approval":                   {Ceremony: anApproval.ceremony(), OAuth: aSignIn},
+		"a sign-in for no client, as a purpose":       {Ceremony: connections.ceremony()},
+		"one purpose, as another":                     {Ceremony: OAuthContext{Purpose: "later"}.ceremony(), OAuth: connections},
+		"what is left of an approval that held more":  {Ceremony: "other", OAuth: anApproval},
+		"a name that this node does not know":         {Ceremony: "later", OAuth: aSignIn},
+		"the same, with nothing that this node knows": {Ceremony: "later"},
+		"no name":                {OAuth: aSignIn},
+		"a registration":         {Ceremony: CeremonyRegister},
+		"an ownership's consent": {Ceremony: "ownership", UserId: testUserId},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, a := newTestCeremony(t), newSoftwareAuthenticator(t)
+			begun, err := c.beginAssertion(entry)
+			require.NoError(t, err)
+			body := a.Assert(begun.Options.Response.Challenge.String(), testRPID, testOrigin, testUserId)
+			for _, which := range []string{"at first", "and again"} {
+				_, err = c.FinishLogin(begun.ChallengeId, bytes.NewReader(body), resolverFor(storedRow(a, testUserId, 0)))
+				require.ErrorIs(t, err, ErrChallengeNotFound, which)
+			}
+		})
+	}
+}
+
+// A SIGN-IN IS KEPT IN ONE FORM. While an instance is updated, a node of one release
+// begins it and a node of another finishes it. The form has these fields and no other,
+// whichever client it is for, and a sign-in that was kept in it is finished here.
+func TestASignInIsKeptInTheFormThatEveryReleaseReads(t *testing.T) {
+	for name, signIn := range map[string]OAuthContext{"for a client": aSignIn, "for no client": {}} {
+		t.Run(name, func(t *testing.T) {
+			begun, kept := keepingCeremony(t)
+			challenge, err := begun.BeginLogin(signIn)
+			require.NoError(t, err)
+			asKept, err := json.Marshal(kept.last)
+			require.NoError(t, err)
+			session, err := json.Marshal(kept.last.Session)
+			require.NoError(t, err)
+			form := fmt.Sprintf(`{"UserId":"","Ceremony":"login","Session":%s,"OAuth":{"ClientId":%q,"RedirectURI":%q,"State":%q,"CodeChallenge":%q,"CodeChallengeMethod":%q},"ExpiresAt":%q}`,
+				session, signIn.ClientId, signIn.RedirectURI, signIn.State, signIn.CodeChallenge, signIn.CodeChallengeMethod, challenge.ExpiresAt.Format(time.RFC3339Nano))
+			require.Equal(t, form, string(asKept))
+
+			var read ChallengeEntry
+			require.NoError(t, json.Unmarshal([]byte(form), &read))
+			c, a := newTestCeremony(t), newSoftwareAuthenticator(t)
+			require.NoError(t, c.challenges.backend.Put(c.challenges.key(challenge.ChallengeId), &read, time.Now()))
+			body := a.Assert(challenge.Options.Response.Challenge.String(), testRPID, testOrigin, testUserId)
+			asserted, err := c.FinishLogin(challenge.ChallengeId, bytes.NewReader(body), resolverFor(storedRow(a, testUserId, 0)))
+			require.NoError(t, err)
+			require.Equal(t, signIn, asserted.OAuth)
+		})
+	}
 }
 
 // A USER WITH MULTIPLE PASSKEYS. Each of the user's authenticators

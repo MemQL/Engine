@@ -127,7 +127,7 @@ func TestRowGateClusterOwnerTier(t *testing.T) {
 	withDeclaredTierConcepts(t)
 	decl := declFor(t, declaredClusterOwnerConcept)
 	if decl.Tier != langparser.RowAuthzClusterOwner {
-		t.Skipf("%s does not declare clusterOwner", declaredClusterOwnerConcept)
+		t.Fatalf("%s does not declare clusterOwner, so this asks nothing", declaredClusterOwnerConcept)
 	}
 	row := rowOf(t, declaredClusterOwnerConcept, declaredClusterOwnerConcept+":c1",
 		map[string]any{"disposition": "completed"})
@@ -146,7 +146,8 @@ func TestRowGateClusterOwnerTier(t *testing.T) {
 // An UNDECLARED concept is untouched by the gate -- enforcement covers
 // the declared population only.
 func TestRowGateIgnoresUndeclaredConcepts(t *testing.T) {
-	row := rowOf(t, "v1:identity:user", "v1:identity:user:u1", map[string]any{"email": "a@b.c"})
+	name := registerProbeConcept(t, "v1:rowauthzprobe:undeclaredThing", nil)
+	row := rowOf(t, name, name+":u1", map[string]any{"title": "a"})
 	if !admitRowAuthzNode(context.Background(), row) {
 		t.Fatal("a row of an undeclared concept was denied; enforcement must not invent a tier")
 	}
@@ -316,11 +317,12 @@ func TestActorlessRefusalIsScopedToTheOwnedTier(t *testing.T) {
 // all-admitted set untouched.
 func TestFilterRowAuthzSetDropsOnlyDeniedRows(t *testing.T) {
 	withDeclaredTierConcepts(t)
+	undeclared := registerProbeConcept(t, "v1:rowauthzprobe:undeclaredThing", nil)
 	decl := declFor(t, declaredOwnedConcept)
 	set := map[string]memorynodes.MemoryNode{
 		"mine":   rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":mine", map[string]any{decl.Owner: "user-a"}),
 		"theirs": rowOf(t, declaredOwnedConcept, declaredOwnedConcept+":theirs", map[string]any{decl.Owner: "user-b"}),
-		"other":  rowOf(t, "v1:identity:user", "v1:identity:user:u1", map[string]any{"email": "a@b.c"}),
+		"other":  rowOf(t, undeclared, undeclared+":u1", map[string]any{"title": "a"}),
 	}
 	got := filterRowAuthzSet(callerCtx("user-a"), set)
 	if _, ok := got["theirs"]; ok {
@@ -334,9 +336,10 @@ func TestFilterRowAuthzSetDropsOnlyDeniedRows(t *testing.T) {
 	}
 }
 
-// registerProbeConcept adds a synthetic declared concept to the loaded
-// registry so the tiers the tree declares NOWHERE (public, granted) are
-// exercised through the real lookup rather than around it.
+// registerProbeConcept adds a synthetic concept to the loaded registry, with
+// the tier it is given or with none, so what the tree declares NOWHERE (plain
+// public, granted, nothing at all) is exercised through the real lookup rather
+// than around it.
 //
 // The registry is process-global and a synthetic concept carries no
 // schema variants, so the probe is REMOVED again on cleanup. Left

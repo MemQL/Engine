@@ -1153,3 +1153,32 @@ func TestABoundaryTheReadsOwnOwnerTermDecidesLowersToTrue(t *testing.T) {
 		}
 	}
 }
+
+// grantReads is a source of grants that holds none and counts how often it is read.
+type grantReads struct{ made int }
+
+func (g *grantReads) ActiveGrantsForUser(context.Context, string) ([]auth.Grant, error) {
+	g.made++
+	return nil, nil
+}
+
+func (g *grantReads) ActiveGrantsForGroups(context.Context, []string) ([]auth.Grant, error) {
+	g.made++
+	return nil, nil
+}
+
+// A request keeps an answer for each kind, and a read of every kind asks for all of
+// them: they rest on the one reading of the grants that the request has made.
+func TestTheAnswersOfARequestReadTheGrantsOnce(t *testing.T) {
+	grants := &grantReads{}
+	auth.SetGrantSource(grants)
+	t.Cleanup(func() { auth.SetGrantSource(nil) })
+	request := auth.ContextWithGrantMemo(context.Background())
+	for range 3 {
+		var answer answerOnce
+		answer.read(request, func(ctx context.Context) {
+			auth.CapableFor(ctx, auth.Subject{Role: auth.RoleWriter, UserId: "member"}, auth.VerbRead, auth.ResourcePrincipal)
+		})
+	}
+	require.Equal(t, 1, grants.made)
+}

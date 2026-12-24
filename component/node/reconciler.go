@@ -308,6 +308,10 @@ func (r *TopologyReconciler) cleanup() {
 	}
 }
 
+// reconcilerActor is the system actor the reconciler reads and retires nodes
+// as.
+const reconcilerActor = "topology-reconciler"
+
 // reconcileNode is the minimal projection of a v1:cluster:node row the
 // reconciler reasons about.
 type reconcileNode struct {
@@ -403,11 +407,10 @@ func (r *TopologyReconciler) retire(ctx context.Context, n reconcileNode, reason
 		r.warn("topology reconciler: failed to build retire mutation", "node_id", n.id, "error", err)
 		return false
 	}
-	// System actor so the engine's mutation path accepts the write (same
-	// attribution the NodeStatusWriter uses).
+	// The deployment's own actor, as in NodeStatusWriter.Handle.
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	wctx = auth.ContextWithToken(wctx, &auth.TokenInfo{Subject: "system:topology-reconciler"})
+	wctx = auth.ContextWithSystemActor(wctx, reconcilerActor)
 	if _, err := r.engine.Execute(wctx, call); err != nil {
 		r.warn("topology reconciler: retire write failed", "node_id", n.id, "reason", reason, "error", err)
 		return false
@@ -419,9 +422,10 @@ func (r *TopologyReconciler) retire(ctx context.Context, n reconcileNode, reason
 
 // loadNonStoppedNodes reads the latest-per-id non-stopped v1:cluster:node set
 // via staleClusterNodes (asOf latest, health != "stopped") -- the same
-// candidate set the prune walks.
+// candidate set the prune walks. It reads as the deployment: a node's row is
+// for the people who run the deployment and for the deployment itself.
 func (r *TopologyReconciler) loadNonStoppedNodes(ctx context.Context) ([]reconcileNode, error) {
-	result, err := r.engine.Execute(ctx, "query staleClusterNodes()")
+	result, err := r.engine.Execute(auth.ContextWithSystemActor(ctx, reconcilerActor), "query staleClusterNodes()")
 	if err != nil {
 		return nil, err
 	}

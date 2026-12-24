@@ -237,17 +237,18 @@ func (s *streamSession) checkSessionAccount() bool {
 	return s.checkSessionAccountLocked()
 }
 
-// bindCaller is THE ONE PLACE a request context on this stream gets its actor
-// and its session's account: ac is what ensureAccess returned, and the context
-// that comes back carries both. A handler that needs the caller on a context
-// calls this and nothing else.
+// bindCaller is THE ONE PLACE a request context on this stream gets its actor,
+// the credential that the stream runs on now and its session's account: ac is
+// what ensureAccess returned, and the context that comes back carries all
+// three. A handler that needs the caller on a context calls this and nothing
+// else.
 //
 // The account is bound only while ac is still the stream's actor: a rotation
 // that swapped the actor while the request was built binds no account for the
 // old one, which could not match the new person anyway
 // (auth.ContextWithSessionAccount records whom it was bound for).
 func (s *streamSession) bindCaller(ctx context.Context, ac *auth.AccessContext) context.Context {
-	return s.bindSessionAccountOf(auth.ContextWithAccess(ctx, ac), ac)
+	return s.bindSessionAccountOf(auth.ContextWithAccess(s.bindCredentialOf(ctx, ac), ac), ac)
 }
 
 // bindSessionAccountOf adds the session's account to a context whose actor was

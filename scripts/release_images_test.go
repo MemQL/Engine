@@ -39,8 +39,9 @@ func TestReleaseImages(t *testing.T) {
 	for _, name := range []string{"marker", "deploy/db-image/Dockerfile", "deploy/node-image/Dockerfile"} {
 		write(filepath.Join(repo, name), "committed")
 	}
+	write(filepath.Join(repo, "Makefile"), "test:\n\t@test \"$$(cat marker)\" = committed\n")
 	git("add", ".")
-	git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "sample")
+	git("-c", "user.name=Test", "-c", "user.email=test@example.test", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "sample")
 	revision := git("rev-parse", "HEAD")
 	write(filepath.Join(repo, "marker"), "dirty")
 	write(filepath.Join(repo, "untracked-private"), "private")
@@ -71,8 +72,8 @@ case "$1" in
         ref="${!#}"
         role="${ref#*engine-}"
         role="${role%%@*}"
-        printf '{"org.opencontainers.image.revision":"%s","org.opencontainers.image.source":"https://github.com/MemQL/Engine","io.memql.image.role":"%s"}\n' "$REVISION" "$role";;
-      *org.opencontainers.image.revision*) echo "$REVISION";;
+        printf '{"org.opencontainers.image.revision":"%s","org.opencontainers.image.source":"https://github.com/MemQL/Engine","io.memql.image.role":"%s","io.memql.image.tested":"%s"}\n' "$REVISION" "$role" "$REVISION";;
+      *org.opencontainers.image.revision*|*io.memql.image.tested*) echo "$REVISION";;
       *Architecture*) echo linux/arm64;;
       *.Id*)
         if [[ "$*" == *" --platform "* || "$*" == *@sha256:* ]]; then

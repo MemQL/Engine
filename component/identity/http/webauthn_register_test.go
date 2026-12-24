@@ -64,6 +64,7 @@ type httpSoftwareAuthenticator struct {
 	// bumped by the login tests to drive the regression check.
 	signCount uint32
 	origin    string
+	rpID      string // the relying party the passkey is scoped to
 }
 
 func newHTTPSoftwareAuthenticator(t *testing.T) *httpSoftwareAuthenticator {
@@ -76,6 +77,7 @@ func newHTTPSoftwareAuthenticator(t *testing.T) *httpSoftwareAuthenticator {
 	return &httpSoftwareAuthenticator{
 		t:            t,
 		origin:       passkeyTestOrigin,
+		rpID:         passkeyTestRPID,
 		key:          key,
 		aaguid:       []byte{0x9c, 0x83, 0x5e, 0x11, 0x40, 0x0a, 0x4a, 0x1b, 0xb2, 0x77, 0x0e, 0x9d, 0x5c, 0x64, 0x37, 0x21},
 		credentialID: credentialID,
@@ -127,7 +129,7 @@ func (a *httpSoftwareAuthenticator) assert(challenge, userHandle string) json.Ra
 
 func (a *httpSoftwareAuthenticator) assertFromFrame(challenge, userHandle, topOrigin string) json.RawMessage {
 	a.t.Helper()
-	rpIDHash := sha256.Sum256([]byte(passkeyTestRPID))
+	rpIDHash := sha256.Sum256([]byte(a.rpID))
 	authData := append([]byte{}, rpIDHash[:]...)
 	// No attested credential data on an assertion.
 	authData = append(authData, a.flags & ^byte(0x40))
@@ -168,7 +170,7 @@ func (a *httpSoftwareAuthenticator) create(challenge string) json.RawMessage {
 
 	coseKey := a.coseKey()
 
-	rpIDHash := sha256.Sum256([]byte(passkeyTestRPID))
+	rpIDHash := sha256.Sum256([]byte(a.rpID))
 	authData := append([]byte{}, rpIDHash[:]...)
 	authData = append(authData, a.flags)
 	authData = append(authData, a.counterBytes()...)

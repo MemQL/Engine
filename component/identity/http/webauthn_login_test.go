@@ -204,6 +204,17 @@ func decodeLoginFinish(t *testing.T, rec *httptest.ResponseRecorder) WebAuthnLog
 	return resp
 }
 
+// issuerOf is what the node's metadata calls it, as a client reads it.
+func issuerOf(t *testing.T, s *Server) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	identity.OAuthServerMetadataHandler(s.Cfg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil))
+	var says struct{ Issuer string }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &says))
+	require.NotEmpty(t, says.Issuer)
+	return says.Issuer
+}
+
 // pkceBeginRequest is the in-flight OAuth context the /login page hands
 // the ceremony -- the same five fields it puts in the magic-link form's
 // hidden inputs.
@@ -255,16 +266,13 @@ func TestPasskeyLogin_YieldsAnAuthCodeRedeemableWithPKCE(t *testing.T) {
 	finish := decodeLoginFinish(t, rec)
 	require.True(t, finish.Success)
 
-	// The callback target is the SAME shape buildClientCallback produces
-	// for a magic-link consume: the client's redirect URI carrying `code`
-	// and the echoed `state`.
+	// The callback target is the client's redirect URI carrying `code` and the
+	// echoed `state`, and nothing else: this instance accepts no assistant.
 	target, err := url.Parse(finish.RedirectTo)
 	require.NoError(t, err)
-	require.Equal(t, "127.0.0.1:7421", target.Host)
-	require.Equal(t, "/callback", target.Path)
-	require.Equal(t, passkeyLoginState, target.Query().Get("state"))
 	code := target.Query().Get("code")
 	require.NotEmpty(t, code)
+	require.Equal(t, passkeyLoginRedirectURI+"?code="+code+"&state="+passkeyLoginState, finish.RedirectTo)
 
 	// The persisted row carries the PKCE binding the ceremony was begun
 	// with, and only the digest of the code (issue #3187).

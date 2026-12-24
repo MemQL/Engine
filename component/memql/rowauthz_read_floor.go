@@ -129,8 +129,8 @@ func (e *MemQLEngine) readFloorAdmits(ctx context.Context, floor string) bool {
 }
 
 // readFloorAdmitsRow is the ROW-GATE half: the answer for one row already in
-// hand, on the paths with no filter to push down -- a raw query string, graph
-// expansion, a builtin's results, and the subscription fan-out.
+// hand -- every row of a read on its way out, graph expansion, a builtin's
+// results, and the subscription fan-out.
 //
 // THE SUBSCRIPTION HALF IS NOT INCIDENTAL. Row admission gates a subscribed
 // stream through this same function, so without it a screen subscribed to

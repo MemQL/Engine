@@ -1065,9 +1065,9 @@ type MemqlServerMessage_RotateAuthResult struct {
 	// RotateAuth reply (see RotateAuthMsg). `ok=true` means the new
 	// bearer was accepted; subsequent envelopes on this stream are
 	// checked against the rotated identity. `ok=false` carries an
-	// RFC-6749-shaped error / error_description ("invalid_token",
-	// "verifier_unconfigured", "access_load_failed") so the client
-	// can decide whether to retry or fall back to a fresh dial.
+	// RFC-6749-shaped error / error_description (RotateAuthResult lists
+	// the values) so the client can decide whether to retry or fall back
+	// to a fresh dial.
 	// The stream remains open in either case -- a rejected rotation
 	// does NOT tear down the existing session.
 	RotateAuthResult *RotateAuthResult `protobuf:"bytes,111,opt,name=rotate_auth_result,json=rotateAuthResult,proto3,oneof"`
@@ -2153,10 +2153,14 @@ type EventNotification struct {
 	// payload_omitted marks an ID-ONLY notification: the row's concept
 	// declares the `granted` row-authz tier, whose predicate is a
 	// relationship spec that cannot be decided against a single row in
-	// isolation. The engine sends {concept, id, action, createdAt} and
-	// nothing else; the client must re-read the row through the authorized
-	// read path, which performs the join, and drop the event when that read
-	// refuses.
+	// isolation. The payload says which row it is and what happened to it,
+	// and nothing else: `concept`, `id`, `nodeId` and `createdAt`, and for the
+	// action `topic` and `eventKind`. The client must re-read the row through
+	// the authorized read path, which performs the join, and drop the event
+	// when that read refuses.
+	//
+	// `nodeId` is the `id` once more. In a notification that carries the row,
+	// a field of the row's own with that name stands in its place.
 	//
 	// A row too large to broadcast arrives the same way, whatever its tier:
 	// the node that heard it holds only a thinned copy, and the read answers
@@ -2563,10 +2567,27 @@ func (x *RotateAuthMsg) GetAccessToken() string {
 // error values mirror RFC-6749 where applicable:
 //   - "invalid_token"           token did not validate (expired, wrong
 //     aud/iss, missing kid, signature mismatch)
+//   - "caller_class_rejected"   a good token of a kind no open stream goes
+//     on with: an assistant's, a service
+//     account's or that of an app's run. A
+//     refresh gives another of that kind
+//   - "session_revoked"         a good token whose session has ended
+//   - "session_not_found"       a good token whose session has no row
+//   - "account_not_active"      a good token of a person who is not active
+//   - "token_revoked"           a good token from before the person's role
+//     last changed. A refresh gives a newer one
+//   - "session_check_unavailable"  the last four could not be checked just
+//     now. The same token may rotate in later
+//   - "session_check_unconfigured"  the node was started without that check
+//   - "role_test_reconnect_required"  a role test runs on a stream of its own
 //   - "verifier_unconfigured"   the node was started without a verifier;
 //     rotation cannot be honored here
 //   - "access_load_failed"      verification passed but reloading the
 //     caller's access errored; identity unchanged
+//
+// When the new token's session, person or role is what refused it, the
+// credential in place is checked at once too, and the stream ends if that one
+// no longer stands either.
 type RotateAuthResult struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Ok               bool                   `protobuf:"varint,1,opt,name=ok,proto3" json:"ok,omitempty"`
@@ -3203,6 +3224,10 @@ func (x *RevokeAllSessionsMsg) GetRequestId() string {
 // RevokeAllSessionsResult reports how many session rows were stamped
 // revoked. revoked_count counts only rows newly transitioning to
 // revoked -- already-revoked or already-expired rows are skipped.
+//
+// success says that every one of them is over. One that could not be
+// ended answers "persist_failed". The others are ended all the same, and
+// revoked_count says how many.
 type RevokeAllSessionsResult struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
 	RequestId    string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -3298,15 +3323,12 @@ func (x *RevokeAllSessionsResult) GetErrorId() string {
 // "all" takes you out with it, so neither can end the session on the
 // laptop you left at the office.
 //
-// THE ID IS CHECKED AGAINST THE CALLER'S OWN SESSIONS, not merely
-// passed to the mutation. revokeAuthSession takes a caller-supplied
-// sessionId and carries no owner predicate of its own -- `filter` is a
-// read construct and a mutation cannot hold one -- so a handler that
-// forwarded the argument would let any authenticated caller revoke any
-// session in the cluster by id. The handler therefore lists the
-// caller's own rows by verified subject first and refuses an id that
-// is not among them, which is the same shape identity's own
-// /me/devices revoke uses.
+// THE ID IS CHECKED AGAINST THE CALLER'S OWN SESSIONS. A session row is
+// the server's to write and no mutation of it is a client's, so the
+// server is what decides for whom it ends one: it lists the caller's own
+// sessions, refuses an id that is not among them, and asks once more
+// whose row it is before it writes. Somebody else's session is ended by
+// who may manage that person, with the builtin revokeUserSession.
 type RevokeSessionMsg struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -4525,17 +4547,14 @@ func (x *RevokeAccountTokenResult) GetErrorId() string {
 // The owner/admin writes about other people's accounts and the cluster's
 // settings, on the stream behind one gate.
 //
-// WHY A GO SEAM AND NOT A DSL MUTATION CALL. Several of these writes exist as
-// mutations -- updateUser, revokePATIdentity, updateClusterSettings -- and a
-// client could call them directly over the ordinary query surface. That would
-// DELETE the gate. A MemQL mutation cannot carry a role predicate (a `filter`
-// is a read construct; there is no mutation-side spec): updateUser is
-// @serverOnly with no client-reachable seam at all, and revokePATIdentity /
-// updateClusterSettings name an arbitrary target and apply no predicate, so a
-// `writer` calling either one over the stream would succeed where admin is
-// required.
+// WHY A GO SEAM AND NOT A DSL MUTATION CALL. A mutation can say who may call it.
+// It cannot ask whom the call is about, and most of these have to: whoever edits
+// a person has to stand above them. So the rows are the server's to write
+// (@serverWritten on the concepts), the mutations behind this envelope are
+// @serverOnly, and a client that calls one of them itself is refused. The one a
+// client may call is revokePATIdentity, for a token of their own.
 //
-// So the gate stays in Go, in component/identity/adminops -- one
+// The gate is in Go, in component/identity/adminops -- one
 // implementation, reached by one envelope. It refuses below owner/admin with
 // PERMISSION_DENIED and an `admin_auth_forbidden` audit event, and every
 // successful write emits its own audit action, so the trail an operator greps
@@ -4944,7 +4963,10 @@ type IdentityAdminResult struct {
 	// ok is true when the write was permitted AND succeeded.
 	Ok bool `protobuf:"varint,2,opt,name=ok,proto3" json:"ok,omitempty"`
 	// Canonical gRPC code (0 = OK, 3 = INVALID_ARGUMENT, 5 = NOT_FOUND,
-	// 7 = PERMISSION_DENIED, 13 = INTERNAL, 16 = UNAUTHENTICATED).
+	// 7 = PERMISSION_DENIED, 9 = FAILED_PRECONDITION, 13 = INTERNAL,
+	// 14 = UNAVAILABLE, 16 = UNAUTHENTICATED). UNAUTHENTICATED ends the stream
+	// as well when the session it runs on is over, and after UNAVAILABLE the
+	// caller asks again: whether that session stands could not be read.
 	ErrorCode int32 `protobuf:"varint,3,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
 	// On a failure, the fixed public message; what went wrong is on the
 	// node's log under error_id.
@@ -5026,7 +5048,15 @@ type IdentityAdminResult struct {
 	// The reference of the node's log line that holds what went wrong, set on
 	// a refusal and on a failed delivery: ERR- and 32 hex digits. A person
 	// quotes it to whoever runs the node.
-	ErrorId       string `protobuf:"bytes,13,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
+	ErrorId string `protobuf:"bytes,13,opt,name=error_id,json=errorId,proto3" json:"error_id,omitempty"`
+	// Why the call was refused, in one word that stays the same when a sentence
+	// is reworded, so that a console has words of its own for it. A suspension
+	// that is not lifted names `not_suspended`, `own_suspension`,
+	// `deletion_pending`, `address_in_use` or `user_version_changed`, besides
+	// the words that any request here can be refused with, such as
+	// `role_not_admin`, `target_outranks_caller` or `session_revoked`. Empty
+	// when nothing was refused, and on a refusal that names none.
+	ErrorReason   string `protobuf:"bytes,14,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5148,6 +5178,13 @@ func (x *IdentityAdminResult) GetInvitationEmailError() string {
 func (x *IdentityAdminResult) GetErrorId() string {
 	if x != nil {
 		return x.ErrorId
+	}
+	return ""
+}
+
+func (x *IdentityAdminResult) GetErrorReason() string {
+	if x != nil {
+		return x.ErrorReason
 	}
 	return ""
 }
@@ -5505,6 +5542,15 @@ func (x *SetUserRoleRequest) GetRole() string {
 
 // SetUserSuspendedRequest suspends or reinstates a person -- one message,
 // because they are one decision with two values.
+//
+// A suspension ends nothing that the person has. When it is lifted that works
+// again: sessions that have not run out, passkeys, badges, personal access
+// tokens, groups and permissions. Whatever is not to come back is ended by
+// itself.
+//
+// It is lifted by somebody else, never by the person. While the deletion of the
+// account is pending it stays, and the deletion is called off first
+// (cancelUserDeletion).
 type SetUserSuspendedRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	UserId    string                 `protobuf:"bytes,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
@@ -7625,7 +7671,7 @@ const file_memql_proto_rawDesc = "" +
 	"\x04note\x18\x04 \x01(\tR\x04note\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
-	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\xe9\x03\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\x8c\x04\n" +
 	"\x13IdentityAdminResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
@@ -7642,7 +7688,8 @@ const file_memql_proto_rawDesc = "" +
 	" \x01(\tR\x10registrationMode\x122\n" +
 	"\x15invitation_email_sent\x18\v \x01(\bR\x13invitationEmailSent\x124\n" +
 	"\x16invitation_email_error\x18\f \x01(\tR\x14invitationEmailError\x12\x19\n" +
-	"\berror_id\x18\r \x01(\tR\aerrorId\"\xc6\x01\n" +
+	"\berror_id\x18\r \x01(\tR\aerrorId\x12!\n" +
+	"\ferror_reason\x18\x0e \x01(\tR\verrorReason\"\xc6\x01\n" +
 	"\x1aIssueUserInvitationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1f\n" +

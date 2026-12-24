@@ -56,10 +56,6 @@ func (e *sessionEngine) Execute(_ context.Context, q string) (*memqlengine.Execu
 	case strings.HasPrefix(q, "mutation createAuthSession("):
 		e.sessions = append(e.sessions, parseArgs(q))
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
-	case strings.HasPrefix(q, "mutation rotateAuthSession("):
-		// First-party sessions now mint a refresh token and stamp its hash
-		// on the row so /auth/refresh can succeed after magic-link finish.
-		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 	case strings.HasPrefix(q, "mutation createAuditEvent("):
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 	}

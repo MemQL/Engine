@@ -329,8 +329,9 @@ func (s *Store) Resolve(ctx context.Context, plain string) (*Row, State, error) 
 // the marked context dies at that call. This keeps that property and adds
 // one: the helper returns a RESULT, never a context, so there is no value a
 // later frame could inherit the mark from. A context-returning wrapper would
-// be the laundering shape call_origin_conformance_test.go names as the gap it
-// cannot see; this cannot be used that way, because there is nothing to hold.
+// set the mark for whoever calls it (tests/repo/call_origin_conformance_test.go
+// counts it as that). This cannot be used that way, because there is nothing to
+// hold.
 //
 // It also makes a partial stamp unrepresentable. Six copies of the stamp is
 // six chances for the seventh operation to be written without one, which is

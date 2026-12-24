@@ -38,9 +38,9 @@ type Service struct {
 	// already import this one.
 	httpMounter HTTPMounter
 
-	// Phase 3: web UI mounter — login form, check-email, landing,
-	// logout splash, error page, /setup wizard, /legal/* docs, and
-	// /me/* shells. Same interface shape as httpMounter.
+	// webMounter mounts the pages the node draws itself: the connect page
+	// of an assistant (component/identity/web). Same interface shape as
+	// httpMounter, and for the same reason.
 	webMounter HTTPMounter
 
 	// Phase 6: admin web app mounter — /admin/* dashboard, users,
@@ -192,7 +192,8 @@ func (s *Service) SetHTTPMounter(m HTTPMounter) {
 	s.httpMounter = m
 }
 
-// SetWebMounter wires the Phase-3 web UI mounter onto the Service.
+// SetWebMounter wires the mounter of the node's own pages onto the
+// Service. Called once at bootstrap, before RegisterRoutes runs.
 // Idempotent — last value wins.
 func (s *Service) SetWebMounter(m HTTPMounter) {
 	if s == nil {

@@ -34,23 +34,26 @@ const (
 	streamStandingSession = "stream-session-1"
 )
 
-// streamRows is the two rows the standing check reads.
+// streamRows is the two rows the standing check reads, and the role on the person's.
 type streamRows struct {
 	mu         sync.Mutex
 	revoked    map[string]bool
 	epochs     map[string]int64
+	role       string
 	unreadable error
 	// failNext makes exactly that many of the next session reads fail, so a
 	// test can script "two checks could not be made, then the rows came back"
 	// without racing the timer it is testing.
 	failNext     int
 	sessionReads int
+	personReads  int
 }
 
 func newStreamRows() *streamRows {
 	return &streamRows{
 		revoked: map[string]bool{streamStandingSession: false},
 		epochs:  map[string]int64{streamStandingUser: 0},
+		role:    "admin",
 	}
 }
 
@@ -72,6 +75,7 @@ func (r *streamRows) SessionRevocation(_ context.Context, sessionId string) (boo
 func (r *streamRows) PersonStanding(_ context.Context, userId string) (bool, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.personReads++
 	if r.unreadable != nil {
 		return false, 0, r.unreadable
 	}
@@ -89,6 +93,12 @@ func (r *streamRows) reads() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.sessionReads
+}
+
+func (r *streamRows) peopleRead() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.personReads
 }
 
 // streamStandingFixture is a real issuer and verifier whose standing checker
@@ -369,8 +379,8 @@ func TestAnOpenStreamOutlivesOneUnreadableCheckButNotThree(t *testing.T) {
 }
 
 // A stream the verifier did not admit has no session to re-check: an operator
-// credential, a service account, an anonymous stream. It is never asked about
-// and never ended by this.
+// credential, an anonymous stream. It is never asked about and never ended by
+// this.
 func TestAStreamWithNoVerifiedCredentialIsNeverReChecked(t *testing.T) {
 	f := newStreamStandingFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

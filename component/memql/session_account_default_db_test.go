@@ -26,7 +26,7 @@ func TestTheCallActsInTheSessionsAccount(t *testing.T) {
 	require.Equal(t, f.beta, f.engine.CallAccount(actor))
 
 	for _, setBy := range []string{auth.SessionAccountDefault, auth.SessionAccountChosen, auth.SessionAccountDoor,
-		auth.SessionAccountWork, auth.SessionAccountForwarded} {
+		auth.SessionAccountWork, auth.SessionAccountForwarded, auth.SessionAccountConnection} {
 		bound := sessionOf(actor, multi, f.acme, setBy)
 		require.Equal(t, f.acme, f.engine.CallAccount(bound), "bound by %s", setBy)
 	}

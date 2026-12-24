@@ -1,24 +1,28 @@
 package groups
 
-// ensure.go -- the account's own group (epic memql#5165).
+// ensure.go -- an account's groups, from its beginning to its end (epic
+// memql#5165).
 //
-// Every account gets one, at a DERIVED id, and that is what makes the two
-// callers safe to run repeatedly: the `ensureAccountGroup` automation fires on
-// account creation, and the seed materializer sweeps every active account on
-// every boot. A minted id would have made the second one write a new group per
-// boot forever.
+// Every account gets a group of its own, at a DERIVED id, and that is what makes
+// the callers safe to run repeatedly: the automations fire on the writes to an
+// account, and the seed materializer sweeps every account on every boot. A
+// minted id would have made the sweep write a new group per boot forever. When
+// the account is archived, that group ends, and so does every other that was
+// made in the account.
 //
-// Both builtins below are the ENGINE placing rows rather than a person, and
-// both declare the capability that says so: `create` on group to mint an
-// account's group, `update` on group to archive every group it has. They carry
-// no `@sdk` either, but that is a generator marker and not a gate -- see each
-// handler.
+// BOTH BUILTINS BELOW ARE THE SERVER'S. Nobody asks for either of them: the
+// automations of dsl/accounts/automations.memql and the sweep at a node's start
+// (component/memql/account_group_backfill.go) call them, with INTERNAL ORIGIN.
+// So each handler asks for that origin before it reads anything, and everybody
+// else is answered with one sentence, whichever account they name and whether
+// there is one. What a person may do with a group is in capabilities.go.
 
 import (
 	"context"
 	"fmt"
 	"strings"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/automations/workflowhost"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/memql"
@@ -32,24 +36,17 @@ func AccountGroupID(accountID string) string {
 	return "acct-" + memql.BareShortId(strings.TrimSpace(accountID))
 }
 
-// handleGroupEnsureForAccount writes the account-kind group if none is active.
+// handleGroupEnsureForAccount writes the account-kind group if none is active,
+// keeps its name in step with the account's, and puts the account's owner in it.
 //
-// THE CALLER GATE IS `@requiresCapability("create", "group")` ON THE BUILTIN,
-// not a check in this function, and the difference is deliberate twice over.
-//
-// The engine's builtin executor runs it BEFORE this handler, so a caller who
-// may not create a group is refused having read nothing -- which is what keeps
-// the refusal from distinguishing an account that exists from one that does
-// not. And the gate passes INTERNAL ORIGIN, which is what lets both callers
-// through -- the ensureAccountGroup automation and the seed materializer's
-// boot sweep -- along with any later trusted-Go caller that stamps it. A
-// capability check written here would have to re-derive that exemption, and a
-// second copy of it is a copy that drifts.
-//
-// Do NOT restore a `@sdk`-based argument for leaving this open. `@sdk` is a
-// generator marker with no engine effect: it decides what sdk/go emits and
-// decides nothing about who may name this builtin over the wire.
+// THE SERVER'S ALONE, by the origin it asks for (the header says who calls it).
+// Do not leave that to `@sdk`: it is a generator marker with no engine effect,
+// so it decides what sdk/go emits and nothing about who may name this builtin
+// over the wire.
 func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if !auth.OriginFromContext(ctx).IsInternal() {
+		return nil, fmt.Errorf("an account's own group requires internal origin")
+	}
 	accountID := memql.BareShortId(strings.TrimSpace(asString(args["accountId"])))
 	if accountID == "" {
 		return nil, refusal(CodeAccountNotFound, "an account id is required")
@@ -150,21 +147,18 @@ func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[
 	})
 }
 
-// handleGroupArchiveForAccount is the archiveAccountGroup cascade's entry
-// point.
+// handleGroupArchiveForAccount is the entry point of the archiveAccountGroup
+// cascade, and of the sweep for the accounts it did not reach.
 //
-// THE CALLER GATE IS `@requiresCapability("update", "group")` ON THE BUILTIN,
-// for handleGroupEnsureForAccount's reasons and for one more. `update` on
-// group is the verb groupArchive checks, and this is that archive taken over
-// every group one account has -- so reaching a client's whole membership in a
-// single call takes the same grant as reaching one group by hand.
-//
-// The authority the CASCADE runs on is still the archive of the ACCOUNT, which
-// `@requiresRank("admin")` on archiveClientAccount gates. Note that the two do
-// not name the same set: developer ranks 300, clears that floor, and holds no
-// group grant at all -- so a developer archives an account and the cascade
-// still runs, because it runs as the engine rather than as them.
+// THE SERVER'S ALONE, as handleGroupEnsureForAccount is: one call takes everybody
+// out of every group an account has. What decides that is the archive of the
+// ACCOUNT, which `@requiresRank("admin")` on archiveClientAccount gates. The
+// cascade runs as the engine rather than as whoever archived it, so it asks for
+// no grant of theirs.
 func (i *Integration) handleGroupArchiveForAccount(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if !auth.OriginFromContext(ctx).IsInternal() {
+		return nil, fmt.Errorf("the end of an account's groups requires internal origin")
+	}
 	accountID := memql.BareShortId(strings.TrimSpace(asString(args["accountId"])))
 	groups, memberships, err := i.ArchiveGroupsForAccount(ctx, accountID)
 	if err != nil {
@@ -182,25 +176,45 @@ func (i *Integration) handleGroupArchiveForAccount(ctx context.Context, args map
 // archived account grants access to a client that is gone; leaving it active
 // would mean the account's archive changed what its screens show and not what
 // its people can reach.
+//
+// ONLY OF AN ACCOUNT THAT IS ARCHIVED, by its stored status rather than by the
+// event a caller heard: an account can be made active again, and by then its
+// people are in its groups for good reason.
+//
+// It asks for the groups until none is left, because one answer has so many of
+// them and no more.
 func (i *Integration) ArchiveGroupsForAccount(ctx context.Context, accountID string) (groupsArchived, membershipsRemoved int, err error) {
 	accountID = memql.BareShortId(strings.TrimSpace(accountID))
 	if accountID == "" {
 		return 0, 0, refusal(CodeAccountNotFound, "an account id is required")
 	}
-	tied, err := i.store.GroupsForAccount(ctx, accountID)
-	if err != nil {
+	switch status, err := i.store.AccountStatus(ctx, accountID); {
+	case err != nil:
 		return 0, 0, err
+	case status == "":
+		return 0, 0, refusal(CodeAccountNotFound, accountID+" names no account")
+	case status != StatusArchived:
+		return 0, 0, refusal(CodeGroupAccountActive, fmt.Sprintf("account %s is %s, and its groups end when it is archived", accountID, status))
 	}
-	for _, g := range tied {
-		if g.Status != StatusActive {
-			continue
-		}
-		removed, err := i.archiveGroup(ctx, g, "")
+	for archived := map[string]bool{}; ; {
+		tied, err := i.store.GroupsForAccount(ctx, accountID)
 		if err != nil {
-			return groupsArchived, membershipsRemoved, err
+			return len(archived), membershipsRemoved, err
 		}
-		groupsArchived++
-		membershipsRemoved += removed
+		before := len(archived)
+		for _, g := range tied {
+			if g.Status != StatusActive || archived[g.ID] {
+				continue
+			}
+			removed, err := i.archiveGroup(ctx, g, "")
+			if err != nil {
+				return len(archived), membershipsRemoved, err
+			}
+			archived[g.ID] = true
+			membershipsRemoved += removed
+		}
+		if len(archived) == before {
+			return before, membershipsRemoved, nil
+		}
 	}
-	return groupsArchived, membershipsRemoved, nil
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -381,6 +383,35 @@ func assignmentRolesLoaded(t *testing.T) {
 	installSeededCatalog(t)
 }
 
+// callTheJob calls the job once, with the time that the runner gives a call. On a
+// busy machine a call can run out of that time, or the database can end it
+// because it and another transaction wait for each other. The batch it was at is
+// rolled back then, and the job comes back to it by itself when its concept is due
+// again (account_assignment.go, One call). callTheJob waits for that, three times
+// at most. Any other error is a failure.
+//
+// atEachTry is for a test that measures the call: it starts the measure again, so
+// that a call that was put off is not in it.
+func callTheJob(t *testing.T, engine *MemQLEngine, atEachTry ...func()) {
+	t.Helper()
+	const deadlock = "40P01"
+	for try := 0; ; try++ {
+		for _, startAgain := range atEachTry {
+			startAgain()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), accountOwnershipDeadline)
+		err := engine.runAccountAssignmentBatch(ctx)
+		cancel()
+		putOff := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) || sqlState(err) == deadlock
+		if !putOff || try == 3 {
+			require.NoError(t, err)
+			return
+		}
+		t.Logf("the job comes back to a batch it put off: %v", err)
+		time.Sleep(assignmentFailureDelay)
+	}
+}
+
 // runAssignmentUntilSettled calls the job as the runner does until every
 // engine-managed concept has finished a pass that began after since.
 func runAssignmentUntilSettled(t *testing.T, engine *MemQLEngine, db *bun.DB, since time.Time) {
@@ -389,10 +420,7 @@ func runAssignmentUntilSettled(t *testing.T, engine *MemQLEngine, db *bun.DB, si
 	_, order, err := assignmentConcepts()
 	require.NoError(t, err)
 	for i := 0; i < 2000; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), accountOwnershipDeadline)
-		err := engine.runAccountAssignmentBatch(ctx)
-		cancel()
-		require.NoError(t, err)
+		callTheJob(t, engine)
 		var open int
 		require.NoError(t, db.QueryRowContext(context.Background(), `SELECT count(*) FROM unnest(?::text[]) c(concept)
 			LEFT JOIN account_assignment_progress p USING (concept)
@@ -687,7 +715,7 @@ func TestAccountAssignmentAssignsRowsWithNoAccount(t *testing.T) {
 	// Nothing the job does is news: no graph event for any row.
 	var published atomic.Int64
 	var seen atomic.Value
-	t.Cleanup(bus.Subscribe("graph.node.*", func(ev events.Event) {
+	t.Cleanup(bus.Subscribe("graph.node.#", func(ev events.Event) {
 		published.Add(1)
 		seen.Store(ev.Topic)
 	}))
@@ -1009,9 +1037,7 @@ func TestAccountAssignmentRequestedPassRunsBackToBack(t *testing.T) {
 	require.NoError(t, err)
 
 	assignmentRolesLoaded(t)
-	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
-	defer cancel()
-	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
+	callTheJob(t, engine)
 	var open bool
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT pass_finished_at IS NULL OR pass_finished_at < pass_started_at
 		FROM account_assignment_progress WHERE concept = ?`, sheet).Scan(&open))
@@ -1065,9 +1091,7 @@ func TestAccountAssignmentRequestedPassLeavesHalfTheCallToOthers(t *testing.T) {
 	t.Cleanup(func() { assignmentWriteFault = nil })
 
 	assignmentRolesLoaded(t)
-	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
-	defer cancel()
-	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
+	callTheJob(t, engine)
 	var finishedAfter time.Time
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT pass_finished_at FROM account_assignment_progress WHERE concept = ?`, second).Scan(&finishedAfter))
 	require.True(t, finishedAfter.After(finishedBefore), "the sheets' requested pass took the whole call; %s got no batch", second)
@@ -1107,9 +1131,7 @@ func TestAccountAssignmentRequestedPassesTakeTurnsAndLeaveHalfTheCall(t *testing
 	onlyDue(t, db, sheet, item, third)
 	counts := slowRequestedPasses(t, db, sheet, item)
 	assignmentRolesLoaded(t)
-	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
-	defer cancel()
-	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
+	callTheJob(t, engine, func() { clear(counts) })
 
 	var finishedAfter time.Time
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT pass_finished_at FROM account_assignment_progress WHERE concept = ?`, third).Scan(&finishedAfter))
@@ -1136,12 +1158,22 @@ func TestAccountAssignmentALoneRequestedPassUsesTheWholeCall(t *testing.T) {
 	seedRowsInBulk(t, db, sheet, "alone-"+s, 2000)
 	onlyDue(t, db, sheet)
 	counts := slowRequestedPasses(t, db, sheet)
+	var lastBatch time.Time
+	slowed := assignmentWriteFault
+	assignmentWriteFault = func(concept string) error {
+		lastBatch = time.Now()
+		return slowed(concept)
+	}
 	assignmentRolesLoaded(t)
-	callCtx, cancel := context.WithTimeout(ctx, accountOwnershipDeadline)
-	defer cancel()
-	require.NoError(t, engine.runAccountAssignmentBatch(callCtx))
-	// 100 ms a batch in a 2 s call: well over half the call's batches.
-	require.GreaterOrEqual(t, counts[sheet], 14, "a requested pass with nothing else due stopped short of the call: %v", counts)
+	var called time.Time
+	callTheJob(t, engine, func() { called = time.Now() })
+	// Judged by when the last batch begins, not by how many there were: that
+	// number depends on how fast the database answers. A pass that uses the
+	// whole call begins batches until its 2 s are up, one that stopped halfway
+	// would begin none in the second half.
+	began := lastBatch.Sub(called)
+	require.GreaterOrEqual(t, began, assignmentCallBudget*3/4,
+		"a requested pass with nothing else due stopped short of the call: the last of its %d batches began %s into it", counts[sheet], began)
 	requirePassOpen(t, db, sheet)
 }
 

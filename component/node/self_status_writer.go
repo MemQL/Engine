@@ -156,6 +156,7 @@ func (w *SelfStatusWriter) persistLocked(parent context.Context, terminal bool) 
 	if err != nil {
 		return err
 	}
-	ctx = auth.ContextWithUserActor(ctx, "system:node-self-status-writer")
+	// The deployment's own actor, as in NodeStatusWriter.Handle.
+	ctx = auth.ContextWithSystemActor(ctx, "node-self-status-writer")
 	return w.writer.persistHealthTransition(ctx, query, w.nodeID, w.nodeType, w.address, health, at)
 }

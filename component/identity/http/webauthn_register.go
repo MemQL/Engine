@@ -96,6 +96,10 @@ const maxPasskeyLabel = 120
 // label survives a page reload between the two steps.
 type WebAuthnRegisterBeginRequest struct {
 	Label string `json:"label,omitempty"`
+
+	// ClientId names the client the enrolment is for, if the page has one. It
+	// is read to refuse an assistant's (refusesAssistant), and for nothing else.
+	ClientId string `json:"clientId,omitempty"`
 }
 
 // WebAuthnRegisterBeginResponse carries the browser-ready creation
@@ -123,6 +127,7 @@ type WebAuthnRegisterBeginResponse struct {
 type WebAuthnRegisterFinishRequest struct {
 	ChallengeId string          `json:"challengeId"`
 	Label       string          `json:"label,omitempty"`
+	ClientId    string          `json:"clientId,omitempty"` // as on the begin request
 	Credential  json.RawMessage `json:"credential"`
 }
 
@@ -207,10 +212,7 @@ func (s *Server) webauthnCeremony() (*webauthn.Ceremony, error) {
 // works across a door's `id.` and `app.` hosts -- see
 // webauthn.RelyingPartyForDoor.
 func (s *Server) webauthnCeremonyFor(r *http.Request) (*webauthn.Ceremony, error) {
-	doors := s.Doors
-	if doors == nil {
-		doors = identity.Doors()
-	}
+	doors := s.doors()
 	if doors == nil || r == nil {
 		return s.webauthnCeremony()
 	}
@@ -294,6 +296,10 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 	if r.Body != nil {
 		// Optional body; an empty one decodes to io.EOF, which is fine.
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyRegisterBody)).Decode(&body)
+	}
+	if s.refusesAssistant(r, body.ClientId) {
+		s.writeCodedError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
+		return
 	}
 
 	user := &webauthn.User{Id: userId, Name: userId, DisplayName: userId}
@@ -403,6 +409,10 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	}
 	if strings.TrimSpace(body.ChallengeId) == "" || len(body.Credential) == 0 {
 		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "challengeId and credential are both required")
+		return
+	}
+	if s.refusesAssistant(r, body.ClientId) {
+		s.writeCodedError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
 		return
 	}
 
@@ -579,7 +589,8 @@ type passkeyEnroller struct {
 //
 // The owner is read off the token's row, never off a caller-supplied
 // argument, so a leaked token can only ever add a credential to the one
-// account it was minted for.
+// account it was minted for. And whichever authority it is, that account's
+// person is active.
 //
 // The two credential arms are checked FIRST because they are unambiguous: a
 // request carrying `Authorization: Enrolment ...` or `Authorization: Recovery
@@ -680,7 +691,35 @@ func (s *Server) requireEnrolmentToken(w http.ResponseWriter, r *http.Request, d
 		s.writeCodedError(w, r, http.StatusInternalServerError, "enrolment_malformed", "enrolment token names no user")
 		return passkeyEnroller{}, false
 	}
+	if !s.requireActivePerson(w, r, deniedAction, row.UserId, enrolmentTargetId(row)) {
+		return passkeyEnroller{}, false
+	}
 	return passkeyEnroller{UserId: row.UserId, Enrolment: row}, true
+}
+
+// requireActivePerson refuses the ceremony of a link or a key while the person
+// whose account it names is not active, and returns ok=false.
+//
+// Neither comes with a session that could have ended, and a passkey signs
+// somebody in for good. It is asked at begin AND at finish, as a session is, and
+// before anything is written or spent, so the link or the key works once its
+// person is back. A read that failed is no verdict on the account: the caller
+// tries again.
+func (s *Server) requireActivePerson(w http.ResponseWriter, r *http.Request, deniedAction, userId, targetId string) bool {
+	active, _, err := s.Store.PersonStanding(r.Context(), userId)
+	if err != nil {
+		s.auditPasskey(r, deniedAction, userId, targetId, identity.AuditOutcomeFailure, "person_lookup_failed", nil)
+		w.Header().Set("Retry-After", "1")
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "account_check_unavailable", "whether this account is active could not be checked just now, so try again",
+			"event", "passkey: person lookup failed", "error", err.Error())
+		return false
+	}
+	if !active {
+		s.auditPasskey(r, deniedAction, userId, targetId, identity.AuditOutcomeBlocked, codeAccountNotActive, nil)
+		s.writeCodedError(w, r, http.StatusForbidden, codeAccountNotActive, "this account is not active")
+		return false
+	}
+	return true
 }
 
 // enrolmentRejectionCode maps a rejection state onto an HTTP status and the

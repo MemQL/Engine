@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/metrics"
 	"github.com/stretchr/testify/require"
 )
@@ -218,11 +220,10 @@ func TestAccountHierarchyPrimaryTransferAndOrdinaryWriters(t *testing.T) {
 	seedAccountOwnedBy(t, e, "primary-owner", auth.RoleOwner, "self", "Primary")
 	seedGroup(t, e, "acct-self", "Primary", "account", "self")
 	seedMembership(t, e, "acct-self", "successor", "active")
-	state, err := hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "self", nil)
-	require.NoError(t, err)
-	state, err = hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "self", map[string]any{"revision": state["revision"], "operation": "transfer", "userId": "successor"})
-	require.NoError(t, err)
-	require.Equal(t, "successor", state["ownerUserId"])
+	require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
+	handOn(t, e, "instance", "primary-owner", "successor")
+	handOn(t, e, "organization", "primary-owner", "successor")
+	require.Equal(t, "successor", storedAccountOwner(t, e, "self"))
 	owners, err := activePrimaryOwners(context.Background(), e.database())
 	require.NoError(t, err)
 	require.Equal(t, []string{"successor"}, owners)
@@ -242,8 +243,10 @@ func TestAccountHierarchyPrimaryTransferAndOrdinaryWriters(t *testing.T) {
 		err = newBunStore(e.database()).InsertMemoryNode(context.Background(), &row)
 		require.Error(t, err, "ordinary writes cannot add or remove the sole owner")
 	}
-	_, err = hierarchyCall(t, e, "primary-owner", auth.RoleOwner, "self", map[string]any{"revision": state["revision"], "operation": "transfer", "userId": "primary-owner"})
-	require.ErrorContains(t, err, "account_transfer_refused", "a stale owner claim must not authorize another transfer")
+	for _, scope := range []string{"instance", "organization"} {
+		_, err = e.Ownership(context.Background(), OwnershipRequest{Actor: "primary-owner", Action: "invite", Scope: scope, Email: "another@example.test", Digest: "another"})
+		require.ErrorIs(t, err, errOwnership, "a stale owner claim must not authorize another transfer of the %s", scope)
+	}
 }
 
 func TestAccountHierarchyGroupsAndLeaving(t *testing.T) {
@@ -319,6 +322,38 @@ func TestAccountHierarchyFirstOwnerRace(t *testing.T) {
 	require.Len(t, owners, 1)
 }
 
+// TestTheOwnersRoleIsTheSameHoweverItIsWritten: a role is compared without its capitals
+// and the blanks around it, here as wherever else one is. So nobody becomes a second
+// owner, and the only one does not stop being it, whichever of the two is written so.
+func TestTheOwnersRoleIsTheSameHoweverItIsWritten(t *testing.T) {
+	for _, roles := range [][2]string{{"owner", "Owner"}, {"owner", " owner"}, {"Owner", "owner"}} {
+		t.Run(fmt.Sprintf("%q beside %q", roles[1], roles[0]), func(t *testing.T) {
+			e := hierarchyTestEngine(t)
+			for _, uid := range []string{"first", "second"} {
+				seedPrincipal(t, e, uid, auth.Role("viewer"))
+			}
+			gets := func(uid, role string) error {
+				row, _, err := authorityRow(context.Background(), e.database(), conceptIdentityUser, uid)
+				require.NoError(t, err)
+				p := accountRowPayload(row)
+				p["role"] = role
+				row.Payload, err = json.Marshal(p)
+				require.NoError(t, err)
+				row.CreatedAt = row.CreatedAt.Add(time.Second)
+				return newBunStore(e.database()).InsertMemoryNode(context.Background(), &row)
+			}
+			require.NoError(t, gets("first", roles[0]))
+			require.ErrorContains(t, gets("second", roles[1]), "account_single_owner")
+			require.ErrorContains(t, gets("first", "viewer"), "account_owner_required")
+			owners, err := activePrimaryOwners(context.Background(), e.database())
+			require.NoError(t, err)
+			require.Equal(t, []string{"first"}, owners)
+			runServerMutation(t, systemActorContext(context.Background()), e, "createClientAccount", map[string]any{"accountId": "self", "name": "Primary"})
+			require.Equal(t, "first", storedAccountOwner(t, e, "self"), "whose the primary account is")
+		})
+	}
+}
+
 func TestAccountHierarchyPrivacyRefreshAndAccountOwnership(t *testing.T) {
 	mountCatalogKinds(t)
 	e, reader, _, _, _ := twoReplicaEngines(t)
@@ -332,6 +367,7 @@ func TestAccountHierarchyPrivacyRefreshAndAccountOwnership(t *testing.T) {
 	// read again is answered from that replica's cache.
 	hits := func() float64 { return metrics.ResultCacheQueryReadValue("", true) }
 	require.True(t, boardsVisibleTo(t, reader, "developer-a", auth.Role("viewer"))["peer-work"])
+	reader.cache.cache.Wait() // the cache takes an entry in asynchronously
 	before := hits()
 	require.True(t, boardsVisibleTo(t, reader, "developer-a", auth.Role("viewer"))["peer-work"])
 	require.Equal(t, before+1, hits(), "precondition: the second read is answered from the reader's cache")
@@ -418,4 +454,49 @@ func TestAuthorityAppendRechecksMembershipAbsenceUnderLock(t *testing.T) {
 	latest.Payload, err = json.Marshal(payload)
 	require.NoError(t, err)
 	require.ErrorIs(t, (&bunStore{db: eng.database()}).insertAuthorityNode(ctx, &latest), ErrRowVersionChanged)
+}
+
+// aboutToTell is the log of an event bus, which says there what it is about to deliver:
+// on the goroutine of whoever wrote, and before anybody has heard it.
+type aboutToTell func()
+
+func (aboutToTell) Enabled(context.Context, slog.Level) bool { return true }
+func (a aboutToTell) WithAttrs([]slog.Attr) slog.Handler     { return a }
+func (a aboutToTell) WithGroup(string) slog.Handler          { return a }
+func (a aboutToTell) Handle(_ context.Context, line slog.Record) error {
+	if line.Message == "publishing event" {
+		a()
+	}
+	return nil
+}
+
+// TestWhoeverHearsOfAChangeOfAnAccountReadsAllOfIt: a change writes several rows, and
+// each is announced. Whoever hears of the first one asks for another, and is answered
+// with that one as it is now.
+func TestWhoeverHearsOfAChangeOfAnAccountReadsAllOfIt(t *testing.T) {
+	installSeededCatalog(t)
+	e, account, _ := hierarchyFixture(t)
+	owner := func() string {
+		res, err := e.Execute(systemActorContext(context.Background()), `query clientAccountById(accountId: "`+account+`")`)
+		require.NoError(t, err)
+		rows := MaterializeRows(res)
+		require.Len(t, rows, 1)
+		return BareShortId(stringFromAny(rows[0]["ownerUserId"]))
+	}
+	require.Equal(t, "client-owner", owner())
+	e.cache.cache.Wait()
+	before := e.cache.Stats().Hits
+	require.Equal(t, "client-owner", owner())
+	require.Greater(t, e.cache.Stats().Hits, before, "the account is not kept, so nothing is shown")
+
+	var heard []string
+	bus := events.NewBus(events.WithLogger(slog.New(aboutToTell(func() { heard = append(heard, owner()) }))))
+	t.Cleanup(bus.Close)
+	e.SetEventBus(bus)
+	for _, kind := range []string{conceptIdentityGroupMembership, conceptAccount} {
+		bus.Subscribe(events.BuildTopicWithConcept(events.TopicGraphNodeCreated, kind), func(events.Event) {})
+	}
+	_, err := transferClient(t, e, "client-owner", clientOwnerRole, account, "member")
+	require.NoError(t, err)
+	require.Equal(t, []string{"member", "member", "member"}, heard, "whose the account is, each time a row of the change is announced")
 }

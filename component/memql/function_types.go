@@ -3,6 +3,7 @@ package memql
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	languageParser "github.com/MemQL/Engine/component/language/parser"
@@ -194,8 +195,9 @@ type Function struct {
 	// (not reproducible). It is the contract surface for temporal
 	// visibility: consumers read it to see the query is time-dependent.
 	// Derived at load from an `asOf latest` clause in the body. A query
-	// with `asOf <explicit timestamp>` is deterministic and leaves this
-	// false. Queries only.
+	// with `asOf <explicit timestamp>` leaves this false: its time does
+	// not move, though its answer changes when a row goes to somebody
+	// else (temporal_access.go). Queries only.
 	LatestMode bool
 }
 
@@ -316,6 +318,15 @@ func (r *FunctionRegistry) lazyLookup() func(string) (*Function, bool) {
 		seen[name] = fn
 		return fn, ok
 	}
+}
+
+// Declares reports whether any namespace declares a function of this bare name. One
+// that two of them declare answers no lookup, and is declared all the same.
+func (r *FunctionRegistry) Declares(name string) bool {
+	return slices.ContainsFunc(r.Names(), func(key string) bool {
+		_, declared := SplitConstructKey(key)
+		return declared == name
+	})
 }
 
 // add inserts a function into the registry. Errors when the name

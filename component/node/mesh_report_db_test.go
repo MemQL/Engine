@@ -29,8 +29,8 @@ import (
 //  2. a PEER-TRANSITION write, which carries no report, KEEPS it -- another
 //     node recording this one as offline must not blank what this node said
 //     it heard (an absent arg is omitted from the read-merge);
-//  3. the read the OS makes, clusterNodes, RETURNS it -- a concept field is
-//     not a readable field until some read projects it.
+//  3. the read an administrator makes, clusterNodes, RETURNS it -- a concept
+//     field is not a readable field until some read projects it.
 //
 // The row is created THROUGH THE ENGINE, as registerNode creates it. A row
 // inserted straight into the table is not one update() can read back, so a
@@ -103,8 +103,9 @@ func TestTheMeshReportIsWrittenKeptAndRead(t *testing.T) {
 	require.Equal(t, "degraded", stored["health"], "negative control: the peer write must have landed, or keeping the report proves nothing")
 	require.Equal(t, float64(1204), latestMesh(t, ctx, db, rowID)["heard"], "a write that carries no report blanked the node's own")
 
-	// 3. THE READ THE OS MAKES RETURNS IT.
-	result, err := engine.Execute(systemWriteContext(ctx), "query clusterNodes()")
+	// 3. THE READ AN ADMINISTRATOR MAKES RETURNS IT.
+	admin := auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: "v1:identity:user:mesh-report-admin", Role: auth.RoleAdmin})
+	result, err := engine.Execute(admin, "query clusterNodes()")
 	require.NoError(t, err)
 	require.NotNil(t, result.Bundle)
 	found := false
@@ -136,7 +137,7 @@ func latestMesh(t *testing.T, ctx context.Context, db *bun.DB, rowID string) map
 	return mesh
 }
 
-// systemWriteContext attributes a test write the way the status writers do.
+// systemWriteContext makes a test write the way the status writers do.
 func systemWriteContext(ctx context.Context) context.Context {
-	return auth.ContextWithUserActor(ctx, "system:node-status-writer")
+	return auth.ContextWithSystemActor(ctx, "node-status-writer")
 }

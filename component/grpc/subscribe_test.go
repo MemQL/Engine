@@ -105,6 +105,7 @@ func newSubscribeTestSession(t *testing.T) (*streamSession, *captureStream, *eve
 	logger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	bus := events.NewBus()
 	t.Cleanup(bus.Close)
+	knownKind(t, "v1:example:note")
 	svc := &service{logger: logger, eventBus: bus}
 	cs := newCaptureStream(t)
 	s := &streamSession{

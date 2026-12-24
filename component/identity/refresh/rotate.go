@@ -21,7 +21,16 @@
 //     session's authority is renewed from the person's row, so a person
 //     nobody can find there gets no new token (ErrPersonInactive).
 //  5. On success, mint a fresh access + refresh token pair and
-//     persist the new refresh-token hash atomically.
+//     persist the new refresh-token hash atomically: only while the row
+//     is still the one that all of this was asked of (writeRotation).
+//
+// A session is a person's own sign-in or an ASSISTANT'S, made when the person
+// connected it (component/identity/ASSISTANTS.md). Both rotate the same way.
+// What an assistant's gets is an assistant's token and never the person's, and
+// more is asked first: that the assistant itself is asking (checkPresenter), that
+// its address is still a door of the account it works in, and that the person is
+// still in that account (accessToken). A person's own session gives an assistant
+// nothing (checkPresenter).
 package refresh
 
 import (
@@ -33,10 +42,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/MemQL/Engine/component/identity"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // Sentinel errors callers branch on.
@@ -57,6 +68,29 @@ var (
 	// other refusals: a client is told only that the refresh token is no
 	// longer valid. The session row is left as it is, see Rotate.
 	ErrPersonInactive = errors.New("refresh: the session's person is not active")
+
+	// ErrNoClient: the session is an assistant's, and the request does not say who
+	// asks. So it is not complete, and that says nothing about the session: there
+	// is no event of it, and the token goes on working.
+	ErrNoClient = errors.New("refresh: the request names no client, and the session is an assistant's")
+
+	// ErrClientMismatch: the session was given to another client than the one
+	// that asks. A client that is no assistant may leave its id out, and what it
+	// does say has to be right.
+	ErrClientMismatch = errors.New("refresh: the refresh token belongs to another client")
+
+	// ErrPersonsOwnSession: the settings call the client an assistant, and the
+	// session is a person's own sign-in. Like the four below it leaves the
+	// session as it is.
+	ErrPersonsOwnSession = errors.New("refresh: the session is the person's own, and its client or the one that asks is an assistant")
+
+	// These four refuse an assistant's session only (checkPresenter,
+	// accessToken). Like the rest they are one answer to the client, and they
+	// leave the session as it is.
+	ErrNotABrowserSession = errors.New("refresh: an assistant's refresh token was presented as a browser's")
+	ErrNotAnAssistant     = errors.New("refresh: the settings no longer name the session's client as an assistant")
+	ErrDoorGone           = errors.New("refresh: the connection's address is no door of its account any more")
+	ErrLeftAccount        = errors.New("refresh: the person is no longer in the connection's account")
 )
 
 // previousRefreshGraceWindow is how long the IMMEDIATELY-PREVIOUS
@@ -81,6 +115,16 @@ var (
 // the whole of the boundary, and it is why the window is measured from
 // previousRotatedAt rather than from anything the client controls.
 const previousRefreshGraceWindow = 30 * time.Second
+
+// rotationAttempts bounds how often a refresh is written again because another
+// write came first. In each round one of them gets through, so it is how many
+// tabs of one browser can refresh at the same moment.
+const rotationAttempts = 32
+
+// replayLimit ends what a replay sets off, which the end of its request does not. The
+// ending of the session has a limit of its own, and this one is longer. An event has
+// one too, and is written also when this one is over.
+const replayLimit = time.Minute
 
 // Rotator handles refresh-token rotation. Constructed once at boot.
 type Rotator struct {
@@ -108,6 +152,16 @@ type Rotator struct {
 	// apply on the next refresh-rotation cycle without an identity
 	// restart. Nil falls back to r.Cfg (env/built-in defaults).
 	LiveTokenSettings func(ctx context.Context) identity.LiveTokenSettings
+
+	// Accounts lists the accounts a person is in now. An assistant works in
+	// one of them, and its session is refreshed only while the person is still
+	// in it. Without the list no assistant's session is refreshed.
+	Accounts identity.AccountsFunc
+
+	// Doors knows the accounts' live front doors. A connection that was made
+	// through one is refreshed only while it is still its account's. Without
+	// this no such connection is refreshed.
+	Doors *identity.DoorResolver
 }
 
 // effectiveTTLs returns the (access, refresh) TTL pair that should
@@ -133,6 +187,8 @@ func (r *Rotator) effectiveTTLs(ctx context.Context) (time.Duration, time.Durati
 // RotateInput is the per-request payload from POST /auth/refresh.
 type RotateInput struct {
 	PresentedRefreshToken string
+	ClientId              string // the client_id sent with the refresh; "" when none was
+	Cookie                bool   // true from POST /auth/refresh, the browser's own path
 	SourceIP              string
 	UserAgent             string
 }
@@ -157,6 +213,7 @@ type RotateResult struct {
 	SessionId       string
 	UserId          string
 	AccessExpiresAt time.Time
+	Assistant       bool // the session is an assistant's: the handler sets no cookie
 }
 
 // Rotate validates the presented refresh token and returns a fresh
@@ -189,12 +246,13 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	// previousRefreshGraceWindow). Past that, the previous hash is
 	// expired bookkeeping and the token is treated as stale --
 	// indistinguishable from any other expired refresh.
+	inGrace := false
 	if row == nil {
 		prev, prevErr := r.Store.LookupAuthSessionByPreviousRefreshTokenHash(ctx, tokenHash)
 		if prevErr != nil {
 			return nil, fmt.Errorf("refresh: lookup previous: %w", prevErr)
 		}
-		inGrace := prev != nil &&
+		inGrace = prev != nil &&
 			!prev.PreviousRotatedAt.IsZero() &&
 			now.Sub(prev.PreviousRotatedAt) <= previousRefreshGraceWindow
 
@@ -219,6 +277,24 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 			r.activityFailure(ctx, in, reason, prev, sessionId)
 			return nil, ErrSessionNotFound
 		}
+		row = prev
+	}
+
+	if reason, refused := r.checkPresenter(row, in); refused != nil {
+		switch {
+		case !errors.Is(refused, ErrNoClient):
+			r.activityFailure(ctx, in, reason, row, row.ID)
+		case r.Logger != nil:
+			// Nothing on anybody's trail, and so the one line that says which
+			// session it was.
+			r.Logger.Info("refresh: an assistant's session, and no client named",
+				slog.String("session_id", row.ID),
+				slog.String("source_ip", in.SourceIP))
+		}
+		return nil, refused
+	}
+
+	if inGrace {
 		// Inside the grace window: accept the previous hash as a
 		// successful refresh and proceed. The rotation below will
 		// move currentHash forward AGAIN, and the previousHash will
@@ -226,8 +302,8 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		// perspective the abort-mid-response is invisible.
 		if r.Logger != nil {
 			r.Logger.Info("refresh: grace-window accept",
-				slog.String("session_id", prev.ID),
-				slog.Duration("rotated_ago", now.Sub(prev.PreviousRotatedAt)))
+				slog.String("session_id", row.ID),
+				slog.Duration("rotated_ago", now.Sub(row.PreviousRotatedAt)))
 		}
 		// ... and it gets a row of its own on the activity stream. It was
 		// slog-only, which meant the one signal distinguishing a legitimate
@@ -237,17 +313,16 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 			Stream:      identity.StreamActivity,
 			Category:    identity.AuditCategoryAuth,
 			Action:      "grace_window_accept",
-			TargetId:    prev.ID,
-			ActorUserId: prev.UserId,
-			ClientLabel: prev.ClientLabel,
+			TargetId:    row.ID,
+			ActorUserId: row.UserId,
+			ClientLabel: row.ClientLabel,
 			SourceIP:    in.SourceIP,
 			UserAgent:   in.UserAgent,
 			Outcome:     identity.AuditOutcomeSuccess,
 			Detail: map[string]any{
-				"rotatedAgoSeconds": int(now.Sub(prev.PreviousRotatedAt).Seconds()),
+				"rotatedAgoSeconds": int(now.Sub(row.PreviousRotatedAt).Seconds()),
 			},
-		}, r.resolveUser(ctx, prev.UserId))
-		row = prev
+		}, r.resolveUser(ctx, row.UserId))
 	}
 
 	if !row.RevokedAt.IsZero() {
@@ -344,21 +419,16 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		r.activityFailure(ctx, in, "person_inactive", row, row.ID)
 		return nil, ErrPersonInactive
 	}
-	tokenInput := identity.IssueInput{
-		UserId:          row.UserId,
-		SessionId:       row.ID,
-		Email:           user.PrimaryEmail,
-		Name:            user.DisplayName,
-		GivenName:       user.FirstName,
-		FamilyName:      user.LastName,
-		Role:            user.Role,
-		Internal:        user.Internal,
-		RevocationEpoch: user.RevocationEpoch,
-	}
 	accessTTL, refreshTTL := r.effectiveTTLs(ctx)
-	tokenInput.TTLOverride = accessTTL
-	access, accessExp, err := r.Issuer.IssueAccessToken(tokenInput, now)
-	if err != nil {
+	access, accessExp, err := r.accessToken(ctx, row, user, accessTTL, now)
+	switch {
+	case errors.Is(err, ErrDoorGone):
+		r.activityFailure(ctx, in, "invalid_target", row, row.ID)
+		return nil, ErrDoorGone
+	case errors.Is(err, ErrLeftAccount):
+		r.activityFailure(ctx, in, "left_account", row, row.ID)
+		return nil, ErrLeftAccount
+	case err != nil:
 		return nil, fmt.Errorf("refresh: issue access token: %w", err)
 	}
 
@@ -374,8 +444,8 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 	// consistent: previousHash is always exactly one rotation behind
 	// currentHash.
 	refreshExpiresAt := now.Add(refreshTTL).Format(time.RFC3339Nano)
-	if err := r.Store.RotateAuthSession(ctx, row.ID, newRefreshHash, row.RefreshTokenHash, refreshExpiresAt); err != nil {
-		return nil, fmt.Errorf("refresh: rotate session: %w", err)
+	if err := r.writeRotation(ctx, in, row, newRefreshHash, refreshExpiresAt); err != nil {
+		return nil, err
 	}
 
 	// The rotation row. On the ACTIVITY stream (memql#4328), naming its
@@ -412,7 +482,140 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		SessionId:       row.ID,
 		UserId:          row.UserId,
 		AccessExpiresAt: accessExp,
+		Assistant:       row.IsAssistant(),
 	}, nil
+}
+
+// checkPresenter holds whoever presents a session's refresh token to the client
+// the session was given to, and returns why when it is not that one.
+//
+// An assistant has to say who it is, and it never asks on the browser's own path:
+// that one answers with the person's token and leaves the browser a cookie. Any
+// other client may leave its id out, as it always could.
+//
+// A REQUEST THAT NAMES NOBODY IS NO ATTEMPT BY SOMEBODY ELSE. An assistant's client
+// may leave its id out once, to find out how this server wants to be told. With an
+// event for that, the person would read of a blocked refresh each time the
+// assistant starts, though nothing was wrong. So there is no reason to record, and
+// only the node's own log names the session.
+//
+// AN ASSISTANT GETS NOTHING FOR A SESSION OF THE PERSON'S OWN. Its client may have
+// got one before the settings called it an assistant, and its id is on that row.
+// Or it holds somebody else's, and then the id it sends says who is asking.
+func (r *Rotator) checkPresenter(row *identity.AuthSessionRow, in RotateInput) (reason string, refused error) {
+	if !row.IsAssistant() {
+		for _, client := range []string{row.ClientId, in.ClientId} {
+			if _, ok := r.Cfg.AssistantClient(client); ok {
+				return "persons_own_session", ErrPersonsOwnSession
+			}
+		}
+		if in.ClientId != "" && row.ClientId != "" && in.ClientId != row.ClientId {
+			return "client_mismatch", ErrClientMismatch
+		}
+		return "", nil
+	}
+	if in.Cookie {
+		return "not_a_browser_session", ErrNotABrowserSession
+	}
+	if in.ClientId == "" {
+		return "", ErrNoClient
+	}
+	if in.ClientId != row.ClientId {
+		return "client_mismatch", ErrClientMismatch
+	}
+	if _, ok := r.Cfg.AssistantClient(row.ClientId); !ok {
+		return "not_an_assistant", ErrNotAnAssistant
+	}
+	return "", nil
+}
+
+// accessToken mints the access token of a session's own kind. THIS IS WHERE THE
+// TWO KINDS PART: a person's session gets the person's own token, and an
+// assistant's one for its door and its account. What it says of the person is
+// their row, read for this refresh, in both.
+func (r *Rotator) accessToken(ctx context.Context, row *identity.AuthSessionRow, user *identity.UserRow, ttl time.Duration, now time.Time) (string, time.Time, error) {
+	if !row.IsAssistant() {
+		return r.Issuer.IssueAccessToken(identity.IssueInput{
+			UserId:          row.UserId,
+			SessionId:       row.ID,
+			Email:           user.PrimaryEmail,
+			Name:            user.DisplayName,
+			GivenName:       user.FirstName,
+			FamilyName:      user.LastName,
+			Role:            user.Role,
+			Internal:        user.Internal,
+			RevocationEpoch: user.RevocationEpoch,
+			TTLOverride:     ttl,
+		}, now)
+	}
+
+	// The person approved one address and one account. The address may have
+	// become somebody else's since, and the person may have left the account. A
+	// list that cannot be read says nothing about either: it fails the refresh,
+	// as an unreadable person does.
+	switch open, err := r.Cfg.AssistantDoorOpen(ctx, r.Doors, row.Resource, row.Account); {
+	case err != nil:
+		return "", time.Time{}, err
+	case !open:
+		return "", time.Time{}, ErrDoorGone
+	}
+	if r.Accounts == nil {
+		return "", time.Time{}, errors.New("no list of the person's accounts is wired")
+	}
+	accounts, err := r.Accounts(ctx, row.UserId)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("read the person's accounts: %w", err)
+	}
+	at := slices.IndexFunc(accounts, func(account identity.AccountChoice) bool { return account.ID == row.Account })
+	if row.Account == "" || at < 0 {
+		return "", time.Time{}, ErrLeftAccount
+	}
+	return r.Issuer.IssueAssistantAccessToken(identity.AssistantIssueInput{
+		UserId:          row.UserId,
+		SessionId:       memqlengine.BareShortId(row.ID), // as in the connection's first token
+		Email:           user.PrimaryEmail,
+		Name:            user.DisplayName,
+		Role:            user.Role,
+		RevocationEpoch: user.RevocationEpoch,
+		Door:            row.Resource,
+		Assistant:       row.Assistant,
+		Account:         row.Account,
+		AccountName:     accounts[at].Name,
+		TTLOverride:     ttl,
+	}, now)
+}
+
+// writeRotation puts the new refresh token on the session that was read, while it
+// is still that session.
+//
+// Somebody else may have written the row in between. AN ENDING wins: there is no
+// session to refresh any more, and the caller is answered as for any session that
+// has ended. Written over it, a refresh would bring the session back.
+//
+// ANOTHER REFRESH does not get in the way. It is another tab of the same browser,
+// which presented the same token at the same moment, and both get their answer.
+// So the token is not looked up again: it was good when it was read, and by now
+// it is the previous one, or with a third tab a retired one, which would read as a
+// replay and end the session. The row ends up as the later write says it, with its
+// own token and the one that every tab presented, still good for the grace window.
+func (r *Rotator) writeRotation(ctx context.Context, in RotateInput, read *identity.AuthSessionRow, newHash, expiresAt string) error {
+	row := read
+	for attempt := 1; ; attempt++ {
+		err := r.Store.RotateAuthSessionIfUnchanged(ctx, row, newHash, read.RefreshTokenHash, expiresAt)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, identity.ErrAuthSessionChanged) || attempt == rotationAttempts {
+			return fmt.Errorf("refresh: rotate session: %w", err)
+		}
+		if row, err = r.Store.LookupAuthSessionById(ctx, read.ID); err != nil {
+			return fmt.Errorf("refresh: read the session again: %w", err)
+		}
+		if row == nil || !row.RevokedAt.IsZero() {
+			r.activityFailure(ctx, in, "session_revoked", read, read.ID)
+			return ErrSessionRevoked
+		}
+	}
 }
 
 // audit / activity / activityFailure mirror the magiclink helpers, split by
@@ -456,9 +659,9 @@ func (r *Rotator) activity(ctx context.Context, ev identity.AuditEvent, user *id
 }
 
 // activityFailure writes the blocked-rotation row. `row` may be nil -- that is
-// the session_not_found case, where nothing resolved and the row is therefore
-// attributable to nobody; it lands with an empty owner and is a cluster
-// owner's to read, which is the honest record of an unattributable attempt.
+// the session_not_found case, where nothing resolved and the attempt is therefore
+// attributable to nobody. A row of the activity log is always somebody's, so a node
+// has that attempt on its own log alone (identity.ActivitySink).
 func (r *Rotator) activityFailure(ctx context.Context, in RotateInput, reason string, row *identity.AuthSessionRow, sessionId string) {
 	ev := identity.AuditEvent{
 		Stream:        identity.StreamActivity,
@@ -472,9 +675,9 @@ func (r *Rotator) activityFailure(ctx context.Context, in RotateInput, reason st
 	}
 	var user *identity.UserRow
 	if row != nil {
-		ev.ActorUserId = row.UserId
+		ev.ActorUserId = row.Person()
 		ev.ClientLabel = row.ClientLabel
-		user = r.resolveUser(ctx, row.UserId)
+		user = r.resolveUser(ctx, row.Person())
 	}
 	r.activity(ctx, ev, user)
 }
@@ -496,10 +699,12 @@ func (r *Rotator) lookupUser(ctx context.Context, userId string) (*identity.User
 }
 
 // resolveUser is lookupUser for the ACTIVITY ROWS, which name their actor on
-// a best-effort basis. Failure is logged and returns nil: the row degrades to
-// a blank actor rather than being lost. It decides nothing about the refresh
-// itself; that is lookupUser's caller.
+// a best-effort basis, whether or not the sender still waits. Failure is logged
+// and returns nil: the row degrades to a blank actor rather than being lost. It
+// decides nothing about the refresh itself; that is lookupUser's caller.
 func (r *Rotator) resolveUser(ctx context.Context, userId string) *identity.UserRow {
+	ctx, cancel := identity.ContextForTrail(ctx)
+	defer cancel()
 	user, err := r.lookupUser(ctx, userId)
 	if err != nil {
 		if r.Logger != nil {
@@ -536,7 +741,12 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 	if r == nil || r.Store == nil {
 		return nil, false
 	}
-	act, err := r.Store.AuthActivityByRetiredHash(ctx, tokenHash)
+	// Whoever presents a copy may be the one who must not have it. So it does not
+	// help them to hang up, not even before the node has looked whether it is one.
+	// Anybody can send some token, so the look is a short one.
+	look, looked := identity.ContextForTrail(ctx)
+	defer looked()
+	act, err := r.Store.AuthActivityByRetiredHash(look, tokenHash)
 	if err != nil {
 		// FAIL OPEN, deliberately. A lookup error is not evidence of a
 		// replay, and revoking a session on one would let a database hiccup
@@ -551,6 +761,8 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 	if act == nil {
 		return nil, false
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replayLimit)
+	defer cancel()
 
 	sessionId := strings.TrimSpace(act.SessionId)
 	if sessionId == "" && prev != nil {
@@ -561,12 +773,16 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 		userId = prev.UserId
 	}
 
+	ended, byThisCopy := false, false
 	if sessionId != "" {
-		if revErr := r.Store.RevokeAuthSession(ctx, sessionId, "reuse_detected"); revErr != nil && r.Logger != nil {
-			// Logged, not returned. The signal and the notice below are
-			// what the user and the operator actually act on, and losing
-			// them because the revoke write failed would leave a detected
-			// compromise entirely unrecorded.
+		var revErr error
+		byThisCopy, revErr = r.Store.RevokeAuthSession(ctx, sessionId, "reuse_detected")
+		ended = revErr == nil
+		if revErr != nil && r.Logger != nil {
+			// Logged and on the signal, not returned. The signal and the notice
+			// below are what the user and the operator actually act on, and
+			// losing them because the revoke write failed would leave a
+			// detected compromise entirely unrecorded.
 			r.Logger.Error("refresh: could not revoke a session on detected token reuse",
 				slog.String("session_id", sessionId),
 				slog.String("error", revErr.Error()))
@@ -574,7 +790,17 @@ func (r *Rotator) detectReuse(ctx context.Context, in RotateInput, tokenHash str
 	}
 
 	user := r.resolveUser(ctx, userId)
-	detail := map[string]any{"retiredAt": act.OccurredAt.UTC().Format(time.RFC3339Nano)}
+	detail := map[string]any{
+		"retiredAt":   act.OccurredAt.UTC().Format(time.RFC3339Nano),
+		"clientLabel": act.ClientLabel,
+		// False when the ending failed. The session may still stand then, and
+		// somebody has to end it.
+		"sessionEnded": ended,
+	}
+	if ended && !byThisCopy {
+		// It had ended before: by the person, for one, or by another copy of the token.
+		detail["alreadyEnded"] = true
+	}
 	ev := identity.AuditEvent{
 		Category:      identity.AuditCategoryAuth,
 		Action:        "refresh_token_reuse_detected",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -28,6 +29,9 @@ import (
 func testEngineAndDB(t *testing.T) (*memql.MemQLEngine, *bun.DB) {
 	t.Helper()
 	dsn := dbtest.DSN()
+	if dsn == "" {
+		dbtest.Unreachable(t, "a node's engine", dsn, errors.New("no server is named"))
+	}
 	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

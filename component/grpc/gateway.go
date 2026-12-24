@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -171,13 +172,181 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	defer stream.CloseSend()
 
-	if err := g.sendClientHello(stream); err != nil {
+	// io.EOF says only that the server has ended the stream already. Why is
+	// what receiving answers.
+	requestId, unsent := g.sendQuery(stream, req)
+	if unsent != nil && !errors.Is(unsent, io.EOF) {
+		g.writeGRPCError(w, r, unsent)
+		return
+	}
+	response, _, err := receiveAnswer(stream, requestId)
+	if err == nil {
+		err = unsent // it gave no reason
+	}
+	if err != nil {
 		g.writeGRPCError(w, r, err)
 		return
 	}
+	g.writeQueryResponse(w, r, http.StatusOK, response)
+}
 
+// QueryAnswer is one query's answer, or one page of it.
+type QueryAnswer struct {
+	// Data is the answer's rows as POST /memql/query gives them: result.data,
+	// or the nodes of result.bundle when there is no data. A row that is no
+	// object, such as a number, is {"value": <the row>}.
+	Data    []map[string]any
+	HasMore bool
+	Cursor  string
+}
+
+// QueryRefusal is a query that was refused or failed. It holds what the caller
+// may be told; the sentence about it is on the log line its reference names.
+type QueryRefusal struct {
+	// Code is the protocol's own code, such as memql.CodeCapabilityNotHeld, or
+	// the name of the gRPC code when the server gave none.
+	Code string
+	// Status is what POST /memql/query answers a stream that ends with that
+	// gRPC code.
+	Status int
+	// Reference is the server's, or the gateway's when nothing was heard from
+	// the server.
+	Reference string
+}
+
+func (r *QueryRefusal) Error() string {
+	return fmt.Sprintf("the query was refused or failed: %s (status %d, reference %s)", r.Code, r.Status, r.Reference)
+}
+
+// Query runs one query, or fetches the page of it that cursor names, for a
+// caller inside this process: the exchange handleQuery makes for a request, on
+// a stream of its own. authorization is the value of the caller's Authorization
+// header, and the only credential that is sent: one that ctx carries is not.
+//
+// A query has the time ctx has, and no limit of the gateway's. When ctx ends
+// first the error wraps ctx.Err(), and what the query had done by then is not
+// known. Every other failure is a *QueryRefusal. Its code is Unavailable only
+// when the query did not run, and Unknown when the answer was lost and it may
+// have. The stream is closed before Query returns, whatever came of it.
+func (g *Gateway) Query(ctx context.Context, authorization, query, cursor string) (QueryAnswer, error) {
+	ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(ctx, nil))
+	defer cancel()
+
+	stream, err := g.client.Stream(g.attachMetadata(ctx, http.Header{"Authorization": {authorization}}))
+	if err != nil {
+		return QueryAnswer{}, g.streamRefusal(ctx, err, false)
+	}
+	defer stream.CloseSend()
+	// io.EOF says only that the server has ended the stream already. Why is
+	// what receiving answers.
+	requestId, err := g.sendQuery(stream, &memqlv1.ExecuteQueryMsg{Query: query, Cursor: cursor})
+	if err != nil && !errors.Is(err, io.EOF) {
+		return QueryAnswer{}, g.streamRefusal(ctx, err, false)
+	}
+	response, done, err := receiveAnswer(stream, requestId)
+	if err != nil {
+		return QueryAnswer{}, g.streamRefusal(ctx, err, true)
+	}
+	if len(response.Errors) > 0 {
+		return QueryAnswer{}, errorRefusal(ctx, response.Errors[0])
+	}
+	if !done || response.Result == nil {
+		return QueryAnswer{}, g.streamRefusal(ctx, errors.New("the stream ended without the answer"), true)
+	}
+
+	result := resultFields(response.Result)
+	rows, ok := result["data"].([]any)
+	if !ok {
+		bundle, _ := result["bundle"].(map[string]any)
+		rows, _ = bundle["nodes"].([]any)
+	}
+	answer := QueryAnswer{HasMore: response.Result.GetMeta().GetHasMore(), Cursor: response.Result.GetMeta().GetCursor()}
+	for _, row := range rows {
+		fields, ok := row.(map[string]any)
+		if !ok {
+			fields = map[string]any{"value": row}
+		}
+		answer.Data = append(answer.Data, fields)
+	}
+	return answer, nil
+}
+
+// streamRefusal is the error of a query whose stream failed with err. A status
+// with a reference is the server's own word, and on its log. Any other failure
+// is a connection that was not made or that broke, and is logged here.
+//
+// Once the query was sent it may have run. Then a connection that broke is
+// Unknown, whatever broke, and so is a server that ended the stream as
+// Unavailable: it does that to a stream whose credential it can no longer
+// check, with the query at work or not.
+func (g *Gateway) streamRefusal(ctx context.Context, err error, sent bool) error {
+	if over := endOf(ctx); over != nil {
+		return notWaitedFor(over)
+	}
+	st := status.Convert(err)
+	code := st.Code()
+	reason, ref := statusReference(st)
+	heard := publicerror.IsRef(ref)
+	if sent && (!heard || code == codes.Unavailable) {
+		code, reason = codes.Unknown, ""
+	}
+	if !heard {
+		ref = g.record(ctx, kindOf(code), "message", st.Message(), "grpc_code", st.Code().String())
+	}
+	return newQueryRefusal(code, reason, ref)
+}
+
+// errorRefusal is the error of a query the server answered with a failure.
+func errorRefusal(ctx context.Context, failure *memqlv1.QueryError) error {
+	code := codeNamed(failure.GetCode())
+	if over := endOf(ctx); over != nil && (code == codes.Canceled || code == codes.DeadlineExceeded) {
+		return notWaitedFor(over)
+	}
+	return newQueryRefusal(code, failure.GetMetadata()["code"], failure.GetMetadata()[errorIdKey])
+}
+
+func newQueryRefusal(code codes.Code, reason, ref string) *QueryRefusal {
+	if reason == "" {
+		reason = code.String()
+	}
+	return &QueryRefusal{Code: reason, Status: mapGRPCCodeToHTTP(code), Reference: ref}
+}
+
+func notWaitedFor(over error) error {
+	return fmt.Errorf("the query was not waited for: %w", over)
+}
+
+// endOf is why ctx is over, or nil while it is not. A deadline that has passed
+// counts before ctx says so: the server watches the same one, and may tell of
+// it a moment earlier.
+func endOf(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// codeNamed is the gRPC code a QueryError names (answerQueryError).
+func codeNamed(name string) codes.Code {
+	for code := codes.OK; code <= codes.Unauthenticated; code++ {
+		if code.String() == name {
+			return code
+		}
+	}
+	return codes.Unknown
+}
+
+// sendQuery says hello on a stream and asks it one query, and answers the id
+// the answer will carry.
+func (g *Gateway) sendQuery(stream memqlv1.MemqlService_StreamClient, req *memqlv1.ExecuteQueryMsg) (string, error) {
 	requestId := id.NewShortId()
-	execMsg := &memqlv1.MemqlClientMessage{
+	if err := g.sendClientHello(stream); err != nil {
+		return requestId, err
+	}
+	return requestId, stream.Send(&memqlv1.MemqlClientMessage{
 		MessageId: id.NewShortId(),
 		Payload: &memqlv1.MemqlClientMessage_ExecuteQuery{
 			ExecuteQuery: &memqlv1.ExecuteQueryMsg{
@@ -187,21 +356,21 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 				Cursor:    req.GetCursor(),
 			},
 		},
-	}
-	if err := stream.Send(execMsg); err != nil {
-		g.writeGRPCError(w, r, err)
-		return
-	}
+	})
+}
 
-	response := &queryResponse{}
+// receiveAnswer waits for the answer to the query with this id. done reports
+// that it is complete: the server may end the stream before, and then the
+// response is what had come.
+func receiveAnswer(stream memqlv1.MemqlService_StreamClient, requestId string) (response *queryResponse, done bool, err error) {
+	response = &queryResponse{}
 	for {
 		serverMsg, recvErr := stream.Recv()
 		if errors.Is(recvErr, io.EOF) {
-			break
+			return response, false, nil
 		}
 		if recvErr != nil {
-			g.writeGRPCError(w, r, recvErr)
-			return
+			return nil, false, recvErr
 		}
 
 		switch payload := serverMsg.GetPayload().(type) {
@@ -211,8 +380,7 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 			}
 			response.Result = payload.QueryResult.GetResult()
 			if payload.QueryResult.GetDone() {
-				g.writeQueryResponse(w, r, http.StatusOK, response)
-				return
+				return response, true, nil
 			}
 		case *memqlv1.MemqlServerMessage_QueryError:
 			if payload.QueryError.GetRequestId() != requestId {
@@ -223,12 +391,9 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 			if payload.QueryError.GetError() != nil {
 				response.Errors = append(response.Errors, payload.QueryError.GetError())
 			}
-			g.writeQueryResponse(w, r, http.StatusOK, response)
-			return
+			return response, true, nil
 		}
 	}
-
-	g.writeQueryResponse(w, r, http.StatusOK, response)
 }
 
 func (g *Gateway) sendClientHello(stream memqlv1.MemqlService_StreamClient) error {
@@ -304,13 +469,19 @@ func writeMethodNotAllowed(w http.ResponseWriter) {
 // {"error": <the fixed message>, "error_id": <reference>} where the reference is
 // the one diagnosis is logged under first. attrs are logged with it.
 func (g *Gateway) writeError(w http.ResponseWriter, r *http.Request, statusCode int, kind publicerror.Kind, diagnosis string, attrs ...any) {
-	ref := publicerror.RefFrom(r.Context())
+	line := append([]any{"path", r.URL.Path, "status", statusCode, "message", diagnosis}, attrs...)
+	writePublicError(w, statusCode, g.record(r.Context(), kind, line...))
+}
+
+// record logs a failure of the gateway's own and answers the reference it is
+// logged under: the one ctx has, or a new one.
+func (g *Gateway) record(ctx context.Context, kind publicerror.Kind, line ...any) string {
+	ref := publicerror.RefFrom(ctx)
 	if ref == "" {
 		ref = publicerror.NewRef()
 	}
-	line := append([]any{"path", r.URL.Path, "status", statusCode, "message", diagnosis}, attrs...)
-	publicerror.Record(r.Context(), g.logger, ref, kind, line...)
-	writePublicError(w, statusCode, ref)
+	publicerror.Record(ctx, g.logger, ref, kind, line...)
+	return ref
 }
 
 // writePublicError writes the gateway's failure body under ref, which is
@@ -346,52 +517,7 @@ func (g *Gateway) writeQueryResponse(w http.ResponseWriter, r *http.Request, sta
 
 	// Result: only include if present
 	if resp.Result != nil {
-		resultMap := make(map[string]any)
-
-		// Bundle: only include if present (not nil)
-		if resp.Result.Bundle != nil {
-			bundleData, err := protojson.MarshalOptions{}.Marshal(resp.Result.Bundle)
-			if err == nil {
-				var bundleMap map[string]any
-				if json.Unmarshal(bundleData, &bundleMap) == nil {
-					// Omit empty arrays inside bundle
-					if nodes, ok := bundleMap["nodes"].([]any); ok && len(nodes) == 0 {
-						delete(bundleMap, "nodes")
-					}
-					if edges, ok := bundleMap["edges"].([]any); ok && len(edges) == 0 {
-						delete(bundleMap, "edges")
-					}
-					if rootIds, ok := bundleMap["rootIds"].([]any); ok && len(rootIds) == 0 {
-						delete(bundleMap, "rootIds")
-					}
-					resultMap["bundle"] = bundleMap
-				}
-			}
-		}
-		// If bundle is nil, omit it entirely (don't add to resultMap)
-
-		// Data: only include if non-empty
-		if len(resp.Result.Data) > 0 {
-			dataList := make([]any, 0, len(resp.Result.Data))
-			for _, v := range resp.Result.Data {
-				if v != nil {
-					dataList = append(dataList, v.AsInterface())
-				}
-			}
-			resultMap["data"] = dataList
-		}
-		// If data is empty, omit it entirely (don't add to resultMap)
-
-		// A full page can have a continuation even when its final
-		// projection is empty. Keep internal timing and node IDs off the wire.
-		if meta := resp.Result.GetMeta(); meta.GetHasMore() || meta.GetCursor() != "" {
-			page := map[string]any{"hasMore": meta.GetHasMore()}
-			if meta.GetCursor() != "" {
-				page["cursor"] = meta.GetCursor()
-			}
-			resultMap["meta"] = page
-		}
-		output["result"] = resultMap
+		output["result"] = resultFields(resp.Result)
 	}
 	// If result is nil, omit it entirely (don't add to output)
 
@@ -425,6 +551,56 @@ func (g *Gateway) writeQueryResponse(w http.ResponseWriter, r *http.Request, sta
 	_, _ = w.Write(data)
 }
 
+// resultFields is a result as the response's JSON holds it.
+func resultFields(result *memqlv1.Result) map[string]any {
+	resultMap := make(map[string]any)
+
+	// Bundle: only include if present (not nil)
+	if result.Bundle != nil {
+		bundleData, err := protojson.MarshalOptions{}.Marshal(result.Bundle)
+		if err == nil {
+			var bundleMap map[string]any
+			if json.Unmarshal(bundleData, &bundleMap) == nil {
+				// Omit empty arrays inside bundle
+				if nodes, ok := bundleMap["nodes"].([]any); ok && len(nodes) == 0 {
+					delete(bundleMap, "nodes")
+				}
+				if edges, ok := bundleMap["edges"].([]any); ok && len(edges) == 0 {
+					delete(bundleMap, "edges")
+				}
+				if rootIds, ok := bundleMap["rootIds"].([]any); ok && len(rootIds) == 0 {
+					delete(bundleMap, "rootIds")
+				}
+				resultMap["bundle"] = bundleMap
+			}
+		}
+	}
+	// If bundle is nil, omit it entirely (don't add to resultMap)
+
+	// Data: only include if non-empty
+	if len(result.Data) > 0 {
+		dataList := make([]any, 0, len(result.Data))
+		for _, v := range result.Data {
+			if v != nil {
+				dataList = append(dataList, v.AsInterface())
+			}
+		}
+		resultMap["data"] = dataList
+	}
+	// If data is empty, omit it entirely (don't add to resultMap)
+
+	// A full page can have a continuation even when its final
+	// projection is empty. Keep internal timing and node IDs off the wire.
+	if meta := result.GetMeta(); meta.GetHasMore() || meta.GetCursor() != "" {
+		page := map[string]any{"hasMore": meta.GetHasMore()}
+		if meta.GetCursor() != "" {
+			page["cursor"] = meta.GetCursor()
+		}
+		resultMap["meta"] = page
+	}
+	return resultMap
+}
+
 // writeGRPCError answers a stream that failed, with the status its code maps
 // to. A failure the server ended the stream with carries the server's
 // reference in its ErrorInfo (withPublicErrors): a trusted upstream reference,
@@ -447,7 +623,7 @@ func (g *Gateway) writeGRPCError(w http.ResponseWriter, r *http.Request, err err
 
 func mapGRPCCodeToHTTP(code codes.Code) int {
 	switch code {
-	case codes.InvalidArgument:
+	case codes.InvalidArgument, codes.FailedPrecondition:
 		return http.StatusBadRequest
 	case codes.Unauthenticated:
 		return http.StatusUnauthorized

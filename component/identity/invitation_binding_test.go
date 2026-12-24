@@ -52,7 +52,7 @@ const (
 	bindTestOtherHash    = "0ther8r0wser"
 )
 
-// bindingEngine serves invitationById from one in-memory row and records every
+// bindingEngine serves invitationByIdSystem from one in-memory row and records every
 // call. `row` nil means the lookup finds nothing.
 type bindingEngine struct {
 	mu      sync.Mutex
@@ -70,7 +70,7 @@ func (e *bindingEngine) Execute(ctx context.Context, query string) (*memqlengine
 	if e.fail != nil {
 		return nil, e.fail
 	}
-	if strings.Contains(query, "invitationById(") || strings.Contains(query, "InvitationByTokenHash(") {
+	if strings.Contains(query, "invitationByIdSystem(") || strings.Contains(query, "InvitationByTokenHash(") {
 		if e.row == nil {
 			return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 		}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -895,19 +896,18 @@ func normalizeOrigins(origins []string) []string {
 	return normalized
 }
 
+// originAllowed is the CORS rule: every origin when "*" is among the allowed
+// ones, else one of them, in whatever case. An empty origin is none.
+func originAllowed(allowedOrigins []string, origin string) bool {
+	return origin != "" && slices.ContainsFunc(allowedOrigins, func(allowed string) bool {
+		return allowed == "*" || strings.EqualFold(allowed, origin)
+	})
+}
+
 // corsMiddleware returns an HTTP middleware that handles CORS preflight requests
 // and adds appropriate CORS headers to all responses.
 func corsMiddleware(allowedOrigins []string, next http.Handler, router http.Handler) http.Handler {
-	// Build a set of allowed origins for O(1) lookup
-	allowAll := false
-	originSet := make(map[string]struct{}, len(allowedOrigins))
-	for _, origin := range allowedOrigins {
-		if origin == "*" {
-			allowAll = true
-			break
-		}
-		originSet[strings.ToLower(origin)] = struct{}{}
-	}
+	allowAll := slices.Contains(allowedOrigins, "*")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A method-specific OPTIONS registration owns this route's CORS
@@ -930,12 +930,8 @@ func corsMiddleware(allowedOrigins []string, next http.Handler, router http.Hand
 
 		// Determine if origin is allowed
 		var allowedOrigin string
-		if origin != "" {
-			if allowAll {
-				allowedOrigin = origin
-			} else if _, ok := originSet[strings.ToLower(origin)]; ok {
-				allowedOrigin = origin
-			}
+		if originAllowed(allowedOrigins, origin) {
+			allowedOrigin = origin
 		}
 
 		// Set CORS headers if origin is allowed.

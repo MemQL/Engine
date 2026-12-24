@@ -585,7 +585,7 @@ func TestTheListAgreesWithWhatACallReads(t *testing.T) {
 
 	s := boundaryState(t, e, "self")
 	listed := map[string]bool{}
-	for _, id := range accountlessFrom(s) {
+	for _, id := range accountlessFrom(s, s.account) {
 		listed[id] = true
 	}
 	ctx := context.Background()

@@ -14,14 +14,22 @@
 // ranked bundles of capabilities. A role's effective grant set is the
 // union of its capability rows.
 //
-// Per-row authz tier: PUBLIC reference data. The capability catalog is
-// global, immutable, deployment-wide configuration (authored as `seed`
-// rows, materialized into _system). It carries no per-user ownership
-// and is readable by every authenticated principal so any node can
-// resolve "does role R hold capability (verb,resourceType)?" locally
-// without a per-row owner check. Base roles are immutable at runtime;
-// custom-role capabilities are minted through the rank-bounded role
-// builtins, not free-form writes.
+// WHO READS IT: EVERYBODY SIGNED IN, for the roles and what each holds. Both
+// are deployment-wide configuration (authored as `seed` rows, materialized into
+// _system), no row is anybody's own, and any node resolves "does role R hold
+// capability (verb,resourceType)?" locally. So `capability` and `role` carry the
+// public tier, for a caller who has signed in. Who wrote such a row is told to
+// whoever may read people. A `grant` names a person or a group, and
+// administrators read it.
+//
+// WHO WRITES IT: THE SERVER, for whoever may. What a role holds, how high it
+// stands and what is granted beside it are what every gate in the cluster
+// answers from, so none of the three concepts takes a write from a client,
+// whatever the client's role: `@serverWritten` on each. The base roles come
+// from the seeds at every start and are immutable at runtime. A custom role is
+// authored through roleCreate, roleUpdate and roleDeactivate, and a grant
+// through grantSet and grantRevoke (builtins.memql), which ask that their
+// caller stands above what is written and holds each right that is given.
 
 use accounts.concepts.{ account }
 use identity.concepts.{ user }
@@ -35,9 +43,11 @@ use identity.concepts.{ user }
 /// necessarily being able to edit existing ones (the create != update split). A role's effective
 /// grants are the union of its capability rows. Global / immutable reference data: authored as
 /// `seed` rows materialized into _system, readable by every principal, never per-user-owned.
-/// PUBLIC per-row-authz tier -- it is deployment-wide config, not user data. roleSlug points at
-/// the role this grant belongs to, by its stable slug string.
+/// The server alone writes it: a row says what everybody of a role may do. roleSlug points at the
+/// role this grant belongs to, by its stable slug string.
 @displayCard(primary="resourceType", secondary="verb", tertiary="roleSlug", status="effect")
+@serverWritten
+@rowAuthz(public, requiresIdentity, reason="What a role may do is the deployment's own configuration and no person's: whoever is signed in may see what their role holds and what another would.")
 @belongsTo(cluster)
 concept capability {
   roleSlug      string!  @description("Stable kebab-case slug of the role this capability is granted to (e.g. 'owner', 'developer', 'admin', 'user', or a custom-role slug). A foreign-key-by-slug into the v1:rbac:role catalog -- matched against role.slug, not the role's node id. A role's effective capability set is every capability row with a matching roleSlug.")
@@ -61,9 +71,12 @@ concept capability {
 /// re-materialized from this DSL on every boot and a Go pre-insert guard
 /// (validateRbacBaseRoleImmutable) rejects any non-system-actor write to them, so a base role can
 /// never be redefined as data to escalate privilege. Custom roles (predefined=false) are addable as
-/// DATA via the rank-bounded roleCreate path. Global / _system reference data: readable by every
-/// principal so any node resolves a rank locally; PUBLIC per-row-authz tier.
+/// DATA via the rank-bounded roleCreate path, and no other: the server alone writes the ladder,
+/// because a rung's rank and its other names decide who stands above whom. Global / _system
+/// reference data: readable by every principal so any node resolves a rank locally.
 @displayCard(primary="name", secondary="slug", tertiary="description", status="active")
+@serverWritten
+@rowAuthz(public, requiresIdentity, reason="The ladder is the deployment's own configuration and no person's: every list of people names their roles, and a screen reads the names and the order from here.")
 @belongsTo(account, shared, stated)
 concept role {
   slug         string!  @description("Stable kebab-case identifier -- the value v1:rbac:capability.roleSlug points to and the value a principal's role resolves to. Never renamed (rename = new row + migration). The five base slugs are 'owner', 'developer', 'admin', 'user' and 'viewer'; custom roles pick their own stable slug.")
@@ -71,8 +84,8 @@ concept role {
   rank         int!  @description("Numeric privilege rank -- HIGHER is more privileged. The base ranks are owner=400 > developer=300 > admin=200 > user=100 > viewer=50. Spaced apart so custom roles slot between without renumbering. The governance predicates gate management on actor.rank > target.rank (plus the self / owner-only carve-outs). A creator minting a custom role may not set a rank at or above their own -- enforced by the validateRbacCustomRoleRankBound Go guard (a creator can only author roles STRICTLY BELOW their own rank).")
   description  string  @description("One- or two-line description of the role's authority.")
   predefined   bool  @description("True for the five base-role rows authored by dsl/rbac/seeds.memql on every startup. predefined=true marks the row IMMUTABLE at runtime: the validateRbacBaseRoleImmutable Go guard rejects any non-system-actor write to it (a base role cannot be redefined / re-ranked / deactivated as data -- the escalation-by-redefinition block). User-created custom roles default to predefined=false and are editable within their creator's rank bound.")
-  active       bool  @description("Soft-deactivate flag. An inactive role disappears from pickers but principals already carrying it keep resolving (their grants still apply) until reassigned. Base roles are never deactivated (the immutability guard blocks it).")
-  accountId    string  @description("The ACCOUNT this role is scoped to, or empty for a global one. A scoped role is offered to and holdable by members of that account's groups only -- auth.MayAssignRole refuses to put it on somebody outside, at both seams that assign a role. What is scoped is who may HOLD it, never who may SEE that it exists: a scoped role appears in the ladder like every other, because every client ranks against the whole ladder and a rung missing from one client's copy is a rank that resolves differently there. Empty is the overwhelming common case and the only value the seeds write. THE AUTHOR IS NOT A FIELD HERE and deliberately so -- `createdBy` is a row intrinsic the engine stamps from the acting caller, so a payload copy would be a second answer to the same question, free to disagree with the row it sits in.")
+  active       bool  @description("Soft-deactivate flag. An inactive role disappears from pickers. Principals already carrying it lose its rank and its grants until they are reassigned. Base roles are never deactivated (the immutability guard blocks it).")
+  accountId    string  @description("The ACCOUNT this role is scoped to, or empty for a global one. A scoped role is offered to and holdable by members of that account's groups only -- auth.MayAssignRole refuses to put it on somebody outside, at both seams that assign a role. What is scoped is who may HOLD it, never who may SEE that it exists: a scoped role appears in the ladder like every other, because every client ranks against the whole ladder and a rung missing from one client's copy is a rank that resolves differently there. Empty is the overwhelming common case and the only value the seeds write. THE AUTHOR IS NOT A FIELD HERE and deliberately so -- `createdBy` is a row intrinsic the engine stamps from the acting caller, so a payload copy would be a second answer to the same question, free to disagree with the row it sits in. It is told to whoever may read people.")
   aliases      []string  @description("Other slugs that resolve to THIS rung. The role on v1:identity:user spells two rungs by alias: `writer` is an alias of `user` and `reader` of `viewer`. As DATA the ladder is self-describing: a client reads activeRoles, sorts by rank, resolves its own role slug through slug-or-alias, and carries no table of its own. A custom role may declare aliases too; a slug already taken by a base role wins, so an alias can never re-point an existing rung. And a PREDEFINED role's alias claims are applied before a custom role's: `writer` and `reader` are alias-ONLY rungs, so there is no slug to win them back, and without that ordering a custom role could claim `reader` outright and re-rank every viewer in the cluster.")
 
   @relationship(type="references", as="scopedTo", field="accountId", target=account, direction="outgoing")
@@ -97,10 +110,11 @@ concept role {
 /// it names would hand every signed-in person a primitive for granting themselves an app. The
 /// granting user is not the owner either: a grant outlives the person who wrote it and is revoked by
 /// whoever holds the authority then, not by whoever held it once. So the row belongs to the
-/// deployment, is READABLE from admin rank (the floor relaxes the read and leaves the write at
-/// clusterOwner), and is WRITTEN only by Go under internal origin through its two @serverOnly
-/// mutations, writeGrant and deactivateGrant -- exactly as v1:identity:group and groupMembership
-/// are.
+/// deployment, is READABLE from admin rank (the floor relaxes the read and no write), and is
+/// WRITTEN only by Go under internal origin through its two @serverOnly mutations, writeGrant and
+/// deactivateGrant -- exactly as v1:identity:group and groupMembership are. `@serverWritten` holds
+/// the cluster owner to that as well: grantSet and grantRevoke refuse a grant to oneself and leave
+/// an audit entry, which a row written past them would not.
 ///
 /// THE ROW ID IS DERIVED from (subjectKind, subjectId, verb, resourceType), the way groupMembership
 /// derives its id from (group, user): re-granting writes a new VERSION of one logical row rather
@@ -119,6 +133,7 @@ concept role {
 /// disagree; the actor's own USER grants overlay that. Most specific wins across levels, deny wins
 /// within a level. No expiry: a stale grant is revoked by a person, not by a clock.
 @displayCard(primary="resourceType", secondary="verb", tertiary="subjectId", status="effect")
+@serverWritten
 @rowAuthz(clusterOwner, rankFloor="admin")
 @belongsTo(cluster)
 concept grant {

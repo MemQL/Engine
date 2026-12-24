@@ -55,7 +55,8 @@ func newStandingCluster(t *testing.T) *standingCluster {
 		_ = json.NewEncoder(w).Encode(identity.BuildJWKS(keys, time.Now().UTC()))
 	}))
 	t.Cleanup(feed.Close)
-	issuer, err := identity.NewJWTIssuer(keys, identity.Config{Enabled: true, BaseURL: feed.URL, JWTAudience: "memql", KeyDir: dir})
+	// A token outlives every test, so that a slow one keeps the people it has signed in.
+	issuer, err := identity.NewJWTIssuer(keys, identity.Config{Enabled: true, BaseURL: feed.URL, JWTAudience: "memql", KeyDir: dir, AccessTokenTTL: 2 * time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,14 +102,15 @@ func newStandingNode(t *testing.T, cluster *standingCluster) *standingNode {
 	return &standingNode{app: node, db: db, store: &identity.Store{Engine: engine, Logger: logger}, reads: reads}
 }
 
-// person creates an active person with the given cluster role.
+// person creates an active person with the given cluster role. Their name and their
+// address are nobody else's.
 func (n *standingNode) person(t *testing.T, role string) string {
 	t.Helper()
-	user := "v1:identity:user:" + id.NewShortId()
+	user, word := "v1:identity:user:"+id.NewShortId(), id.NewShortId()
 	t.Cleanup(func() {
 		_, _ = n.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, user)
 	})
-	if err := n.store.CreateUserOnFirstLogin(standingWriter(), user, "Standing", "standing-"+id.NewShortId()+"@example.test", role, false, identity.UserProfileSeed{}); err != nil {
+	if err := n.store.CreateUserOnFirstLogin(standingWriter(), user, "Standing "+word, "standing-"+word+"@example.test", role, false, identity.UserProfileSeed{}); err != nil {
 		t.Fatal(err)
 	}
 	return user
@@ -142,7 +144,8 @@ type signedIn struct {
 }
 
 // signIn mints a session through this node as identity does: a bare session
-// id, a row holding the first access token's hash, then the refresh hash.
+// id, a row holding the first access token's hash, then the refresh hash. Each
+// is on a device of its own.
 func (n *standingNode) signIn(t *testing.T, cluster *standingCluster, user string) signedIn {
 	t.Helper()
 	sid, _ := identity.NewRandomId("")
@@ -153,7 +156,7 @@ func (n *standingNode) signIn(t *testing.T, cluster *standingCluster, user strin
 	first := n.mint(t, cluster, user, sid)
 	system := identity.ContextWithSystemActor(context.Background())
 	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-	if err := n.store.CreateAuthSession(system, sid, user, identity.HashSessionToken(first), "bff_exchange", user, "", "test", expires); err != nil {
+	if err := n.store.CreateAuthSession(system, sid, user, identity.HashSessionToken(first), "bff_exchange", user, "", "device of "+sid, expires); err != nil {
 		t.Fatal(err)
 	}
 	if err := n.store.RotateAuthSession(system, sid, identity.HashSessionToken("refresh-"+sid), "", expires); err != nil {
@@ -195,7 +198,7 @@ func (n *standingNode) mint(t *testing.T, cluster *standingCluster, user, sid st
 
 func (n *standingNode) revoke(t *testing.T, sid string) {
 	t.Helper()
-	if err := n.store.RevokeAuthSession(identity.ContextWithSystemActor(context.Background()), sid, "user_action"); err != nil {
+	if _, err := n.store.RevokeAuthSession(identity.ContextWithSystemActor(context.Background()), sid, "user_action"); err != nil {
 		t.Fatal(err)
 	}
 }

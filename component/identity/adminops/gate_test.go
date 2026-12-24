@@ -2,6 +2,8 @@ package adminops
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,9 +166,6 @@ type gatedOp struct {
 }
 
 var ownerAdminOperations = []gatedOp{
-	{"set_user_display_name", func(s *Service, ctx context.Context) Result {
-		return s.SetUserDisplayName(ctx, "v1:identity:user:target", "Target")
-	}},
 	{"update_user_profile", func(s *Service, ctx context.Context) Result {
 		return s.UpdateUserProfile(ctx, UserProfile{UserId: "v1:identity:user:target", DisplayName: "Target"})
 	}},
@@ -221,6 +220,30 @@ var ownerAdminOperations = []gatedOp{
 	}},
 }
 
+// changeOperations is every write that asks for the right its declaration names, `update`
+// on `principal` (dsl/identity/builtins.memql), and not for the owner/admin gate. Every
+// role that a cluster comes with holds both or neither, so what the tests below say of
+// those roles they say of the two tables.
+var changeOperations = []gatedOp{
+	{"set_user_display_name", func(s *Service, ctx context.Context) Result {
+		return s.SetUserDisplayName(ctx, "v1:identity:user:target", "Target")
+	}},
+	{"revoke_user_session", func(s *Service, ctx context.Context) Result {
+		return s.RevokeUserSession(ctx, "v1:identity:authSession:theirs")
+	}},
+	{"cancel_user_deletion", func(s *Service, ctx context.Context) Result {
+		return s.CancelUserDeletion(ctx, "v1:identity:user:target")
+	}},
+}
+
+// recordedAs is the reason that the audit event of a refused operation has.
+func recordedAs(op gatedOp) string {
+	if slices.ContainsFunc(changeOperations, func(one gatedOp) bool { return one.name == op.name }) {
+		return memqlengine.CodeCapabilityNotHeld
+	}
+	return "role_not_admin"
+}
+
 // admissionOperations is every write that hands somebody a credential letting
 // them into this cluster. Owner, admin and developer hold that authority
 // (auth.CanAdmitPeople); writer, reader and a roleless caller do not.
@@ -248,10 +271,10 @@ var admissionOperations = []gatedOp{
 	}},
 }
 
-// allOperations is both tables. The two properties that use it -- an
+// allOperations is every table. The two properties that use it -- an
 // unresolved caller fails closed, and an admitted caller reaches the engine --
 // hold for every gated write regardless of WHICH gate it answers to.
-var allOperations = append(append([]gatedOp{}, ownerAdminOperations...), admissionOperations...)
+var allOperations = slices.Concat(ownerAdminOperations, changeOperations, admissionOperations)
 
 // A DEVELOPER REACHES THE ADMISSION OPERATIONS, which is the point of the
 // second gate. Asserted as "not refused by the gate" rather than as success:
@@ -315,7 +338,7 @@ func TestAdmissionOperationsRefuseBelowDeveloper(t *testing.T) {
 // it; WHOM it may then act on is the rank tree's question, pinned in
 // target_rank_guard_test.go (never an owner, never another developer).
 func TestOwnerAdminOperationsAdmitADeveloper(t *testing.T) {
-	for _, op := range ownerAdminOperations {
+	for _, op := range slices.Concat(ownerAdminOperations, changeOperations) {
 		t.Run(op.name, func(t *testing.T) {
 			svc, _, audit := newTestService(t)
 
@@ -335,7 +358,7 @@ func TestOwnerAdminOperationsAdmitADeveloper(t *testing.T) {
 // engine is never touched.
 func TestEveryWriteRefusesBelowOwnerOrAdmin(t *testing.T) {
 	for _, role := range []auth.Role{"reader", "writer", ""} {
-		for _, op := range ownerAdminOperations {
+		for _, op := range slices.Concat(ownerAdminOperations, changeOperations) {
 			t.Run(string(role)+"/"+op.name, func(t *testing.T) {
 				svc, eng, audit := newTestService(t)
 
@@ -363,8 +386,8 @@ func TestEveryWriteRefusesBelowOwnerOrAdmin(t *testing.T) {
 				if ev.Outcome != identity.AuditOutcomeBlocked {
 					t.Errorf("audit outcome = %q, want blocked", ev.Outcome)
 				}
-				if ev.FailureReason != "role_not_admin" {
-					t.Errorf("audit failure reason = %q, want role_not_admin", ev.FailureReason)
+				if ev.FailureReason != recordedAs(op) || res.Reason != ev.FailureReason {
+					t.Errorf("refused for %q and recorded as %q, want %s", res.Reason, ev.FailureReason, recordedAs(op))
 				}
 				if ev.ActorRole != string(role) {
 					t.Errorf("audit actor role = %q, want %q", ev.ActorRole, role)
@@ -373,6 +396,80 @@ func TestEveryWriteRefusesBelowOwnerOrAdmin(t *testing.T) {
 				if res.AuditEventId == "" || res.AuditEventId != ev.CorrelationId {
 					t.Errorf("result audit id %q does not match the emitted event's correlation id %q",
 						res.AuditEventId, ev.CorrelationId)
+				}
+			})
+		}
+	}
+}
+
+// rightsOnPeople are the roles of a cluster's own that hold one right on people each: the
+// one of the verb they are called after.
+type rightsOnPeople struct{ auth.CapabilityCatalog }
+
+func (rightsOnPeople) Rank(string) (int, bool) { return 150, true }
+func (rightsOnPeople) Scope(string) string     { return "" }
+func (rightsOnPeople) Active(string) bool      { return true }
+func (rightsOnPeople) Holds(role, verb, resource string) bool {
+	return verb == role && resource == auth.ResourcePrincipal
+}
+
+// besideTheirRole is what a person was granted beside their role: to change people, or
+// not to.
+type besideTheirRole string
+
+func (effect besideTheirRole) ActiveGrantsForUser(context.Context, string) ([]auth.Grant, error) {
+	return []auth.Grant{{Verb: auth.VerbUpdate, Resource: auth.ResourcePrincipal, Effect: string(effect), Inactive: effect == ""}}, nil
+}
+
+func (besideTheirRole) ActiveGrantsForGroups(context.Context, []string) ([]auth.Grant, error) {
+	return nil, nil
+}
+
+// TestAChangeOfAPersonAsksForTheRightThatItIsDeclaredFor: whoever holds that right is let
+// in, by a role that has no other right on people or by a grant beside their role, and
+// nobody else is, whatever other right they hold. The refusal names the right. Every other
+// operation asks for the right to manage people.
+func TestAChangeOfAPersonAsksForTheRightThatItIsDeclaredFor(t *testing.T) {
+	catalog, grants := auth.InstalledCapabilityCatalog(), auth.InstalledGrantSource()
+	t.Cleanup(func() { auth.SetCapabilityCatalog(catalog); auth.SetGrantSource(grants) })
+	auth.SetCapabilityCatalog(rightsOnPeople{})
+	for _, who := range []struct {
+		holds            auth.Role
+		granted          besideTheirRole
+		changes, manages bool
+	}{
+		{holds: auth.VerbUpdate, changes: true},
+		{holds: auth.VerbCreate, manages: true},
+		{holds: auth.VerbRead, granted: auth.GrantAllow, changes: true},
+		{holds: auth.VerbUpdate, granted: auth.GrantDeny},
+	} {
+		auth.SetGrantSource(who.granted)
+		for _, op := range slices.Concat(changeOperations, ownerAdminOperations) {
+			t.Run(fmt.Sprintf("holds %s, granted %q/%s", who.holds, who.granted, op.name), func(t *testing.T) {
+				svc, eng, audit := newTestService(t)
+				isAChange := recordedAs(op) == memqlengine.CodeCapabilityNotHeld
+				may := isAChange && who.changes || !isAChange && who.manages
+
+				res := op.call(svc, ctxAs(who.holds))
+
+				if len(audit.events) != 1 {
+					t.Fatalf("want exactly 1 audit event, got %+v", audit.events)
+				}
+				ev := audit.events[0]
+				if may {
+					if ev.Action == "admin_auth_forbidden" || isAChange && eng.calls == 0 {
+						t.Fatalf("refused at the gate with %q, recorded as %q", res.ErrorMessage, ev.FailureReason)
+					}
+					return
+				}
+				if eng.calls != 0 || res.OK || res.Code != CodePermissionDenied {
+					t.Fatalf("ok=%v code=%d after %d calls of the engine, want a refusal before the first", res.OK, res.Code, eng.calls)
+				}
+				if res.Reason != recordedAs(op) || ev.FailureReason != recordedAs(op) || ev.Action != "admin_auth_forbidden" {
+					t.Errorf("refused for %q and recorded as %s: %q, want %s", res.Reason, ev.Action, ev.FailureReason, recordedAs(op))
+				}
+				if isAChange && (!strings.Contains(res.ErrorMessage, "`update` on `principal`") || strings.Contains(res.ErrorMessage, "role")) {
+					t.Errorf("the refusal says %q, and is to name the right and no role", res.ErrorMessage)
 				}
 			})
 		}

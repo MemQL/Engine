@@ -15,10 +15,23 @@ type DiscoverySession struct {
 	Revision string
 }
 
+// discoveryActor is the person who asks, the account they ask in and their
+// session: in their own session, or through an assistant of theirs, in the
+// account its connection was made for.
 func discoveryActor(ctx context.Context) (string, string, string, error) {
-	person, sid, err := personSessionWithSid(ctx)
 	bound, ok := auth.SessionAccountFromContext(ctx)
-	if err != nil || !ok || bound.Account == "" || auth.OriginFromContext(ctx).IsInternal() || auth.IsRoleTestContext(ctx) {
+	if !ok || bound.Account == "" || auth.OriginFromContext(ctx).IsInternal() || auth.IsRoleTestContext(ctx) {
+		return "", "", "", ErrCapabilityNotHeld
+	}
+	if assistant, ok := auth.AssistantSession(ctx); ok {
+		ac, _ := auth.AccessFromContext(ctx)
+		if ac == nil || ac.Synthetic || ac.Unranked || ac.RoleStandIn || BareShortId(assistant.Account) != bound.Account {
+			return "", "", "", ErrCapabilityNotHeld
+		}
+		return BareShortId(assistant.UserID), bound.Account, BareShortId(assistant.SessionID), nil
+	}
+	person, sid, err := personSessionWithSid(ctx)
+	if err != nil {
 		return "", "", "", ErrCapabilityNotHeld
 	}
 	return person, bound.Account, sid, nil
@@ -82,6 +95,25 @@ func (e *MemQLEngine) DiscoverySession(ctx context.Context) (DiscoverySession, e
 // DiscoverableFunction checks the registered construct's own execution gates.
 // Providers must still check the account, channel, operation and record policy.
 // This is a trusted in-process read. No registry record goes on the wire.
+//
+// The gates are those of a call: the rank and the capability the construct asks
+// for, and what the person's role may do with data in the cluster. For what is
+// an account's, or says nothing of whose it is, the account they are in has a
+// say as well: the capability, and reading data, have to hold there too.
+//
+// Where a kind lets the cluster's owner alone write, the role decides every write
+// of it, a change as well as a new row. So a mutation over it is told to the owner
+// and to nobody else, whatever it asks for itself. In a client's account the call may
+// still refuse the owner (DISCOVERY.md).
+//
+// Where a call asks no account, no account's say counts here (asksNoAccount).
+// Somebody who only looks on in an account makes their own access tokens there
+// all the same, and who owns the cluster reads its audit log and its pending
+// invitations in an account that is not theirs.
+//
+// It answers what the person may do, also when an assistant of theirs asks. An
+// app can then say what they can do themselves, signed in. Whether a call is run
+// for an assistant is for the stream to say (component/grpc).
 func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*Function, bool) {
 	_, account, _, err := discoveryActor(ctx)
 	if err != nil {
@@ -95,11 +127,16 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 	if fn.IsBuiltin() && !gate.complete() {
 		return nil, false
 	}
-	if gate.declared() && !e.OrganizationCapable(ctx, account, gate.Verb, gate.Resource) {
+	if !e.GlobalDataCapable(ctx, auth.VerbRead) {
 		return nil, false
 	}
-	if !e.GlobalDataCapable(ctx, auth.VerbRead) || !e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData) {
-		return nil, false
+	if !e.asksNoAccount(fn) {
+		if gate.declared() && !e.OrganizationCapable(ctx, account, gate.Verb, gate.Resource) {
+			return nil, false
+		}
+		if !e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData) {
+			return nil, false
+		}
 	}
 	// Use the transport's classification. A builtin can be a read, such
 	// as inspecting one website. Its provider enforces any additional verbs.
@@ -107,7 +144,30 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 	if writes && !e.GlobalDataCapable(ctx, auth.VerbCreate) {
 		return nil, false
 	}
+	if fn.MutationTemplate != nil && refuseClusterOwnerTierCreate(ctx, fn.MutationTemplate.Concept) != nil {
+		return nil, false
+	}
 	return fn, true
+}
+
+// asksNoAccount reports whether a call of the function is decided without the
+// account the person is in.
+//
+// What belongs to the cluster is no account's. The kind a function is bound to
+// says so, @belongsTo(cluster). A builtin is bound to no kind: one that asks for
+// a right over principals is about the cluster's people.
+//
+// A query that states who may call it is decided by that statement, where its
+// kind leaves the rows to such queries of its own tree (decidedByItsGate). Which
+// rows it gives depends on the account each of them states, and not on the one the
+// person asks from. This is about reads: the account keeps its say in a mutation
+// over a kind that is an account's.
+func (e *MemQLEngine) asksNoAccount(fn *Function) bool {
+	kind, err := e.Concepts().Get(fn.BoundConcept)
+	if err != nil {
+		return fn.IsBuiltin() && fn.RequiresCapability.Resource == auth.ResourcePrincipal
+	}
+	return kind.ClusterWide() || isQueryKind(fn) && decidedByItsGate(fn, kind)
 }
 
 // OwnershipOffer carries no recipient, challenge, identity or invitation proof.
@@ -134,7 +194,10 @@ type OwnershipPlan struct {
 func (e *MemQLEngine) OwnershipPlan(ctx context.Context) (OwnershipPlan, error) {
 	var p OwnershipPlan
 	person, account, sid, err := discoveryActor(ctx)
-	if err != nil || account != "self" {
+	// Who owns the instance is for the person alone to act on, so an assistant
+	// of theirs is not told.
+	_, assistant := auth.AssistantSession(ctx)
+	if err != nil || assistant || account != "self" {
 		return p, ErrCapabilityNotHeld
 	}
 	v, err := e.ownership(ctx, OwnershipRequest{Actor: person, Session: sid}, false, &p.Offers)

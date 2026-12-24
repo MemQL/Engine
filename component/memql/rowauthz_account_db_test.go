@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -216,6 +218,31 @@ func TestGroupQueriesAnswerForSystemActorAndOrganizationMembers(t *testing.T) {
 				t.Fatalf("%s disclosed %d group rows outside the caller's organization", tc.name, got)
 			}
 		})
+	}
+}
+
+// AN ACCOUNT'S GROUPS ARE FOUND IN EITHER SPELLING OF ITS ID, whichever of them the
+// call has: its own group names it bare, and one that somebody makes in it names it in
+// full.
+func TestTheGroupsOfAnAccountAreFoundInEitherSpelling(t *testing.T) {
+	eng, _, _ := sharedReadMergeEngine(t)
+	suffix, full := uniqueSuffix("spelling"), conceptAccount+":"
+	mine, other := "mine-"+suffix, "other-"+suffix
+	for name, account := range map[string]string{"Bare": mine, "In full": full + mine, "Another's": other, "Another's in full": full + other, "Nobody's": ""} {
+		seedGroup(t, eng, strings.ToLower(strings.NewReplacer(" ", "-", "'", "").Replace(name))+"-"+suffix, name, "custom", account)
+	}
+	for _, account := range []string{mine, full + mine} {
+		res, err := eng.Execute(groupSeedCtx(), fmt.Sprintf(`query groupsForAccount(accountId: %s)`, langparser.QuoteString(account)))
+		if err != nil {
+			t.Fatalf("%s: %v", account, err)
+		}
+		var names []string
+		for _, row := range MaterializeRows(res) {
+			names = append(names, stringFromAny(row["name"]))
+		}
+		if !slices.Equal(names, []string{"Bare", "In full"}) {
+			t.Errorf("%s: %q", account, names)
+		}
 	}
 }
 

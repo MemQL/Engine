@@ -1,6 +1,9 @@
 package identity
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 // The vite dev-server origins are not domain-shaped, so they cannot be part of
 // what MEMQL_DOMAIN derives -- folding them in would mean a staging deployment
@@ -62,6 +65,32 @@ func TestExtraRegisteredClientsMergeById(t *testing.T) {
 
 	if cfg.FindClient("devtool") == nil {
 		t.Error("devtool client missing -- an id present only in the extras must still register")
+	}
+}
+
+// The two lists of ordinary clients, with everything an entry of theirs has. What
+// is wanted here is what a node of any release reads.
+func TestTheOrdinaryClientsAreReadWhole(t *testing.T) {
+	t.Setenv("MEMQL_IDENTITY_REGISTERED_CLIENTS",
+		`[{"clientId":"portal","redirectURIs":["https://portal.example.test/cb"],"name":"Portal","maxActiveSessions":2},`+
+			`{"clientId":"cli","redirectURIs":["http://127.0.0.1/cb"]},`+
+			`{"clientId":"cli","redirectURIs":["http://localhost/cb"]}]`)
+	t.Setenv("MEMQL_IDENTITY_EXTRA_REGISTERED_CLIENTS",
+		`[{"clientId":"cli","redirectURIs":["http://localhost:9999/cb"],"name":"Command line","maxActiveSessions":3},`+
+			`{"clientId":"board","redirectURIs":["http://localhost:3000/cb","http://localhost:3001/cb"],"name":"Board","unknown":"field"},`+
+			`{"clientId":"board","redirectURIs":["http://localhost:3002/cb"]}]`)
+	cfg, err := LoadConfigFromEnv()
+	if err != nil {
+		t.Fatalf("LoadConfigFromEnv: %v", err)
+	}
+	want := []RegisteredClient{
+		{ClientId: "portal", RedirectURIs: []string{"https://portal.example.test/cb"}, Name: "Portal", MaxActiveSessions: 2},
+		{ClientId: "cli", RedirectURIs: []string{"http://127.0.0.1/cb", "http://localhost:9999/cb"}, MaxActiveSessions: 3},
+		{ClientId: "cli", RedirectURIs: []string{"http://localhost/cb"}},
+		{ClientId: "board", RedirectURIs: []string{"http://localhost:3000/cb", "http://localhost:3001/cb", "http://localhost:3002/cb"}, Name: "Board"},
+	}
+	if !reflect.DeepEqual(cfg.RegisteredClients, want) {
+		t.Errorf("the registered clients are\n%+v, want\n%+v", cfg.RegisteredClients, want)
 	}
 }
 

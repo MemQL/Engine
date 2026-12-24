@@ -58,6 +58,8 @@ func InjectedPredicate(decl *langparser.RowAuthzDecl) string {
 		return rowAuthzClusterOwnerTerm
 	case langparser.RowAuthzPublic:
 		return "" // public injects nothing, explicitly
+	case langparser.RowAuthzGatedQueries:
+		return "" // nobody satisfies it, and no author writes that (rowAuthzPredicateExpr)
 	case langparser.RowAuthzGranted:
 		return decl.Spec
 	default:

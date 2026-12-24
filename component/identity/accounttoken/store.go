@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -20,22 +21,24 @@ const canonicalIdentityIdPrefix = "v1:identity:identity:"
 
 // Store wraps the MemQL engine with typed account-token operations.
 //
-// EVERY METHOD RUNS AS THE CALLER. That is the difference from
-// workertoken.Store, and it is the whole authorization story: this
-// package stamps no internal origin and installs no system actor, so
-// the reads resolve actor.userId to the authenticated operator and the
-// `userId==actor.userId` conjunct in accountTokensForAccount /
-// accountTokenById is a real gate rather than a comparison against a
-// synthetic subject. component/identity/workertoken had to reach for
-// internal origin because workerTokensForUser is @serverOnly and keys
-// on a caller-supplied userId; nothing here is @serverOnly, precisely
-// so nothing here needs that escape.
+// EVERY METHOD READS AS THE CALLER, and that is the whole authorization
+// story: no system actor is installed, so the reads resolve actor.userId
+// to the authenticated operator, the account's own tier decides whose the
+// account is (OwnsAccount) and the `userId==actor.userId` conjunct in
+// accountTokensForAccount / accountTokenById decides whose the token is.
+//
+// THE TWO WRITES ARE THE SERVER'S. A credential is a row the server alone
+// writes (@serverWritten on v1:identity:identity), so Create and Revoke
+// stamp internal origin, for their one write and after they have asked the
+// read above themselves. A handler that asked before them, to answer its
+// caller with a reason, does not replace that. The actor stays the caller,
+// which is who the mutation stamps on the row.
 //
 // The consequence for callers: pass the context whose AccessContext is
 // the authenticated operator's (in the gRPC handler, the one built by
-// auth.ContextWithAccess over the stream's resolved access). Passing a
-// system-actor context would silently return zero rows rather than
-// erroring, so the tests assert the caller scope directly.
+// auth.ContextWithAccess over the stream's resolved access). Under a
+// system-actor context the reads answer zero rows, and the writes are
+// refused as somebody else's.
 type Store struct {
 	Engine identity.EngineExecutor
 	Logger *slog.Logger
@@ -56,6 +59,14 @@ type Row struct {
 	LastUsedAt time.Time
 	CreatedAt  time.Time
 }
+
+// ErrNotAccountOwner refuses a token for an account that is not the
+// caller's. An account no row has is answered the same.
+var ErrNotAccountOwner = errors.New("accounttoken: no account with that id is the caller's")
+
+// ErrNotTokenOwner refuses to end a token that is not the caller's. A token
+// no row has is answered the same.
+var ErrNotTokenOwner = errors.New("accounttoken: no account token with that id is the caller's")
 
 // NewId mints a new account-token identity slug.
 func NewId() (string, error) {
@@ -97,6 +108,12 @@ func (s *Store) Create(ctx context.Context, identityId, accountId, label, keyHas
 	if identityId == "" || accountId == "" || label == "" || keyHash == "" {
 		return errors.New("accounttoken.Store.Create: identityId, accountId, label, keyHash all required")
 	}
+	switch owns, err := s.OwnsAccount(ctx, accountId); {
+	case err != nil:
+		return fmt.Errorf("accounttoken.Store.Create: read the account: %w", err)
+	case !owns:
+		return ErrNotAccountOwner
+	}
 	expires := ""
 	if !expiresAt.IsZero() {
 		expires = expiresAt.UTC().Format(time.RFC3339Nano)
@@ -105,16 +122,27 @@ func (s *Store) Create(ctx context.Context, identityId, accountId, label, keyHas
 		`mutation createAccountTokenIdentity(identityId:%s,accountId:%s,label:%s,keyHash:%s,expiresAt:%s)`,
 		langparser.QuoteString(identityId), langparser.QuoteString(accountId), langparser.QuoteString(label), langparser.QuoteString(keyHash), langparser.QuoteString(expires),
 	)
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("accounttoken.Store.Create: %w", err)
 	}
 	return nil
 }
 
-// Revoke flips active=false on the row. The CALLER is responsible for
-// having established ownership first (see ByIdForCaller) -- the
-// mutation carries no actor check, for the reason
-// dsl/identity/mutations.memql states above it.
+// OwnsAccount asks the ENGINE whether this account is the caller's, by
+// reading it as the caller: v1:identity:account declares its owner, so an
+// account of somebody else reads as no account. Returns false with no
+// error when the read succeeds and returns nothing -- "no such account"
+// and "not yours" are one answer on purpose, so the mint endpoint is not
+// an oracle for which account ids exist on the cluster.
+func (s *Store) OwnsAccount(ctx context.Context, accountId string) (bool, error) {
+	if s == nil || s.Engine == nil {
+		return false, errors.New("accounttoken.Store: engine not wired")
+	}
+	nodes, _, err := s.executePage(ctx, fmt.Sprintf(`query accountById(accountId:%s)`, langparser.QuoteString(accountId)), "")
+	return len(nodes) > 0, err
+}
+
+// Revoke flips active=false on a token of the caller's (ByIdForCaller).
 func (s *Store) Revoke(ctx context.Context, identityId string) error {
 	if s == nil || s.Engine == nil {
 		return errors.New("accounttoken.Store: engine not wired")
@@ -122,8 +150,14 @@ func (s *Store) Revoke(ctx context.Context, identityId string) error {
 	if strings.TrimSpace(identityId) == "" {
 		return errors.New("accounttoken.Store.Revoke: identityId required")
 	}
+	switch row, err := s.ByIdForCaller(ctx, identityId); {
+	case err != nil:
+		return fmt.Errorf("accounttoken.Store.Revoke: read the token: %w", err)
+	case row == nil:
+		return ErrNotTokenOwner
+	}
 	q := fmt.Sprintf(`mutation revokeAccountTokenIdentity(identityId:%s)`, langparser.QuoteString(BareSlug(identityId)))
-	if _, err := s.Engine.Execute(ctx, q); err != nil {
+	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
 		return fmt.Errorf("accounttoken.Store.Revoke: %w", err)
 	}
 	return nil

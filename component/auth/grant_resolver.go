@@ -495,14 +495,20 @@ func overlay(grants []Grant, verb, resource string) (held bool, decided bool, by
 // because the database blinked, mid request, on one replica, which is the
 // failure rbac_catalog.go's header argues against for roles. The request that
 // blinked here fails on its own read a moment later anyway. The error is
-// noted for whoever installed a ReadFailures to hear it, and for nobody else.
+// noted for whoever installed a ReadFailures to hear it, and for nobody else:
+// at the question that made the read, and at each that the memo answers.
 func grantsFor(ctx context.Context, src GrantSource, subject Subject) (user, group []Grant) {
 	memo, _ := ctx.Value(grantMemoKey{}).(*grantMemo)
 	if memo == nil {
 		return readGrants(ctx, src, subject)
 	}
 	entry := memo.entryFor(subject)
-	entry.once.Do(func() { entry.user, entry.group = readGrants(ctx, src, subject) })
+	entry.once.Do(func() {
+		reading, failures := ContextHearingReadFailures(ctx)
+		entry.user, entry.group = readGrants(reading, src, subject)
+		entry.failed = failures.Err()
+	})
+	NoteReadFailure(ctx, entry.failed)
 	return entry.user, entry.group
 }
 
@@ -572,6 +578,8 @@ type grantMemoEntry struct {
 	once  sync.Once
 	user  []Grant
 	group []Grant
+	// failed is the first read behind them that failed (grantsFor).
+	failed error
 }
 
 type grantMemoKey struct{}
@@ -632,19 +640,25 @@ type readFailuresKey struct{}
 // ContextWithReadFailures installs a fresh holder and returns it beside the
 // context its reads must run on.
 //
-// A GRANT MEMO OF ITS OWN COMES WITH IT. The holder hears only the reads made
-// under it, and the request's memo was filled before it, by reads whose
-// failures nobody heard: an answer served from that memo could rest on a
-// failure the holder never saw. Reads under the holder are memoised on the new
-// memo instead, so they cost what they cost anywhere else. (The membership
-// cache is component/memql's to refresh: memql.MemQLEngine.ContextForPerson.)
+// A GRANT MEMO OF ITS OWN COMES WITH IT, so that a read that failed earlier in
+// the request is made again: the request's memo keeps the failure with the
+// answer, and would tell it to this holder too. Reads under the holder are
+// memoised on the new memo instead, so they cost what they cost anywhere else.
 func ContextWithReadFailures(ctx context.Context) (context.Context, *ReadFailures) {
+	ctx, failures := ContextHearingReadFailures(ctx)
+	return context.WithValue(ctx, grantMemoKey{}, &grantMemo{}), failures
+}
+
+// ContextHearingReadFailures installs a fresh holder and leaves the request's
+// memos where they are. It is for an answer that the request keeps: what the
+// request has read before stands behind it too, costs nothing more, and tells
+// this holder of a read that failed as it tells whoever else asks (grantsFor).
+func ContextHearingReadFailures(ctx context.Context) (context.Context, *ReadFailures) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	failures := &ReadFailures{}
-	ctx = context.WithValue(ctx, readFailuresKey{}, failures)
-	return context.WithValue(ctx, grantMemoKey{}, &grantMemo{}), failures
+	return context.WithValue(ctx, readFailuresKey{}, failures), failures
 }
 
 // NoteReadFailure records a read's error on the context's holder, when there

@@ -29,6 +29,9 @@ type tokenRequest struct {
 	RedirectURI  string `json:"redirect_uri"`
 	CodeVerifier string `json:"code_verifier,omitempty"`
 	RefreshToken string `json:"refresh_token,omitempty"`
+	// Resource is the address the client wants a token for (RFC 8707). Only an
+	// assistant's code has one to compare it with (assistant_token.go).
+	Resource string `json:"resource,omitempty"`
 	// DeviceCode is the opaque credential POST /device/code returned to
 	// the polling device. Present only on the device_code grant.
 	DeviceCode string `json:"device_code,omitempty"`
@@ -44,6 +47,8 @@ type tokenResponse struct {
 }
 
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
+	// Whatever the answer is, no cache keeps it (RFC 6749 §5.1).
+	w.Header().Set("Cache-Control", "no-store")
 	body, err := readTokenRequest(r)
 	if err != nil {
 		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
@@ -74,6 +79,15 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	// the store work exactly like static MEMQL_IDENTITY_REGISTERED_CLIENTS.
 	if identity.ResolveClient(r.Context(), s.Cfg, s.Store, body.ClientId) == nil ||
 		!identity.ClientAllowsRedirectURI(r.Context(), s.Cfg, s.Store, body.ClientId, body.RedirectURI) {
+		if asked := s.assistantDetail(body.ClientId); asked != nil {
+			s.audit(r, identity.AuditEvent{
+				Category:      identity.AuditCategoryAuth,
+				Action:        "auth_code_redemption_blocked",
+				Outcome:       identity.AuditOutcomeBlocked,
+				FailureReason: "callback_not_listed",
+				Detail:        asked,
+			})
+		}
 		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client", "client_id or redirect_uri is not registered")
 		return
 	}
@@ -91,8 +105,19 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			Action:        "auth_code_redemption_blocked",
 			Outcome:       identity.AuditOutcomeBlocked,
 			FailureReason: "code_not_found",
+			Detail:        s.assistantDetail(body.ClientId),
 		})
 		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code is invalid")
+		return
+	}
+
+	// AN ASSISTANT'S CODE IS NOT A SIGN-IN OF ITS PERSON. What follows gives out
+	// the person's own session, with its cookie: more than they approved, which
+	// was one assistant in one account. So one sign of an assistant is enough to
+	// leave it here: the client the code was made for, the client that presents
+	// it, or an account or an address on the code, which only an approval writes.
+	if s.isAssistant(row.ClientId) || s.isAssistant(body.ClientId) || row.Account != "" || row.Resource != "" {
+		s.exchangeAssistantCode(w, r, body, row)
 		return
 	}
 
@@ -111,16 +136,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 
 	case !row.ConsumedAt.IsZero():
-		// Replay attempt — code already redeemed.
-		s.audit(r, identity.AuditEvent{
-			Category:      identity.AuditCategoryAuth,
-			Action:        "auth_code_replay",
-			TargetType:    "authCode",
-			TargetId:      row.ID,
-			Outcome:       identity.AuditOutcomeBlocked,
-			FailureReason: "code_replay",
-		})
-		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code has already been used")
+		s.refuseUsedCode(w, r, row)
 		return
 
 	case !constantTimeEq(row.ClientId, body.ClientId):
@@ -170,9 +186,16 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, cancel := toItsEnd(r)
+	defer cancel()
+
 	// Consume the code BEFORE minting tokens so a concurrent replay
-	// hits the consumedAt check.
-	if err := s.Store.ConsumeAuthCode(r.Context(), row.ID, clientIP(r)); err != nil {
+	// hits the consumedAt check. A replay at the same moment read the code
+	// before that was stamped, and loses here instead.
+	if err := s.Store.ConsumeAuthCode(r.Context(), row, clientIP(r)); errors.Is(err, identity.ErrAuthCodeAlreadyConsumed) {
+		s.refuseUsedCode(w, r, row)
+		return
+	} else if err != nil {
 		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "consume failed",
 			"event", "token_consume_failed", "error", err.Error())
 		return
@@ -200,6 +223,19 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// refuseUsedCode answers a replay attempt: the code was already redeemed.
+func (s *Server) refuseUsedCode(w http.ResponseWriter, r *http.Request, row *identity.AuthCodeRow) {
+	s.audit(r, identity.AuditEvent{
+		Category:      identity.AuditCategoryAuth,
+		Action:        "auth_code_replay",
+		TargetType:    "authCode",
+		TargetId:      row.ID,
+		Outcome:       identity.AuditOutcomeBlocked,
+		FailureReason: "code_replay",
+	})
+	s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "auth code has already been used")
 }
 
 // handleRefreshTokenGrant implements the OAuth 2.1 refresh_token grant
@@ -233,7 +269,9 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// received at registration), confirm it still resolves. Public clients only
 	// (token_endpoint_auth_method=none); there is no client secret to
 	// check. A missing client_id is tolerated -- the refresh token itself
-	// is the credential and is bound to the session row.
+	// is the credential and is bound to the session row. Rotate holds a
+	// client_id that was sent to the session's own, and asks an assistant
+	// for one.
 	if body.ClientId != "" &&
 		identity.ResolveClient(r.Context(), s.Cfg, s.Store, body.ClientId) == nil {
 		s.writeJSONError(w, r, http.StatusBadRequest, "invalid_client", "client_id is not registered")
@@ -242,6 +280,7 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 
 	res, err := s.Rotator.Rotate(r.Context(), refresh.RotateInput{
 		PresentedRefreshToken: presented,
+		ClientId:              body.ClientId,
 		SourceIP:              clientIP(r),
 		UserAgent:             r.Header.Get("User-Agent"),
 	})
@@ -251,9 +290,16 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			errors.Is(err, refresh.ErrSessionRevoked),
 			errors.Is(err, refresh.ErrSessionExpired),
 			errors.Is(err, refresh.ErrTokenMismatch),
-			errors.Is(err, refresh.ErrPersonInactive):
-			// Stale / revoked / stolen refresh token, or a session whose
-			// person is no longer active. RFC 6749 §5.2: invalid_grant. The
+			errors.Is(err, refresh.ErrPersonInactive),
+			errors.Is(err, refresh.ErrClientMismatch),
+			errors.Is(err, refresh.ErrPersonsOwnSession),
+			errors.Is(err, refresh.ErrNotAnAssistant),
+			errors.Is(err, refresh.ErrDoorGone),
+			errors.Is(err, refresh.ErrLeftAccount):
+			// Stale / revoked / stolen refresh token, one in the hands of
+			// another client, one for an address that is no door any more, or
+			// a session whose person is no longer active or has left its
+			// account. RFC 6749 §5.2: invalid_grant. The
 			// client re-runs the full authorization flow from here. The one
 			// answer for all of them is deliberate: which of these it was is
 			// on the person's own sign-in activity, not on the wire.
@@ -261,6 +307,9 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 			return
 		case errors.Is(err, refresh.ErrNoToken):
 			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "refresh_token is required")
+			return
+		case errors.Is(err, refresh.ErrNoClient):
+			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "client_id is required")
 			return
 		default:
 			s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "refresh failed",
@@ -273,8 +322,13 @@ func (s *Server) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request,
 	// browser-based OAuth client keeps a live cookie. Harmless for non-browser
 	// clients (a hosted connector) -- they read the rotated token off the JSON
 	// body.
-	live := s.effectiveTokenSettings(r.Context())
-	setRefreshCookie(w, res.RefreshToken, s.Cfg.BaseURL, live.RefreshCookieSameSite)
+	//
+	// An assistant's never becomes a cookie: that is where a browser keeps the
+	// person's own session.
+	if !res.Assistant {
+		live := s.effectiveTokenSettings(r.Context())
+		setRefreshCookie(w, res.RefreshToken, s.Cfg.BaseURL, live.RefreshCookieSameSite)
+	}
 
 	writeJSON(w, http.StatusOK, tokenResponse{
 		AccessToken:  res.AccessToken,
@@ -306,7 +360,9 @@ func readTokenRequest(r *http.Request) (*tokenRequest, error) {
 		RedirectURI:  r.Form.Get("redirect_uri"),
 		CodeVerifier: r.Form.Get("code_verifier"),
 		RefreshToken: r.Form.Get("refresh_token"),
-		DeviceCode:   r.Form.Get("device_code"),
+		// Every one that was sent, so that two are never taken for the first.
+		Resource:   strings.Join(r.Form["resource"], " "),
+		DeviceCode: r.Form.Get("device_code"),
 	}, nil
 }
 

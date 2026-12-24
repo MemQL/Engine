@@ -12,6 +12,7 @@ import (
 	"github.com/uptrace/bun"
 
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
 
@@ -53,7 +54,8 @@ import (
 
 // relParentConcept is the concept the fixture rows are seeded under, and
 // relChildConcept the concept whose rows name one of them as their parent.
-// Neither declares an @rowAuthz TIER, so a row that does not come back was
+// Both are the cluster owner's, and every read here is the cluster owner's, so
+// a row that does not come back was
 // DROPPED by the scan rather than withheld from the actor, which is the only
 // reading that makes the assertions below mean what they say.
 const (
@@ -67,6 +69,7 @@ const (
 const relVersionsDomain = "test"
 
 const relVersionsConcepts = `/// A parent row.
+@rowAuthz(clusterOwner)
 @belongsTo(account)
 concept record {
   label      string
@@ -74,6 +77,7 @@ concept record {
 }
 
 /// A child row naming one record as its parent.
+@rowAuthz(clusterOwner)
 @belongsTo(account, via="recordId")
 concept entry {
   recordId   string!
@@ -184,6 +188,7 @@ func TestRelationshipParentOf_ClusteredVersionsReachesEveryParent(t *testing.T) 
 // resolvers to find it.
 func TestExecuteFilterQuery_ClusteredVersionsFillsTheTarget(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
+	registerProbeConcept(t, relParentConcept, &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner})
 	ctx := clusterOwnerCtx("u-rel-versions-seam")
 	sfx := uniqueSuffix("rel-versions-seam")
 	owner := "kb:" + sfx
@@ -230,6 +235,7 @@ func TestExecuteFilterQuery_ClusteredVersionsFillsTheTarget(t *testing.T) {
 // single-version happy path.
 func TestExecuteFilterQuery_LatestVersionWinsUnderAsOf(t *testing.T) {
 	eng, db, _ := sharedReadMergeEngine(t)
+	registerProbeConcept(t, relParentConcept, &langparser.RowAuthzDecl{Tier: langparser.RowAuthzClusterOwner})
 	ctx := clusterOwnerCtx("u-rel-versions-asof")
 	sfx := uniqueSuffix("rel-versions-asof")
 	owner := "kb:" + sfx

@@ -90,7 +90,7 @@ func (c *OwnerClaim) IssueLocked(ctx context.Context, issuer *Issuer) error {
 	if err != nil {
 		return err
 	}
-	if pending == nil || pending.Settings.BootstrapEmail != c.email || pending.Settings.ClusterDomain != issuer.Cfg.Bootstrap.Domain {
+	if pending == nil || !strings.EqualFold(pending.Settings.BootstrapEmail, c.email) || pending.Settings.ClusterDomain != issuer.Cfg.Bootstrap.Domain {
 		return identity.ErrBootstrapEnrollment
 	}
 	row, err := issuer.Store.LookupMagicLinkById(ctx, c.id)

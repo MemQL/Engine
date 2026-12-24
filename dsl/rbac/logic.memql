@@ -5,7 +5,8 @@
 // privileged). The rules:
 //
 //   - update/delete on a principal: actor.rank > target.rank OR actor==target.
-//   - owner-principal: editable only by an owner.
+//   - owner-principal: editable only by an owner. So is one whose role is not
+//     known.
 //   - create on a principal is a capability + rank-bound grant (a creator may
 //     mint a principal strictly below their own rank), INDEPENDENT of update
 //     -- the create != edit split.

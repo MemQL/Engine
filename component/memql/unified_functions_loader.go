@@ -25,6 +25,7 @@ func loadUnifiedFunctionsFromTree(tree fs.FS, logger *slog.Logger, registry *Fun
 
 	counts := make(map[languageParser.FunctionType]int)
 	total := 0
+	var leftOut []string // mutations that only a declaration that was left out allowed, each with its file
 
 	for _, raw := range baseloader.ReadAllFrom(tree, logger) {
 		slices := ExtractFunctionSlices(raw.Content)
@@ -33,7 +34,13 @@ func loadUnifiedFunctionsFromTree(tree fs.FS, logger *slog.Logger, registry *Fun
 		}
 
 		for _, slice := range slices {
-			fn, parseErr := tryParseFunctionSliceInNamespace(slice.Name, string(slice.Kind), slice.Source, "unified:"+raw.Path, conceptRegistry, slice.Line, slice.BodyOffset, declaredNamespaceForDomainFromTree(tree, NamespaceFromFilePath(raw.Path)))
+			fn, takesServerSet, parseErr := parsedInItsFolder(conceptRegistry, raw.Path, func(concepts memoryNodes.Registry) (*Function, error) {
+				return tryParseFunctionSliceInNamespace(slice.Name, string(slice.Kind), slice.Source, "unified:"+raw.Path, concepts, slice.Line, slice.BodyOffset, declaredNamespaceForDomainFromTree(tree, NamespaceFromFilePath(raw.Path)))
+			})
+			if takesServerSet {
+				leftOut = append(leftOut, QualifyConstruct(ConstructNamespaceForOrigin(raw.Path), slice.Name)+" in "+raw.Path)
+				continue
+			}
 			if parseErr != nil {
 				if logger != nil {
 					logger.Warn("unified function loader: skipping slice that failed to parse",
@@ -87,6 +94,7 @@ func loadUnifiedFunctionsFromTree(tree fs.FS, logger *slog.Logger, registry *Fun
 		}
 	}
 	rep.AddRegistered("functions", total)
+	warnMutationsLeftOut(logger, leftOut)
 
 	if logger != nil {
 		logger.Info("unified function loader: registered functions",

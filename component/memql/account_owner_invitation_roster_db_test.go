@@ -100,7 +100,7 @@ func TestTheRosterListsAnOwnerInvitationAsOne(t *testing.T) {
 // all, because an older engine still serving during a roll rewrites invitation
 // rows (the accepted stamp) and refuses a key its concept does not declare
 // (memql#5199); one that names a role stores it as given, and the identity
-// node's read of one invitation (invitationById, invitationFull) carries it.
+// node's read of one invitation (invitationByIdSystem, invitationFull) carries it.
 //
 // On the shared engine, with ids of its own: the read by id goes through the
 // one-row scan, which reads the cluster's own table, so the two-engine schema
@@ -141,7 +141,7 @@ func TestAnOrdinaryInvitationStoresNoAccountRole(t *testing.T) {
 	// ownerInvitationContext): as the deployment, which the client boundary
 	// does not judge.
 	deployment := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "account-owner-invitation"))
-	res, err := e.Execute(deployment, `query invitationById(invitationId: "`+namedID+`")`)
+	res, err := e.Execute(deployment, `query invitationByIdSystem(invitationId: "`+namedID+`")`)
 	require.NoError(t, err)
 	rows := MaterializeRows(res)
 	require.Len(t, rows, 1)

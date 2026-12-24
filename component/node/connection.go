@@ -267,7 +267,10 @@ func (pc *peerConnection) Connect(ctx context.Context, onMessage func(*nodev1.No
 		giveUpAfter := pc.giveUpAfter
 		pc.mu.Unlock()
 		if established {
+			// The peer took this stream, so what the dials before it had come to
+			// is over: the wait begins at its shortest again.
 			unanswered = 0
+			backoff = initialBackoff
 		} else {
 			unanswered++
 		}

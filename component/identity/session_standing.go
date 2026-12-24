@@ -128,6 +128,10 @@ func authSessionRowFromNode(node *memqlv1.MemoryNode) *AuthSessionRow {
 		TokenHash:                g.str("tokenHash"),
 		Source:                   g.str("source"),
 		ClientLabel:              g.str("clientLabel"),
+		ClientId:                 g.str("clientId"),
+		Assistant:                g.str("assistant"),
+		Account:                  g.str("account"),
+		Resource:                 g.str("resource"),
 		ExpiresAt:                g.time("expiresAt"),
 		LastActivityAt:           g.time("lastActivityAt"),
 		LastRefreshedAt:          g.time("lastRefreshedAt"),
@@ -138,5 +142,6 @@ func authSessionRowFromNode(node *memqlv1.MemoryNode) *AuthSessionRow {
 		RevokedAt:                g.time("revokedAt"),
 		RevokedReason:            g.str("revokedReason"),
 		CreatedAt:                g.time("createdAt"),
+		version:                  rowVersion(node),
 	}
 }

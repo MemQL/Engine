@@ -22,6 +22,14 @@ type (
 		Concept  string
 		Clock    func() time.Time
 		Metadata map[string]string
+		// Stored is what the row's version before this one holds and this write does not
+		// name, nil for a new row. Of a block or a list that the write changes in part, that
+		// is what was there beside what the write brings (StoredPart). A field of it that
+		// the concept does not declare, in the row or in a block of it, is stored again as
+		// it is: its declaration may have gone with another version of the program, and the
+		// row can still be written. One that is not the same as here is judged like any
+		// other.
+		Stored map[string]any
 	}
 
 	// QueryParams configures filters applied when querying concept records.

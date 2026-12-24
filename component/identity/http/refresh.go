@@ -61,6 +61,7 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 
 	res, err := s.Rotator.Rotate(r.Context(), refresh.RotateInput{
 		PresentedRefreshToken: plain,
+		Cookie:                true,
 		SourceIP:              clientIP(r),
 		UserAgent:             r.Header.Get("User-Agent"),
 	})
@@ -84,6 +85,14 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			live := s.effectiveTokenSettings(r.Context())
 			clearRefreshCookie(w, s.Cfg.BaseURL, live.RefreshCookieSameSite)
 			s.writeJSONError(w, r, http.StatusUnauthorized, "invalid_grant", "refresh token is no longer valid")
+			return
+		case errors.Is(err, refresh.ErrNotABrowserSession),
+			errors.Is(err, refresh.ErrPersonsOwnSession):
+			// An assistant's token, which still works where it belongs, or one
+			// that an assistant's client got before the settings called it one.
+			// The answer is that of a stale one, but no cookie is cleared: what
+			// the browser holds of the person's own has nothing to do with it.
+			s.writeJSONError(w, r, http.StatusUnauthorized, "invalid_grant", err.Error())
 			return
 		case errors.Is(err, refresh.ErrNoToken):
 			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_request", "refresh token required")

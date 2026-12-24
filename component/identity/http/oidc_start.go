@@ -72,6 +72,12 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// This sign-in is for the browser and reads no client. One that names an
+	// assistant is refused all the same, and not started as somebody's own.
+	if s.refusesAssistant(r, r.URL.Query().Get("client_id")) {
+		s.writeJSONError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
+		return
+	}
 
 	meta, err := s.oidcDiscoverer().Discover(r.Context(), cfg.ResolvedIssuer())
 	if err != nil {

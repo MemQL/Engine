@@ -3,16 +3,14 @@
 package app
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"testing"
 
 	"github.com/MemQL/Engine/component/database/dbtest"
 )
 
-// Serialize schema migrations with the other db-tests packages before the
-// execution-hop tests open their independent engine instances.
+// The tests have a database of this process's own, with the engine's tables in it, and it
+// goes when they have ended.
 //
 // A test that runs the node program as a process of its own runs this program
 // again, with that program's arguments (runNodeProgram).
@@ -21,9 +19,5 @@ func TestMain(m *testing.M) {
 		Main()
 		return
 	}
-	if _, err := dbtest.EnsureSchema(context.Background()); err != nil {
-		fmt.Fprintf(os.Stderr, "dbtest.EnsureSchema: %v\n", err)
-		os.Exit(1)
-	}
-	os.Exit(m.Run())
+	os.Exit(dbtest.Main(m))
 }

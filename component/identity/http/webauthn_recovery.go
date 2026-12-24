@@ -88,6 +88,10 @@ func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deni
 		return passkeyEnroller{}, false
 	}
 
+	if !s.requireActivePerson(w, r, deniedAction, owner, recoveryTargetId(row)) {
+		return passkeyEnroller{}, false
+	}
+
 	// THE BREAK-GLASS GATE (memql#3967). Redemption is refused whenever the
 	// bound owner still holds a usable sign-in route, because a key redeemable
 	// while an ordinary login works is not a break-glass credential -- it is a

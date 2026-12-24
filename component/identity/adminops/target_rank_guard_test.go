@@ -2,6 +2,8 @@ package adminops
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -27,7 +29,7 @@ import (
 // themselves, and otherwise the caller must STRICTLY outrank the target.
 
 // rankGuardEngine answers the target read with a person of a chosen role, and
-// the token read with a token that person owns. Its answers about client
+// the token and session reads with one that person owns. Its answers about client
 // accounts pass unless a case sets them (client_person_guard_test.go), so a
 // case here is decided by rank and reaches the write when rank admits it.
 type rankGuardEngine struct {
@@ -48,19 +50,21 @@ func (e *rankGuardEngine) Execute(_ context.Context, q string) (*memqlengine.Exe
 		}}}}, nil
 	}
 	switch {
-	case strings.Contains(q, "userByIdSystem("):
+	case strings.Contains(q, "userByIdSystem("), strings.Contains(q, "userByIdIncludingInactive("):
 		return node(id, map[string]*structpb.Value{
 			"primaryEmail": structpb.NewStringValue("target@example.test"),
 			"role":         structpb.NewStringValue(e.targetRole),
 			"active":       structpb.NewBoolValue(true),
 			"signInPolicy": structpb.NewStringValue("passkey_only"),
 		})
-	case strings.Contains(q, "patIdentityById("):
+	case strings.Contains(q, "patIdentityByIdSystem("):
 		return node("v1:identity:identity:pat", map[string]*structpb.Value{
 			"userId": structpb.NewStringValue(id),
 			"label":  structpb.NewStringValue("ci"),
 			"active": structpb.NewBoolValue(true),
 		})
+	case strings.Contains(q, "authSessionByIdSystem("):
+		return node("v1:identity:authSession:theirs", map[string]*structpb.Value{"userId": structpb.NewStringValue(id)})
 	}
 	if strings.HasPrefix(strings.TrimSpace(q), "mutation ") {
 		e.writes = append(e.writes, q)
@@ -93,6 +97,12 @@ var personTargetedOperations = []gatedOp{
 	}},
 	{"revoke_pat", func(s *Service, ctx context.Context) Result {
 		return s.RevokePersonalAccessToken(ctx, "v1:identity:identity:pat")
+	}},
+	{"revoke_user_session", func(s *Service, ctx context.Context) Result {
+		return s.RevokeUserSession(ctx, "v1:identity:authSession:theirs")
+	}},
+	{"cancel_user_deletion", func(s *Service, ctx context.Context) Result {
+		return s.CancelUserDeletion(ctx, "v1:identity:user:target")
 	}},
 	{"rotate_recovery_key", func(s *Service, ctx context.Context) Result {
 		return s.RotateRecoveryKey(ctx, "v1:identity:user:target")
@@ -191,5 +201,61 @@ func TestAWriteNamingAPersonAdmitsTheCallerThemselves(t *testing.T) {
 
 	if res.Code == CodePermissionDenied {
 		t.Fatalf("an admin was refused a write to their own account: %s", res.ErrorMessage)
+	}
+}
+
+// A person's row can name a role this node does not know: one that was made a
+// moment ago, or one that nobody made. No rank says that anybody is above them,
+// so every one of these is an owner's to do, a change of their role and a link
+// to sign in as them among them. A person whose row names no role is at the foot
+// of the tree, as ever.
+func TestAWriteNamingAPersonWhoseRoleIsNotKnownIsAnOwnersToMake(t *testing.T) {
+	operations := append(slices.Clone(personTargetedOperations),
+		gatedOp{"set_user_role", func(s *Service, ctx context.Context) Result {
+			return s.SetUserRole(ctx, "v1:identity:user:target", "writer")
+		}},
+		gatedOp{"issue_enrolment_link", func(s *Service, ctx context.Context) Result {
+			return s.IssueEnrolmentLink(ctx, EnrolmentLink{UserId: "v1:identity:user:target"})
+		}},
+	)
+	for _, tc := range []struct {
+		caller     auth.Role
+		targetRole string
+		refused    bool
+	}{
+		{auth.RoleAdmin, "support-lead", true},
+		{auth.RoleDeveloper, "support-lead", true},
+		{auth.RoleOwner, "support-lead", false},
+		{auth.RoleAdmin, "", false},
+	} {
+		for _, op := range operations {
+			t.Run(string(tc.caller)+" on "+strconv.Quote(tc.targetRole)+"/"+op.name, func(t *testing.T) {
+				svc, eng, audit := rankGuardService(t, tc.targetRole, "")
+				svc.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
+
+				res := op.call(svc, ctxAs(tc.caller))
+
+				var outranked bool
+				for _, ev := range audit.events {
+					outranked = outranked || ev.FailureReason == "target_outranks_caller"
+				}
+				if !tc.refused {
+					if res.Code == CodePermissionDenied || outranked {
+						t.Fatalf("refused: %s", res.ErrorMessage)
+					}
+					return
+				}
+				if res.Code != CodePermissionDenied || !outranked {
+					t.Fatalf("code %d, ok %v, audited %+v: want it refused as an act on somebody the caller does not outrank",
+						res.Code, res.OK, audit.events)
+				}
+				if len(eng.writes) != 0 {
+					t.Errorf("a refused call still wrote: %v", eng.writes)
+				}
+				if res.RecoveryKey != "" || res.EnrolmentURL != "" {
+					t.Error("a refused call still handed something back to sign in with")
+				}
+			})
+		}
 	}
 }

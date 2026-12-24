@@ -42,6 +42,23 @@ func approvedPrimaryRole(p map[string]any, user string) auth.AccountRole {
 	return membershipAccountRole(p)
 }
 
+// cameWithARole reports whether somebody is in the organization by nothing but a
+// role on the instance, going by the primary account's row and their own active
+// membership of it: one the instance wrote by itself, which names nobody else as
+// who added them, or one that names an operator's place there, Admin or Developer,
+// and that nobody approved. With separate ownership that is no place: neither while
+// they have the role (approvedPrimaryRole) nor when they have it no more. The
+// organization's owner is in it by owning it.
+func cameWithARole(account, membership map[string]any, user string) bool {
+	if !boolFromAny(account["separateOwnership"]) || sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), user) ||
+		membership["status"] != "active" || approvedPrimaryRole(membership, user) != "" {
+		return false
+	}
+	addedBy := BareShortId(stringFromAny(membership["addedBy"]))
+	return membership["origin"] == "added" && (addedBy == "" || addedBy == BareShortId(user)) ||
+		auth.AccountRoleRank(membershipAccountRole(membership)) >= auth.AccountRoleRank(auth.AccountAdmin)
+}
+
 // placeOwner makes the organization's owner a member of it, if they are none.
 func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error {
 	if _, exists := w.s.member(user); exists {
@@ -53,6 +70,20 @@ func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error
 const reminderInterval = 30 * 24 * time.Hour
 
 var errOwnership = errors.New("ownership unavailable or no longer authorized")
+
+// CodeOwnershipPageRequired is what an account's transfer of the primary account is
+// refused with. A client keys its own words on it.
+const CodeOwnershipPageRequired = "ownership_page_required"
+
+// errOwnershipPage is that refusal, the same for everybody who asks. The instance and the
+// primary account change hands in ownership, below, for the ownership page: first whoever
+// gives one of them shows their passkey, and then whoever gets it.
+var errOwnershipPage = &BuiltinRefusal{
+	Status: 9, // FailedPrecondition
+	Code:   CodeOwnershipPageRequired,
+	Sentence: "the primary account is handed on at the ownership page, with the passkey of whoever gives it and of whoever gets it. " +
+		"While the two owner roles are one, the installer separates them first (component/identity/FIRST_OWNER.md)",
+}
 
 type ownershipPreference struct {
 	Next     time.Time

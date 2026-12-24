@@ -26,7 +26,7 @@ import (
 // # Why on this node
 //
 // The question is about the token's sign-in, and this node verifies its own
-// tokens: requireBearer checks the signature and the expiry and nothing else,
+// tokens: requireBearer does not ask whether a token's session still stands,
 // so a token whose session has been signed out is still recognised here and
 // can be answered "signed out". Every other node refuses such a token before
 // any handler runs, which is right for every other route and would leave this
@@ -37,6 +37,7 @@ import (
 //	200 {"signedOut": false, "revision": "<64 hex digits>"}   it stands
 //	200 {"signedOut": true}                                   it has ended
 //	401 unauthenticated            no token, not a token, or an expired one
+//	401 caller_class_rejected      an assistant's token
 //	403 caller_class_rejected      not a person's own session
 //	503 session_check_unavailable  the answer could not be read
 //

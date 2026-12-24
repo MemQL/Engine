@@ -22,6 +22,10 @@ import (
 // nil access context is left alone on purpose -- the gate then fails closed
 // with UNAUTHENTICATED, which is the behaviour we want and NOT something to
 // paper over here.
+//
+// Whether that caller may still act was asked before the message came here
+// (handleMessage). The person and the role of an open stream are those it
+// opened with.
 
 // SetIdentityAdminHandler installs the gated identity-admin service the
 // stream dispatches to. Nil leaves the surface answering UNIMPLEMENTED rather
@@ -169,6 +173,7 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 
 	out.Ok = res.OK
 	out.ErrorCode = res.Code
+	out.ErrorReason = res.Reason
 	out.ErrorMessage = res.ErrorMessage
 	out.AuditEventId = res.AuditEventId
 	out.Message = res.Message

@@ -30,15 +30,18 @@ concept globalSecret {
 /// defaults like feature flags, log levels, and tuning knobs. For per-tenant overrides use
 /// v1:platform:partitionVariable. For sensitive values use v1:platform:globalSecret.
 ///
-/// READ BY EVERYONE SIGNED IN, WRITTEN BY THE DEPLOYMENT. No @rowAuthz tier, deliberately: clients,
-/// DSL logic and engine readers holding no caller identity all read these rows, and a tier
-/// decides reads as well as writes. The write side is the engine's own rule
-/// (component/memql platform_variable_write_guard.go), because the resolver reads a row by name
-/// ahead of the environment: a row is written by a cluster owner (which is what the operator
-/// credential admits), or by server code that has authorized its caller and stamps internal origin
-/// for the one write -- a settings save, which derives the row's name itself. The raw insert
+/// A VALUE ONCE PUT HERE STAYS READABLE. A new value is a new version of the row, and whoever
+/// reads the row reads its older versions as well. So whoever put a secret here changes the secret
+/// itself: a new value in the row does not take the old one back.
+///
+/// WRITTEN BY THE DEPLOYMENT. The resolver reads a row by name ahead of the environment, so who
+/// writes a row decides what its name means on every node: a cluster owner (which is what the
+/// operator credential admits), or server code that has authorized its caller and stamps internal
+/// origin for the one write -- a settings save, which derives the row's name itself. The raw insert
 /// literal is judged by the same rule as setGlobalVariable.
 @displayCard(primary="name", secondary="value", tertiary="description", status="active")
+@serverWritten(clusterOwner)
+@rowAuthz(public, requiresIdentity, reason="These are the deployment's settings in plain text. Logics, automations and the engine read them while they act for no person, and a value that is not for everybody signed in is a v1:platform:globalSecret.")
 @belongsTo(cluster)
 concept globalVariable {
   name         string!  @description("Variable name (uppercase with underscores by convention).")
@@ -88,9 +91,14 @@ concept partitionSecret {
 /// (resolveVariable) cannot find a row, it falls back to v1:platform:globalVariable so a tenant's
 /// override wins over the instance default but the instance default is always available.
 ///
-/// Read by everyone signed in and written by the deployment, for the reasons written on
-/// v1:platform:globalVariable: a cluster owner, or server code stamped for the write.
+/// A value once put here stays readable in the older versions of the row, as it does on
+/// v1:platform:globalVariable: whoever put a secret here changes the secret itself.
+///
+/// Written by the deployment, for the reason written on v1:platform:globalVariable: a cluster owner,
+/// or server code stamped for the write.
 @displayCard(primary="name", secondary="value", tertiary="description", status="active")
+@serverWritten(clusterOwner)
+@rowAuthz(public, requiresIdentity, reason="Settings in plain text, read by whoever reads v1:platform:globalVariable. A value that is not for everybody signed in is a v1:platform:partitionSecret.")
 @belongsTo(cluster)
 concept partitionVariable {
   name         string!  @description("Variable name (uppercase with underscores by convention).")
@@ -161,7 +169,13 @@ concept inboundRequest {
 /// counts -- is per-(concept, connector) operational state that accumulates over time and is not
 /// part of this row. Serving both from one place would make a staleness bug in either look like the
 /// other.
+///
+/// No row is stored, and @serverWritten keeps it so. The cluster owner alone reads the projection:
+/// it names the outside systems the deployment works with. The builtin asks for that itself, and
+/// the tier says the same of its rows.
 @displayCard(primary="conceptId", secondary="dataState", tertiary="origin")
+@serverWritten
+@rowAuthz(clusterOwner)
 @belongsTo(cluster)
 concept dataOrigin {
   conceptId   string!  @description("Canonical id of the concept this row describes. Also the row id -- there is exactly one row per concept and the concept is what it is about. Named conceptId rather than concept because `concept` is a reserved row intrinsic; a payload field by that name is refused at load.")
@@ -172,6 +186,11 @@ concept dataOrigin {
 }
 
 /// The answering scheduler's static graph, with one virtual row per registered automation.
+///
+/// No row is stored, and @serverWritten keeps it so: the automationGraph builtin makes the rows from
+/// the registered automations.
+@serverWritten
+@rowAuthz(public, requiresIdentity, reason="No row is stored. The automationGraph builtin makes them for a caller whose role may read app:cluster/automations, and a role holds that capability at any rank.")
 @belongsTo(cluster)
 concept automationNode {
   name            string!    @description("The automation name, also used as the row id.")

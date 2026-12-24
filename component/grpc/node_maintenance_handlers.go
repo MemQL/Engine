@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/component/identity/verifier"
 )
 
 // NodeMaintenanceHandler is the narrow port the operator maintenance
@@ -52,8 +53,8 @@ func (s *Server) SetNodeMaintenanceHandler(h NodeMaintenanceHandler) {
 // the SAME drain mechanism the SIGTERM path uses -- there is no
 // separate drain code path. Flow:
 //
-//  1. Resolve the caller's AccessContext and reject anyone who is not a
-//     cluster owner or admin (never an open endpoint).
+//  1. Read the caller's role as it is at this moment and reject anyone who is
+//     not a cluster owner or admin (never an open endpoint).
 //  2. Validate the action ("drain" is the only v1 action; Draining is a
 //     forward-only lifecycle edge, so there is no "undrain").
 //  3. Call the wired NodeMaintenanceHandler.BeginDrain, which triggers the
@@ -78,9 +79,22 @@ func (s *streamSession) handleNodeMaintenance(envelope *memqlv1.MemqlClientMessa
 		})
 	}
 
-	// Owner/admin gate. Resolve the caller's role from the stream's
-	// AccessContext; fail closed when it is missing or below admin.
-	ac := s.ensureAccess(s.stream.Context())
+	// Owner/admin gate, on the role that the caller has now and not on the one
+	// their stream opened with: a drained node is out of service until it is
+	// started again. Fail closed when the role is missing, below admin, or
+	// cannot be read.
+	ctx := s.stream.Context()
+	ac, err := s.accessNow(ctx, s.currentCredential(), s.ensureAccess(ctx))
+	if err != nil {
+		code := "permission_denied"
+		if !verifier.StandingRefused(err) {
+			code = "lookup_failed"
+		}
+		return send(&memqlv1.NodeMaintenanceResult{
+			ErrorCode:    code,
+			ErrorMessage: "node maintenance: nothing was done: " + verifier.DescribeStanding(err),
+		})
+	}
 	if !isOwnerOrAdmin(ac) {
 		role := ""
 		if ac != nil {

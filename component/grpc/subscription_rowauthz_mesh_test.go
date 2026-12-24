@@ -65,7 +65,7 @@ func meshFixture(t *testing.T) {
 	})
 	t.Cleanup(func() { memorynodes.ReplaceAll(before) })
 
-	// POSITIVE CONTROLS, both of them. An unregistered fixture is an
+	// POSITIVE CONTROLS, both of them. A fixture with no tier is an
 	// UNDECLARED concept, which admits everyone; and a topic the mesh does
 	// not forward never reaches node 2 at all. Either one turns every
 	// assertion below into a tautology, in opposite directions.

@@ -14,6 +14,7 @@ import (
 var unparsedConceptTree = fstest.MapFS{
 	"catalog/memql.toml": languageLineFile(),
 	"catalog/concepts.memql": {Data: []byte(`/// An item, which parses.
+@rowAuthz(clusterOwner)
 concept item {
   body  string
 }
@@ -55,8 +56,8 @@ func TestAConceptThatDoesNotParseIsASkip(t *testing.T) {
 	}
 	for _, want := range []string{
 		`concept "entry" DROPPED`,
-		`line 7: concept "entry" does not parse, so it is not registered`,
-		"parse error at line 9",
+		`line 8: concept "entry" does not parse, so it is not registered`,
+		"parse error at line 10",
 		"[" + CodeConceptUnparsed + "]",
 	} {
 		if !strings.Contains(s.String(), want) {
@@ -68,10 +69,9 @@ func TestAConceptThatDoesNotParseIsASkip(t *testing.T) {
 // TestRowAuthzAboveAMultiLineAnnotationIsDeclared is a security test. A
 // preamble walk that stopped at the first line of a multi-line annotation's
 // argument list would cut every annotation above it out of the slice -- and a
-// @rowAuthz there would leave the concept on the UNDECLARED tier, which admits
-// every reader, with nothing refused and nothing logged but the
-// undeclared-tier warning. The tier must be DECLARED, owned by the field it
-// names.
+// @rowAuthz there with them. A concept that states its rule would be refused as
+// one that states none, and one from a mounted bundle would admit every reader.
+// The tier must be DECLARED, owned by the field it names.
 func TestRowAuthzAboveAMultiLineAnnotationIsDeclared(t *testing.T) {
 	tree := fstest.MapFS{
 		"catalog/memql.toml": languageLineFile(),
@@ -112,6 +112,7 @@ concept entry {
 const unterminatedConceptSource = `concept entry {
   title  string
 
+@rowAuthz(clusterOwner)
 concept item {
   body  string
 }

@@ -104,11 +104,37 @@ type AuditDBSink interface {
 	WriteAuditEvent(ctx context.Context, ev AuditEvent) error
 }
 
+// trailWriteLimit is how long an event may take to be written. The end of its request
+// does not end the write, so this does. It is more than the server gives a statement,
+// eight seconds unless the node is set up otherwise (MEMQL_DB_STATEMENT_TIMEOUT_MS).
+const trailWriteLimit = 10 * time.Second
+
+// refreshEventLimit is how long the event of a refresh may take, which names the token
+// that was replaced (RetiredHash). A copy of that token is known by it alone, and the
+// answer with the new tokens waits for it. So it is longer than the server allows for an
+// answer, 15 seconds unless the node is set up otherwise (MEMQL_SERVER_WRITE_TIMEOUT_MS):
+// no new tokens go out while it is on its way.
+const refreshEventLimit = 30 * time.Second
+
+// ContextForTrail is ctx for what still has to be on a trail: the write of an event,
+// and a read that says whether there is one, or whose it is. What the node did or
+// refused is so whoever still waits for the answer, and some of it decides what comes
+// later: a copy of a refresh token is known by the event of its refresh alone. So the
+// end of the request does not end it. It has a limit of its own.
+func ContextForTrail(ctx context.Context) (context.Context, context.CancelFunc) {
+	return contextForTrail(ctx, trailWriteLimit)
+}
+
+func contextForTrail(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), limit)
+}
+
 // SlogAuditLogger emits audit events to a structured slog logger
 // AND optionally to a DB sink. The slog stream is the canonical
 // always-on destination (operator log retention applies); the DB
 // sink is best-effort and any error is logged at warn but does not
-// break the audit chain.
+// break the audit chain. A sender that hangs up is no such error
+// (ContextForTrail).
 type SlogAuditLogger struct {
 	Logger *slog.Logger
 	DB     AuditDBSink // nil = slog-only
@@ -150,6 +176,12 @@ func (s *SlogAuditLogger) Log(ctx context.Context, ev AuditEvent) {
 		sink = s.Activity
 	}
 	if sink != nil {
+		limit := trailWriteLimit
+		if ev.RetiredHash != "" {
+			limit = refreshEventLimit
+		}
+		ctx, cancel := contextForTrail(ctx, limit)
+		defer cancel()
 		if err := sink.WriteAuditEvent(ctx, ev); err != nil && s.Logger != nil {
 			s.Logger.WarnContext(ctx, "audit_db_write_failed",
 				slog.String("stream", string(ev.Stream)),

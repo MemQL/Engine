@@ -27,9 +27,9 @@ type DiscoveryDocument struct {
 	// the host of IdentityURL when no separate value is configured.
 	GRPCEndpoint string `json:"grpcEndpoint"`
 	// ClientId is the OAuth2 client_id the cockpit should present
-	// during the OIDC flow. The first registered client is the
-	// canonical "cockpit" client; operators with multiple clients
-	// can override via MEMQL_DISCOVERY_CLIENT_ID.
+	// during the OIDC flow. The first registered client that is not an
+	// assistant is the canonical "cockpit" client; operators with
+	// multiple clients can override via MEMQL_DISCOVERY_CLIENT_ID.
 	ClientId string `json:"clientId"`
 	// ClusterName is a human-readable default name for the cluster
 	// when the cockpit registers it locally. Derived from the
@@ -287,7 +287,8 @@ func isAllDigits(s string) bool {
 //  1. MEMQL_DISCOVERY_CLIENT_ID explicit override.
 //  2. The first registered client's clientId. Operators register
 //     the cockpit alongside their other clients via
-//     MEMQL_IDENTITY_REGISTERED_CLIENTS.
+//     MEMQL_IDENTITY_REGISTERED_CLIENTS. An assistant is skipped: it is
+//     somebody else's program, and nobody signs in to the cockpit as it.
 //  3. Empty -- cockpit will refuse to use the discovery shortcut
 //     and prompt for explicit flags.
 func deriveClientId(cfg Config, env func(string) string) string {
@@ -295,7 +296,7 @@ func deriveClientId(cfg Config, env func(string) string) string {
 		return v
 	}
 	for _, c := range cfg.RegisteredClients {
-		if id := strings.TrimSpace(c.ClientId); id != "" {
+		if id := strings.TrimSpace(c.ClientId); id != "" && c.Assistant == "" {
 			return id
 		}
 	}

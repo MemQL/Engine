@@ -174,6 +174,7 @@ func (b *Bus) Subscribe(pattern string, handler Handler, opts ...SubscribeOption
 // Publish sends an event to all matching subscribers asynchronously.
 // This method is non-blocking; events are delivered in goroutines.
 func (b *Bus) Publish(event Event) {
+	b.warnOfUnnamedRow(event)
 	subs := b.matchingSubscriptions(event.Topic)
 	if len(subs) == 0 {
 		return
@@ -207,6 +208,7 @@ func (b *Bus) PublishAndWait(ctx context.Context, event Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	b.warnOfUnnamedRow(event)
 	subs := b.matchingSubscriptions(event.Topic)
 	if len(subs) == 0 {
 		return nil
@@ -227,6 +229,19 @@ func (b *Bus) PublishAndWait(ctx context.Context, event Event) error {
 		}
 	}
 	return nil
+}
+
+// warnOfUnnamedRow says of an event about a row that it does not name the row's concept.
+// Nobody is told of the row then, because nothing says who reads it, and it goes
+// unannounced until whoever publishes the event puts that right. It is said here, once
+// for the event. A copy from another node was said there.
+func (b *Bus) warnOfUnnamedRow(event Event) {
+	if b == nil || b.logger == nil || event.IsRemote() {
+		return
+	}
+	if concept, isRow := event.RowConcept(); isRow && concept == "" {
+		b.logger.Warn("a row's event names no concept, so nobody is told of it", "topic", event.Topic)
+	}
 }
 
 func (b *Bus) matchingSubscriptions(topic string) []*subscription {

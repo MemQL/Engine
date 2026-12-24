@@ -159,6 +159,27 @@ func TestOnlyAnOwnerMayPlaceAnOwner(t *testing.T) {
 	}
 }
 
+func TestOnlyAnOwnerPlacesAPersonWhoseRoleIsNotKnown(t *testing.T) {
+	// A role this node has not read yet, or one that nobody made: it says
+	// nothing about how high the person stands.
+	for _, role := range []auth.Role{auth.RoleAdmin, auth.RoleDeveloper} {
+		c, err := resolveCaller(callerCtx("u-1", role))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.requireTargetBelow("u-lead", "support-lead"); RefusalCode(err) != CodeRankNotBelowCaller {
+			t.Fatalf("a %s placing a support-lead: %v, want %s", role, err, CodeRankNotBelowCaller)
+		}
+	}
+	owner, err := resolveCaller(callerCtx("u-owner", auth.RoleOwner))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.requireTargetBelow("u-lead", "support-lead"); err != nil {
+		t.Fatalf("an owner placing a support-lead: want admit, got %v", err)
+	}
+}
+
 func TestMembershipIdIsDerivedFromThePair(t *testing.T) {
 	// Re-adding somebody writes a new VERSION at the same id, which is
 	// what makes "is this person a member" a question with one answer.

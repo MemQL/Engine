@@ -96,6 +96,22 @@ func TestAMatchOnADeactivatedUserIsRefusedRatherThanDuplicated(t *testing.T) {
 	}
 }
 
+// An account that has the address neither as the claim writes it nor in small letters is not
+// linked, and nobody is made beside it. The refusal names whose the address is, for the audit
+// trail. Whoever is suspended is refused as that.
+func TestAMatchInOtherLettersIsRefusedRatherThanDuplicated(t *testing.T) {
+	for active, reason := range map[bool]string{true: "oidc_email_in_use", false: "oidc_email_matches_deactivated_user"} {
+		d := DecideLink(verified("Person@Example.com"), LinkLookup{
+			UserIdByEmail:            "user-existing",
+			EmailBelongsToActiveUser: active,
+			EmailInOtherLetters:      true,
+		})
+		if want := (LinkDecision{Action: LinkRefuse, UserId: "user-existing", Reason: reason}); d != want {
+			t.Errorf("active %t: got %+v, want %+v", active, d, want)
+		}
+	}
+}
+
 func TestNobodyMatchedMeansRegister(t *testing.T) {
 	d := DecideLink(verified("stranger@example.com"), LinkLookup{})
 	if d.Action != LinkRegister {

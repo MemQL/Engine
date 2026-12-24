@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -67,6 +68,69 @@ func TestActivityFallsBackToTheAuditSinkWhenUnwired(t *testing.T) {
 	}
 }
 
+// unanswering is a sink whose store never answers. It notes how it was called, and
+// how long it waited.
+type unanswering struct {
+	over   error // of the context, at the start
+	reader any   // what the context carries
+	waited time.Duration
+}
+
+type readerKey struct{}
+
+func (s *unanswering) WriteAuditEvent(ctx context.Context, _ AuditEvent) error {
+	start := time.Now()
+	s.over, s.reader = ctx.Err(), ctx.Value(readerKey{})
+	<-ctx.Done()
+	s.waited = time.Since(start)
+	return ctx.Err()
+}
+
+// An event says what the node did or refused, and that is so whoever still waits for
+// the answer. So the end of the request does not end the write, on either log. The
+// write ends by itself, and the operator's log says which event it was.
+func TestAnEventIsWrittenWhoeverStillWaits(t *testing.T) {
+	for _, stream := range []AuditStream{StreamAudit, StreamActivity} {
+		synctest.Test(t, func(t *testing.T) {
+			var log strings.Builder
+			sink := &unanswering{}
+			logger := &SlogAuditLogger{Logger: slog.New(slog.NewTextHandler(&log, nil)), DB: sink, Activity: sink}
+			request, hangUp := context.WithCancel(context.WithValue(context.Background(), readerKey{}, "a reader"))
+			hangUp()
+			logger.Log(request, AuditEvent{Action: "session_revoked", Stream: stream})
+
+			if sink.over != nil {
+				t.Errorf("the %s log was written on a request that is over: %v", streamLabel(stream), sink.over)
+			}
+			if sink.reader != "a reader" {
+				t.Errorf("the write does not carry what the request does: %v", sink.reader)
+			}
+			if sink.waited <= 0 || sink.waited > 10*time.Second {
+				t.Errorf("the write was given up after %s", sink.waited)
+			}
+			if !strings.Contains(log.String(), "audit_db_write_failed") || !strings.Contains(log.String(), "session_revoked") {
+				t.Errorf("the lost event is not on the operator's log: %s", log.String())
+			}
+		})
+	}
+}
+
+// A copy of a refresh token is known by one thing, the event of the refresh that
+// replaced it, and the answer with the new tokens waits for that. So this event gets
+// more time than an answer has (component/server holds the two against each other). No
+// other event does.
+func TestTheEventOfARefreshGetsMoreTime(t *testing.T) {
+	for retired, want := range map[string]time.Duration{"": 10 * time.Second, strings.Repeat("ab", 32): 30 * time.Second} {
+		synctest.Test(t, func(t *testing.T) {
+			sink := &unanswering{}
+			(&SlogAuditLogger{Activity: sink}).Log(context.Background(), AuditEvent{Stream: StreamActivity, RetiredHash: retired})
+			if sink.waited != want {
+				t.Errorf("an event that names the replaced token %q was given up after %s, want %s", retired, sink.waited, want)
+			}
+		})
+	}
+}
+
 func actionsOf(evs []AuditEvent) []string {
 	out := make([]string, 0, len(evs))
 	for _, ev := range evs {
@@ -83,8 +147,8 @@ func actionsOf(evs []AuditEvent) []string {
 // iterates the DECLARED fields -- so an argument the sink invents is silently
 // discarded and the row simply never receives it. That is how revokeAuthSession
 // came to be called with seven arguments against a two-argument declaration
-// (memql#4258). component/grpc/render_query_args_parse_test.go is the same
-// guard for the handlers.
+// (memql#4258). session_statements_test.go checks the store's session and code
+// statements the same way.
 func TestActivitySinkStatementParsesAndItsArgumentsAreDeclared(t *testing.T) {
 	if _, err := memqlengine.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
@@ -108,6 +172,7 @@ func TestActivitySinkStatementParsesAndItsArgumentsAreDeclared(t *testing.T) {
 		ActorEmail:    `o'brien+"tag"@example.com`,
 		ActorRole:     "owner",
 		ActorIdentity: "id-1",
+		TargetType:    "session",
 		TargetId:      "sess-1",
 		SourceIP:      "203.0.113.7",
 		UserAgent:     "Mozilla/5.0 (X11; Linux x86_64) \"quoted\" \\ back\nslash",
@@ -256,8 +321,8 @@ func (e *originRecordingEngine) Execute(ctx context.Context, _ string) (*memqlen
 	return &memqlengine.ExecuteResult{}, nil
 }
 
-// loadedFunction resolves a construct from a real engine's registry.
-func loadedFunction(t *testing.T, name string) *memqlengine.Function {
+// loadedEngine is a real engine with the shipped tree loaded and no database.
+func loadedEngine(t *testing.T) *memqlengine.MemQLEngine {
 	t.Helper()
 	if _, err := memqlengine.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
@@ -270,7 +335,13 @@ func loadedFunction(t *testing.T, name string) *memqlengine.Function {
 	if err := eng.Init(concept.DefaultRegistry()); err != nil {
 		t.Fatalf("engine init: %v", err)
 	}
-	fn, err := eng.Functions().Get(name)
+	return eng
+}
+
+// loadedFunction resolves a construct from a real engine's registry.
+func loadedFunction(t *testing.T, name string) *memqlengine.Function {
+	t.Helper()
+	fn, err := loadedEngine(t).Functions().Get(name)
 	if err != nil || fn == nil {
 		t.Fatalf("%s is not in the function registry: %v", name, err)
 	}
@@ -294,6 +365,7 @@ func TestActivityWritesCarryInternalOrigin(t *testing.T) {
 		Action:      "session_refreshed",
 		Outcome:     AuditOutcomeSuccess,
 		ActorUserId: "v1:identity:user:u-1",
+		TargetType:  "session",
 		TargetId:    "v1:identity:authSession:s-1",
 		RetiredHash: strings.Repeat("cd", 32),
 	}); err != nil {
@@ -309,11 +381,32 @@ func TestActivityWritesCarryInternalOrigin(t *testing.T) {
 			"Stamp auth.ContextWithInternalOrigin.", rec.origins[0])
 	}
 	// And the borrowed actor is still there: the origin stamp must not
-	// displace it, or createAuthActivity stamps an empty owner and the row
-	// becomes unreadable by the person it is about.
+	// displace it, or createAuthActivity has nobody to stamp as the row's
+	// owner and refuses it.
 	if rec.actors[0] != "v1:identity:user:u-1" {
 		t.Errorf("the write ran under actor %q, want the session's user -- the row's owner is "+
 			"stamped from actor.userId", rec.actors[0])
+	}
+}
+
+// A row of the activity log is always somebody's. An event that names nobody is
+// left, and the engine is not asked: also in a request that somebody is signed in
+// on, because sending it does not make it theirs.
+func TestAnActivityOfNobodyIsLeft(t *testing.T) {
+	rec := &originRecordingEngine{}
+	for _, ctx := range []context.Context{context.Background(), auth.ContextWithUserActor(context.Background(), "v1:identity:user:u-1")} {
+		if err := (&ActivitySink{Engine: rec}).WriteAuditEvent(ctx, AuditEvent{
+			Stream:        StreamActivity,
+			Action:        "session_refresh_blocked",
+			Outcome:       AuditOutcomeBlocked,
+			ActorUserId:   " ",
+			FailureReason: "session_not_found",
+		}); err != nil {
+			t.Errorf("WriteAuditEvent: %v", err)
+		}
+	}
+	if len(rec.origins) != 0 {
+		t.Errorf("the sink made %d engine call(s) about events of nobody, for %q", len(rec.origins), rec.actors)
 	}
 }
 
@@ -341,11 +434,15 @@ func TestRetiredHashLookupCarriesInternalOrigin(t *testing.T) {
 			"It would answer 'no rotation retired this hash' for EVERY hash. Route it through "+
 			"executeAndExtractInternal.", rec.origins[0])
 	}
-	// The composite row-authz tier refuses an actorless read outright, so the
-	// cluster-owner actor is as load-bearing as the origin stamp.
-	if rec.actors[0] == "" {
-		t.Error("the lookup ran with no AccessContext; authActivity declares " +
-			"@rowAuthz(owner=\"actorUserId\", clusterOwner) and an actorless read is REFUSED " +
-			"(memql#3172 finding 4), so reuse detection would error on every call")
+	// Nobody is signed in when a token is replayed, and an owned tier refuses a
+	// read without an actor outright. So the concept has to leave its rows to
+	// the queries that state who may call them.
+	c, err := concept.Get("v1:identity:authActivity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.RowAuthz == nil || !c.RowAuthz.AdmitsGatedQueries() {
+		t.Errorf("authActivity declares %+v, which refuses this lookup or hides its row: reuse "+
+			"detection would find nothing on every call", c.RowAuthz)
 	}
 }

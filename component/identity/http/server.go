@@ -15,6 +15,8 @@
 //	POST /auth/webauthn/register/finish -- verify the attestation and persist the credential (Bearer auth; memql#3406)
 //	POST /auth/webauthn/login/begin     -- issue a usernameless passkey assertion challenge (unauthenticated; memql#3407)
 //	POST /auth/webauthn/login/finish    -- verify the assertion and mint an OAuth auth code (unauthenticated; memql#3407)
+//	POST /authorize/approve             -- finish an assistant's approval in the account the person picked (by its ticket)
+//	POST /connections/end               -- end one of a person's assistant connections (by the ticket of the page that lists them)
 //	POST /device/code      -- RFC 8628 device authorization request (memql#3410)
 //
 // /.well-known/jwks.json is mounted by component/identity.Service
@@ -26,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/abuse"
@@ -93,6 +96,15 @@ type Server struct {
 	// wires its engine. Nil answers every such read as one that could not be
 	// made: never as a sign-out, never with a revision.
 	Access AccessResolver
+
+	// Accounts lists the accounts a person is in. An assistant is approved for
+	// one of them (assistant_connect.go), so a server without it connects none.
+	// The node wires its engine's.
+	Accounts identity.AccountsFunc
+
+	// Now is the clock the codes of an assistant's approval, and the tickets of
+	// this node's own pages, expire by. Nil is time.Now.
+	Now func() time.Time
 
 	// SignInNotifier delivers the new-sign-in email (memql#4305), fired
 	// from createSessionRow -- the one place a v1:identity:authSession row
@@ -420,12 +432,39 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/webauthn/login/finish", wrap(s.cors(s.handleWebAuthnLoginFinish)))
 	mux.HandleFunc("OPTIONS /auth/webauthn/login/finish", wrap(s.cors(s.handleOptions)))
 
+	// The connect page's last request, from a person in several accounts
+	// (assistant_connect.go), and the one that ends a connection
+	// (assistant_connections.go). Only this node's own pages send them, from its
+	// own origin, so they have no CORS. Like the pages, they are there only when
+	// the instance accepts an assistant.
+	if s.Cfg.AssistantsOn() {
+		mux.HandleFunc("POST /authorize/approve", wrap(s.handleAssistantApprove))
+		mux.HandleFunc("POST /connections/end", wrap(s.handleEndConnection))
+	}
+
 	if s.Logger != nil {
 		s.Logger.Info("identity HTTP routes mounted",
 			slog.String("base_url", s.Cfg.BaseURL),
 			slog.Bool("abuse_layer", s.Abuse != nil),
 		)
 	}
+}
+
+// now is the time by the server's clock (Server.Now).
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// doors is what this server knows of the accounts' live front doors: its own
+// resolver, or the process's.
+func (s *Server) doors() *identity.DoorResolver {
+	if s.Doors != nil {
+		return s.Doors
+	}
+	return identity.Doors()
 }
 
 // recordFailure writes the log line of a request this server fails or

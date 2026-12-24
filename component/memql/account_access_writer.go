@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -11,6 +12,7 @@ import (
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/provenance"
 	"github.com/MemQL/Engine/core/common"
+	"github.com/MemQL/Engine/core/id"
 	"github.com/uptrace/bun"
 )
 
@@ -31,6 +33,8 @@ type accountAccessWriter struct {
 	s       *accountAccessState
 	actor   string // bare user id recorded as the writer; "" for the engine
 	written []memorynodes.Node
+
+	correlationId string // what the entries of changeRole share, for one change
 }
 
 // newAccountAccessWriter returns the context every append must use (it carries
@@ -44,7 +48,9 @@ func (e *MemQLEngine) newAccountAccessWriter(ctx context.Context, tx bun.Tx, s *
 		origin = provenance.Direct(via)
 	}
 	ctx = provenance.ContextWithProvenance(ctx, origin.WithVia(via))
-	return ctx, &accountAccessWriter{e: e, tx: tx, s: s, actor: actor, written: []memorynodes.Node{}}
+	return ctx, &accountAccessWriter{
+		e: e, tx: tx, s: s, actor: actor, written: []memorynodes.Node{}, correlationId: id.NewShortId(),
+	}
 }
 
 func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string, payload map[string]any) error {
@@ -57,15 +63,21 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	case conceptIdentityAuditEvent:
 		// The audit row of an operation that records itself in its own
 		// transaction (the change of a client account's owner,
-		// account_owner_change.go; the placement of a person in no account), so
-		// the act and its record commit together or not at all, which a write
-		// through createAuditEvent on another connection could not promise. The
-		// engine composes that payload too.
+		// account_owner_change.go; the placement of a person in no account; a
+		// role that the primary account changes, changeRole), so the act and
+		// its record commit together or not at all, which a write through
+		// createAuditEvent on another connection could not promise. The engine
+		// composes that payload too.
 	default:
 		return errors.New("account_access_concept_refused")
 	}
 	meta, err := w.e.concepts.Get(concept)
 	if err != nil {
+		return err
+	}
+	// The operation of an app can have the engine write for whoever called it
+	// (authority_changes.go). Whatever else comes here asked before it began.
+	if err := refuseAuthorityWrite(auth.ContextWithInternalOrigin(ctx), meta, MutationNode{}); err != nil {
 		return err
 	}
 	prior, _, err := authorityRow(ctx, w.tx, concept, id)
@@ -92,7 +104,9 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	if createdBy == "" {
 		createdBy = accountAccessEngineActor
 	}
-	params := memorynodes.CreateParams{Actor: createdBy, ID: BareShortId(id), Payload: normalized, Clock: func() time.Time { return now }}
+	// The payload is the whole row, so what is in it as it is stored is what this
+	// change does not name (undeclared_fields.go).
+	params := memorynodes.CreateParams{Actor: createdBy, ID: BareShortId(id), Payload: normalized, Stored: accountRowPayload(prior), Clock: func() time.Time { return now }}
 	if w.e.metadataCollector != nil {
 		params.Metadata = w.e.metadataCollector.Collect(ctx)
 	}
@@ -114,6 +128,36 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 		s.groups[BareShortId(id)] = row
 	case "v1:identity:invitation":
 		s.invitations[BareShortId(id)] = row
+	}
+	return nil
+}
+
+// changeRole puts a role on a person's row, and records it when it is another one
+// than they had. The entry is the one that the people page leaves of the same change
+// (SetUserRole, component/identity/adminops), and is written in the transaction of the
+// row: a role is not changed without it.
+func (w *accountAccessWriter) changeRole(ctx context.Context, userID, role string) error {
+	p := accountRowPayload(w.s.users[userID])
+	had := stringFromAny(p["role"])
+	p["role"] = role
+	if err := w.appendRow(ctx, conceptIdentityUser, userID, p); err != nil {
+		return err
+	}
+	// A role goes by more than one name: Member is user here, and writer on the row
+	// of most people who have it.
+	roles := w.e.rbacCatalog.Load()
+	if is := roles.CanonicalSlug(role); had == role || is != "" && is == roles.CanonicalSlug(had) {
+		return nil
+	}
+	by := accountRowPayload(w.s.users[w.actor])
+	if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
+		"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": "user_role_changed",
+		"actorUserId": conceptIdentityUser + ":" + w.actor, "actorEmail": stringFromAny(by["primaryEmail"]), "actorRole": stringFromAny(by["role"]),
+		"actorIdentityId": "", "targetType": "user", "targetId": userID, "targetEmail": stringFromAny(p["primaryEmail"]),
+		"detail": map[string]any{"userId": userID, "oldRole": had, "newRole": role}, "sourceIP": "", "userAgent": "", "correlationId": w.correlationId,
+		"outcome": "success", "failureReason": "", "prevEventHash": "",
+	}); err != nil {
+		return fmt.Errorf("account_access: recording a changed role: %w", err)
 	}
 	return nil
 }
@@ -206,10 +250,14 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 // invalidation, NotifyWrite and the graph events for every written node. It
 // must not run before the commit: a reader woken by the eviction or the event
 // (on this node, or on a sibling through the broadcast) would re-read and
-// cache rows the transaction had not yet made visible.
+// cache rows the transaction had not yet made visible. What was kept of all of
+// them goes before the first is announced: whoever hears of one asks for the
+// others at once.
 func (e *MemQLEngine) announceAccountAccessWrites(ctx context.Context, actor string, written []memorynodes.Node) {
 	for _, node := range written {
 		e.InvalidateCacheForConcept(node.Concept)
+	}
+	for _, node := range written {
 		common.NotifyWrite(ctx, node.Concept, node.ID)
 		var payload map[string]any
 		_ = json.Unmarshal(node.Payload, &payload)

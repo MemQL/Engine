@@ -74,8 +74,10 @@ const docSetMembershipRules = "Both follow the same rules:\n" +
 	"- A field absent from the write is untouched: the stored array survives the read-merge.\n" +
 	"- Members compare by their rendered form, so `1` and `\"1\"` are one member. A stored number comes back from JSON as a " +
 	"float and its string spelling as a string, and keeping both would be a set that quietly grew.\n" +
-	"- A stored value that is not an array reads as empty, and a scalar written where an array is expected is one member, as " +
-	"with `@appendFields`.\n" +
+	"- A value that is not an array, stored or written, is one member, as with `@appendFields`: `[\"b\"]` added to a stored " +
+	"`\"a\"` makes `[\"a\", \"b\"]`. Where nothing is stored the set is empty.\n" +
+	"- A stored member that stays is kept as it is, also with a key that the concept does not declare. A write that adds a " +
+	"member with such a key is refused, as with `@appendFields`.\n" +
 	"- A field named by two of `@appendFields`, `@addToSet` and `@removeFromSet` is refused at load: each rewrites the same " +
 	"key, so which one won would depend on the executor's order rather than on anything the mutation says."
 
@@ -97,22 +99,71 @@ const docNoUnsetEmpty = "Empty means nil, a blank or whitespace-only string, or 
 const docVersionConcept = "Version tag for the concept: a semver string, @version(\"1.0.0\"). Metadata only -- canonical ids " +
 	"are not versioned by it (#2613)."
 
+// docServerWritten is the Docs entry for @serverWritten. The rule is
+// refuseServerWrittenKind and the load checks writtenThroughProblems and
+// unstatedWriterProblems, all in component/memql/server_written.go.
+const docServerWritten = "Declares WHO WRITES this concept's rows: the server's own code, and nobody else. Every write that comes from a " +
+	"client is refused, whatever the caller's role -- a named mutation and a bare insert alike, on a new row or over a stored " +
+	"one. Server code that has checked its caller stamps internal origin for the one write. Two keys admit another writer, and " +
+	"the declaration is where a reader finds them:\n" +
+	"\n" +
+	"- through=\"<mutation>, ...\" names the mutations a client may write the rows with. They belong to the concept's own domain, " +
+	"and each says itself who may call it: @requiresRank above the lowest role, @requiresCapability, or a row that is the caller's own. An insert " +
+	"mutation named here makes a new row and never changes a stored one. A bare insert is still refused.\n" +
+	"- clusterOwner admits the cluster owner, with any mutation or with none.\n" +
+	"\n" +
+	"Every other mutation over the concept carries @serverOnly (or, beside clusterOwner, @requiresRank(\"owner\")), so that " +
+	"nothing is offered to a client that is refused at every call. The load refuses one that does not say so.\n" +
+	"\n" +
+	"It says nothing about reading: that is @rowAuthz, whose write rules apply on top of this one."
+
 // docRowAuthz is the Docs entry for @rowAuthz (hover reads it as well as the
-// page). component/memql's TestRowAuthzDocDoesNotClaimEnforcementIsInert and
-// TestRowAuthzDocCitesTestsThatExist hold it: it must say it is ENFORCED ON THE
-// READ PATH (memql#3172) and cite the five tests by name.
+// page). component/memql's rowauthz_doc_gate_test.go holds it: it must say it is
+// ENFORCED ON THE READ PATH (memql#3172), send the reader of via= to another form
+// and cite the tests that measure it by name. That every concept has one is
+// unstatedRule in component/memql/rowauthz_stated.go.
 const docRowAuthz = "Declares WHO MAY SEE this concept's rows, once on the concept, instead of as an `actor.*` term every " +
-	"filter over it must remember to carry. Four tiers, one spelling each: @rowAuthz(public) (globally readable by intent -- " +
-	"spelled explicitly, because \"no annotation\" and \"declared public\" are different states), @rowAuthz(clusterOwner) " +
+	"filter over it must remember to carry. Five tiers, one spelling each: @rowAuthz(public) (globally readable by intent -- " +
+	"spelled explicitly, because \"no annotation\" and \"declared public\" are different states, with the why beside it in " +
+	"reason=\"...\"), @rowAuthz(clusterOwner) " +
 	"(administrative), @rowAuthz(owner=\"<field>\") (the field is compared against actor.userId; it must be a field the concept " +
 	"declares, OR the literal \"id\" for a SELF-OWNED concept whose owner is the row itself -- memql#3029; `id` and only `id`, " +
-	"since createdBy means who WROTE the row, not whose row it is), and @rowAuthz(via=\"<spec>\") (a relationship spec grants " +
-	"visibility).\n" +
+	"since createdBy means who WROTE the row, not whose row it is), @rowAuthz(via=\"<spec>\") (a relationship spec, but a " +
+	"concept with it shows its rows to nobody: take another form), and @rowAuthz(gatedQueries) (nobody, except through a " +
+	"gated query).\n" +
 	"\n" +
-	"A fifth FORM, not a fifth tier: @rowAuthz(owner=\"<field>\", clusterOwner) is the composite -- the owner, OR a cluster " +
+	"EVERY CONCEPT DECLARES ONE. A concept without it is not loaded, and the start is refused with its name. Neither is one " +
+	"whose tier has nothing to judge a new row by -- public, gatedQueries alone, via=, owner=\"id\" -- and that has no " +
+	"@serverWritten to say who writes, nor a public one without its reason. A rankFloor on the lowest role is reached by everybody, " +
+	"so it is refused as a public tier without a reason is. A bundle mounted from MEMQL_DSL_PATH was not built " +
+	"with the engine it meets, so there the concept is loaded as it is and named once in the log: whoever may read data reads " +
+	"its rows, whoever may write data writes them.\n" +
+	"\n" +
+	"WHOSE A NEW ROW IS, under owner=\"<field>\", is what the row says in that field. A bare insert is given its caller there. A " +
+	"mutation writes its caller itself (`<field>: actor.userId`), or it says who may call it: @requiresRank above the lowest role, @requiresCapability " +
+	"or @serverOnly. An update that can write the field is asked the same, and one that leaves it alone is not. The load refuses " +
+	"a mutation that does neither, and names those of a mounted bundle in the log.\n" +
+	"\n" +
+	"A GATED QUERY is one that states who may call it: @serverOnly, @requiresCapability or @requiresRank above the lowest role. Under gatedQueries " +
+	"that statement decides, and the query returns the rows it selects. Every other read -- a raw query string, a query that " +
+	"states nothing, a gated query with a refine or a sort of the caller's own around it, a relationship, a subscription, a " +
+	"builtin's rows -- is held to the rest of the tier: the owner under @rowAuthz(owner=\"<field>\", gatedQueries), nobody under " +
+	"gatedQueries alone. It is the declaration for a row the server reads before there is an actor, or an administrator reads " +
+	"about somebody else. It is about reads: where the server alone writes the rows, @serverWritten says so.\n" +
+	"\n" +
+	"Who reads a concept is said where the concept is, so a gate decides for the queries of the concept's OWN TREE: the " +
+	"engine's domains, or the one domain of an app or of a mounted bundle. A query of another tree that states who may call it " +
+	"reads the concept like one that states nothing. A program that has one is refused at load, unless the query keeps to rows " +
+	"its callers read anyway, and the log names those of a mounted bundle.\n" +
+	"\n" +
+	"WHO WROTE A ROW of a public concept is told to whoever may read people (`read` on `principal`). To everybody else its " +
+	"`createdBy` is empty, an event of it names no `actor`, and a filter, a sort or a refine by `createdBy` finds none of its " +
+	"rows. Every other tier names the writer to whoever reads the row.\n" +
+	"\n" +
+	"One more FORM, not one more tier: @rowAuthz(owner=\"<field>\", clusterOwner) is the composite -- the owner, OR a cluster " +
 	"owner (memql#4312), in either order -- and the form an operator console needs over per-user rows, since a plain owner= " +
 	"tier has no cluster-owner bypass. The other keys (account=, rankVisible, rankStrict, unowned=, requiresIdentity, " +
-	"rankFloor=) qualify a tier rather than naming one.\n" +
+	"reason=, rankFloor=) qualify a tier rather than naming one.\n" +
 	"\n" +
 	"ENFORCED ON THE READ PATH since Phase 3 (memql#3172): declaring a tier CHANGES WHAT READS RETURN. Two mechanisms, and " +
 	"neither consults the filter to decide whether to engage -- the tier's predicate is ANDed into the plan before the read " +
@@ -121,16 +172,25 @@ const docRowAuthz = "Declares WHO MAY SEE this concept's rows, once on the conce
 	"client-supplied query string, to graph expansion, or to a TOP-LEVEL BUILTIN CALL whose rows come out of a Go handler " +
 	"(memql#3982) -- none of which has a filter to AND anything into.\n" +
 	"\n" +
+	"AN EARLIER TIME (`asOf`): what a row held then is read by whoever reads the row both as it was and as it stands now. A " +
+	"gate speaks for the present, so a gated query that a client asks for another time is held to the rest of the tier, unless " +
+	"the query takes the time by its own declaration (`asOf args.at ?? latest`). Under via= nobody reads an earlier time: the " +
+	"relationship is asked of one version and not of both. Such a read returns nothing, and it is no error.\n" +
+	"\n" +
 	"SUBSCRIPTIONS are gated by the same row admission (memql#4309): a graph.node.* event reaches a stream only if the tier " +
-	"admits the row for that stream's actor, a `granted` row arrives id-only with payload_omitted set for the client to " +
-	"re-read, and an UNDECLARED concept is delivered to everyone exactly as its reads already return to everyone -- the live " +
-	"feed mirrors the read path rather than running a second rulebook. The write side is enforced too: update/delete refuse " +
+	"admits the row for that stream's actor, a `granted` row arrives id-only with payload_omitted set, " +
+	"and a mounted concept without a tier is delivered to everyone exactly as its reads already return to everyone -- the live " +
+	"feed mirrors the read path rather than running a second rulebook. A concept the node does not know is told to nobody, as no " +
+	"statement reads a row of it. The write side is enforced too: update/delete refuse " +
 	"when the target row's declared owner is not the actor (memql#3174).\n" +
 	"\n" +
 	"Implementation: component/memql/rowauthz_enforce.go, called from parser.go. MEASURED BY " +
 	"TestClusterOwnerTierInjectsTheAdminGate, TestFilteredReadPathAppliesTheRowGate, " +
-	"TestGraphExpansionAppliesTheTraversalGateBeforeItEmitsTheRow, TestTopLevelBuiltinAppliesTheRowGate and " +
-	"TestSubscriptionFanOutAppliesTheRowGate -- named so a reader can check whether this is still true rather than trust the " +
+	"TestGraphExpansionAppliesTheTraversalGateBeforeItEmitsTheRow, TestTopLevelBuiltinBranchGatesWhatItReturns, " +
+	"TestSubscriptionFanOutAppliesTheRowGate, TestGatedQueriesReadWhatNobodyElseDoes, " +
+	"TestAQueryOfAnotherTreeReadsWhatItsCallerReadsAnyway and " +
+	"TestAConceptThatDoesNotSayItsRulesIsNotLoaded -- named so a reader can check " +
+	"whether this is still true rather than trust the " +
 	"sentence. Trusting it would have been wrong before: this doc described the tier as parsed-but-unread for as long as " +
 	"Phase 3 had been live, which is false in the one direction that costs a reader a wrong authorization assumption, and " +
 	"because the doc also feeds editor hover, the error reached every author who hovered the annotation (memql#3727). See " +
@@ -166,7 +226,8 @@ const docSecretField = "The field holds a secret. It is emitted as `x-secret`, a
 	"\n" +
 	"The last two resolve secrecy through the schema at the failing instance location, so they cover `@secret` at any nesting " +
 	"depth and inherit it onto array elements, unlike `Concept.SecretFields()`, which is top-level only and is not the accessor " +
-	"those paths use.\n" +
+	"those paths use. A mark counts as well where a folder mounted from `MEMQL_DSL_PATH` declares the concept's id once more, " +
+	"although that declaration is left out.\n" +
 	"\n" +
 	"On the function-args validator, **matching is by argument NAME, not by write target**: an args field is redacted when its " +
 	"name appears among the bound concept's `@secret` fields. A mutation writing `apiKey: args.credential` into a `@secret` " +

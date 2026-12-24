@@ -263,6 +263,61 @@ func TestACapabilityRefusalIsPermissionDeniedWithItsCode(t *testing.T) {
 	loggedOnce(t, log, ref, "INFO", `role \"writer\"`, "execute on app:cluster/capacity")
 }
 
+// A change that asks for a person's own session, from whoever has none, is
+// PermissionDenied with person_session_required, so that an app can say to sign in.
+// It is the caller's to put right and no failure of the node's.
+func TestAChangeThatAsksForAPersonsSessionIsPermissionDeniedWithItsCode(t *testing.T) {
+	refusal := auth.MayChangeAuthority(auth.ContextWithUserActor(context.Background(), rawSentinel))
+	for name, err := range map[string]error{
+		"as it is":        refusal,
+		"at a write":      fmt.Errorf("v1:identity:user: %w", refusal),
+		"from in a logic": fmt.Errorf("step %q: %w", "done", refusal),
+	} {
+		t.Run(name, func(t *testing.T) {
+			log := &logLines{}
+			s, stream := publicErrorSession(log, context.Background())
+			if err := s.answerQueryFailure("q1", "m1", s.service.queryFailure(context.Background(), err)); err != nil {
+				t.Fatal(err)
+			}
+			ref := publicQueryError(t, onlyQueryError(t, stream).GetError(), codes.PermissionDenied, auth.PersonSessionRequired)
+			if line := loggedOnce(t, log, ref, "INFO", "Only a person signed in as themselves"); line["failure_kind"] != "refusal" {
+				t.Errorf("the log has it as a %v", line["failure_kind"])
+			}
+		})
+	}
+}
+
+// A builtin's own refusal is answered with the two codes it names, through
+// whatever wraps it. Its sentence is on the log only, which has it as a refusal.
+func TestABuiltinsRefusalIsAnsweredWithItsOwnCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code codes.Code
+		says string
+		kind string
+	}{
+		{"not the caller's", &memqlengine.BuiltinRefusal{Status: int32(codes.PermissionDenied), Code: "target_outranks_caller", Sentence: rawSentinel}, codes.PermissionDenied, "target_outranks_caller", "refusal"},
+		{"wrapped", fmt.Errorf("a step: %w", &memqlengine.BuiltinRefusal{Status: int32(codes.NotFound), Code: "session_not_found", Sentence: rawSentinel}), codes.NotFound, "session_not_found", "refusal"},
+		{"done elsewhere", &memqlengine.BuiltinRefusal{Status: int32(codes.FailedPrecondition), Code: memqlengine.CodeOwnershipPageRequired, Sentence: rawSentinel}, codes.FailedPrecondition, "ownership_page_required", "refusal"},
+		// It is the type that says so and not the words.
+		{"only reads like one", errors.New("session_not_found: " + rawSentinel), codes.Internal, "", "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &logLines{}
+			s, stream := publicErrorSession(log, context.Background())
+			if err := s.answerQueryFailure("q1", "m1", s.service.queryFailure(context.Background(), tc.err)); err != nil {
+				t.Fatal(err)
+			}
+			ref := publicQueryError(t, onlyQueryError(t, stream).GetError(), tc.code, tc.says)
+			level := map[string]string{"refusal": "INFO", "failure": "ERROR"}[tc.kind]
+			if line := loggedOnce(t, log, ref, level, rawSentinel, tc.says); line["failure_kind"] != tc.kind {
+				t.Errorf("the log has it as a %v", line["failure_kind"])
+			}
+		})
+	}
+}
+
 // A query's structured error keeps its code from the engine's fixed vocabulary;
 // its details, suggestion, position and the fragment of the query go to the log.
 func TestAStructuredErrorKeepsItsCodeAndLogsItsDetails(t *testing.T) {

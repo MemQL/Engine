@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -25,14 +26,19 @@ import (
 // `target=goal` becomes `v1:<domain>:goal` there). A hand-made fixture would
 // pin the checks to a spelling no real concept ever carries.
 
+// conceptHeader is the first line of a concept these tests declare.
+var conceptHeader = regexp.MustCompile(`(?m)^concept `)
+
 // belongsToConcepts builds every concept the given files declare and returns
 // them sorted by name. Each key is a path in a DSL tree (`desk/concepts.memql`);
-// every domain gets the engine's own language line.
+// every domain gets the engine's own language line, and every concept the same
+// rule about who reads and writes its rows, which a concept needs to load and
+// which nothing here is about.
 func belongsToConcepts(t *testing.T, files map[string]string) []*memorynodes.Concept {
 	t.Helper()
 	tree := fstest.MapFS{}
 	for path, src := range files {
-		tree[path] = &fstest.MapFile{Data: []byte(src)}
+		tree[path] = &fstest.MapFile{Data: conceptHeader.ReplaceAll([]byte(src), []byte("@rowAuthz(clusterOwner)\nconcept "))}
 	}
 	built, skips, err := BuildUnifiedConcepts(nil, withLanguageLines(tree))
 	if err != nil {

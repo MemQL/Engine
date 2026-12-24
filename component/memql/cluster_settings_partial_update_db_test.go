@@ -32,7 +32,7 @@ func TestUpdateClusterSettings_PreservesInternalDomains(t *testing.T) {
 	settingsId := "cs-" + uniqueSuffix("internaldomains")
 
 	// Seed the row with a non-empty internalDomains.
-	storedId := runMutation(t, ctx, eng, "createClusterSettings", map[string]any{
+	storedId := runServerMutation(t, ctx, eng, "createClusterSettings", map[string]any{
 		"id":                  settingsId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",
@@ -42,7 +42,7 @@ func TestUpdateClusterSettings_PreservesInternalDomains(t *testing.T) {
 	require.Equal(t, "example.org,example.com", before["internalDomains"])
 
 	// Partial update: change brandName ONLY, omit internalDomains.
-	runMutation(t, ctx, eng, "updateClusterSettings", map[string]any{
+	runServerMutation(t, ctx, eng, "updateClusterSettings", map[string]any{
 		"id":                  storedId,
 		"registrationMode":    "open",
 		"internalDefaultRole": "reader",

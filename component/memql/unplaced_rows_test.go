@@ -184,7 +184,8 @@ func TestTheRuleCoversEngineManagedKindsTheClusterDoesNotProvide(t *testing.T) {
 		catalogEntry:           "follows an item, a root",
 		catalogPart:            "follows an entry, which follows an item",
 		catalogDispatch:        "follows a group, a stated kind that is not shared",
-		"v1:common:attachment": "a root that declares no tier",
+		"v1:common:attachment": "a root of the tree, its uploader's own",
+		catalogAttachment:      "a root that declares no tier",
 		catalogComment:         "follows an item, a root, and declares no tier",
 		catalogSupplier:        "a root on the cluster-owner tier",
 	} {
@@ -265,7 +266,7 @@ func TestTheRowHalfAnswersTheStatedVerdicts(t *testing.T) {
 	mountCatalogKinds(t)
 	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	e := unplacedTestEngine(t, &unplacedRowState{
-		verifiedThrough: map[string]time.Time{catalogSheet: vt, "v1:common:attachment": vt},
+		verifiedThrough: map[string]time.Time{catalogSheet: vt, catalogAttachment: vt},
 		primaryOwner:    "po",
 	})
 	reader := contextWithAccountScopeMemo(bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")}), e)
@@ -301,7 +302,7 @@ func TestTheRowHalfAnswersTheStatedVerdicts(t *testing.T) {
 		{"owned by the reader, canonical", conceptIdentityUser + ":u", true},
 		{"owned by somebody else", "other", false},
 	}
-	for _, concept := range []string{catalogSheet, "v1:common:attachment"} {
+	for _, concept := range []string{catalogSheet, catalogAttachment} {
 		ownerArm := concept == catalogSheet
 		for _, account := range accounts {
 			for _, age := range ages {
@@ -446,7 +447,7 @@ func TestTheRuleNodeIsAndedOntoEveryBoundReadOfARuledKind(t *testing.T) {
 	}{
 		{catalogBin, true, "a ruled kind on the owned tier"},
 		{catalogDispatch, true, "a ruled kind on the cluster-owner tier"},
-		{"v1:common:attachment", true, "a ruled kind that declares no tier"},
+		{catalogAttachment, true, "a ruled kind that declares no tier"},
 		{catalogPreset, false, "shared"},
 		{conceptIdentityGroup, false, "stated"},
 		{"v1:cluster:node", false, "cluster-wide"},
@@ -463,7 +464,7 @@ func TestTheRuleNodeIsAndedOntoEveryBoundReadOfARuledKind(t *testing.T) {
 	}
 	// A kind that declares no tier keeps RowAuthzInjected off, so its shared
 	// cache entries stay shared (the actor is not folded into its key).
-	plan := &QueryPlan{Root: authored(), BoundConcept: "v1:common:attachment"}
+	plan := &QueryPlan{Root: authored(), BoundConcept: catalogAttachment}
 	require.NoError(t, enforceRowAuthzOnPlan(plan))
 	require.False(t, plan.RowAuthzInjected)
 	bin := &QueryPlan{Root: authored(), BoundConcept: catalogBin}
@@ -498,7 +499,7 @@ func TestTheRuleFoldsForAReadPinnedToTheCaller(t *testing.T) {
 	mountCatalogKinds(t)
 	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	e := unplacedTestEngine(t, &unplacedRowState{
-		verifiedThrough: map[string]time.Time{catalogSheet: vt, "v1:common:attachment": vt},
+		verifiedThrough: map[string]time.Time{catalogSheet: vt, catalogAttachment: vt},
 		primaryOwner:    "po",
 	})
 	reader := bareActorCtx(&auth.AccessContext{UserId: "u", Role: auth.Role("viewer")})
@@ -527,7 +528,7 @@ func TestTheRuleFoldsForAReadPinnedToTheCaller(t *testing.T) {
 	} {
 		require.IsType(t, &LogicalExpression{}, lowered(read(filter, catalogSheet)), "%s: not folded, the rule stands", name)
 	}
-	require.IsType(t, &LogicalExpression{}, lowered(read(owner("uploadedBy", "u"), "v1:common:attachment")),
+	require.IsType(t, &LogicalExpression{}, lowered(read(owner("uploadedBy", "u"), catalogAttachment)),
 		"a kind with no owner arm is never folded: its leftovers are not the caller's however the read is pinned")
 }
 
@@ -549,7 +550,7 @@ func TestTheLoweredRuleHasTheStatedShape(t *testing.T) {
 	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	e := unplacedTestEngine(t, &unplacedRowState{
 		verifiedThrough: map[string]time.Time{
-			catalogSheet: vt, "v1:common:attachment": vt, catalogPreset: vt,
+			catalogSheet: vt, catalogAttachment: vt, catalogPreset: vt,
 			catalogDispatch: vt, unplacedPass: vt,
 		},
 		primaryOwner: "po",
@@ -566,7 +567,7 @@ func TestTheLoweredRuleHasTheStatedShape(t *testing.T) {
 	require.Equal(t, &LogicalExpression{Op: LogicalOr, Left: noAccountOrFresh, Right: &accountScopeMatch{
 		field: "ownerUserId", accounts: []string{"u", conceptIdentityUser + ":u"},
 	}}, e.unplacedPredicate(reader, catalogSheet), "a kind with an owner field: an account, not judged yet, or the reader's own")
-	require.Equal(t, noAccountOrFresh, e.unplacedPredicate(reader, "v1:common:attachment"),
+	require.Equal(t, noAccountOrFresh, e.unplacedPredicate(reader, catalogAttachment),
 		"a kind with no owner field has no owner arm: only the primary owner and the cluster reach its leftovers")
 	require.Equal(t, noAccountOrFresh, e.unplacedPredicate(reader, catalogDispatch),
 		"a tier that names no owner field (the cluster-owner tier) gives no owner arm either")

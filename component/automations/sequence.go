@@ -166,8 +166,13 @@ func (e *Executor) runSequence(ctx context.Context, steps []*Step, run *sequence
 		if err != nil {
 			if step.OnError == ErrorStrategyContinue {
 				if stepCtx.Logger != nil {
+					// Which run it was: the error alone is all that is left of it.
+					var of string
+					if stepCtx.Execution != nil {
+						of = stepCtx.Execution.AutomationName
+					}
 					stepCtx.Logger.Warn("statement failed, continuing (on error continue)",
-						"component", ComponentName, "step", step.ID, "error", err)
+						"component", ComponentName, "automation", of, "step", step.ID, "error", err)
 				}
 				continue
 			}

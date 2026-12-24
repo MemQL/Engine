@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/metrics"
 	"github.com/MemQL/Engine/component/node"
 )
 
@@ -145,6 +147,48 @@ func TestNodeClassStreamInterceptor_RejectsUserClassToken(t *testing.T) {
 	require.True(t, ok, "expected a gRPC status error")
 	assert.Equal(t, codes.PermissionDenied, st.Code())
 	assert.Contains(t, strings.ToLower(st.Message()), "node-class")
+}
+
+// TestNodeClassStreamInterceptor_RejectsAnAssistantsToken: a good token of a
+// kind the verifier itself refuses is told so and counted so, and stays
+// Unauthenticated, which a node answers by minting a token of its own.
+func TestNodeClassStreamInterceptor_RejectsAnAssistantsToken(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	km, iss := newIssuer(t, srv.URL)
+	mux.Handle("/.well-known/jwks.json", jwksHandler(km))
+	open := func(at time.Time) (reason string, err error) {
+		tok, _, err := iss.IssueAssistantAccessToken(identity.AssistantIssueInput{
+			UserId: "v1:identity:user:alice", SessionId: "connection-1", Role: "writer",
+			Door: "https://api.example.test/mcp", Assistant: "helper", Account: "a1",
+		}, at)
+		require.NoError(t, err)
+		err, observed := runInterceptor(t, newVerifier(t, srv.URL), metadata.Pairs("authorization", "Bearer "+tok))
+		require.Nil(t, observed, "an assistant's token reached the channel between nodes")
+		require.Equal(t, codes.Unauthenticated, status.Code(err), "%v", err)
+		for _, detail := range status.Convert(err).Details() {
+			if info, ok := detail.(*errdetails.ErrorInfo); ok {
+				reason = info.GetReason()
+			}
+		}
+		return reason, err
+	}
+	count := func(reason string) float64 {
+		return metrics.AuthRejectValue(metrics.SurfaceNode, reason, metrics.CodeUnauthenticated)
+	}
+
+	wrongClass, invalid := count(metrics.ReasonWrongClass), count(metrics.ReasonInvalidToken)
+	reason, err := open(time.Now().UTC())
+	assert.Equal(t, "caller_class_rejected", reason)
+	assert.NotContains(t, err.Error(), "connection-1")
+	assert.Equal(t, []float64{wrongClass + 1, invalid}, []float64{count(metrics.ReasonWrongClass), count(metrics.ReasonInvalidToken)})
+
+	// One that is not good in the first place is not told its kind.
+	reason, err = open(time.Now().Add(-24 * time.Hour).UTC())
+	assert.Empty(t, reason)
+	assert.Equal(t, verifier.GenericRejectMessage, status.Convert(err).Message())
+	assert.Equal(t, []float64{wrongClass + 1, invalid + 1}, []float64{count(metrics.ReasonWrongClass), count(metrics.ReasonInvalidToken)})
 }
 
 // TestNodeClassStreamInterceptor_RejectsMissingToken: an inbound

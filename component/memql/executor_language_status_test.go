@@ -162,8 +162,8 @@ func oneLanguageStatusNode(t *testing.T, res *ExecuteResult) memorynodes.MemoryN
 const languageStatusDomain = "langstatus"
 
 // languageStatusTicket spells the deprecated array form exactly once, at line
-// 4, column 8.
-const languageStatusTicket = "/// A ticket.\nconcept ticket {\n  /// Tags.\n  tags array(string)\n}\n"
+// 5, column 8.
+const languageStatusTicket = "/// A ticket.\n@rowAuthz(clusterOwner)\nconcept ticket {\n  /// Tags.\n  tags array(string)\n}\n"
 
 // languageStatusOverlayEngine mounts tree as the domain langstatus, reloads the
 // concept registry over the merged tree, and boots an engine on it, returning
@@ -289,7 +289,7 @@ func TestLanguageStatusAnswersTheLineTheFormsAndWhereTheLoadedTreeUsesThem(t *te
 	// concrete `array(string)` the generic `array(T)` cannot show. The embedded
 	// tree spells none, so a second use here is the core tree regressing, and a
 	// zero is the scan not reaching the reply.
-	wantUses := []languageStatusUseRow{{File: "langstatus/concepts.memql", Line: 4, Column: 8, Text: "array(string)"}}
+	wantUses := []languageStatusUseRow{{File: "langstatus/concepts.memql", Line: 5, Column: 8, Text: "array(string)"}}
 	if !reflect.DeepEqual(arrayType.Uses, wantUses) {
 		t.Errorf("uses = %+v, want %+v", arrayType.Uses, wantUses)
 	}

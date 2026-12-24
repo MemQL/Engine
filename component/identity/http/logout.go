@@ -17,6 +17,12 @@ import (
 // Logout is idempotent: missing token / unknown session / already
 // revoked all return 204. Storage failures return 503, but cookies are always
 // cleared before the response is committed.
+//
+// AN ASSISTANT'S SESSION IS LEFT ALONE. The person is not signed in with it, and its
+// tokens are worth nothing away from its door. So one that comes here is answered
+// like no token at all: nothing ends, and no event says that the person ended it.
+// They do that on the page of their connections, in the list of their sessions, or by
+// signing out everywhere (component/grpc/auth_session_handlers.go).
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	plain := strings.TrimSpace(extractRefreshToken(r))
 	live := s.effectiveTokenSettings(r.Context())
@@ -28,7 +34,9 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true, Secure: strings.HasPrefix(strings.ToLower(s.Cfg.BaseURL), "https://"),
 		SameSite: http.SameSiteLaxMode,
 	})
-	r = r.WithContext(memqlengine.ContextWithFreshRead(r.Context()))
+	// The browser may be closed right after "Sign out". Its sessions end all the same.
+	r, cancel := toItsEnd(r.WithContext(memqlengine.ContextWithFreshRead(r.Context())))
+	defer cancel()
 	seen := map[string]bool{}
 	var failures error
 	revoke := func(row *identity.AuthSessionRow, err error) {
@@ -36,17 +44,21 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 			failures = errors.Join(failures, err)
 			return
 		}
-		if row == nil || !row.RevokedAt.IsZero() || seen[row.ID] {
+		if row == nil || row.IsAssistant() || !row.RevokedAt.IsZero() || seen[row.ID] {
 			return
 		}
 		seen[row.ID] = true
-		if err := s.Store.RevokeAuthSession(r.Context(), row.ID, "user_action"); err != nil {
+		ended, err := s.Store.RevokeAuthSession(r.Context(), row.ID, "user_action")
+		if err != nil {
 			failures = errors.Join(failures, err)
 			return
 		}
+		if !ended {
+			return // somebody else ended it meanwhile, and it is theirs to record
+		}
 		s.audit(r, identity.AuditEvent{
 			Category: identity.AuditCategoryAuth, Action: "session_revoked",
-			TargetType: "session", TargetId: row.ID, ActorUserId: row.UserId,
+			TargetType: "session", TargetId: row.ID, ActorUserId: row.Person(),
 			Outcome: identity.AuditOutcomeSuccess, Detail: map[string]any{"reason": "user_action"},
 		})
 	}
