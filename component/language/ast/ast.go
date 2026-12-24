@@ -1486,6 +1486,7 @@ func (*BuiltinDecl) node() {}
 // (`string`, `bool`, `[]string`, etc.); the converter passes it
 // through to BuiltinArgContract.Properties verbatim.
 type BuiltinField struct {
+	DocComment string // Attached /// documentation, before annotation fallback.
 	Name       string
 	Type       string       // e.g. "string", "bool", "[]string"
 	Required   bool         // from @required
@@ -1679,6 +1680,7 @@ func (*ShapeDecl) node() {}
 // Supports both primitive types (string, bool, int, float, datetime,
 // enum, array, object) and nested object blocks via the Nested slice.
 type PropertyDecl struct {
+	DocComment string // Attached /// documentation, before annotation fallback.
 	Name       string
 	Type       *TypeRef
 	Attributes []*Attribute    // property-level annotations (@required, @default, @description, ...)

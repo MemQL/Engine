@@ -98,36 +98,7 @@ func tryParseFunctionSliceInNamespace(expectedName, expectedKind, content, origi
 	// translated to `payload.` if we ran it on the post-translation source.
 	rawSourceForUsage := content
 
-	// Concept-namespace path translation. A function bound via the
-	// canonical signature form (`mutation <Concept> <name>`) writes
-	// payload references in the `<Concept>.X` form (e.g. `item.name`).
-	// Translate every occurrence of `\b<name>\.` to `payload.` BEFORE
-	// the parser sees the source, so downstream evaluator code keeps
-	// reading rows under its existing `payload.X` accessor without
-	// any AST-level changes. Translation is naive `\b<name>\.`
-	// replacement -- it intentionally rewrites `<name>.` occurrences
-	// in comments / docstrings too (comments don't affect parsing).
-	// The signature concepts were captured from the PRE-rewrite
-	// source above; we apply the translation against the post-rewrite
-	// content here.
-	//
-	// NOT for a query with an edition-2026 lambda. The
-	// translation is textual, and a v1 filter names every row read through
-	// its parameter -- `row => row.<concept>.x == 1` would become
-	// `row.payload.x`, and a parameter the author named after the concept
-	// (`registration => registration.revoked`) would become a read of an
-	// undefined `payload`. A query never needs the translation in the first
-	// place: its filter reads payload fields bare or through the parameter
-	// (v1), and the conformance gate refuses `<concept>.<field>` in a filter.
-	// `=>` appears in a query only as a v1 lambda: a bare-field filter
-	// refuses lambdas, and collection-method lambdas live in logic bodies.
-	v1Query := strings.Contains(content, "func (Query)") && strings.Contains(content, "=>")
-	for _, name := range signatureConcepts {
-		if v1Query {
-			break
-		}
-		content = translateSignatureConceptPathsToPayload(content, name)
-	}
+	content = translateSignatureConceptPathsToPayload(content, signatureConcepts...)
 
 	// Resolve the typed foreign-concept form
 	// `canonicalId(x, <importedConceptName>)` to the canonical-id string form
@@ -701,10 +672,8 @@ var signatureConceptRe = regexp.MustCompile(
 // `query <Concept> <name> {`, etc.) and returns the distinct concept
 // names in declaration order.
 func extractAllSignatureConceptNames(source string) []string {
-	// Scan a comment-blanked view so a `<kind> <Concept> <name> {`
-	// shape inside a `//` / `/* */` comment isn't captured as a real
-	// signature binding.
-	matches := signatureConceptRe.FindAllStringSubmatch(languageParser.BlankComments(source), -1)
+	// Examples in comments and multiline descriptions introduce no bindings.
+	matches := signatureConceptRe.FindAllStringSubmatch(languageParser.BlankCommentsAndStrings(source), -1)
 	if len(matches) == 0 {
 		return nil
 	}
@@ -724,14 +693,32 @@ func extractAllSignatureConceptNames(source string) []string {
 	return out
 }
 
-// translateSignatureConceptPathsToPayload rewrites every
-// `\b<bareName>\.` occurrence in `source` to `payload.`. The
-// signature itself (`mutation <Concept> <name>`) is preserved
-// because the bare name is followed by a space and the construct
-// name, not a `.`, so the regex doesn't match it.
-func translateSignatureConceptPathsToPayload(source, bareName string) string {
-	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(bareName) + `\.`)
-	return re.ReplaceAllString(source, "payload.")
+// Lower bound concept paths in executable code only. Locate matches on a
+// byte-aligned view, then splice the original so prose and literals survive.
+func translateSignatureConceptPathsToPayload(source string, names ...string) string {
+	if len(names) == 0 {
+		return source
+	}
+	code := languageParser.BlankCommentsAndStrings(source)
+	// An edition-2026 query reads each row through its lambda parameter.
+	// The parameter can itself have the same name as the concept.
+	if strings.Contains(code, "func (Query)") && strings.Contains(code, "=>") {
+		return source
+	}
+	// All names are identifiers captured by signatureConceptRe.
+	re := regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\.`)
+	var out strings.Builder
+	prev := 0
+	for _, loc := range re.FindAllStringIndex(code, -1) {
+		out.WriteString(source[prev:loc[0]])
+		out.WriteString("payload.")
+		prev = loc[1]
+	}
+	if prev == 0 {
+		return source
+	}
+	out.WriteString(source[prev:])
+	return out.String()
 }
 
 // ensureBoundConceptFilter returns expr AND'd with a

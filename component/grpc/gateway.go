@@ -184,6 +184,7 @@ func (g *Gateway) handleQuery(w http.ResponseWriter, r *http.Request) {
 				RequestId: requestId,
 				Query:     req.GetQuery(),
 				Variables: req.GetVariables(),
+				Cursor:    req.GetCursor(),
 			},
 		},
 	}
@@ -381,6 +382,15 @@ func (g *Gateway) writeQueryResponse(w http.ResponseWriter, r *http.Request, sta
 		}
 		// If data is empty, omit it entirely (don't add to resultMap)
 
+		// A full page can have a continuation even when its final
+		// projection is empty. Keep internal timing and node IDs off the wire.
+		if meta := resp.Result.GetMeta(); meta.GetHasMore() || meta.GetCursor() != "" {
+			page := map[string]any{"hasMore": meta.GetHasMore()}
+			if meta.GetCursor() != "" {
+				page["cursor"] = meta.GetCursor()
+			}
+			resultMap["meta"] = page
+		}
 		output["result"] = resultMap
 	}
 	// If result is nil, omit it entirely (don't add to output)

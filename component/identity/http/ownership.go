@@ -36,6 +36,7 @@ func ownerAddress(email string) bool {
 }
 
 type ownershipInput struct {
+	Intent, Expected                             string
 	Action, Scope, Email, Proof, Challenge, Name string
 	Credential                                   json.RawMessage
 }
@@ -67,6 +68,10 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	cmd := memql.OwnershipRequest{Action: in.Action}
 	accepting := in.Action == "review" || in.Action == "accept"
 	if accepting {
+		if in.Intent != "" || in.Expected != "" {
+			deny()
+			return
+		}
 		if len(in.Proof) != 43 {
 			deny()
 			return
@@ -78,9 +83,16 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cmd.Actor = memql.BareShortId(claims.Subject)
+		if in.Intent != "" || in.Expected != "" || in.Action == "settings" {
+			if claims.SessionId == "" || (claims.Class != "" && claims.Class != identity.ClassUser) {
+				deny()
+				return
+			}
+			cmd.Session, cmd.Intent, cmd.Expected = claims.SessionId, in.Intent, in.Expected
+		}
 	}
 	switch in.Action {
-	case "home", "read", "snooze", "disable", "enable", "defer", "claim":
+	case "settings", "home", "read", "snooze", "disable", "enable", "defer", "claim":
 		out, err := o.Engine.Ownership(ctx, cmd)
 		if err != nil {
 			deny()
@@ -136,7 +148,9 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			deny()
 			return
 		}
-		v, err := o.Engine.Ownership(ctx, memql.OwnershipRequest{Action: "read", Actor: cmd.Actor})
+		check := cmd
+		check.Action, check.Scope = "settings", scope
+		v, err := o.Engine.Ownership(ctx, check)
 		if err != nil || v.Pending != "" || scope == "instance" && (!v.Instance || v.Choose) || scope == "organization" && !v.Choose && !v.Organization || v.Choose && v.Managed && v.Recipient != email {
 			deny()
 			return
@@ -157,7 +171,11 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"scope": scope, "create": user == nil})
 		return
 	}
-	binding := digest(strings.Join([]string{cmd.Action, cmd.Actor, scope, email, cmd.Digest}, "\x00"))
+	parts := []string{cmd.Action, cmd.Actor, scope, email, cmd.Digest}
+	if cmd.Expected != "" {
+		parts = append(parts, cmd.Session, cmd.Intent, cmd.Expected)
+	}
+	binding := digest(strings.Join(parts, "\x00"))
 	if in.Challenge == "" {
 		if accepting && user == nil {
 			name := strings.TrimSpace(in.Name)
@@ -260,6 +278,7 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	release = nil
 	if o.Send(ctx, email, scope, raw) != nil {
 		cmd.Action = "deliveryFailure"
+		cmd.Session, cmd.Intent, cmd.Expected = "", "", ""
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_, _ = o.Engine.Ownership(cleanup, cmd)
