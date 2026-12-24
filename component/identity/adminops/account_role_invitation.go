@@ -27,7 +27,8 @@ package adminops
 // The engine, asked as the caller: builtin accountAccess, the roster an
 // account's People tab reads (accountRoster). It answers the role the account
 // gave the inviter (actorRole) and whether they are the primary owner on a
-// client account (canReplaceOwner), from the rows, per request. The identity
+// client account (canReplaceOwner), from the rows, per request. Where it could
+// not read them, nobody is refused: the answer is to try again. The identity
 // node holds no account state of its own, and a second reading of the rows here
 // would be a second answer that could drift from the one every account-access
 // change is decided by. It is the ONE answer: the Viewer invitation a client's
@@ -106,6 +107,7 @@ package adminops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -160,6 +162,7 @@ type accountInvitation struct {
 // rule above.
 const (
 	reasonAccountRequired               = "account_required"
+	reasonAccountUnread                 = memql.CodeAccountAccessUnavailable // no rule: what the engine says of an account it could not read
 	reasonAccountRoleInvalid            = "account_role_invalid"
 	reasonAccountRoleRefused            = "account_invitation_role_refused"
 	reasonAccountRoleMismatch           = "account_invitation_role_mismatch"
@@ -237,6 +240,10 @@ func (s *Service) decideAccountInvitation(ctx context.Context, in UserInvitation
 	}
 
 	roster, err := s.accountRoster(ctx, accountID)
+	if errors.Is(err, errAccountUnread) {
+		return s.refuseAccountInvitation(ctx, out.act, email, detail, CodeUnavailable, identity.AuditOutcomeFailure, reasonAccountUnread,
+			"identity admin: "+err.Error()+", so nobody was invited; try again")
+	}
 	if err != nil {
 		return s.refuseAccountInvitation(ctx, out.act, email, detail, CodePermissionDenied, identity.AuditOutcomeBlocked, reasonAccountRoleRefused, "identity admin: "+err.Error())
 	}
@@ -465,6 +472,9 @@ func ownerInvitationContext(ctx context.Context) context.Context {
 // refuses rather than guesses, since withdrawing an owner invitation on a
 // failed read is the bypass this closes. A row that is not there is left to
 // the revoke as before.
+//
+// An account that cannot be read refuses nobody: whoever withdraws is told to
+// try again, and the invitation stays.
 func (s *Service) ownerInvitationWithdrawal(ctx context.Context, act actor, invitationID string, detail map[string]any) (context.Context, Result, bool) {
 	const action = "user_invitation_revoked"
 	res, err := s.Engine.Execute(memql.ContextWithFreshRead(ownerInvitationContext(ctx)),
@@ -480,7 +490,13 @@ func (s *Service) ownerInvitationWithdrawal(ctx context.Context, act actor, invi
 	}
 	account := memql.BareShortId(rowString(rows[0], "accountId"))
 	detail["accountId"], detail["accountRole"] = account, string(auth.AccountOwner)
-	if roster, err := s.accountRoster(ctx, account); err == nil && roster.canReplaceOwner {
+	roster, err := s.accountRoster(ctx, account)
+	if errors.Is(err, errAccountUnread) {
+		return nil, fail(CodeUnavailable, s.emit(ctx, identity.AuditCategoryAdmin, action,
+			act, "", "", detail, identity.AuditOutcomeFailure, reasonAccountUnread),
+			"identity admin: "+err.Error()+", so the invitation was not withdrawn; try again"), true
+	}
+	if err == nil && roster.canReplaceOwner {
 		return ownerInvitationContext(ctx), Result{}, false
 	}
 	return nil, fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, action,

@@ -771,9 +771,9 @@ func TestUnsupportedGrantMessageNamesTheDeviceGrant(t *testing.T) {
 	loggedOnce(t, log, ref, DeviceGrantType)
 }
 
-// approveViaStore / denyViaStore stand in for the verification page:
-// they resolve the row by the USER code (the lookup the page makes) and
-// drive the same store transition the page's handler drives.
+// approveViaStore / denyViaStore stand in for a page on which a person
+// answers for the device: they resolve the row by the USER code, which is
+// all the person has, and drive the store's own transition.
 func approveViaStore(t *testing.T, s *Server, userCode string) {
 	t.Helper()
 	row := lookupByUserCode(t, s, userCode)
@@ -794,8 +794,7 @@ func lookupByUserCode(t *testing.T, s *Server, userCode string) *devicecode.Row 
 	t.Helper()
 	// Deliberately look up through a SLOPPILY typed form of the code --
 	// lowercase and without the separator -- because that is what a
-	// human at a keyboard produces and the page has to find the row
-	// anyway.
+	// human at a keyboard produces and the row has to be found anyway.
 	typed := strings.ToLower(strings.ReplaceAll(userCode, devicecode.UserCodeSeparator, ""))
 	row, err := s.DeviceCodes.LookupByUserCodeHash(context.Background(), devicecode.HashUserCode(typed))
 	if err != nil {

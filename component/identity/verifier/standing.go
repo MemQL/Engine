@@ -36,28 +36,20 @@ import (
 //
 // # One decision, called from every place a session is accepted
 //
-// This used to be two mechanisms that had drifted apart, and neither worked:
+// The session is looked up by its id, and not by the bearer's hash. The row
+// records the hash of the session's first access token and a refresh never
+// rewrites it, so every refreshed token would match no row.
 //
-//   - Session revocation looked the row up by the BEARER'S HASH
-//     (component/grpc/auth_session_middleware.go). The row records the hash
-//     of the session's first access token and a refresh never rewrites it, so
-//     every refreshed token matched no row, and a miss was let through.
-//     Revoking a session therefore stopped one token and no later one.
-//   - The counter was compared by an interceptor variant
-//     (StreamInterceptorWithEpoch) that no node installed. The bff installed
-//     the plain one, the HTTP middleware never compared, and in-stream
-//     rotation never compared. A token minted before a role change kept its
-//     old authority for its whole life.
-//
-// So the decision is here once, and it is installed once, on the Verifier
+// Both rows are asked about in one decision, so that no seam asks about one and
+// leaves out the other. It is here once, and it is installed once, on the Verifier
 // (SetStanding). Every seam that admits a person already holds the verifier
 // and asks it (Verifier.CheckStanding): the stream interceptors at stream
 // open, the HTTP middleware for the bff's HTTP routes, in-stream rotation, and an open stream
 // that is asked again, every few minutes, before a restricted message and at a
 // change of who may do what (component/grpc/stream_standing.go). A verifier
 // with no checker REFUSES every person rather than skipping the check. The identity node verifies
-// the tokens it is shown itself (its /me/* and device pages, its bearer
-// routes, the badge grant), so it calls SessionStanding.Check with the claims
+// the tokens it is shown itself (its bearer routes, the badge grant among
+// them), so it calls SessionStanding.Check with the claims
 // it verified, after refusing every class that is not a person's own session
 // (identity.ErrNotAPersonsSession, below).
 //
@@ -72,13 +64,13 @@ import (
 //     with the right authority, and a revoked or deactivated one is refused
 //     at the refresh too and lands on sign-in.
 //  2. The rows could not be READ: the request is refused as Unavailable /
-//     503, never let through. Letting it through is what made a revoked
-//     session usable whenever the database was slow, and a saturated database
+//     503, never let through. Letting it through would make a revoked
+//     session usable whenever the database is slow, and a saturated database
 //     is exactly when a lookup times out. It is not Unauthenticated either:
 //     that tells the client its credential is bad, and the client's answer is
 //     to throw the session away, so one slow minute would sign everybody out.
-//     Unavailable is what a client retries. (The node-token gate records the
-//     same choice and what the other one cost: component/node
+//     Unavailable is what a client retries. (The node-token gate makes the
+//     same choice for the same reason: component/node
 //     node_token_revocation.go.)
 //  3. A session nobody can find is refused like a revoked one (case 1). Every
 //     mint writes the row before it hands out the token, and nothing deletes
@@ -103,6 +95,9 @@ import (
 // this verifier guards they pass untouched, bounded by their own short lifetimes
 // and by the interceptors that pin each class to its surfaces.
 //
+// No row says when a token ends. The open stream of an app's run, and of a service
+// account, ends with its token (ErrTokenExpired, component/grpc/stream_standing.go).
+//
 // The identity node has no such pinning in front of its routes, and every
 // route there that asks this question acts for a person. So it refuses the
 // other classes before asking (identity.IsPersonsOwnSession,
@@ -124,8 +119,13 @@ var (
 	ErrPersonInactive = errors.New("account not active")
 	// ErrTokenSuperseded: the token was minted before the person's access
 	// last changed (its revocation_epoch is behind the row's). The wire text
-	// is the one the counter check has always used.
+	// goes with the code that clients know it by, token_revoked (StandingCode).
 	ErrTokenSuperseded = errors.New("token revoked")
+	// ErrTokenExpired: the token has ended, TokenLeeway allowed for. A stream
+	// that lasts as long as its token ends with this
+	// (component/grpc/stream_standing.go). VerifyBearer refuses such a token in
+	// words of its own, and nothing is asked about it.
+	ErrTokenExpired = errors.New("token expired")
 	// ErrStandingNotConfigured: the seam was built with no StandingChecker.
 	ErrStandingNotConfigured = errors.New("session check not configured")
 )
@@ -147,7 +147,7 @@ func (e *StandingUnavailableError) Unwrap() error { return e.Err }
 func StandingRefused(err error) bool {
 	return errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrSessionUnknown) ||
 		errors.Is(err, ErrPersonInactive) || errors.Is(err, ErrTokenSuperseded) ||
-		errors.Is(err, identity.ErrNotAPersonsSession)
+		errors.Is(err, ErrTokenExpired) || errors.Is(err, identity.ErrNotAPersonsSession)
 }
 
 // StandingFailed reports whether err is what a check says of a credential that may not be
@@ -292,11 +292,11 @@ func (uncheckedStanding) CheckStanding(context.Context, *VerifiedClaims) error {
 
 // checkStanding is Verifier.CheckStanding without the verifier.
 //
-// A NIL CHECKER REFUSES. The counter check was an option nobody switched on,
-// which is how a role change came to mean nothing to a signed-in session. A
-// verifier with no checker now admits no person at all, which a single
-// request in any test or on any cluster shows at once. Credentials that act for
-// no person are unaffected either way.
+// A NIL CHECKER REFUSES. If it let people pass, a node without one would look
+// like any other, and neither an ended session nor a role change would mean
+// anything there. A verifier with no checker admits no person at all, which a
+// single request in any test or on any cluster shows at once. Credentials that
+// act for no person are unaffected either way.
 func checkStanding(ctx context.Context, checker StandingChecker, vc *VerifiedClaims) error {
 	if checker == nil {
 		if CarriesSession(vc) || runsForAPerson(vc) {
@@ -311,11 +311,16 @@ func checkStanding(ctx context.Context, checker StandingChecker, vc *VerifiedCla
 // "What a failed check does" above for why the two codes differ. The status
 // carries StandingCode as its ErrorInfo reason: the gRPC server's outermost
 // layer logs the sentence and sends the fixed message in its place,
-// and the reason is what still tells the caller which refusal it was.
+// and the reason is what still tells the caller which refusal it was. The
+// status of a token that has ended is the exception, and carries none.
 func StandingStatus(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, ErrTokenExpired):
+		// What StreamInterceptor says of a token that has ended, which gives
+		// no reason: a client learns one answer to it.
+		return status.Error(codes.Unauthenticated, GenericRejectMessage)
 	case StandingRefused(err):
 		return standingStatus(codes.Unauthenticated, standingWireMessage(err), StandingCode(err))
 	case errors.Is(err, ErrStandingNotConfigured):
@@ -366,6 +371,8 @@ func StandingCode(err error) string {
 		return "account_not_active"
 	case errors.Is(err, ErrTokenSuperseded):
 		return "token_revoked"
+	case errors.Is(err, ErrTokenExpired):
+		return "invalid_token"
 	case errors.Is(err, ErrStandingNotConfigured):
 		return "session_check_unconfigured"
 	default:
@@ -379,7 +386,7 @@ func StandingCode(err error) string {
 // happened to its session tells an attacker nothing a forgery could use and
 // tells the person holding it what to do next.
 func standingWireMessage(err error) string {
-	for _, known := range []error{ErrSessionRevoked, ErrSessionUnknown, ErrPersonInactive, ErrTokenSuperseded, identity.ErrNotAPersonsSession} {
+	for _, known := range []error{ErrSessionRevoked, ErrSessionUnknown, ErrPersonInactive, ErrTokenSuperseded, ErrTokenExpired, identity.ErrNotAPersonsSession} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -399,6 +406,8 @@ func standingRejectLabels(err error) (reason, code string) {
 		return metrics.ReasonPersonInactive, metrics.CodeUnauthenticated
 	case errors.Is(err, ErrTokenSuperseded):
 		return metrics.ReasonTokenRevoked, metrics.CodeUnauthenticated
+	case errors.Is(err, ErrTokenExpired):
+		return metrics.ReasonInvalidToken, metrics.CodeUnauthenticated
 	case errors.Is(err, identity.ErrNotAPersonsSession):
 		return metrics.ReasonWrongClass, metrics.CodeUnauthenticated
 	case errors.Is(err, ErrStandingNotConfigured):

@@ -54,18 +54,21 @@ func (s ConceptSkip) String() string {
 
 // ConceptSkipsHeading names what a list of concept skips holds, for the line
 // a refused boot leads with. A domain whose language line the engine refuses, a
-// malformed concept, one that does not say who reads and who writes its rows, and
-// one whose id is declared already are different things to fix, so the heading
-// counts each: refused DOMAINS (one may carry two refusals) and CONCEPTS.
+// malformed concept, one that does not say who reads and who writes its rows, one that
+// shows the rows of accounts by rank, and one whose id is declared already are different
+// things to fix, so the heading counts each: refused DOMAINS (one may carry two
+// refusals) and CONCEPTS.
 func ConceptSkipsHeading(skips []ConceptSkip) string {
 	refusedDomains := map[string]bool{}
-	malformed, unstated, repeated := 0, 0, 0
+	malformed, unstated, shown, repeated := 0, 0, 0, 0
 	for _, s := range skips {
 		switch {
 		case s.Refusal != nil:
 			refusedDomains[s.Refusal.Name] = true
 		case s.isUnstated():
 			unstated++
+		case s.showsAcrossAccounts():
+			shown++
 		case s.declaresAgain():
 			repeated++
 		default:
@@ -82,6 +85,9 @@ func ConceptSkipsHeading(skips []ConceptSkip) string {
 	if unstated > 0 {
 		parts = append(parts, fmt.Sprintf("%d concept(s) without a whole rule about who reads and who writes their rows", unstated))
 	}
+	if shown > 0 {
+		parts = append(parts, fmt.Sprintf("%d concept(s) that show the rows of one account to people of another", shown))
+	}
 	if repeated > 0 {
 		parts = append(parts, fmt.Sprintf("%d concept(s) that declare an id a second time", repeated))
 	}
@@ -91,9 +97,10 @@ func ConceptSkipsHeading(skips []ConceptSkip) string {
 // LoadUnifiedConcepts loads every concept in the mounted tree and
 // registers it. See LoadUnifiedConceptsWithSkips for the variant that
 // also reports which concepts were dropped. A concept that does not say who
-// reads and who writes its rows (rowauthz_stated.go), and one whose id is
-// declared already (one_declaration.go), are an error here, because a caller of
-// this one has no list to find them in.
+// reads and who writes its rows (rowauthz_stated.go), one that shows the rows of
+// accounts by rank (rowauthz_across_accounts.go), and one whose id is declared
+// already (one_declaration.go), are an error here, because a caller of this one has
+// no list to find them in.
 func LoadUnifiedConcepts(logger *slog.Logger) (int, error) {
 	n, skips, err := LoadUnifiedConceptsWithSkips(logger)
 	if err != nil {
@@ -107,7 +114,7 @@ func LoadUnifiedConcepts(logger *slog.Logger) (int, error) {
 func refusedForTheirRule(skips []ConceptSkip) error {
 	var all []error
 	for _, skip := range skips {
-		if skip.isUnstated() || skip.declaresAgain() {
+		if skip.isUnstated() || skip.showsAcrossAccounts() || skip.declaresAgain() {
 			all = append(all, fmt.Errorf("%s: %w", skip.File, skip.Err))
 		}
 	}
@@ -142,9 +149,9 @@ func refusedForTheirRule(skips []ConceptSkip) error {
 //
 // LoadUnifiedConceptsWithSkips is LoadUnifiedConcepts plus the list of
 // concepts that failed to parse or to build, that do not say who reads and
-// who writes their rows, or whose id is declared already. Boot refuses on any of
-// them unless the operator sets MEMQL_DSL_ALLOW_SKIPS, and the offline passes turn
-// each entry into a diagnostic.
+// who writes their rows, that show the rows of accounts by rank, or whose id is
+// declared already. Boot refuses on any of them unless the operator sets
+// MEMQL_DSL_ALLOW_SKIPS, and the offline passes turn each entry into a diagnostic.
 func LoadUnifiedConceptsWithSkips(logger *slog.Logger) (int, []ConceptSkip, error) {
 	concepts, skips, err := BuildUnifiedConcepts(logger, memqldsl.Tree())
 	if err != nil {
@@ -371,12 +378,18 @@ func buildUnifiedConceptsWithOrigins(logger *slog.Logger, tree fs.FS) (map[strin
 				continue
 			}
 
-			// A concept that leaves unsaid who reads or who writes its rows is
-			// not loaded either, but for a mounted bundle's (rowauthz_stated.go).
+			// A concept that leaves unsaid who reads or who writes its rows, or shows
+			// the rows of accounts by rank, is not loaded either, but for a mounted
+			// bundle's (rowauthz_stated.go).
 			if unstated := unstatedRule(concept); unstated != nil && sourceOf(cf.path) != memqldsl.SourceRuntime {
-				skips = append(skips, ConceptSkip{File: cf.path, Concept: id, Err: unstated})
+				skip := ConceptSkip{File: cf.path, Concept: id, Err: unstated}
+				skips = append(skips, skip)
 				if logger != nil {
-					logger.Warn("unified loader: skipping a concept that does not say who reads and who writes its rows",
+					says := "unified loader: skipping a concept that does not say who reads and who writes its rows"
+					if skip.showsAcrossAccounts() {
+						says = "unified loader: skipping a concept that shows the rows of one account to people of another"
+					}
+					logger.Warn(says,
 						"component", "memql.unifiedLoader",
 						"file", cf.path,
 						"concept", id,

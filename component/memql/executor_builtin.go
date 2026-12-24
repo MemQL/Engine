@@ -115,8 +115,8 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 			return nil, err
 		}
 	}
-	// Who may do what is changed by somebody who came as themselves, with no badge
-	// and with a credential that still stands (authority_changes.go). Every
+	// Who may do what is changed by somebody who came as themselves, with no badge,
+	// by no program and with a credential that still stands (authority_changes.go). Every
 	// execution crosses this seam, whatever called it, so it is asked here and by
 	// no handler, and what the handler stores of it is asked with the context it
 	// gets.

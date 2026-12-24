@@ -326,8 +326,8 @@ func (a *App) integrationsIdentity() {
 		a.Dependencies = append(a.Dependencies, life)
 	}
 	svc.SetHTTPMounter(httpSrv)
-	// The pages an assistant sends a person to. They mount nothing where the
-	// settings allow no assistant.
+	// The pages an assistant sends a person to, and a tool on the person's own
+	// computer. They mount nothing where there is no web address to sign in at.
 	svc.SetWebMounter(&web.Server{Cfg: cfg, Doors: identity.Doors(), Logger: a.Logger})
 
 	// Personal access tokens. They live under the v1:identity:identity

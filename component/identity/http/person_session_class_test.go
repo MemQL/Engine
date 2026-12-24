@@ -66,7 +66,7 @@ func otherClassTokens(t *testing.T, iss *identity.JWTIssuer, person, session str
 		{"an app_session token", must(iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{
 			Subject: person, Label: "app-session:run-1"}, now))},
 		{"a badge token", must(iss.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{
-			UserId: person, RoleCeiling: "owner", BadgeIdentityId: "v1:identity:identity:bdg-class"}, now))},
+			UserId: person, RoleCeiling: "developer", BadgeIdentityId: "v1:identity:identity:bdg-class"}, now))},
 		{"a service_account token", must(iss.IssueServiceAccountAccessToken(identity.ServiceAccountIssueInput{
 			Subject: "system:deploy-gate", Label: "deploy-gate"}, now))},
 		{"a node token", must(iss.IssueNodeAccessToken(identity.NodeIssueInput{

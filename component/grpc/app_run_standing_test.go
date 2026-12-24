@@ -3,15 +3,18 @@ package memql
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -37,13 +40,22 @@ func (f *streamStandingFixture) appRunTokenFor(t *testing.T, person string) stri
 	return token
 }
 
-// onAppRun is a session on a stream that the interceptor let in with an app's token.
+// serviceAccountToken is what a machine comes with that runs for nobody.
+func (f *streamStandingFixture) serviceAccountToken(t *testing.T) string {
+	t.Helper()
+	token, _, err := f.iss.IssueServiceAccountAccessToken(identity.ServiceAccountIssueInput{Subject: "system:deploy-gate", Label: "gate"}, time.Now().UTC())
+	require.NoError(t, err)
+	return token
+}
+
+// onAppRun is a session on a stream that the interceptor let in with an app's token, or
+// with a service account's.
 func (f *streamStandingFixture) onAppRun(t *testing.T, token string, resolver *auth.IdentityResolver) (*streamSession, *captureStream) {
 	t.Helper()
 	admitted := &captureHandler{}
 	require.NoError(t, NewServiceAccountStreamInterceptor(fallthroughInterceptor, f.v, nil)(nil, streamWithAuthHeader("Bearer "+token), theStream, admitted.handle))
 	claims, _ := auth.ClaimsFromContext(admitted.gotCtx)
-	require.Equal(t, "system", claims["role"], "a machine's claims stand in for the token's own")
+	assert.NotContains(t, claims, "role", "which role it has is not the token's to say")
 	sess, sent := newSessionForRotate(&service{verifier: f.v, identityResolver: resolver})
 	sent.ctx = admitted.gotCtx
 	return sess, sent
@@ -196,4 +208,224 @@ func TestAnAppsRunActsWithTheRoleItsPersonHas(t *testing.T) {
 		assert.ErrorIs(t, sess.standingOfCurrentCredential(sent.Context()), verifier.ErrPersonInactive)
 		assert.ErrorIs(t, auth.CredentialStands(request), verifier.ErrPersonInactive)
 	})
+}
+
+// aPersonsRow resolves a caller from one person's row, which is a payload, nobody or an
+// error.
+func aPersonsRow(row any) *auth.IdentityResolver {
+	return auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+		if err, failed := row.(error); failed {
+			return nil, err
+		}
+		return row, nil
+	}), nil)
+}
+
+// WHO WROTE IT. What an app's run stores names its person as their own session does: by the
+// address on their row, and by their id where there is no address to read. A service account
+// has no person and goes by a name of its own.
+func TestWhatAnAppsRunStoresNamesItsPerson(t *testing.T) {
+	f := newStreamStandingFixture(t)
+	const address = "somebody@example.test"
+	bare := memqlengine.BareShortId(streamStandingUser)
+	for name, tc := range map[string]struct {
+		token string
+		row   any
+		wrote string
+	}{
+		"its person has an address":   {f.appRunToken(t), map[string]any{"role": "admin", "primaryEmail": address}, address},
+		"its person has none":         {f.appRunToken(t), map[string]any{"role": "admin"}, streamStandingUser},
+		"their row could not be read": {f.appRunToken(t), errors.New("statement timeout"), streamStandingUser},
+		"named by the bare id":        {f.appRunTokenFor(t, bare), map[string]any{"role": "admin", "primaryEmail": address}, bare},
+		"a service account":           {f.serviceAccountToken(t), nil, "service-account@memql.internal"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.rows.set(func(r *streamRows) { r.epochs[bare] = 0 })
+			sess, sent := f.onAppRun(t, tc.token, aPersonsRow(tc.row))
+			request, _ := sess.callerContext()
+			assert.Equal(t, tc.wrote, auth.ActorFromContext(request))
+
+			is, _ := auth.ClaimsFromContext(request)
+			opened, _ := auth.ClaimsFromContext(sent.Context())
+			for _, claim := range []string{"sub", "class", "label"} {
+				assert.NotEmpty(t, is[claim], claim)
+				assert.Equal(t, opened[claim], is[claim], claim)
+			}
+			assert.NotContains(t, is, "role")
+		})
+	}
+}
+
+// ON ANOTHER NODE an app's run is what it is here. A call that this node passes on says with
+// what kind of credential it came and until when that is good. So whoever carries it out
+// refuses the program the same, with the same sentence, writes the same name under what it
+// stores, and does nothing more for it once its token has ended. It starts no work that goes
+// on without it.
+func TestAnAppsRunIsOneOnTheNodeThatCarriesItsCallOut(t *testing.T) {
+	f := newStreamStandingFixture(t)
+	sess, _ := f.onAppRun(t, f.appRunToken(t), aPersonsRow(map[string]any{"role": "owner", "primaryEmail": "somebody@example.test"}))
+	here, _ := sess.callerContext()
+
+	says, _ := auth.ForwardedAuthorityFromContext(here)
+	actor, err := auth.VerifyForwardedAuthority(says, time.Now())
+	require.NoError(t, err)
+	there := auth.BindForwardedContext(context.Background(), says.Principal().Claims, actor, says)
+	require.True(t, actor.IsClusterOwner(), "it acts with its person's role")
+
+	const sentence = "a program that runs for a person acts for them and does not decide who may do what"
+	for where, ctx := range map[string]context.Context{"here": here, "there": there} {
+		refused := auth.MayChangeAuthority(ctx)
+		assert.True(t, auth.IsPersonSessionRequired(refused), "%s: %v", where, refused)
+		assert.ErrorContains(t, refused, sentence, where)
+		assert.Equal(t, "somebody@example.test", auth.ActorFromContext(ctx), "%s: who wrote it", where)
+		_, err := auth.CaptureExecutionAuthority(ctx)
+		assert.Error(t, err, "%s: work that goes on without it", where)
+	}
+
+	ends := sess.currentCredential().ExpiresAt.Add(verifier.TokenLeeway)
+	_, err = auth.VerifyForwardedAuthority(says, ends.Add(-time.Second))
+	assert.NoError(t, err)
+	_, err = auth.VerifyForwardedAuthority(says, ends)
+	assert.ErrorIs(t, err, auth.ErrForwardAuthorityExpired)
+}
+
+// THE END OF A PROGRAM'S STREAM IS TOLD AND COUNTED as the refusal of a new one is, whose
+// token has ended too. This test comes before the next one, whose streams end while others
+// run.
+func TestTheEndOfAProgramsStreamIsCounted(t *testing.T) {
+	f := newStreamStandingFixture(t)
+	counted := func() float64 {
+		return metrics.AuthRejectValue(metrics.SurfaceGRPC, metrics.ReasonInvalidToken, metrics.CodeUnauthenticated)
+	}
+	const lasts = time.Hour
+	refused := status.Error(codes.Unauthenticated, verifier.GenericRejectMessage).Error()
+	for class, issue := range map[string]func(identity.ServiceAccountIssueInput, time.Time) (string, time.Time, error){
+		verifier.ClassAppSession: f.iss.IssueAppSessionAccessToken, verifier.ClassServiceAccount: f.iss.IssueServiceAccountAccessToken,
+	} {
+		t.Run(class, func(t *testing.T) {
+			opens := func(issued time.Time) (context.Context, error) {
+				token, _, err := issue(identity.ServiceAccountIssueInput{Subject: streamStandingUser, Label: "gate", TTLOverride: lasts}, issued)
+				require.NoError(t, err)
+				served := &captureHandler{}
+				err = NewServiceAccountStreamInterceptor(verifier.StreamInterceptor(f.v, nil), f.v, nil)(nil, streamWithAuthHeader("Bearer "+token), theStream, served.handle)
+				return served.gotCtx, err
+			}
+			now := time.Now().UTC()
+			open, err := opens(now)
+			require.NoError(t, err)
+			credential, _ := verifier.VerifiedFromContext(open)
+			require.Equal(t, class, credential.Class)
+			credential.ExpiresAt = now.Add(-verifier.TokenLeeway)
+			open, hangUp := context.WithCancel(open)
+			defer hangUp()
+
+			before := counted()
+			assert.EqualError(t, awaitEnd(t, runStream(&service{verifier: f.v, standingInterval: math.MaxInt64}, &captureStream{ctx: open}), generous), refused)
+			assert.Equal(t, before+1, counted(), "a stream that ended")
+			_, err = opens(now.Add(-verifier.TokenLeeway - lasts))
+			assert.EqualError(t, err, refused)
+			assert.Equal(t, before+2, counted(), "and one that did not open")
+		})
+	}
+}
+
+// A PROGRAM'S STREAM ENDS WITH ITS TOKEN.
+//
+// The open stream of an app's run, or of a service account, takes no other token, so the
+// one that it was opened with says how long it lasts. Once that one opens no stream any
+// more, the open one is over too, and is told what a new one is told. The node sees to it
+// by its own clock: nothing is sent here, no row can be read, and the node asks nothing else
+// about an open stream. A person renews their token, and their stream goes on.
+//
+// The streams open here, and what became of them is looked at when the tests after this one
+// have ended. So they have time to open, and nobody waits for them to end.
+func TestAProgramsStreamEndsWithItsToken(t *testing.T) {
+	d := newDoorServer(t, func(srv *Server) { srv.SetStandingRecheckInterval(math.MaxInt64) })
+	network := d.network(t)
+	// The tokens have ended, and are taken for another eleven or twelve seconds.
+	const lasts = time.Hour
+	over := time.Now().UTC().Add(12 * time.Second).Truncate(time.Second)
+	issued := over.Add(-verifier.TokenLeeway - lasts)
+	run, _, err := d.iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{Subject: streamStandingUser, Label: "app-session:run-1", TTLOverride: lasts}, issued)
+	require.NoError(t, err)
+	machine, _, err := d.iss.IssueServiceAccountAccessToken(identity.ServiceAccountIssueInput{Subject: "system:deploy-gate", Label: "gate", TTLOverride: lasts}, issued)
+	require.NoError(t, err)
+	person, _, err := d.iss.IssueAccessToken(identity.IssueInput{UserId: streamStandingUser, SessionId: streamStandingSession, Role: "admin", TTLOverride: lasts}, issued)
+	require.NoError(t, err)
+
+	ctx, hangUp := context.WithCancel(context.Background())
+	t.Cleanup(hangUp)
+	served := func(token string) memqlv1.MemqlService_StreamClient {
+		stream, err := network.Stream(metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token))
+		require.NoError(t, err)
+		require.NoError(t, hello(stream), "its token was taken")
+		return stream
+	}
+	type ending struct {
+		whose string
+		at    time.Time
+		says  error
+	}
+	theirs, endings := served(person), make(chan ending, 2)
+	programs := map[string]string{"an app's run": run, "a service account": machine}
+	for whose, token := range programs {
+		stream := served(token)
+		go func() {
+			_, err := stream.Recv()
+			endings <- ending{whose, time.Now(), err}
+		}()
+	}
+	d.rows.set(func(r *streamRows) { r.unreadable = errors.New("statement timeout") })
+
+	t.Parallel() // the tests after this one go on
+	time.Sleep(time.Until(over))
+	for range programs {
+		select {
+		case ended := <-endings:
+			t.Run(ended.whose, func(t *testing.T) {
+				assert.WithinRange(t, ended.at, over, over.Add(generous), "it lasts as long as its token is taken")
+				publicStreamStatus(t, ended.says, codes.Unauthenticated, "")
+				code, reason := refusedAs(t, network, "Bearer "+programs[ended.whose])
+				assert.Equal(t, codes.Unauthenticated, code, "a new stream")
+				assert.Empty(t, reason, "a new stream")
+			})
+		case <-time.After(generous):
+			t.Fatal("a program's stream goes on without its token")
+		}
+	}
+	assert.NoError(t, hello(theirs), "their own stream ended")
+}
+
+// IT IS SO FOR THESE TWO AND FOR NOBODY ELSE. About every other credential the rows are
+// asked and nothing more, also when the token that it came with ended long ago.
+func TestOnlyAProgramsStreamGoesByTheEndOfItsToken(t *testing.T) {
+	f := newStreamStandingFixture(t)
+	sess, sent := f.sessionOn(t, f.token(t, 0))
+	now := time.Now()
+	for class, ends := range map[string]bool{
+		verifier.ClassAppSession: true, verifier.ClassServiceAccount: true,
+		"": false, verifier.ClassUser: false, verifier.ClassAssistant: false, verifier.ClassNode: false, identity.ClassBadge: false, auth.RoleTestClass: false,
+	} {
+		stands := func(end time.Time) error {
+			return sess.standingOf(sent.Context(), &verifier.VerifiedClaims{
+				UserId: streamStandingUser, SessionId: streamStandingSession, Source: verifier.SourceJWT, Class: class, ExpiresAt: end}, nil)
+		}
+		assert.NoError(t, stands(now.Add(time.Minute-verifier.TokenLeeway)), "%q: while its token is taken", class)
+		for _, end := range []time.Time{now.Add(-verifier.TokenLeeway), now.Add(-24 * time.Hour), {}} {
+			if err := stands(end); ends {
+				assert.ErrorIs(t, err, verifier.ErrTokenExpired, "%q: %s", class, end)
+			} else {
+				assert.NoError(t, err, "%q: %s", class, end)
+			}
+		}
+	}
+
+	// The person's own stream, which the node asks about again and again here.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	admitted, _ := verifier.VerifiedFromContext(sent.Context())
+	theirs := *admitted
+	theirs.ExpiresAt = now.Add(-24 * time.Hour)
+	done := runStream(&service{verifier: f.v, standingInterval: 20 * time.Millisecond}, &captureStream{ctx: verifier.AttachToContext(ctx, &theirs)})
+	staysOpenUntilRead(t, f.rows, f.rows.reads()+3, done)
 }

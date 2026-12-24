@@ -21,14 +21,14 @@ import (
 //
 // # Why an open stream needs asking at all
 //
-// The verifier checks a credential when a stream opens. A stream then stays
-// open for as long as the client stays connected, and nothing bounds that:
-// the server never ended a person's stream because its token expired. So for
-// a stream that was already open, a session revoked a second later, a role
-// taken away or a person deactivated changed nothing, for hours, as long as
-// the socket held. The role the stream acts with is resolved once and cached
-// for the stream's life (ensureAccess), which is the other half of the same
-// fact.
+// The verifier checks a credential when a stream opens. A person's stream then
+// stays open for as long as the client stays connected, also past the end of
+// the token it was opened with. Were it not asked again, a session revoked a
+// second later, a role taken away or a person deactivated would change nothing
+// for it, for hours, as long as the socket held. The role the stream acts with
+// is the other half of the same fact. It is the one that the stream resolved:
+// at its first message, at its last rotation, or at the request that could read
+// the person's row at last (ensureAccess).
 //
 // # What is checked, and when
 //
@@ -39,7 +39,8 @@ import (
 //
 //   - on a timer, every standingInterval (DefaultStandingRecheckInterval),
 //     from a random point inside the first interval so the streams a deploy
-//     reconnects together do not all read at the same instant afterwards;
+//     reconnects together do not all read at the same instant afterwards, and
+//     for a program at the moment its token ends (below);
 //   - at every in-stream rotation, for the token being rotated in
 //     (handleRotateAuth), and at once for the credential in place when a
 //     rotation is refused;
@@ -50,7 +51,8 @@ import (
 //   - at every operation and every write of a request that changes who may do
 //     what, for the same reason. The engine knows which those are
 //     (component/memql/authority_changes.go), and the question is on the
-//     context of each request (bindStanding).
+//     context of each request (bindStanding). A badge, and an app that runs for
+//     somebody, are refused before it is asked (auth.MayChangeAuthority).
 //
 // "Current" matters. Rotation replaces the credential and cannot touch the
 // stream context, so a check that kept asking about the stream-open token
@@ -65,13 +67,23 @@ import (
 // counter tells of it, whether their role is still the one that the stream
 // acts with (standingOf).
 //
+// # A program's stream ends with its token
+//
+// A person's stream goes on past the token it was opened with, because their
+// client renews it on the stream. The stream of an app that runs for somebody,
+// and of a service account, takes no other token (handleRotateAuth), so the one
+// it was opened with says how long it lasts. Once that token opens no stream any
+// more, by this node's clock, the open one ends too, with what a new one is told
+// (verifier.ErrTokenExpired). The program goes on with a new token on a new
+// stream.
+//
 // # What happens when it fails
 //
 //   - The rows say the credential no longer stands: the stream ENDS, with the
 //     same Unauthenticated status a new stream would get. Ending it is the
 //     point for a role change too: the client refreshes, dials again, and the
-//     new stream resolves the person's role from the row. "Clients reconnect
-//     to pick up role changes" was true and nothing made them reconnect.
+//     new stream resolves the person's role from the row. Clients reconnect to
+//     pick up role changes, and this is what makes them.
 //   - The rows could not be read: the stream is NOT ended on the first
 //     failure. At stream open there is nothing to fall back on, so an
 //     unreadable row refuses. Here there is: this stream was checked at most
@@ -95,8 +107,9 @@ import (
 // Two one-row reads per open stream per interval, both by id
 // (component/identity/session_standing.go). At the default interval that is
 // two reads every five minutes for each open stream, and two for each
-// restricted message and each change of who may do what. For an app's run both
-// of them are its person's row.
+// restricted message and each change of who may do what. An app that runs for
+// somebody may do neither, so for its stream only the timer reads, and both
+// times its person's row.
 //
 // # What survives a retry, a pause or a replica change
 //
@@ -183,9 +196,15 @@ func (s *streamSession) bindStanding(ctx context.Context, ac *auth.AccessContext
 // standingOf asks whether a credential of this stream still stands for the actor
 // that it acts as, which is nil while nothing has asked for one.
 //
+// The end of a program's token is looked at first. The clock says when that is,
+// so rows that cannot be read do not keep its stream open.
+//
 // Where the token has no counter to say that its person was given another role,
 // the role itself is compared.
 func (s *streamSession) standingOf(ctx context.Context, vc *verifier.VerifiedClaims, ac *auth.AccessContext) error {
+	if end, ends := endsWithItsToken(vc); ends && !time.Now().Before(end) {
+		return verifier.ErrTokenExpired
+	}
 	if err := s.service.verifier.CheckStanding(ctx, vc); err != nil || ac == nil || vc.Class != verifier.ClassAppSession {
 		return err
 	}
@@ -194,6 +213,26 @@ func (s *streamSession) standingOf(ctx context.Context, vc *verifier.VerifiedCla
 		return verifier.ErrTokenSuperseded
 	}
 	return err
+}
+
+// endsWithItsToken reports whether a stream lasts only as long as the token that
+// it runs on, and until when: from then on that token opens no stream either. It
+// is so for the two classes that isMachineCredentialClass knows, whose stream
+// takes no other token. A token that names no end has ended.
+func endsWithItsToken(vc *verifier.VerifiedClaims) (end time.Time, ends bool) {
+	if vc == nil || !isMachineCredentialClass(vc.Class) {
+		return time.Time{}, false
+	}
+	return vc.ExpiresAt.Add(verifier.TokenLeeway), true
+}
+
+// nextCheckIn is how long the timer runs until the next check: wait, or less
+// where the stream ends with its token before that.
+func (s *streamSession) nextCheckIn(wait time.Duration) time.Duration {
+	if end, ends := endsWithItsToken(s.currentCredential()); ends {
+		return min(wait, time.Until(end))
+	}
+	return wait
 }
 
 // accessNow is ac, whom the credential vc acts as, with what their row says at this
@@ -336,7 +375,7 @@ func (s *streamSession) watchStanding() {
 	// The first check lands at a random point in (0, interval], so no stream
 	// waits longer than one interval for it and streams opened together
 	// spread out.
-	timer := time.NewTimer(time.Duration(rand.Int64N(int64(interval))) + 1)
+	timer := time.NewTimer(s.nextCheckIn(time.Duration(rand.Int64N(int64(interval))) + 1))
 	defer timer.Stop()
 	unchecked := 0
 	for {
@@ -351,7 +390,7 @@ func (s *streamSession) watchStanding() {
 		switch {
 		case err == nil:
 			unchecked = 0
-			timer.Reset(interval)
+			timer.Reset(s.nextCheckIn(interval))
 		case verifier.StandingRefused(err):
 			s.endForStanding(err)
 			return
@@ -370,7 +409,7 @@ func (s *streamSession) watchStanding() {
 					"of", standingUncheckedLimit,
 					"reason", verifier.DescribeStanding(err))
 			}
-			timer.Reset(retry)
+			timer.Reset(s.nextCheckIn(retry))
 		}
 	}
 }

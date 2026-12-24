@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -40,9 +41,11 @@ func (p *rulePerson) manages(t *testing.T, client, operation string, args map[st
 	require.Empty(t, got.refused, operation)
 }
 
-// ofItsOwn runs a test again in a process of its own, and says whether this is the other
-// one. All nodes of a process together may run so many automations in a minute and no more,
-// so a test that waits for one has a process to itself.
+// ofItsOwn runs a test again in a process of its own while the tests after it go on, and
+// says whether this is the other one. All nodes of a process together may run so many
+// automations in a minute and no more, so a test that waits for one has a process to
+// itself. One that waits for a token to end has one too, and keeps no other test waiting.
+// Where it is skipped there, because no database can be reached, it is skipped here.
 func ofItsOwn(t *testing.T) (other bool) {
 	t.Helper()
 	const env = "MEMQL_TEST_PROCESS_OF"
@@ -51,9 +54,16 @@ func ofItsOwn(t *testing.T) (other bool) {
 	}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v", "-test.count=1")
 	cmd.Env = append(os.Environ(), env+"="+t.Name())
-	out, err := cmd.CombinedOutput()
-	said := ofTheLog.ReplaceAllString(string(out), "")
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	require.NoError(t, cmd.Start())
+	t.Parallel() // the tests after this one go on
+	err := cmd.Wait()
+	said := ofTheLog.ReplaceAllString(out.String(), "")
 	require.NoError(t, err, said)
+	if strings.Contains(said, "--- SKIP: "+t.Name()+" (") {
+		t.Skip(said)
+	}
 	require.Contains(t, said, "--- PASS: "+t.Name()+" (")
 	return true
 }

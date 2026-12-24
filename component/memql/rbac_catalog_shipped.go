@@ -57,7 +57,12 @@ func (e *MemQLEngine) completedRbacCatalog(roles, capabilities []memorynodes.Mem
 // seeds, as the rows the seed materializer writes them as, in the order of their
 // ids. Nothing on an engine that has loaded no tree.
 func (e *MemQLEngine) shippedRbacRows() (roles, capabilities []memorynodes.MemoryNode) {
-	for _, def := range e.seeds.All() {
+	return rbacRowsOf(e.seeds.All())
+}
+
+// rbacRowsOf is shippedRbacRows for the seeds it is given.
+func rbacRowsOf(seeds []*SeedDefinition) (roles, capabilities []memorynodes.MemoryNode) {
+	for _, def := range seeds {
 		if def == nil || def.Scope != "global" {
 			continue
 		}

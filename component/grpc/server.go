@@ -46,13 +46,14 @@ import (
 	"github.com/MemQL/Engine/core/publicerror"
 )
 
-// contextWithEnvelopeProvenance attaches the envelope's
-// MemqlClientMessage.Provenance proto field (set by cross-node
-// forwarders) onto ctx so the engine's auto-stamping path uses it
-// instead of inferring a default. No-op when the envelope didn't
-// carry provenance.
-func contextWithEnvelopeProvenance(ctx context.Context, envelope *memqlv1.MemqlClientMessage) context.Context {
-	if envelope == nil {
+// contextWithEnvelopeProvenance attaches the origin that a message states
+// (MemqlClientMessage.provenance) onto ctx, for the engine to store with the
+// rows that the message writes. A node states one with a call that it passes
+// on, so it is taken where vc, the stream's verified credential, is a node's.
+// From anybody else, and where it is not a valid one, ctx stays as it is: the
+// engine then stores what it knows itself.
+func contextWithEnvelopeProvenance(ctx context.Context, vc *verifier.VerifiedClaims, envelope *memqlv1.MemqlClientMessage) context.Context {
+	if envelope == nil || vc == nil || vc.Class != verifier.ClassNode {
 		return ctx
 	}
 	pb := envelope.GetProvenance()
@@ -205,7 +206,9 @@ func (*Server) ComponentName() common.ComponentName {
 	return ComponentName
 }
 
-// Order ensures the gRPC server starts after core dependencies.
+// Order is the gRPC server's place in the node's stop, highest first. A node
+// with a database has stopped it before that, ahead of closing the pool
+// (releaseDatabasePools in app/run.go).
 func (*Server) Order() int {
 	return lifecycleOrder
 }
@@ -627,8 +630,9 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 		s.publishSessionEvent(events.TopicSessionClosed, events.KindSessionClosed, identity)
 	}()
 
-	// An open stream outlives the token it was opened with, so its credential
-	// is re-checked for as long as it stays open (stream_standing.go).
+	// A person's stream outlives the token it was opened with, and a program's
+	// ends with it. So its credential is re-checked for as long as it stays
+	// open (stream_standing.go).
 	go session.watchStanding()
 
 	// RECEIVE ON ITS OWN GOROUTINE, so this loop can also end the stream.
@@ -648,11 +652,8 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 	// The reader cannot outlive the RPC. Once this function returns, gRPC
 	// cancels the stream and Recv returns an error; the reader then finds
 	// `done` closed and stops instead of blocking on a loop that is gone.
-	type received struct {
-		msg *memqlv1.MemqlClientMessage
-		err error
-	}
 	inbox := make(chan received)
+	session.inbox = inbox
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -697,7 +698,10 @@ func (s *service) Stream(stream memqlv1.MemqlService_StreamServer) error {
 	}
 }
 
-// publishSessionEvent emits a session lifecycle event with full identity information.
+// publishSessionEvent emits a session lifecycle event with full identity information,
+// as the claims of the stream have it. Those of a program name no role, and those of an
+// app's run say who its person is by their id alone: the row is read for the stream's
+// first request (ensureAccess).
 func (s *service) publishSessionEvent(topic string, kind events.Kind, identity auth.UserIdentity) {
 	if s == nil || s.eventBus == nil {
 		return
@@ -933,11 +937,17 @@ type streamSession struct {
 
 	// access holds the resolved user identity (userId / role /
 	// email) for this stream. Loaded lazily on the first message that
-	// needs it (ensureAccess). Cached for the lifetime of the stream;
-	// clients reconnect to pick up role changes.
+	// needs it (ensureAccess). Cached until RotateAuth swaps it or, where the
+	// person's row could not be read, until a later request reads it; clients
+	// reconnect to pick up role changes.
 	accessMu     sync.Mutex
 	access       *auth.AccessContext
 	accessLoaded bool
+	// accessUnread is why the person's row could not be read, while access is what
+	// their token says and not what the row does. A later request reads the row
+	// again, no sooner than accessRetryAt (ensureAccess).
+	accessUnread  error
+	accessRetryAt time.Time
 
 	// sessionAcct is the account this stream's sign-in session acts in
 	// (session_account_stream.go), resolved with `access` and swapped with it
@@ -958,18 +968,23 @@ type streamSession struct {
 	// answers a judged stream re-reads every two seconds rather than keeping
 	// (memqlengine.AdmitSubscriptionRow), and the stream's own session when a
 	// person's own sign-in opened it (rankScopeContext). Built for the `access`
-	// it was resolved with, and cleared with it by RotateAuth.
+	// it was resolved with, and cleared when that one is replaced: by
+	// RotateAuth, or by ensureAccess once it reads a row that could not be
+	// read before.
 	rankCtx context.Context
 
 	// Badge expiry gate (memql#2513). For class="badge" shared-
 	// terminal operator grants, badgeExpiresAt carries the current
 	// credential's exp; the per-envelope gate in handleMessage rejects
 	// work after that instant so an expired grant cannot keep acting
-	// as the operator mid-stream (rotation is durable and nothing else
-	// un-rotates at exp -- session revocation is stream-open-only by
-	// design). Zero for every other credential class. Guarded by
-	// accessMu; stamped lazily from the stream claims on first use and
-	// re-stamped by every successful RotateAuth.
+	// as the operator mid-stream. Nothing else would stop it: rotation is
+	// durable, and a grant has no session and no counter that an open
+	// stream could be asked about again (stream_standing.go). The stream
+	// itself goes on, for the terminal to rotate back to its own bearer. A
+	// role test's exp is kept and judged like a badge's. Zero for every
+	// other credential class. Guarded by accessMu; stamped lazily from
+	// the stream claims on first use and re-stamped by every successful
+	// RotateAuth.
 	badgeExpiresAt time.Time
 	badgeStamped   bool
 
@@ -1006,6 +1021,17 @@ type streamSession struct {
 	// credential no longer stands (stream_standing.go). Buffered so the
 	// re-check never blocks on a stream that is already closing.
 	standingLost chan error
+
+	// inbox is what the client sends, as Stream's reader hands it on. Stream's
+	// loop alone takes from it, also while the stream closes
+	// (drainBeforeAccountSwitch).
+	inbox chan received
+}
+
+// received is what one Recv on the stream returned.
+type received struct {
+	msg *memqlv1.MemqlClientMessage
+	err error
 }
 
 func newStreamSession(svc *service, stream memqlv1.MemqlService_StreamServer, identity auth.UserIdentity) *streamSession {
@@ -1250,10 +1276,11 @@ func (s *streamSession) currentAccess() *auth.AccessContext {
 // badge, a personal access token, a machine class, a forwarded stream, or an
 // actor that a rotation replaced while this was built.
 //
-// The role it vouches for is the one the stream resolved, at its first
-// message or its last RotateAuth, and it goes stale exactly as `access` does:
-// a person demoted meanwhile is judged by the operator's role their stream
-// still holds, and RotateAuth (which clears rankCtx) or a new stream ends it.
+// The role it vouches for is the one the stream resolved: at its first message,
+// at its last RotateAuth, or at the request that could read the person's row at
+// last. It goes stale exactly as `access` does: a person demoted meanwhile is
+// judged by the operator's role their stream still holds, and RotateAuth (which
+// clears rankCtx) or a new stream ends it.
 func (s *streamSession) rankScopeContext() context.Context {
 	if s.service == nil || s.service.engine == nil {
 		return context.Background()
@@ -1308,18 +1335,24 @@ func (s *streamSession) rankScopeContext() context.Context {
 }
 
 // ensureAccess resolves the caller's user identity (userId / role /
-// email) from the database once per stream. On the very first login
-// (race with the magic-link verifier's user-row insert), the engine
-// may not yet have a user row; we fall back to claims-derived values
-// so the session is not locked out. Subsequent streams pick up the
-// real user record.
+// email) from the database once per stream. Whoever has no active row
+// there is who their token says they are: the operator's key, a machine,
+// a person who was suspended a moment ago.
+//
+// A ROW THAT COULD NOT BE READ is read again for a later request, no sooner
+// than sessionAccountRetryEvery. Until then the token has to do as well, and
+// each request is told that the read failed (auth.NoteReadFailure), so that
+// what it is refused for its role is answered as what nobody could check. The
+// session's account and the rank scope are resolved for the actor, so they are
+// resolved anew with it.
 func (s *streamSession) ensureAccess(ctx context.Context) *auth.AccessContext {
 	s.accessMu.Lock()
 	defer s.accessMu.Unlock()
-	if s.accessLoaded {
+	if s.accessLoaded && (s.accessUnread == nil || time.Now().Before(s.accessRetryAt)) {
+		auth.NoteReadFailure(ctx, s.accessUnread)
 		return s.access
 	}
-	s.accessLoaded = true
+	s.accessLoaded, s.accessUnread = true, nil
 
 	// AN ANONYMOUS STREAM'S ACTOR IS ALREADY RESOLVED (epic memql#4541),
 	// and it must survive this function.
@@ -1356,11 +1389,15 @@ func (s *streamSession) ensureAccess(ctx context.Context) *auth.AccessContext {
 	if resolver != nil {
 		ac, err := resolver.LoadFromClaims(ctx, claims)
 		if err == nil {
-			s.access = ac
+			s.access, s.rankCtx = ac, nil
 			// The person's own session starts in an account (account
 			// switching).
 			s.resetSessionAccountLocked(ac, ownSessionID(ctx, ac))
 			return s.access
+		}
+		if errors.Is(err, auth.ErrUserUnread) {
+			s.accessUnread, s.accessRetryAt = err, time.Now().Add(sessionAccountRetryEvery)
+			auth.NoteReadFailure(ctx, err)
 		}
 		if !errors.Is(err, auth.ErrUserNotProvisioned) {
 			if s.logger != nil {
@@ -1466,9 +1503,10 @@ func (s *streamSession) badgeGate(envelope *memqlv1.MemqlClientMessage) badgeGat
 
 // roleTestPayloadGate is the badge gate's answer for a live role-test
 // session: it may not mint a credential, change how an account is entered or
-// drain a node, and of the identity-admin writes it may not send those that
-// issue a credential or change cluster settings. An access request review is
-// refused unless it is a rejection, because an approval issues an invitation.
+// drain a node. Of the identity-admin requests it may send those named here,
+// which issue no credential and leave the cluster settings as they are, and no
+// other: a request that is added to the protocol is refused until it is named,
+// and so is one of a newer client that this node does not know.
 func roleTestPayloadGate(envelope *memqlv1.MemqlClientMessage) badgeGateVerdict {
 	switch p := envelope.GetPayload().(type) {
 	case *memqlv1.MemqlClientMessage_CreateBadge,
@@ -1478,21 +1516,26 @@ func roleTestPayloadGate(envelope *memqlv1.MemqlClientMessage) badgeGateVerdict 
 		return badgeGateRestricted
 	case *memqlv1.MemqlClientMessage_IdentityAdmin:
 		switch r := p.IdentityAdmin.GetRequest().(type) {
-		case *memqlv1.IdentityAdminMsg_IssueEnrolmentLink,
-			*memqlv1.IdentityAdminMsg_IssueUserInvitation,
-			*memqlv1.IdentityAdminMsg_RotateRecoveryKey,
-			*memqlv1.IdentityAdminMsg_ResetSignInPolicy,
-			*memqlv1.IdentityAdminMsg_UpdateClusterSettings:
-			return badgeGateRestricted
+		case *memqlv1.IdentityAdminMsg_UpdateUserProfile,
+			*memqlv1.IdentityAdminMsg_SetUserRole,
+			*memqlv1.IdentityAdminMsg_SetUserSuspended,
+			*memqlv1.IdentityAdminMsg_SetUserSharedMailbox,
+			*memqlv1.IdentityAdminMsg_RevokeUserToken,
+			*memqlv1.IdentityAdminMsg_RevokeNodeToken,
+			*memqlv1.IdentityAdminMsg_RevokeEnrolmentLink,
+			*memqlv1.IdentityAdminMsg_RevokeUserInvitation,
+			*memqlv1.IdentityAdminMsg_SetOauthClientCorsOrigins:
+			return badgeGateAllow
 		case *memqlv1.IdentityAdminMsg_ReviewAccessRequest:
 			// An approval issues an invitation (adminops.ReviewAccessRequest
 			// calls IssueUserInvitation), so it is refused here as issuing one
 			// is. A rejection mints nothing; any other decision is refused
 			// rather than read as one.
-			if r.ReviewAccessRequest.GetDecision() != "reject" {
-				return badgeGateRestricted
+			if r.ReviewAccessRequest.GetDecision() == "reject" {
+				return badgeGateAllow
 			}
 		}
+		return badgeGateRestricted
 	}
 	return badgeGateAllow
 }
@@ -1536,8 +1579,8 @@ func badgePayloadRequestId(envelope *memqlv1.MemqlClientMessage) string {
 	return ""
 }
 
-// badgeExpiryFromClaims returns the token exp for class="badge"
-// claims, and the zero time for every other class (or when exp is
+// badgeExpiryFromClaims returns the token exp for the claims of a badge
+// and of a role test, and the zero time for every other class (or when exp is
 // missing/unreadable -- the verifier already enforced exp at
 // stream-open, so absence here only disables the mid-stream gate).
 func badgeExpiryFromClaims(claims map[string]any) time.Time {
@@ -1597,11 +1640,11 @@ func (s *streamSession) ensureAuthorityStampedLocked() {
 // stampAuthorityLocked records the credential's (class, ceiling, exp).
 // Caller holds accessMu.
 //
-// The badge-expiry half is unchanged: only a badge carries a mid-stream expiry,
-// and every other class zeroes it so the gate stays inert. The class and
-// ceiling are recorded for ALL classes, because the mesh assertion has to state
-// a class for every session -- "not a badge session" is the value "user", not
-// an absent field (memql#3205).
+// The expiry is kept for a badge and for a role test, whose requests badgeGate
+// refuses from then on, and every other class zeroes it so the gate stays inert.
+// The class and ceiling are recorded for ALL classes, because the mesh assertion
+// has to state a class for every session -- "not a badge session" is the value
+// "user", not an absent field (memql#3205).
 func (s *streamSession) stampAuthorityLocked(class, ceiling string, expiresAt time.Time) {
 	s.badgeStamped = true
 	// Mirror the verifier's own ""->"user" fallback so an unclassed JWT is a
@@ -1667,8 +1710,8 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	// gets cancelled if the client hangs up mid-verify.
 	vc, err := v.VerifyBearer(s.stream.Context(), token)
 	if err == nil && isMachineCredentialClass(vc.Class) {
-		// Such a token opens a stream of its own, and the interceptor that lets it in
-		// pins that stream to what it may send. A stream that is open has no such pin.
+		// Such a token opens a stream of its own, which is pinned to what it may send
+		// from its opening (serveByCredential). A stream that is open has no such pin.
 		err = fmt.Errorf("an open stream does not go on with a token of class %q (label %s, subject %s): %w",
 			vc.Class, vc.NodeId, vc.UserId, identitycomp.ErrNotAPersonsSession)
 	}
@@ -1750,9 +1793,9 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 		newAccess, err := resolver.LoadFromClaims(s.stream.Context(), vc.ClaimsMap)
 		if err != nil {
 			if errors.Is(err, auth.ErrUserNotProvisioned) {
-				// Same fallback path ensureAccess takes -- the user
-				// row may legitimately not exist yet; derive context
-				// from the verified claims.
+				// Same fallback path ensureAccess takes -- the subject
+				// has no active user row; derive context from the
+				// verified claims.
 				newAccess = auth.FallbackFromClaims(vc.ClaimsMap)
 			} else {
 				if s.logger != nil {
@@ -1799,6 +1842,10 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	// fan-out, and a badge or another class rotated in carries none. The
 	// cleared context's session named the old actor and holds for no other.
 	s.rankCtx = nil
+
+	// So does a row that could not be read for the token before: ensureAccess
+	// would read it again for that one.
+	s.accessUnread = nil
 
 	prevSubject := s.identity.Subject
 	s.identity = newIdentity
@@ -1850,7 +1897,11 @@ func (s *streamSession) handleMessage(envelope *memqlv1.MemqlClientMessage) erro
 	// handler can build a context or stamp a row: when the backstop discovers a
 	// replacement account, executing this message with the old one would be a
 	// new act in the old account, not an already-running request draining.
-	if s.checkSessionAccount() {
+	//
+	// An ending is an act in no account: whoever signs out is signed out,
+	// whichever one their session acts in. The verdict is there already, so the
+	// stream ends once it is answered.
+	if s.checkSessionAccount() && !endsASession(envelope) {
 		return accountSwitchedStatus()
 	}
 
@@ -2011,8 +2062,8 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	// Re-hydrate cross-node provenance: when this envelope was forwarded
 	// from another node, the forwarder put the caller's provenance on the
 	// envelope. We attach it to ctx so engine.Execute uses it instead of
-	// stamping a fresh default.
-	ctx = contextWithEnvelopeProvenance(ctx, envelope)
+	// stamping a fresh default. From anybody but a node none is taken.
+	ctx = contextWithEnvelopeProvenance(ctx, s.currentCredential(), envelope)
 
 	// Resolve + attach the caller's AccessContext so the engine can bind
 	// actor.* references in DSL filters/bodies (e.g. currentUser's
@@ -2022,6 +2073,13 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	// stream). Without this the engine's resolveActorPath sees no
 	// AccessContext, actor.userId resolves to "", and every self-scoped
 	// query/mutation silently no-ops (zero rows). See memql#216.
+	//
+	// Whatever of the caller's rights cannot be read from here on is heard, so
+	// that a refusal for a right says so (refusedOrUnread). This only listens:
+	// with auth.ContextWithReadFailures the gate below and the engine would share
+	// one memory of the caller's grants, and a read that fails at the gate would
+	// answer the engine's question too.
+	ctx, rights := auth.ContextHearingReadFailures(ctx)
 	ctx, err := s.bindConnectionAccount(s.bindCaller(ctx, s.ensureAccess(ctx)))
 	if err != nil {
 		cancel()
@@ -2063,8 +2121,9 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	// query/mutation bodies), and this gate does not touch that. Rationale, scope,
 	// and the surfaces it deliberately does NOT cover: data_capability_gate.go.
 	if allowed, refusal := s.allowDataPlaneAccess(ctx, query); !allowed {
+		err := refusedOrUnread(ctx, rights, &structuredQueryError{code: codes.PermissionDenied, message: refusal})
 		cancel()
-		return s.sendQueryError(requestId, envelope.GetMessageId(), codes.PermissionDenied, refusal)
+		return s.answerQueryFailure(requestId, envelope.GetMessageId(), err)
 	}
 
 	s.activeRequests.Store(requestId, cancel)
@@ -2101,7 +2160,7 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 
 		result, err := s.service.executeQuery(ctx, query, clientId, msg.GetCursor())
 		if err != nil {
-			_ = s.answerQueryFailure(requestId, envelope.GetMessageId(), err)
+			_ = s.answerQueryFailure(requestId, envelope.GetMessageId(), refusedOrUnread(ctx, rights, err))
 			s.standingAfterAnswer(err)
 		} else {
 			// An answer over the stream's limit fails THIS request with a
@@ -2177,8 +2236,8 @@ func (s *streamSession) handleSubscribe(envelope *memqlv1.MemqlClientMessage, ms
 	// unresolved value would refuse a legitimate owner or admin for the
 	// order they happened to send their messages in. ensureAccess is what
 	// every other role gate on this stream calls (the identity-admin and
-	// node-maintenance handlers both do), it caches for the life of the
-	// stream, and it is safe HERE because this runs on the request path.
+	// node-maintenance handlers both do), it caches what it resolved for
+	// the stream, and it is safe HERE because this runs on the request path.
 	// The fan-out gate deliberately does the opposite: handleBusEvent runs
 	// on the event pump, where a resolve would put a database round trip
 	// and a lock acquisition on the delivery path of every event.
@@ -2201,9 +2260,9 @@ func (s *streamSession) handleSubscribe(envelope *memqlv1.MemqlClientMessage, ms
 	// made the subscription looser than the read it is supposed to mirror.
 	//
 	// Resolving here is cheap and correct: this is the request path, the
-	// result is cached for the life of the stream, and for an anonymous
-	// stream ensureAccess returns the interceptor's actor without touching
-	// the database at all.
+	// result is cached for the stream, and for an anonymous stream
+	// ensureAccess returns the interceptor's actor without touching the
+	// database at all.
 	access := s.ensureAccess(s.stream.Context())
 
 	if msg.GetKind() != memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_GRAPH_EVENTS {

@@ -16,9 +16,9 @@ import (
 
 // accountAccessStateKey is the request memo's key for one account's loaded
 // state. A named type, because the memo's other entries are keyed by plain
-// strings ("owned-accounts", "peers:<user>:<role>") and an account id is a
-// string a person chose: under a plain string key an account with such an id
-// would be handed another entry's value.
+// strings ("owned-accounts", "peers:<user>:<role>", "badge:<place>:peers:<user>:<role>")
+// and an account id is a string a person chose: under a plain string key an
+// account with such an id would be handed another entry's value.
 type accountAccessStateKey string
 
 type accountAccessEntry struct {
@@ -204,6 +204,14 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 //     at all. A mark for another account changes nothing here. The primary
 //     account, once its ownership is separate, answers marked work the same.
 //
+// THE SUBJECT IS WHOEVER CALLS, so the role is what counts on the call of the
+// place they have (placeOnCall): with a badge no more than the terminal's own role
+// stands for. A badge of a judged person that acts with a lower role than an
+// operator's is bound like a client's own person. Whoever owns the primary
+// account holds its data, its groups and the lists of its people in their own
+// session. With a badge the role on the call decides there, as for everybody else
+// who is in it.
+//
 // THE COST for a judged operator is the account's state, built over the
 // request's one account directory (accountAccessFor): one account row per
 // account asked about, the directory once per request however many accounts.
@@ -219,7 +227,7 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 					d.Barred = true
 				}
 			}
-		} else if subject.UserId != "" && e != nil && e.database() != nil && !organizationOperator(ctx) && (d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Resource == "app:accounts" || d.Resource == "app:users") {
+		} else if subject.UserId != "" && e != nil && e.database() != nil && !organizationOperator(ctx) && !auth.BadgeCredential(ctx) && (d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Resource == "app:accounts" || d.Resource == "app:users") {
 			if s, err := e.accountAccessFor(ctx, account); err == nil && s.split() && s.owner() == BareShortId(subject.UserId) && !d.Barred && (d.Held || d.Source != auth.SourceUser && d.Source != auth.SourceGroup) {
 				d.Held = d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Verb == auth.VerbRead
 			}
@@ -241,7 +249,7 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 		d.Barred = true
 		return d
 	}
-	role := s.role(subject.UserId)
+	role := placeOnCall(ctx, s.role(subject.UserId))
 
 	denied := !d.Held && (d.Source == auth.SourceGroup || d.Source == auth.SourceUser)
 	if operator {
@@ -270,7 +278,7 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 			d.Held = false
 			return d
 		}
-		if apps, explicit := s.assignedApps(subject.UserId); explicit {
+		if apps, explicit := s.appsInPlace(subject.UserId, role); explicit {
 			d.Held = !denied && !d.Barred && accessAppMatches(apps, d.Resource) && (d.Verb == auth.VerbRead || role != auth.AccountViewer)
 		}
 		return d
@@ -307,6 +315,11 @@ func (e *MemQLEngine) developerPeerOwners(ctx context.Context) (map[string]struc
 	}
 	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
 		key := "peers:" + ac.UserId + ":" + string(ac.Role)
+		if auth.BadgeCredential(ctx) {
+			// What counts of their place goes by the terminal, and is not what the same
+			// person has in work done for them.
+			key = "badge:" + string(highestPlaceOnCall(ctx)) + ":" + key
+		}
 		entry := &developerPeersEntry{}
 		cached, _ := memo.access.LoadOrStore(key, entry)
 		entry = cached.(*developerPeersEntry)
@@ -325,6 +338,11 @@ type developerPeersEntry struct {
 // resolveDeveloperPeers answers false when a read behind it failed, which is noted
 // (auth.NoteReadFailure). Who a peer is is not known then, so rank and account
 // admit nobody's records but the person's own.
+//
+// WITH A BADGE AT A DEVELOPER'S TERMINAL an account counts too where the rows give a
+// higher place than the Developer's that counts there (callerAccountRoles). Whoever
+// the rows make a Developer is one here at every terminal: one that lends a lower
+// role shows them no more of their peers than their own session does.
 func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.AccessContext) (map[string]struct{}, bool) {
 	peers := map[string]struct{}{}
 	if ac.Role == auth.RoleDeveloper {
@@ -354,12 +372,25 @@ func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.Access
 			accounts[strings.TrimPrefix(group, "acct-")] = true
 		}
 	}
+	counted := map[string]bool{}
+	if auth.BadgeCredential(ctx) && highestPlaceOnCall(ctx) == auth.AccountDeveloper {
+		places, primary, err := e.callerAccountRoles(ctx)
+		if err != nil {
+			return peers, false
+		}
+		places[primaryAccountBareId()] = primary.role
+		for account, place := range places {
+			if place == auth.AccountDeveloper {
+				accounts[account], counted[account] = true, true
+			}
+		}
+	}
 	for account := range accounts {
 		s, err := e.accountAccessFor(ctx, account)
 		if err != nil {
 			return peers, false
 		}
-		if s.role(ac.UserId) != auth.AccountDeveloper {
+		if !counted[account] && s.role(ac.UserId) != auth.AccountDeveloper {
 			continue
 		}
 		for uid := range s.users {
@@ -373,8 +404,12 @@ func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.Access
 
 // A person can own one account while developing in another. Peer privacy
 // withdraws implicit developer access, but must not withdraw that person's
-// explicit responsibility for the account they own.
+// explicit responsibility for the account they own. With a badge owning an account
+// counts like a place in it (callerAccountRoles), and nobody owns one here.
 func (e *MemQLEngine) ownedAccountScope(ctx context.Context) *accountScope {
+	if auth.BadgeCredential(ctx) {
+		return &accountScope{accounts: map[string]struct{}{}}
+	}
 	entry := &accountScopeMemo{}
 	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
 		cached, _ := memo.access.LoadOrStore("owned-accounts", entry)
@@ -465,13 +500,16 @@ func (e *MemQLEngine) accountAccessFingerprint(ctx context.Context) string {
 	}
 	// A PERSON THE CLIENT BOUNDARY JUDGES reads a client account's rows by the
 	// place it gave them, so the place and its role are facts of the key: one
-	// per client account they are in (clientAccountRoles). An account's owner
+	// per client account they are in (callerAccountRoles). An account's owner
 	// who holds no membership row is in no list membershipsFor returns, and
 	// this is where their account enters the key. Asked only for a judged
-	// person: everybody else's access rests on their memberships alone, so
-	// their key carries no such fact and costs no extra read.
+	// person: everybody else's access rests on their memberships alone, and
+	// with a badge also on the highest place that counts for it, which every
+	// key of a badge names (badgeFingerprint). So their key carries no such
+	// fact and costs no extra read.
 	if e.humanContentOperator(ctx) {
-		for account, role := range e.clientAccountRoles(ctx, ac.UserId) {
+		places, _, _ := e.callerAccountRoles(ctx)
+		for account, role := range places {
 			facts["in:"+account+":"+string(role)] = struct{}{}
 		}
 	}

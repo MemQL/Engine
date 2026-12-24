@@ -111,8 +111,9 @@ func (a *appThatLends) lend(t *testing.T, ctx context.Context, way string) (stor
 // AN OPERATION THAT NO LIST HERE KNOWS. An app brings its own, and its handler writes as
 // the server or as the system, or has the engine write, so nothing where the row is
 // stored names who called. Whoever comes as themselves changes with it who may do what.
-// For a badge, and for work carried on without a grant, it stores nothing of that in any
-// of these ways, and an operation of the list that it calls does not begin.
+// For a badge, for a program that runs for somebody, and for work carried on without a
+// grant, it stores nothing of that in any of these ways, and an operation of the list that
+// it calls does not begin.
 func TestAnAppsOperationChangesNothingOfWhoMayDoWhatForABadge(t *testing.T) {
 	a := newAppThatLends(t)
 	for who, caller := range callers(t) {
@@ -132,7 +133,7 @@ func TestAnAppsOperationChangesNothingOfWhoMayDoWhatForABadge(t *testing.T) {
 			assert.False(t, began, "%s, %s: the operation of the list began", who, way)
 		}
 	}
-	require.Equal(t, 12*6-4, a.calls)
+	require.Equal(t, 14*6-4, a.calls)
 }
 
 // SUCH AN OPERATION ASKS WHETHER THE CREDENTIAL STANDS that its caller came with, in each
@@ -179,8 +180,9 @@ func ownedRowsEngine(t *testing.T) (*MemQLEngine, *bun.DB, context.Context) {
 // WHOSE A STORED ROW IS says who may do what with it, so a badge's write leaves it as it
 // is. Every mutation over an owned kind stamps whoever calls it as the owner, and a
 // cluster owner may write over a row of somebody else's. In their own session that takes
-// the row over. With a badge, and in work carried on without a grant, the change of what
-// the row says is stored and the row stays whose it was.
+// the row over. With a badge, by a program that runs for them, and in work carried on
+// without a grant, the change of what the row says is stored and the row stays whose it
+// was.
 func TestABadgesWriteLeavesAStoredRowWhoseItIs(t *testing.T) {
 	eng, db, ctx := ownedRowsEngine(t)
 	for who, caller := range callers(t) {
@@ -214,7 +216,8 @@ func TestABadgesWriteLeavesAStoredRowWhoseItIs(t *testing.T) {
 
 // WHOSE THE ROW OF A BARE INSERT IS is for a cluster owner to say, who comes as themselves:
 // it may name somebody else, or nobody. With a badge, and in work carried on without a
-// grant, the row is the caller's own, as it is for everybody who is no cluster owner.
+// grant, the row is the caller's own, as it is for everybody who is no cluster owner. The
+// row that a program inserts is the person's whom it runs for.
 func TestTheRowOfABadgesBareInsertIsTheCallers(t *testing.T) {
 	eng, db, ctx := ownedRowsEngine(t)
 	for who, caller := range callers(t) {

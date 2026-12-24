@@ -107,7 +107,7 @@ func TestMintProducesThePinnedWireFormat(t *testing.T) {
 		t.Errorf("decoded entropy = %d bytes, want 32", len(raw))
 	}
 	if strings.ContainsAny(body, "+/=") {
-		t.Errorf("body %q leaked the base64 alphabet; it travels in a URL query string", body)
+		t.Errorf("body %q leaked the base64 alphabet; it travels in an address", body)
 	}
 	if hash != Hash(plain) {
 		t.Errorf("Mint's hash disagrees with Hash(plain)")

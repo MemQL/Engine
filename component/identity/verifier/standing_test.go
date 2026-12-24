@@ -464,10 +464,34 @@ func TestAFailedStandingCheckIsCountedUnderItsReason(t *testing.T) {
 		{verifier.ErrSessionUnknown, metrics.ReasonSessionUnknown, metrics.CodeUnauthenticated},
 		{verifier.ErrPersonInactive, metrics.ReasonPersonInactive, metrics.CodeUnauthenticated},
 		{verifier.ErrTokenSuperseded, metrics.ReasonTokenRevoked, metrics.CodeUnauthenticated},
+		{verifier.ErrTokenExpired, metrics.ReasonInvalidToken, metrics.CodeUnauthenticated},
 		{&verifier.StandingUnavailableError{Err: errors.New("x")}, metrics.ReasonRevocationCheckError, metrics.CodeUnavailable},
 	} {
 		before := metrics.AuthRejectValue(metrics.SurfaceGRPC, tc.reason, tc.code)
 		verifier.RecordStandingReject(metrics.SurfaceGRPC, tc.err)
 		assert.Equal(t, before+1, metrics.AuthRejectValue(metrics.SurfaceGRPC, tc.reason, tc.code), "%v", tc.err)
 	}
+}
+
+// AN ENDED TOKEN IS ANSWERED THE SAME on a stream that ends with it as where one opens.
+// Whoever holds it is told no more than that. The node's own line says that it has ended.
+func TestAnEndedTokenIsAnsweredTheSameOnAnOpenStream(t *testing.T) {
+	f := newStandingFixture(t)
+	opens := func(ended time.Duration) error {
+		token, _, err := f.iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{Subject: standingUser, Label: "run-1", TTLOverride: time.Hour},
+			time.Now().UTC().Add(-time.Hour-ended))
+		require.NoError(t, err)
+		return verifier.StreamInterceptor(f.v, nil)(nil, &fakeStream{ctx: ctxWithToken(token)}, &grpc.StreamServerInfo{},
+			func(any, grpc.ServerStream) error { return nil })
+	}
+	require.NoError(t, opens(verifier.TokenLeeway-10*time.Second), "it is taken for a while longer")
+	refused := opens(verifier.TokenLeeway)
+	require.Equal(t, codes.Unauthenticated, status.Code(refused))
+
+	ends := verifier.StandingStatus(verifier.ErrTokenExpired)
+	assert.EqualError(t, ends, refused.Error())
+	assert.Equal(t, status.Convert(refused).Details(), status.Convert(ends).Details())
+	assert.True(t, verifier.StandingRefused(verifier.ErrTokenExpired), "a retry does not change it")
+	assert.Equal(t, "invalid_token", verifier.StandingCode(verifier.ErrTokenExpired), "as a rotation answers it")
+	assert.Equal(t, "token expired", verifier.DescribeStanding(verifier.ErrTokenExpired))
 }

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -42,6 +43,47 @@ func TestDurableOwnerRefusesExpiredBadgeAndForgedCeiling(t *testing.T) {
 		}
 	}
 }
+
+// A badge's recorded ceiling is one that stands below the owner, or the work is not carried
+// on, and nobody's role is read for it. A grant that has run out says that it has, also when
+// its ceiling is the owner's. One whose ceiling this node does not know is invalid, whether it
+// has run out or not. A person's own session may have the owner's role for its ceiling.
+func TestDurableOwnerTakesNoOwnersCeilingForABadge(t *testing.T) {
+	const owner = "v1:identity:user:alice"
+	reads := 0
+	resolver := NewIdentityResolver(QueryRunnerFunc(func(context.Context, string) (any, error) {
+		reads++
+		return map[string]any{"role": string(RoleOwner)}, nil
+	}), nil)
+	restored := func(class string, ceiling Role, expires time.Time) (*AccessContext, error) {
+		reads = 0
+		ctx, err := ContextWithPersistedOwner(context.Background(), owner, map[string]any{
+			"roleCeiling": string(ceiling), "credentialClass": class, "expiresAt": expires.UTC().Format(time.RFC3339Nano)}, resolver)
+		ac, _ := AccessFromContext(ctx)
+		return ac, err
+	}
+	soon := time.Now().Add(time.Minute)
+	eachOwnersCeiling(t, func(t *testing.T, ceiling Role) {
+		if ac, err := restored(ForwardedClassBadge, ceiling, soon); err == nil || err.Error() != "auth: invalid persisted work authority" || ac != nil || reads != 0 {
+			t.Errorf("a badge with the ceiling %q: %+v, %v, after %d reads", ceiling, ac, err, reads)
+		}
+		if _, err := restored(ForwardedClassBadge, ceiling, time.Now().Add(-time.Second)); !errors.Is(err, ErrPersistedWorkAuthorityExpired) {
+			t.Errorf("a badge with the ceiling %q that has run out: %v", ceiling, err)
+		}
+	})
+	for _, expires := range []time.Time{soon, time.Now().Add(-time.Second)} {
+		if ac, err := restored(ForwardedClassBadge, unreadRole, expires); err == nil || err.Error() != "auth: invalid persisted work authority" || ac != nil || reads != 0 {
+			t.Errorf("a badge with the ceiling %q, until %s: %+v, %v, after %d reads", unreadRole, expires, ac, err, reads)
+		}
+	}
+	if ac, err := restored(ForwardedClassBadge, RoleDeveloper, soon); err != nil || ac == nil || ac.Role != RoleDeveloper {
+		t.Errorf("an owner's badge with the ceiling developer: %+v, %v", ac, err)
+	}
+	if ac, err := restored(ForwardedClassUser, RoleOwner, soon); err != nil || ac == nil || ac.Role != RoleOwner {
+		t.Errorf("an owner's own session: %+v, %v", ac, err)
+	}
+}
+
 func TestCaptureDurableAuthorityKeepsBadgeCeilingAndExpiry(t *testing.T) {
 	access := &AccessContext{UserId: "v1:identity:user:alice", Role: RoleReader}
 	expires := time.Now().Add(time.Minute)

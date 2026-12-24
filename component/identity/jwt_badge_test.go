@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 func newBadgeTestIssuer(t *testing.T) *JWTIssuer {
@@ -76,4 +79,35 @@ func TestIssueBadgeGrantToken_RequiredFields(t *testing.T) {
 
 	_, _, err = iss.IssueBadgeGrantToken(BadgeGrantIssueInput{UserId: "v1:identity:user:op-1"}, now)
 	require.Error(t, err, "RoleCeiling required -- an unclamped grant must never mint")
+}
+
+// A GRANT NEVER HAS THE OWNER'S ROLE FOR ITS LIMIT, which limits nobody, however the role is
+// written, nor a role that stands as high as the owner's. A role that this node does not know
+// is not taken for one: that grant is minted, and a node that does not know it either holds
+// the badge to a reader's role.
+func TestIssueBadgeGrantToken_NoOwnersCeiling(t *testing.T) {
+	iss := newBadgeTestIssuer(t)
+	now := time.Now().UTC()
+	for name, node := range authtest.Nodes {
+		t.Run(name, func(t *testing.T) {
+			auth.SetCapabilityCatalog(node.Catalog)
+			t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
+			mint := func(ceiling string) (string, time.Time, error) {
+				return iss.IssueBadgeGrantToken(BadgeGrantIssueInput{UserId: "v1:identity:user:op-1", RoleCeiling: ceiling}, now)
+			}
+			for _, ceiling := range node.NotLent {
+				token, expiresAt, err := mint(ceiling)
+				require.EqualError(t, err, "identity: BadgeGrantIssueInput.RoleCeiling must stand below the owner", ceiling)
+				require.Empty(t, token, ceiling)
+				require.Zero(t, expiresAt, ceiling)
+			}
+			for _, ceiling := range node.Lent {
+				token, _, err := mint(ceiling)
+				require.NoError(t, err, ceiling)
+				claims, err := iss.VerifyAccessToken(token, now.Add(time.Second))
+				require.NoError(t, err, ceiling)
+				require.Equal(t, ceiling, claims.RoleCeiling)
+			}
+		})
+	}
 }

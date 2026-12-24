@@ -752,7 +752,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// THE STORED OWNER of the row this write lands on, captured before the
 	// read-merge: afterwards the stored owner and a freshly stamped
 	// `ownerUserId: actor.userId` are one map entry. Three restores below read it -- the organization boundary's,
-	// a badge's and the non-principal undo's -- so it is captured once.
+	// that of a badge and of a program, and the non-principal undo's -- so it is captured once.
 	// The zero value is a create.
 	var ownerBefore rowOwnerBefore
 	var organizationRestore bool

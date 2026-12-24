@@ -92,3 +92,44 @@ func TestFallbackFromClaims_BadgeCeilingClamps(t *testing.T) {
 		t.Errorf("Role = %q, want reader", ac.Role)
 	}
 }
+
+// The owner's role is no limit. A badge whose token names it is held to a reader's, as one
+// whose token names none, and so is one that names a role which stands as high. That is so
+// whoever wears it, and whether their role comes from their row or from the token.
+func TestABadgeThatNamesTheOwnersRoleActsAsAReader(t *testing.T) {
+	eachOwnersCeiling(t, func(t *testing.T, ceiling Role) {
+		for _, role := range []Role{RoleOwner, RoleDeveloper, RoleAdmin} {
+			for how, got := range badgeActsAs(t, role, ceiling) {
+				if got != RoleReader {
+					t.Errorf("the badge of somebody whose role is %s, %s, with the ceiling %q: %q, want %q", role, how, ceiling, got, RoleReader)
+				}
+			}
+		}
+	})
+}
+
+// At a terminal that stands below them an owner acts with that terminal's role.
+func TestAnOwnersBadgeActsWithTheTerminalsRole(t *testing.T) {
+	whateverAnswers(t, func(t *testing.T) {
+		for _, terminal := range []Role{RoleDeveloper, RoleAdmin, RoleWriter, RoleReader} {
+			for how, got := range badgeActsAs(t, RoleOwner, terminal) {
+				if got != terminal {
+					t.Errorf("an owner's badge, %s, with the ceiling %q: %q", how, terminal, got)
+				}
+			}
+		}
+	})
+}
+
+// badgeActsAs is the role a badge's person acts with, by each way their own is found: their
+// row, and the token where they have no row yet.
+func badgeActsAs(t *testing.T, role, ceiling Role) map[string]Role {
+	t.Helper()
+	claims := badgeClaims(string(ceiling))
+	ac, err := NewIdentityResolver(&stubRunner{role: string(role)}, nil).LoadFromClaims(context.Background(), claims)
+	if err != nil {
+		t.Fatalf("LoadFromClaims: %v", err)
+	}
+	claims["role"] = string(role)
+	return map[string]Role{"by their row": ac.Role, "by the token": FallbackFromClaims(claims).Role}
+}

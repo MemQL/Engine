@@ -29,25 +29,18 @@ import (
 //	POST /auth/webauthn/register/*      a passkey: a new way into the account
 //	POST /auth/badge/grant              an operator grant on a shared station
 //
-// (The device approval page, which mints a whole new session for another
-// device, is the third; it lives in component/identity/web and asks the same
-// question there.)
-//
-// Until 2026-12-01 only the badge grant asked. The other two verified the
-// signature and went ahead, so a token of a session the person had just ended
-// with "sign out everywhere" could still, for the rest of its fifteen
-// minutes, register a passkey or pair a machine: exactly the persistence a
-// thief wants, and exactly what the person signing out believed they had
-// stopped.
+// By its signature alone, a token of a session the person has just ended with
+// "sign out everywhere" would, for the rest of its fifteen minutes, register a
+// passkey: exactly the persistence a thief wants, and exactly what the person
+// signing out believes they have stopped.
 //
 // # One gate, held by a test
 //
 // requireBearer verifies a signature and refuses an assistant's token; it
 // does not ask this. A handler that calls it is therefore responsible for
-// asking this question too, and
+// asking this question too. That is something each of them has to remember, so
 // TestEveryBearerRouteAsksWhetherTheSessionStands fails the build on one
-// that does not. The check went missing once already because it was something
-// each caller had to remember.
+// that does not.
 
 // sessionStands asks, about a token this node verified itself, the question
 // every other node asks about the same token: is its session unrevoked, its
@@ -60,7 +53,7 @@ import (
 //
 // # It admits a person's own session and nothing else
 //
-// Every route that asks acts for the person the token names, and three of
+// Every route that asks acts for the person the token names, and two of
 // them turn the token into something that outlives it (the list above). So a
 // token of any other class is refused with identity.ErrNotAPersonsSession
 // before a row is read: a node, a service account, an app session, a badge
@@ -69,13 +62,11 @@ import (
 // a person's). The refusal satisfies verifier.StandingRefused, so a caller
 // refuses it and never answers it as a check to retry.
 //
-// This used to answer "stands" for every other class, "as it does on every
-// node", leaving the class to each route. Some routes decided it themselves
-// (the passkey ceremony, the badge grant); one did not, and an app session
-// token or a badge grant minted a credential there
-// (person_session_class_test.go). The other nodes can let
+// The class is decided here and not by each route. The other nodes can let
 // such a token pass this question because their interceptors pin each class
-// to its surfaces first; nothing does that here.
+// to its surfaces first; nothing does that here, and a route that forgot to
+// decide it would take an app session's token or a badge grant for the person
+// signed in (person_session_class_test.go).
 func (s *Server) sessionStands(ctx context.Context, claims *identity.AccessTokenClaims) error {
 	if claims == nil {
 		return verifier.ErrSessionUnknown

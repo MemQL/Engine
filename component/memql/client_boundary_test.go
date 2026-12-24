@@ -81,8 +81,8 @@ func withStoredRole(t testing.TB, ctx context.Context, user string, role auth.Ro
 }
 
 // withNoUserRow makes the request memo on ctx answer that user has no user
-// row at all, as a read that succeeded and found nothing would: the first
-// sign-in racing the verifier's insert.
+// row at all, as a read that succeeded and found nothing would. A person who
+// is not active gets the same answer (contentIdentityRole).
 func withNoUserRow(t testing.TB, ctx context.Context, user string) {
 	t.Helper()
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
@@ -707,7 +707,7 @@ func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 		"a replay": func(base context.Context) context.Context {
 			return auth.ContextWithAccess(auth.ContextWithUserActor(base, id), &auth.AccessContext{UserId: id})
 		},
-		// An authenticated HTTP route, or the first sign-in racing the user row.
+		// A stream had no user row to go by.
 		"an actor built from the token's claims": func(base context.Context) context.Context {
 			claims := map[string]any{"sub": id, "role": string(auth.RoleWriter)}
 			return auth.ContextWithAccess(auth.ContextWithClaims(base, claims), auth.FallbackFromClaims(claims))

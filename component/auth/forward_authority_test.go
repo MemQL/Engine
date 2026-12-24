@@ -136,6 +136,22 @@ func TestVerifyForwardedAuthorityRefusesUnprovableAssertions(t *testing.T) {
 	}
 }
 
+// THE OWNER'S ROLE IS NO CEILING. Everybody passes the proof of clamp under it, an owner
+// too, so an assertion that names it proves nothing and is refused as one that names no
+// ceiling.
+func TestVerifyForwardedAuthorityTakesNoOwnersCeiling(t *testing.T) {
+	now := time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC)
+	eachOwnersCeiling(t, func(t *testing.T, ceiling Role) {
+		for _, role := range []Role{RoleOwner, RoleDeveloper, RoleReader} {
+			a := liveBadge(now)
+			a.Role, a.RoleCeiling = role, ceiling
+			if ac, err := VerifyForwardedAuthority(a, now); ac != nil || !errors.Is(err, ErrForwardBadgeMissingCeiling) {
+				t.Errorf("a badge that acts as %s with the ceiling %q: %+v, %v; want %v", role, ceiling, ac, err, ErrForwardBadgeMissingCeiling)
+			}
+		}
+	})
+}
+
 // The positive half. A well-formed badge assertion binds the CLAMPED decision
 // verbatim -- no DB, no re-resolution, no claims-derived fallback.
 func TestVerifyForwardedAuthorityBindsTheClampedDecision(t *testing.T) {

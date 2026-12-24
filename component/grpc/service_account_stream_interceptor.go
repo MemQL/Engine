@@ -31,23 +31,30 @@ import (
 // which is why this works on the BFF/mesh where a PAT does not (the per-node
 // verifier is constructed with a nil PATVerifier; PATs only verify on the
 // identity node). On success the call is pinned to a read/query surface
-// (ExecuteQuery / Subscribe + control frames); every credential change is
-// rejected with PermissionDenied, so a leaked synthetic credential can't
-// escalate.
+// (ExecuteQuery / Subscribe + control frames). Any other message ends the
+// stream with PermissionDenied, each one that changes a credential among them.
 //
 // AN APP'S RUN IS LET IN WHILE ITS PERSON IS ACTIVE, and asked again for as
 // long as its stream is open, like the stream of a person's own session
-// (stream_standing.go). For a service account there is nobody to ask about.
+// (stream_standing.go). For a service account there is nobody to ask about. The
+// stream of either ends with the token that it was opened with.
 //
 // THE PIN IS ON MESSAGES and does not look into a statement. A statement acts
 // with the role of the token's subject: an app's run with its person's own, and
-// a service account, whose subject names no person, as a reader.
+// a service account, whose subject names no person, as a reader. What an app's
+// run asks for that says who may do what is refused where the engine is asked
+// for it (auth.MayChangeAuthority), as a badge's is.
+//
+// THE PIN GOES BY THE CREDENTIAL, not by who let it in. A token that could not
+// be verified here goes to `base`, which verifies for itself, and by then the
+// node may have the key that it lacked. So whatever `base` lets in is served by
+// the credential on its stream as well (serveByCredential).
 //
 // Auth shape: `Authorization: Bearer <eyJ...>` with `class="service_account"`
 // and a `label` (stamped into VerifiedClaims.NodeId for audit attribution).
 //
-// Non-service-account bearers fall through to `base`. A nil `v` disables the
-// admit path entirely (tests / binaries that don't run this surface).
+// Non-service-account bearers fall through to `base`. A nil `v` leaves the
+// verifying to it entirely (tests / binaries that don't run this surface).
 func NewServiceAccountStreamInterceptor(
 	base grpc.StreamServerInterceptor,
 	v *verifier.Verifier,
@@ -57,6 +64,11 @@ func NewServiceAccountStreamInterceptor(
 		ctx := ss.Context()
 		scheme, token := schemeAndTokenFromMetadata(ctx)
 
+		// What the base chain lets in may be a machine's as well.
+		byCredential := func(srv interface{}, ss grpc.ServerStream) error {
+			return serveByCredential(ss.Context(), srv, ss, info, handler, logger)
+		}
+
 		// Only JWT-shaped bearers are candidates. PAT (mql_pat_) and
 		// account-token (mql_acct_) bearers are reserved for other surfaces;
 		// short-circuit so we don't waste a verifier round-trip on them.
@@ -64,19 +76,20 @@ func NewServiceAccountStreamInterceptor(
 			if base == nil {
 				return status.Error(codes.Internal, "auth not configured")
 			}
-			return base(srv, ss, info, handler)
+			return base(srv, ss, info, byCredential)
 		}
 
 		vc, err := v.VerifyBearer(ctx, token)
 		if err != nil || vc == nil || vc.Source != verifier.SourceJWT || !isMachineCredentialClass(vc.Class) {
 			// Not one of the two labelled machine JWTs (could be a
-			// user JWT for a different surface). Hand off to the
+			// user JWT for a different surface), or not verified: this node
+			// may lack its key. Hand off to the
 			// base chain, which re-runs VerifyBearer (cheap; JWKS was cached
 			// on the first call).
 			if base == nil {
 				return status.Error(codes.Internal, "auth not configured")
 			}
-			return base(srv, ss, info, handler)
+			return base(srv, ss, info, byCredential)
 		}
 
 		if err := v.CheckStanding(ctx, vc); err != nil {
@@ -88,13 +101,30 @@ func NewServiceAccountStreamInterceptor(
 			return verifier.StandingStatus(err)
 		}
 
-		if logger != nil {
-			logger.Debug("machine credential admitted",
-				"class", vc.Class, "label", vc.NodeId, "sub", vc.UserId, "method", info.FullMethod)
-		}
-		ctx = withServiceAccountClaims(verifier.AttachToContext(ctx, vc), vc)
-		return handler(srv, &serviceAccountStream{ServerStream: ss, ctx: ctx, logger: logger})
+		return serveByCredential(verifier.AttachToContext(ctx, vc), srv, ss, info, handler, logger)
 	}
+}
+
+// serveByCredential hands a stream that was let in to handler. ctx is the
+// stream's, with the credential that was verified of it. A machine's stream is
+// pinned (serviceAccountStream), and any other goes on as it came.
+func serveByCredential(
+	ctx context.Context,
+	srv interface{},
+	ss grpc.ServerStream,
+	info *grpc.StreamServerInfo,
+	handler grpc.StreamHandler,
+	logger *slog.Logger,
+) error {
+	vc, ok := verifier.VerifiedFromContext(ctx)
+	if !ok || !isMachineCredentialClass(vc.Class) {
+		return handler(srv, ss)
+	}
+	if logger != nil {
+		logger.Debug("machine credential admitted",
+			"class", vc.Class, "label", vc.NodeId, "sub", vc.UserId, "method", info.FullMethod)
+	}
+	return handler(srv, &serviceAccountStream{ServerStream: ss, ctx: withServiceAccountClaims(ctx, vc), logger: logger})
 }
 
 // isMachineCredentialClass reports whether a verified class is one of the two
@@ -105,9 +135,9 @@ func isMachineCredentialClass(class string) bool {
 	return class == verifier.ClassServiceAccount || class == verifier.ClassAppSession
 }
 
-// serviceAccountStream pins the surface: it injects the service-account system
-// actor on every read context and rejects any non-allowlisted payload BEFORE
-// it reaches handleMessage.
+// serviceAccountStream pins the surface: every request of the stream carries the
+// claims that name the machine (withServiceAccountClaims), and any
+// non-allowlisted payload is rejected BEFORE it reaches handleMessage.
 type serviceAccountStream struct {
 	grpc.ServerStream
 	ctx    context.Context
@@ -141,11 +171,11 @@ func (s *serviceAccountStream) RecvMsg(m any) error {
 	return nil
 }
 
-// isServiceAccountPayload returns true for the read/query + control payloads a
-// machine principal (a synthetic health check) is allowed to send. This is the
+// isServiceAccountPayload returns true for the read/query + control payloads
+// that a service account or an app's run is allowed to send. This is the
 // surface-pinning allowlist: it deliberately EXCLUDES every credential and
-// admin change (RotateAuth among them) so a leaked synthetic credential cannot
-// escalate.
+// admin change. RotateAuth is among them, so the stream keeps the token that it
+// was opened with and ends with it.
 func isServiceAccountPayload(payload any) bool {
 	switch payload.(type) {
 	// Stream-level control frames every caller needs.
@@ -165,10 +195,18 @@ func isServiceAccountPayload(payload any) bool {
 	return false
 }
 
-// withServiceAccountClaims stamps a system-actor identity onto the context,
-// carrying the verified token's subject + label for audit attribution. The
-// surface allowlist (not the role) is what contains the credential. It goes on
-// over the verified credential, whose own claims it stands in for.
+// withServiceAccountClaims names the machine on the context: the verified
+// token's subject, class and label. It goes on over the verified credential,
+// whose own claims it stands in for.
+//
+// IT CLAIMS NO ROLE. The role that a stream acts with is resolved from the
+// subject (streamSession.ensureAccess), and a claimed "system" is how the
+// engine's own writes are told from everybody else's (component/memql
+// isSystemActor). What contains the credential is the surface allowlist.
+//
+// UNDER WHAT NAME IT WRITES. A service account runs for nobody, and its name is
+// the one below. An app's run writes in the name of the person it runs for,
+// whom the stream resolves (streamSession.bindAuthor).
 func withServiceAccountClaims(ctx context.Context, vc *verifier.VerifiedClaims) context.Context {
 	label, sub, class := "", "", verifier.ClassServiceAccount
 	if vc != nil {
@@ -185,10 +223,11 @@ func withServiceAccountClaims(ctx context.Context, vc *verifier.VerifiedClaims) 
 	}
 	claims := map[string]any{
 		"sub":   sub,
-		"email": "service-account@memql.internal",
-		"role":  "system",
 		"class": class,
 		"label": label,
+	}
+	if class == verifier.ClassServiceAccount {
+		claims["email"] = "service-account@memql.internal"
 	}
 	token := auth.BuildTokenInfo(claims)
 	ctx = auth.ContextWithClaims(ctx, claims)

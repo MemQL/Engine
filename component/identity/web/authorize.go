@@ -14,12 +14,13 @@ import (
 )
 
 // handleAuthorize answers an authorization request (RFC 6749, section 4.1.1)
-// with the connect page.
+// with a page: the connect page for an assistant, and the sign-in page for a tool on
+// the person's own computer.
 //
 // THE ORDER OF THE CHECKS IS THE POINT. Until the client and its callback are
 // known to be the settings' own, a refusal is a page here: sending the person
 // on would send them wherever the request says. From then on it goes back to the
-// callback, and the assistant can tell what was wrong.
+// callback, and the assistant or the tool can tell what was wrong.
 func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	origin, ok := s.originOf(w, r)
 	if !ok {
@@ -36,11 +37,15 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientID, callback := q.Get("client_id"), q.Get("redirect_uri")
-	// The settings alone say who may ask. A client that registered itself is
-	// not looked for.
-	client, ok := s.Cfg.AssistantClient(clientID)
-	if !ok {
-		s.refuse(w, r, "invalid_client", "client_id is not a configured assistant",
+	// The settings alone say who may ask: a tool, and an assistant while the
+	// instance accepts any. A client that registered itself is not looked for.
+	client, isTool := s.Cfg.LocalTool(clientID, callback)
+	isAssistant := false
+	if !isTool && s.Cfg.AssistantsOn() {
+		client, isAssistant = s.Cfg.AssistantClient(clientID)
+	}
+	if !isTool && !isAssistant {
+		s.refuse(w, r, "invalid_client", "client_id is not a configured assistant, nor a tool with this redirect_uri",
 			"client_id", clientID, "redirect_uri", callback)
 		return
 	}
@@ -67,6 +72,10 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	challenge, method := q.Get("code_challenge"), q.Get("code_challenge_method")
 	if challenge == "" || method != "S256" {
 		sendBack("invalid_request", "a code_challenge with the method S256 is required", "code_challenge_method", method)
+		return
+	}
+	if isTool {
+		s.answerTool(w, r, client, callbackURL, q, sendBack)
 		return
 	}
 	resource, reservedName, ok, err := s.requestedDoor(r.Context(), q["resource"])
@@ -104,9 +113,50 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// answerTool goes on with a tool's request once what it shares with an assistant's is
+// checked. The tool signs in as the person, who does so on the issuer's own page. It
+// connects to no door, so it may name none.
+//
+// THE CODE NEVER STANDS IN AN ADDRESS. The tool has to ask for the answer as a form
+// (OAuth 2.0 Form Post Response Mode), and the page sends it as one: no address bar, no
+// history and no log on the way has the code, and nobody can be talked into passing on an
+// address that holds it. The page's form goes to the tool that asked and nowhere else.
+func (s *Server) answerTool(w http.ResponseWriter, r *http.Request, client identity.RegisteredClient, callback *url.URL, q url.Values,
+	sendBack func(code, diagnosis string, sent ...string),
+) {
+	state, mode := q.Get("state"), q.Get("response_mode")
+	switch issuer := webauthn.SignInOrigin(s.Cfg.BaseURL, ""); {
+	case mode != "form_post":
+		sendBack("invalid_request", "the response_mode of a tool is form_post", "response_mode", mode)
+	case callback.Hostname() == "::1":
+		// A browser takes no IPv6 address in a page's policy, and holds the form back.
+		// The person would touch their passkey for an answer that never arrives.
+		sendBack("invalid_request", "a browser sends no form from the page to an IPv6 address, and one to 127.0.0.1")
+	case state == "" || state != strings.TrimSpace(state):
+		// The way back trims it, and the tool compares what comes back with its own.
+		sendBack("invalid_request", "a tool must send a state, with no white space around it")
+	case len(q["resource"]) > 1 || q.Get("resource") != "":
+		sendBack("invalid_target", "a tool connects to no resource", "resource", strings.Join(q["resource"], " "))
+	case !webauthn.OnHost(issuer, r.Host):
+		http.Redirect(w, r, issuer+"/authorize?"+r.URL.RawQuery, http.StatusFound)
+	default:
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy(callback.Scheme+"://"+callback.Host))
+		s.render(w, r, http.StatusOK, "tool", toolPage{
+			Instance:        s.instanceName(),
+			Tool:            cmp.Or(identity.ShownName(client.Name), client.ClientId),
+			ClientID:        client.ClientId,
+			Callback:        q.Get("redirect_uri"),
+			State:           state,
+			Challenge:       q.Get("code_challenge"),
+			ChallengeMethod: q.Get("code_challenge_method"),
+			Cancel:          s.withError(callback, "access_denied", state),
+		})
+	}
+}
+
 // repeated is the name of a parameter that comes more than once, or "". A
 // resource may: that is how a request asks for several (RFC 8707), and
-// requestedDoor is what refuses it.
+// requestedDoor is what refuses it, or answerTool.
 func repeated(q url.Values) string {
 	for _, name := range slices.Sorted(maps.Keys(q)) {
 		if len(q[name]) > 1 && name != "resource" {
@@ -170,15 +220,18 @@ func startOf(value string) string {
 	return strings.ToValidUTF8(value[:most], "") + "..."
 }
 
-// withError is the callback with an error, the assistant's state and, as iss, who
-// answers added to its query (RFC 6749, section 4.1.2.1, and RFC 9207). That is
-// the issuer as OAuthServerMetadata has it. The page is served with assistants on
-// alone, and iss is announced with them, so this always names it.
+// withError is the callback with an error and the client's state added to its query
+// (RFC 6749, section 4.1.2.1). With assistants on it also says who answers, as iss: that
+// is the issuer as OAuthServerMetadata has it, which announces iss then (RFC 9207).
+//
+// An answer with a code is built by buildClientCallback in component/identity/http.
 func (s *Server) withError(callback *url.URL, code, state string) string {
 	u := *callback
 	q := u.Query()
 	q.Set("error", code)
-	q.Set("iss", s.Cfg.BaseURL)
+	if s.Cfg.AssistantsOn() {
+		q.Set("iss", s.Cfg.BaseURL)
+	}
 	if state != "" {
 		q.Set("state", state)
 	}

@@ -117,7 +117,8 @@ func (s *Server) browserEmail(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unavailable", 401)
 			return
 		}
-		subject := browserSessionSubject{UserId: user.ID, Email: user.PrimaryEmail, lookup: func(context.Context) (*identity.UserRow, error) { return user, nil }}
+		subject := browserSessionSubject{UserId: user.ID, Email: user.PrimaryEmail, IdentityId: s.MLVerifier.LetterIdentity(r.Context(), user.ID, user.PrimaryEmail),
+			lookup: func(context.Context) (*identity.UserRow, error) { return user, nil }}
 		if err = s.startBrowserSession(w, r, subject, action); err != nil {
 			http.Error(w, "unavailable", 503)
 			return

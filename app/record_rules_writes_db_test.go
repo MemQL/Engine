@@ -199,15 +199,22 @@ func (r *recordRules) mutationsOf(c *concept.Concept) []*memqlengine.Function {
 }
 
 // mayWrite says whether the declarations let the person write the kind this way
-// at all: some row, with some value.
+// at all: some row, with some value. Whoever may read asks for the deletion of their
+// own account and calls it off, also in a role that writes nothing else.
 func (r *recordRules) mayWrite(p *rulePerson, w aWrite) bool {
 	if w.with == nil || !w.kind.ServerWritten {
 		return r.writes(p, w.kind, nil) && (w.with == nil || r.mayCall(p, w.with))
 	}
-	if !r.holds[p.role+"/create/data"] || !r.mayCall(p, w.with) {
+	if !r.holds[p.role+"/create/data"] && !aboutOwnDeletion(w.with) || !r.mayCall(p, w.with) {
 		return false
 	}
 	return slices.Contains(w.kind.WrittenThrough, w.with.Name) || w.kind.ClusterOwnerWritten && p.role == "owner"
+}
+
+// aboutOwnDeletion says whether a mutation is one of the two about the deletion of
+// whoever calls it.
+func aboutOwnDeletion(fn *memqlengine.Function) bool {
+	return slices.Contains([]string{memqlengine.MutationScheduleMyAccountDeletion, memqlengine.MutationCancelMyScheduledDeletion}, callName(fn))
 }
 
 // lets says whether the declarations let the person leave this row as they did.

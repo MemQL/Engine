@@ -524,7 +524,7 @@ shape user userLegalAcceptance {
 }
 
 /// Full projection of a v1:identity:deviceCode row (RFC 8628). Backs BOTH lookups: the polling
-/// path (by deviceCodeHash) and the verification step at /device (by userCodeHash). The two hashes ARE
+/// path (by deviceCodeHash) and the verification step (by userCodeHash). The two hashes ARE
 /// projected -- they are the lookup keys, they are already digests rather than credentials, and the
 /// caller compares nothing against them; what never exists server-side, and so cannot be projected,
 /// is either plaintext.
@@ -550,9 +550,9 @@ shape deviceCode deviceCodeFull {
   row.createdAt
 }
 
-/// Full projection of a v1:identity:enrolmentToken row. Backs the /enroll redeem path's validation
-/// (expired / already-used / revoked are three DISTINCT rejections, so all three stamps have to
-/// come back on one read) and the passkey-registration authorization that follows it.
+/// Full projection of a v1:identity:enrolmentToken row. Backs the registration of a passkey by a
+/// link: whether the link still works (expired / already-used / revoked are three DISTINCT
+/// rejections, so all three stamps have to come back on one read), and whose passkey it is.
 @row
 shape enrolmentToken enrolmentTokenFull {
   row.id

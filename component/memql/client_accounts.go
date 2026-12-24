@@ -7,6 +7,9 @@ package memql
 // answer for every client account at once. accountAccessState.inAccount is
 // the same answer over one loaded account. The two go through membershipPlace
 // and accountOwnGroup, so they cannot disagree about a row they both see.
+//
+// Whoever asks what a place opens for whoever calls reads it through
+// callerAccountRoles, which says what of it counts on the call.
 
 import (
 	"context"
@@ -65,6 +68,8 @@ func membershipAccountRole(payload map[string]any) auth.AccountRole {
 // clientAccountRoles is every CLIENT account one person is in, keyed by bare
 // account id, with the role that account gave them. It never contains "self":
 // the primary account keeps its cluster-role meaning and is answered by role().
+// It is what the rows say of somebody who is named. What the caller's own place
+// opens is callerAccountRoles' to say.
 //
 // It is read from rows on every request, never from memory one node holds,
 // because a place given on one replica must be seen on the next request to
@@ -83,7 +88,7 @@ func membershipAccountRole(payload map[string]any) auth.AccountRole {
 // a gate that widens, and a caller that would rather refuse can see the note,
 // also one that the memo answers.
 func (e *MemQLEngine) clientAccountRoles(ctx context.Context, userID string) map[string]auth.AccountRole {
-	roles, _ := e.accountRolesForBoundary(ctx, userID)
+	roles, _, _ := e.accountRolesForBoundary(ctx, userID)
 	return roles
 }
 
@@ -94,7 +99,7 @@ type primaryAccess struct {
 	role  auth.AccountRole
 }
 
-func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string) (map[string]auth.AccountRole, primaryAccess) {
+func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string) (map[string]auth.AccountRole, primaryAccess, error) {
 	userID = BareShortId(strings.TrimSpace(userID))
 	entry := &clientRolesEntry{}
 	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
@@ -111,7 +116,87 @@ func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string
 	for k, v := range entry.roles {
 		out[k] = v
 	}
-	return out, entry.primary
+	return out, entry.primary, entry.err
+}
+
+// callerAccountRoles is every client account that whoever calls is in, with what
+// counts there of their place, and what they are to the primary account: the
+// one reader for whatever such a place opens, changes or lets be handled at once.
+//
+// WITH A BADGE A PLACE COUNTS FOR NO MORE THAN THE TERMINAL'S OWN ROLE STANDS FOR
+// (highestPlaceOnCall). A badge acts with the lower of two, its wearer's and the
+// terminal's, and in an account the wearer's is the place that they have there.
+// Their own role on the instance says how high the role on the call is, and does
+// not limit the place, as it does not in their own session. Owning an account
+// counts like a place in it, the primary account too, and owning the instance for
+// nothing: no terminal lends an owner's role (auth.UsableBadgeCeiling).
+//
+// Every role stands for a Viewer's place at least, so this takes nobody out of an
+// account. One that the instance made for itself stands for no higher place,
+// wherever it ranks (accountRoleForClusterRole). What the account named for them
+// (allowedApps) and what was granted to them is theirs with a badge too, and what
+// counts of their place says whether they only read there.
+//
+// In somebody's own session, by a token of their own, in what the server does for
+// them and in a role test all of their place counts. The request's memo holds what
+// the rows say, for the two are the same person and can be asked in one request.
+// What counts is worked out for each actor.
+//
+// A FAILED READ is answered as clientAccountRoles answers it, and returned as well.
+func (e *MemQLEngine) callerAccountRoles(ctx context.Context) (map[string]auth.AccountRole, primaryAccess, error) {
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac == nil {
+		return map[string]auth.AccountRole{}, primaryAccess{}, nil
+	}
+	roles, primary, err := e.accountRolesForBoundary(ctx, ac.UserId)
+	most := highestPlaceOnCall(ctx)
+	primary.role = placeAtMost(primary.role, most)
+	return placesAtMost(roles, most), primary, err
+}
+
+// readCallerAccountRoles is the same for the client accounts, read past the
+// request's memo and with nothing but the error where a read failed, as
+// readClientAccountRoles does it (MayManageClientPerson).
+func (e *MemQLEngine) readCallerAccountRoles(ctx context.Context) (map[string]auth.AccountRole, error) {
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac == nil {
+		return map[string]auth.AccountRole{}, nil
+	}
+	roles, err := e.readClientAccountRoles(ctx, BareShortId(strings.TrimSpace(ac.UserId)))
+	return placesAtMost(roles, highestPlaceOnCall(ctx)), err
+}
+
+// placeOnCall is what counts on this call of a place that the caller was found to
+// have, for a decision that has the account's rows in hand
+// (accountHierarchyDecision).
+func placeOnCall(ctx context.Context, place auth.AccountRole) auth.AccountRole {
+	return placeAtMost(place, highestPlaceOnCall(ctx))
+}
+
+// highestPlaceOnCall is the highest place in an account that counts for whoever
+// calls: with a badge the one that the terminal's own role stands for
+// (auth.BadgeTerminalRole), and for everybody else the Owner's, which is no limit.
+func highestPlaceOnCall(ctx context.Context) auth.AccountRole {
+	if terminal, badge := auth.BadgeTerminalRole(ctx); badge {
+		return accountRoleForClusterRole(string(terminal))
+	}
+	return auth.AccountOwner
+}
+
+// placeAtMost is the lower of a place and the highest that counts. No place stays none.
+func placeAtMost(place, most auth.AccountRole) auth.AccountRole {
+	if auth.AccountRoleRank(place) > auth.AccountRoleRank(most) {
+		return most
+	}
+	return place
+}
+
+// placesAtMost lowers each place in roles so, and returns it.
+func placesAtMost(roles map[string]auth.AccountRole, most auth.AccountRole) map[string]auth.AccountRole {
+	for account, place := range roles {
+		roles[account] = placeAtMost(place, most)
+	}
+	return roles
 }
 
 // readClientAccountRoles is the resolution itself, with a failed read told

@@ -425,6 +425,25 @@ func (e *MemQLEngine) initFromTree(concepts concept.Registry, tree fs.FS, publis
 				"or keep each query to its caller's own rows")
 	}
 
+	// The concepts and the queries that show the rows of one account to people of
+	// another (rowauthz_across_accounts.go). On the report like the ones above, with
+	// the same exception for a mounted bundle, and for a query of the program that a
+	// right or a role of such a bundle opens.
+	mountedAcross := e.reportUnlessMounted(report, tree, "rowAuthz", "contract-gate:rowAuthzAccounts", "the rows of one account are shown to people of another",
+		e.shownAcrossAccounts(context.Background(), tree, all, functionRegistry))
+	if len(mountedAcross) > 0 && e.Component != nil && e.Logger != nil {
+		e.Logger.Warn("DSL declarations of a mounted bundle show the rows of one account to people of another",
+			"component", "memql.engine",
+			"count", len(mountedAcross),
+			"shown", strings.Join(mountedAcross, ", "),
+			"hint", "a role ranks the same in every account. In the folder of MEMQL_DSL_PATH, take rankVisible (with rankStrict and unowned=) or the lower role out of the @rowAuthz of a concept, "+
+				"and write account=\"accountId\" beside owner=\"<field>\" for the people of a row's account, who change it too, "+
+				"or rankFloor=\"admin\" for the administrators where no higher role stands there. "+
+				"@serverWritten keeps the writing to the server, and @serverWritten(clusterOwner) to the owner of the instance. "+
+				"Give a query about other people @requiresRank(\"admin\"), or keep it to its caller's own rows, or take the right from the role and leave it to the administrators or those above them. "+
+				"A query that is listed in a file of seeds is opened by a right or a role that stands there: on this instance that role ranks below the administrators")
+	}
+
 	// `@belongsTo` across concepts (belongs_to.go). One concept's declaration
 	// is checked where that concept is built; what is left needs every concept
 	// at once -- the concept a `via` follows has to exist, has to be one whose

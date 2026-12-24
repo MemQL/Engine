@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -204,4 +205,141 @@ func TestTheAdapterJudgesEverybodyWhenItsEngineCannotSay(t *testing.T) {
 	if !(engineAdapter{}).ClientBoundaryJudges(callerCtx("u-member", auth.RoleWriter)) {
 		t.Fatal("an adapter whose engine cannot say whom the client boundary judges answered not judged")
 	}
+}
+
+// badgeCtx is somebody's badge at a terminal: they act with the lower of the two roles.
+func badgeCtx(userID string, role, terminal auth.Role) context.Context {
+	claims := map[string]any{"sub": userID, "class": auth.ForwardedClassBadge, "role": string(role), "role_ceiling": string(terminal)}
+	return auth.ContextWithToken(auth.ContextWithAccess(context.Background(), auth.FallbackFromClaims(claims)), &auth.TokenInfo{Subject: userID})
+}
+
+var errConnectionLost = errors.New("the connection was lost")
+
+// unreadRights answers who is in which group and what was granted to whom, or cannot read it.
+// A reader of memberships says that by what it notes, as the engine's does.
+type unreadRights struct {
+	groups              []string
+	memberships, grants bool // the read fails
+}
+
+func (r unreadRights) ActiveGroupIdsForUser(ctx context.Context, _ string) []string {
+	if r.memberships {
+		auth.NoteReadFailure(ctx, errConnectionLost)
+		return nil
+	}
+	return r.groups
+}
+
+func (r unreadRights) ActiveGrantsForUser(context.Context, string) ([]auth.Grant, error) {
+	if r.grants {
+		return nil, errConnectionLost
+	}
+	return nil, nil
+}
+
+func (r unreadRights) ActiveGrantsForGroups(ctx context.Context, _ []string) ([]auth.Grant, error) {
+	return r.ActiveGrantsForUser(ctx, "")
+}
+
+// unreadJudge cannot read whom the client boundary judges, and judges then, as the engine does.
+type unreadJudge struct{ rosterAnswer }
+
+func (unreadJudge) ClientBoundaryJudges(ctx context.Context) bool {
+	auth.NoteReadFailure(ctx, errConnectionLost)
+	return true
+}
+
+// WHAT CANNOT BE READ IS NO REFUSAL. Whoever asks for a group's people while a read behind
+// the answer fails hears that it could not be checked just now, and never that they may not.
+// What was read and says no is a refusal in its own words. A person's own session whom the
+// roles let through stands by them when only the grants cannot be read, as at every gate
+// (auth.grantsFor); a badge is held to everything that could take it away.
+func TestGroupPeopleThatCannotBeReadSaysToTryAgain(t *testing.T) {
+	person := adminCtx()
+	badge := badgeCtx("u-owner", auth.RoleOwner, auth.RoleAdmin)
+	fixture := func(t *testing.T, rights unreadRights) *stubEngine {
+		t.Helper()
+		_, stub := newFixture(t)
+		stub.members["acct-alpha"] = []any{map[string]any{"id": "m-1", "groupId": "acct-alpha", "userId": "u-dev", "status": StatusActive}}
+		stub.users["u-dev"]["active"] = true
+		memberships, grants := auth.InstalledMembershipSource(), auth.InstalledGrantSource()
+		auth.SetMembershipSource(rights)
+		auth.SetGrantSource(rights)
+		t.Cleanup(func() { auth.SetMembershipSource(memberships); auth.SetGrantSource(grants) })
+		return stub
+	}
+	ask := func(ctx context.Context, engine Engine) (int, error) {
+		people, err := New(engine, func(string, ...any) {}).handleGroupPeople(ctx, map[string]any{"groupId": "acct-alpha"}, 0)
+		return len(people), err
+	}
+	listed := func(t *testing.T, ctx context.Context, engine Engine) {
+		t.Helper()
+		if people, err := ask(ctx, engine); err != nil || people != 1 {
+			t.Fatalf("%d people, %v; want the one there is", people, err)
+		}
+	}
+	tryAgain := func(t *testing.T, ctx context.Context, engine Engine) {
+		t.Helper()
+		_, err := ask(ctx, engine)
+		var unread *memql.BuiltinRefusal
+		if !errors.As(err, &unread) || unread.Status != 14 || unread.Code != "group_check_unavailable" || RefusalCode(err) != unread.Code || !strings.Contains(err.Error(), "try again") {
+			t.Fatalf("got %v, want to be told to try again", err)
+		}
+	}
+	refused := func(t *testing.T, ctx context.Context, engine Engine) {
+		t.Helper()
+		if _, err := ask(ctx, engine); RefusalCode(err) != CodeCapabilityMissing {
+			t.Fatalf("got %v, want %s", err, CodeCapabilityMissing)
+		}
+	}
+	seen := func(engine Engine) Engine { return rosterAnswer{Engine: engine, seesPeople: true} }
+
+	for _, query := range []string{"groupById", "groupsForAccount", "membersOfGroup", "userByIdSystem"} {
+		t.Run("a row: "+query, func(t *testing.T) {
+			stub := fixture(t, unreadRights{})
+			for _, ctx := range []context.Context{person, badge} {
+				listed(t, ctx, seen(stub))
+				tryAgain(t, ctx, seen(failsToRead{stub, query}))
+			}
+		})
+	}
+	t.Run("which groups they are in", func(t *testing.T) {
+		refused(t, memberCtx(), seen(fixture(t, unreadRights{})))
+		tryAgain(t, memberCtx(), seen(fixture(t, unreadRights{memberships: true})))
+		listed(t, person, seen(fixture(t, unreadRights{memberships: true})))
+		tryAgain(t, badge, seen(fixture(t, unreadRights{memberships: true})))
+	})
+	t.Run("what was granted to them", func(t *testing.T) {
+		in := []string{"acct-alpha"}
+		refused(t, memberCtx(), seen(fixture(t, unreadRights{groups: in})))
+		tryAgain(t, memberCtx(), seen(fixture(t, unreadRights{groups: in, grants: true})))
+		listed(t, person, seen(fixture(t, unreadRights{grants: true})))
+		tryAgain(t, badge, seen(fixture(t, unreadRights{grants: true})))
+	})
+	t.Run("whom the boundary judges", func(t *testing.T) {
+		stub := fixture(t, unreadRights{})
+		for _, ctx := range []context.Context{person, badge} {
+			refused(t, ctx, rosterAnswer{Engine: stub})
+			tryAgain(t, ctx, unreadJudge{rosterAnswer{Engine: stub}})
+		}
+		listed(t, person, unreadJudge{rosterAnswer{Engine: stub, seesPeople: true}})
+		tryAgain(t, badge, unreadJudge{rosterAnswer{Engine: stub, seesPeople: true}})
+	})
+	t.Run("the account says for itself that it cannot be read", func(t *testing.T) {
+		stub := fixture(t, unreadRights{})
+		unread := &memql.BuiltinRefusal{Status: 14, Code: "account_access_unavailable", Sentence: "try again"}
+		for _, ctx := range []context.Context{person, badge} {
+			if _, err := ask(ctx, rosterAnswer{Engine: stub, refusal: unread}); err != error(unread) {
+				t.Fatalf("got %v, want the account's own answer", err)
+			}
+		}
+	})
+	t.Run("whoever has left asks for nothing any more", func(t *testing.T) {
+		stub := fixture(t, unreadRights{})
+		gone, leave := context.WithCancel(person)
+		leave()
+		if _, err := ask(gone, seen(failsToRead{stub, "groupById"})); err == nil || RefusalCode(err) != "" {
+			t.Fatalf("got %v, want the failure itself", err)
+		}
+	})
 }

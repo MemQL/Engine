@@ -125,7 +125,7 @@ var asksOfAnybody = []aLine{
 
 // WHOEVER HOLDS THEIR BADGE TO A TERMINAL is who they are, and may do what the terminal's
 // role may and no more. So what is theirs is theirs there too, and any call that has an
-// answer for that role has it for them. Two lists say what is otherwise.
+// answer for that role has it for them, about an account and its people as well.
 
 // notWithABadge are the calls that have no answer for whoever comes with a badge, and why.
 var notWithABadge = []aLine{
@@ -138,24 +138,6 @@ var notWithABadge = []aLine{
 			"rbac.roleDeactivate", "rbac.roleUpdate",
 		})},
 	{why: "it is about the session that somebody has signed in to", calls: []string{"accounts.accountSwitch", "accounts.myAccounts"}},
-}
-
-// byPlace are the calls that show an account to somebody by their place in it, which is
-// theirs at every terminal, and at whose terminals they do.
-var byPlace = []aLine{
-	{everybody, "it asks for that alone", []string{"accounts.accountAccess", "accounts.accountOwnerChangePreview"}},
-	{staff, "it asks for the right to change groups as well", []string{"identity.groupPeople"}},
-}
-
-// asWhom is somebody as a call counts them: with a badge by the terminal's role, and where
-// it goes by their place in an account by their own.
-func (r *recordRules) asWhom(p *rulePerson, what string) *rulePerson {
-	if !p.badge || about(what, byPlace) == nil {
-		return p
-	}
-	themselves := *p
-	themselves.role = fmt.Sprint(r.held[p.user].at("role"))
-	return &themselves
 }
 
 // namesOf are the names of what a logic or a builtin does, each of which is called by
@@ -504,7 +486,7 @@ func inParts(t *testing.T, parts int) {
 		return true
 	})
 	slices.Sort(names)
-	for _, line := range slices.Concat(answersOnly, asksOfAnybody, notWithABadge, byPlace) {
+	for _, line := range slices.Concat(answersOnly, asksOfAnybody, notWithABadge) {
 		for _, what := range line.calls {
 			assert.True(t, slices.Contains(names, what), "a line is about %s, and there is no such call", what)
 		}
@@ -640,15 +622,15 @@ func (c *calling) byEverybody(t *testing.T) {
 // everybody who may call it by what is declared where it has none.
 func (c *calling) answersWhomItIsFor(t *testing.T, may []*rulePerson) {
 	t.Helper()
-	line, noBadge, place := about(c.what, answersOnly), about(c.what, notWithABadge), about(c.what, byPlace)
+	line, noBadge := about(c.what, answersOnly), about(c.what, notWithABadge)
 	for _, p := range c.askers {
 		answered := c.answered.seen[c.what+", as the "+p.who()]
-		if p.badge && (noBadge != nil || place != nil && !place.names(p)) {
-			assert.False(t, answered, "%s, as the %s: it was answered, and it is not for a badge there", c.what, p.who())
+		if p.badge && noBadge != nil {
+			assert.False(t, answered, "%s, as the %s: it was answered, and it is not for a badge", c.what, p.who())
 			continue
 		}
 		switch {
-		case line != nil && answered != line.names(c.asWhom(p, c.what)):
+		case line != nil && answered != line.names(p):
 			t.Errorf("%s, as the %s: answered: %t, and it is for these alone: %q, because %s", c.what, p.who(), answered, line.whom, line.why)
 		case line == nil && answered != slices.Contains(may, p):
 			t.Errorf("%s, as the %s: answered: %t, and no line of answersOnly says whom it is for", c.what, p.who(), answered)
@@ -804,18 +786,17 @@ type answers struct {
 // add judges what an answer shows somebody.
 func (a *answers) add(c *calling, t *testing.T, p *rulePerson, got asked) {
 	t.Helper()
-	is := c.asWhom(p, c.what)
 	if !slices.Contains(c.calls[p], got.statement) {
-		c.judge(t, is, c.what+", called with more around it", c.fn, got, nil)
+		c.judge(t, p, c.what+", called with more around it", c.fn, got, nil)
 		return
 	}
-	c.judge(t, is, c.what, c.fn, got, nil)
+	c.judge(t, p, c.what, c.fn, got, nil)
 	got.refused = saysNo(got.ruleAnswer)
 	switch {
 	case got.refused == "":
 		a.had = true
 		c.answered.note(c.what + ", as the " + p.who())
-		if whom := c.stranger(is, got.statement); whom != "" && !about(c.what, asksOfAnybody).names(is) {
+		if whom := c.stranger(p, got.statement); whom != "" && !about(c.what, asksOfAnybody).names(p) {
 			t.Errorf("%s, as the %s over %s: %s was answered, and %s is not theirs to ask about: %s", c.what, p.who(), got.route, got.statement, whom, got.text)
 		}
 	case a.accident == "" && !namesARule(got.refused) && !refusesItself.MatchString(got.refused):

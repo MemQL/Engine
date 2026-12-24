@@ -71,21 +71,18 @@ import (
 const envAllowInsecureBootstrap = "MEMQL_IDENTITY_ALLOW_INSECURE_BOOTSTRAP"
 
 // NodeBootstrapRequest is the JSON body for POST /node/bootstrap.
-// NodeId + NodeType are required for the default class="node" path;
-// the minted JWT binds to them via the standard NodeIssueInput.
-//
-// memql#342 extended the endpoint with an optional TokenClass so a
-// second credential class could self-bootstrap through the same
-// surface + bootstrap secret. Backward-compatible: an empty
-// TokenClass falls back to the original class="node" mint path.
+// TokenClass says whose credential is minted, and with it which of the
+// other fields are required: NodeId + NodeType for a node's, which the
+// minted JWT binds to via the standard NodeIssueInput, and
+// OwnerUserId + SessionId for that of an app's run.
 type NodeBootstrapRequest struct {
 	// NodeId is required on the class="node" path.
 	NodeId string `json:"nodeId"`
 	// NodeType is required on the class="node" path.
 	NodeType string `json:"nodeType"`
-	// TokenClass selects the JWT class to mint. Empty or "node"
-	// preserves the pre-#342 behavior; "app_session" mints the
-	// local-apps back-channel credential.
+	// TokenClass selects the JWT class to mint. "node" is a node's, and
+	// what an empty one means; "app_session" mints the local-apps
+	// back-channel credential. Any other is refused.
 	TokenClass string `json:"tokenClass,omitempty"`
 	// OwnerUserId is the v1:identity:user this app-session credential
 	// ACTS AS. Required when TokenClass="app_session"; ignored
@@ -104,11 +101,12 @@ type NodeBootstrapRequest struct {
 }
 
 // appSessionCredentialMaxTTL is the hard ceiling on an app-session back-channel
-// credential, applied whatever the delegation policy asks for. A run that
-// outlives it is handed a REPLACEMENT rather than being given a longer-lived
-// bearer up front: the file the cockpit writes it into lives on somebody's
-// laptop, so shortening the window it is worth anything is the only mitigation
-// that needs nobody to act.
+// credential, applied whatever the delegation policy asks for. A run that takes
+// longer is not given a longer-lived bearer up front: the file the cockpit writes
+// it into lives on somebody's laptop, so shortening the window it is worth anything
+// is the only mitigation that needs nobody to act. The run's stream ends with the
+// credential. To go on it needs another one, which is asked for here like the
+// first, and it opens a new stream with that.
 const appSessionCredentialMaxTTL = 8 * time.Hour
 
 // appSessionCredentialDefaultTTL is used when the caller asks for
@@ -428,7 +426,7 @@ func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Re
 // delegated app as it does to that person, with their own role.
 //
 // So the bootstrap secret buys a person's authority here, where the
-// `node` path gives a machine's. Four things narrow that:
+// `node` path gives a machine's. Five things narrow that:
 //
 //  1. The named user must EXIST and be ACTIVE. A forged or mistyped id
 //     mints nothing, so the credential is always attributable to a
@@ -437,7 +435,7 @@ func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Re
 //  2. The lifetime is CAPPED at appSessionCredentialMaxTTL whatever
 //     the caller asks for. The bearer ends up in a file on somebody's
 //     laptop; shortening the window it is worth anything is the only
-//     mitigation that needs nobody to act.
+//     mitigation that needs nobody to act. An open stream ends with it.
 //  3. The MESSAGES its stream may send are pinned by the
 //     machine-credential interceptor (component/grpc): a statement, a
 //     subscription, the list of concepts, the caller's own access, and
@@ -450,7 +448,12 @@ func (s *Server) requireSecureBootstrapRequest(w http.ResponseWriter, r *http.Re
 //     the WebSocket open such a stream with the token, and a route
 //     behind the sign-in check (verifier.HTTPMiddleware) finds the
 //     person's id and the class, and no role.
-//  4. Every mint is audited with the session id as the label, so a
+//  4. It CHANGES NOBODY'S RIGHTS, whatever the person's role is: no
+//     role, group, place in an account, grant, invitation or person,
+//     and no credential, the person's own included. A statement or an
+//     operation that would is refused on every node that carries it
+//     out (auth.MayChangeAuthority).
+//  5. Every mint is audited with the session id as the label, so a
 //     leaked bearer traces back to the run that was handed it.
 //
 // An operator who does not want this path at all leaves

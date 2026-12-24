@@ -101,7 +101,12 @@ func (d *assistantDoor) at(r *http.Request) (door doorway, ok bool, err error) {
 	if !ok {
 		return doorway{}, false, nil
 	}
+	// accountAt takes a port and a dot off once more. So it would find a door
+	// for a host with two of either, and the answer would repeat the one left.
 	host := frontdoor.AccountRoleHost(frontdoor.AccountRoleAPI, name)
+	if hostName(host) != host {
+		return doorway{}, false, nil
+	}
 	account, err := d.accountAt(r.Context(), host)
 	if account == "" {
 		return doorway{}, false, err
@@ -160,9 +165,9 @@ func (a *App) checkDoorRoute(pattern string) error {
 }
 
 // checkDoorPath refuses a door whose path something else on the node has: one
-// the node leaves open, or one another route answers. Nobody gets round the
-// door's own check there; the address is wrong all the same, and an assistant
-// let in could be answered by a route that is not the door's.
+// the node leaves open, or one another route answers. Each route keeps its own
+// check there (appRouteSurface), so nobody gets round one. The address is wrong
+// all the same: some of what is sent to it would never come to the door.
 func (a *App) checkDoorPath() error {
 	if a.assistantDoor == nil {
 		return nil
@@ -177,9 +182,9 @@ func (a *App) checkDoorPath() error {
 		}
 	}
 	for _, served := range a.middlewareRoutes {
-		// The gateway takes any path that ends in its own, ahead of the routes.
-		if strings.HasSuffix(path, served) {
-			return taken("the node answers every path that ends in " + served)
+		// The gateway answers ahead of the routes, by this comparison.
+		if strings.EqualFold(path, served) || strings.HasSuffix(path, served) {
+			return taken("the node's gateway, at " + served + ", answers there")
 		}
 	}
 	for _, pattern := range a.registeredRoutes {

@@ -90,8 +90,8 @@ const (
 	// DefaultServiceAccountTokenTTLSeconds is the lifetime of issued
 	// class="service_account" tokens (#691, deployment-v2 Phase 3). Short by
 	// design: the machine principal (deploy gate / automation) mints one per
-	// run, so a leaked synthetic credential expires quickly. Rotate by minting
-	// fresh; no refresh path.
+	// run, so one that leaks is soon worth nothing. Rotate by minting fresh;
+	// no refresh path.
 	DefaultServiceAccountTokenTTLSeconds = 60 * 60 // 1 hour
 
 	// DefaultBadgeGrantTTLSeconds is the lifetime of issued
@@ -239,7 +239,8 @@ type RegisteredClient struct {
 	// Name is a human-friendly display name for consent UI (e.g. "Notes").
 	// The settings give it to a configured client, and a
 	// dynamically-registered one has its RFC 7591 client_name. Empty when
-	// neither gave one: a page then calls an assistant by its label.
+	// neither gave one: a page then calls an assistant by its label, and a tool
+	// on the person's own computer by its client id.
 	Name string `json:"name,omitempty"`
 	// MaxActiveSessions is how many live sessions one person may hold in
 	// this client; zero is no limit. Whoever registers the client sets it,
@@ -994,15 +995,43 @@ func (c Config) FindClient(clientId string) *RegisteredClient {
 //
 //	If a registered URI is a loopback redirect (host = 127.0.0.1 /
 //	::1 / localhost) AND it has no explicit port, an incoming URI
-//	matches when its scheme + host + path agree -- the port is
-//	allowed to vary. This is what lets a native client (the cockpit)
-//	listen on an ephemeral loopback port and still get its callback
-//	through the OAuth code-flow validator.
+//	matches when its scheme + path agree and its host is one of
+//	those names too, whichever -- the port is allowed to vary. This
+//	is what lets a native client (the cockpit) listen on an
+//	ephemeral loopback port and still get its callback through the
+//	OAuth code-flow validator. An assistant's URI has to be the
+//	registered one in everything but its port.
 //
 // No wildcards, no prefix matching, no path-only matching. Production
 // (non-loopback) URIs always go through exact-match.
 func (c Config) AllowsRedirectURI(clientId, uri string) bool {
 	return clientAllowsRedirectURI(c.FindClient(clientId), uri)
+}
+
+// LocalTool returns the client of a tool: a program on the person's own computer that
+// may send them to the sign-in node's page. The settings name it as an ordinary client,
+// and they list the callback it asks with. That is http on this computer, with the port
+// at which the tool waits for its answer. An assistant is no tool, whatever its
+// callback, and neither is a client that registered itself: it is not looked for.
+//
+// Where the settings leave the port to the tool, the callback is the listed one to the
+// letter but for its port, so a link to the page brings no query of its own into it,
+// such as another iss. And whatever the settings list, it has no user and no fragment
+// (RFC 6749, section 3.1.2), and a host as a browser writes it.
+func (c Config) LocalTool(clientID, redirectURI string) (RegisteredClient, bool) {
+	client := c.FindClient(clientID)
+	if client == nil || client.Assistant != "" || !listsRedirectURI(client.RedirectURIs, redirectURI, true) {
+		return RegisteredClient{}, false
+	}
+	u, err := url.Parse(redirectURI)
+	if err != nil || u.Scheme != "http" || !IsLoopbackHost(u.Hostname()) || u.Port() == "" ||
+		u.User != nil || strings.Contains(redirectURI, "#") {
+		return RegisteredClient{}, false
+	}
+	if _, err := ValidateCORSOrigin(u.Scheme + "://" + u.Host); err != nil {
+		return RegisteredClient{}, false
+	}
+	return *client, true
 }
 
 // clientAllowsRedirectURI applies the redirect-URI matcher to a single
@@ -1011,23 +1040,26 @@ func (c Config) AllowsRedirectURI(clientId, uri string) bool {
 // to DB-backed (dynamically-registered) clients via the unified resolver
 // (see client_resolver.go). nil client never matches.
 func clientAllowsRedirectURI(client *RegisteredClient, uri string) bool {
-	if client == nil {
-		return false
-	}
+	return client != nil && listsRedirectURI(client.RedirectURIs, uri, client.Assistant != "")
+}
+
+// listsRedirectURI is that matcher over the redirect URIs a client lists. Its
+// exception compares a scheme and a path. With toTheLetter the URI is a listed
+// one in everything but its port: the callback of an assistant, or of a tool
+// (LocalTool).
+func listsRedirectURI(listed []string, uri string, toTheLetter bool) bool {
 	candidate, err := url.Parse(uri)
 	if err != nil {
 		return false
 	}
-	for _, registered := range client.RedirectURIs {
+	for _, registered := range listed {
 		if registered == uri {
 			return true
 		}
 		if !matchesLoopbackAnyPort(registered, candidate) {
 			continue
 		}
-		// The exception compares a scheme and a path. An assistant's callback
-		// is the registered one to the letter, but for its port.
-		if client.Assistant == "" || strings.Replace(uri, ":"+candidate.Port(), "", 1) == registered {
+		if !toTheLetter || strings.Replace(uri, ":"+candidate.Port(), "", 1) == registered {
 			return true
 		}
 	}
@@ -1049,10 +1081,10 @@ func matchesLoopbackAnyPort(registered string, candidate *url.URL) bool {
 	if r.Port() != "" {
 		return false
 	}
-	if !isLoopbackHost(r.Hostname()) {
+	if !IsLoopbackHost(r.Hostname()) {
 		return false
 	}
-	if !isLoopbackHost(candidate.Hostname()) {
+	if !IsLoopbackHost(candidate.Hostname()) {
 		return false
 	}
 	return r.Scheme == candidate.Scheme && r.Path == candidate.Path

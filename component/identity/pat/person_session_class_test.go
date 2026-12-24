@@ -54,7 +54,7 @@ func TestVerifyTokenAnswersOnlyForAPersonsOwnSessionJWT(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, token string }{
 		{"an app_session token", must(iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{Subject: person, Label: "app-session:run-1"}, now))},
-		{"a badge token", must(iss.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{UserId: person, RoleCeiling: "owner", BadgeIdentityId: "v1:identity:identity:bdg-class"}, now))},
+		{"a badge token", must(iss.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{UserId: person, RoleCeiling: "developer", BadgeIdentityId: "v1:identity:identity:bdg-class"}, now))},
 		{"a service_account token", must(iss.IssueServiceAccountAccessToken(identity.ServiceAccountIssueInput{Subject: "system:deploy-gate", Label: "deploy-gate"}, now))},
 		{"a node token", must(iss.IssueNodeAccessToken(identity.NodeIssueInput{IdentityId: "v1:identity:identity:node-token-1", NodeId: "bff-1", NodeType: "bff"}, now))},
 		{"a token of a class nobody defined", must(iss.IssueAccessToken(identity.IssueInput{UserId: person, SessionId: "sess-pat-1", Role: "owner", Class: "a-class-nobody-defined"}, now))},

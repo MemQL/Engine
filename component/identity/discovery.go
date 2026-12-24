@@ -200,7 +200,7 @@ func normalizeDialEndpoint(raw string) string {
 	case "http", "ws":
 		return host + ":" + plaintextDialPort
 	}
-	if isLoopbackHost(strings.Trim(host, "[]")) {
+	if IsLoopbackHost(strings.Trim(host, "[]")) {
 		return host + ":" + plaintextDialPort
 	}
 	return host + ":443"
@@ -338,11 +338,11 @@ func isHTTPS(raw string) bool {
 	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "https://")
 }
 
-// isLoopbackHost reports whether the given host is a loopback name.
-// Used by AllowsRedirectURI / pickOAuthCtx for RFC 8252-style
-// loopback-redirect-with-arbitrary-port matching.
-func isLoopbackHost(h string) bool {
-	switch strings.ToLower(strings.TrimSpace(h)) {
+// IsLoopbackHost reports whether a host, as url.URL's Hostname gives it, is this
+// computer: one of the names that a redirect URI there has (RFC 8252, section 7.3).
+// Whoever has to know which hosts those are asks here.
+func IsLoopbackHost(h string) bool {
+	switch strings.ToLower(h) {
 	case "127.0.0.1", "::1", "localhost":
 		return true
 	}

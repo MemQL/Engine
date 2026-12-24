@@ -215,7 +215,9 @@ type constructProblem struct {
 	concept string
 	err     *gateLoadRefusal
 	// construct and file are the registry key and the file of the mutation or
-	// query it is about. Empty where the concept's own declaration is wrong.
+	// query it is about. Empty where the concept's own declaration is wrong, but
+	// for one that a mounted bundle is told of: the concept's id and its file. A
+	// query that a right or a role of such a bundle opens has the file with that.
 	construct, file string
 }
 

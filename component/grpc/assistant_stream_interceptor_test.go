@@ -61,9 +61,13 @@ type doorServer struct {
 
 func newDoorServer(t *testing.T, change ...func(*Server)) *doorServer {
 	t.Helper()
-	t.Setenv("MEMQL_GRPC_TLS_CERT_FILE", "")
-	t.Setenv("MEMQL_GRPC_TLS_KEY_FILE", "")
-	d := &doorServer{streamStandingFixture: newStreamStandingFixture(t), log: &logLines{}}
+	return newStreamStandingFixture(t).served(t, change...)
+}
+
+// served is a doorServer that goes by the fixture's keys and rows.
+func (f *streamStandingFixture) served(t *testing.T, change ...func(*Server)) *doorServer {
+	t.Helper()
+	d := &doorServer{streamStandingFixture: f, log: &logLines{}}
 	logger := d.log.logger()
 	chain := NewAnonymousStreamInterceptor(NewServiceAccountStreamInterceptor(
 		NewOperatorAwareStreamInterceptor(verifier.StreamInterceptor(d.v, logger), logger), d.v, logger), true, logger)

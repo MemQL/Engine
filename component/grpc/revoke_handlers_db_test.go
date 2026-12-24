@@ -562,6 +562,72 @@ func TestWhoeverIsOutSignsNobodyOut(t *testing.T) {
 	}
 }
 
+// A SESSION THAT MOVED ENDS AS WELL. Its person chose another account in another tab. The
+// stream that they sign out on finds that out by the message itself, and closes for it. An
+// ending goes by no account, so it is carried out first.
+func TestWhoeverSignsOutIsSignedOutThoughTheirSessionMoved(t *testing.T) {
+	f := newRevokeFixture(t)
+	for _, tc := range []struct {
+		name        string
+		ask         func(sess *streamSession, other string) error
+		here, other bool // which of the two is over then
+	}{
+		{name: "this device", ask: endThisDevice, here: true},
+		{name: "one session", ask: endOneSession, other: true},
+		{name: "everywhere", ask: endEverywhere, here: true, other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := f.person(t)
+			here, token := f.signIn(t, user)
+			other, _ := f.signIn(t, user)
+			accounts := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{here: {Account: "a", SetBy: auth.SessionAccountChosen}}}
+			f.svc.sessionAccountSource = accounts
+			sess, cs := f.streamOn(t, token)
+			sess.callerContext()
+			accounts.answers[here] = auth.SessionAccount{Account: "b", SetBy: auth.SessionAccountChosen}
+			backdate(sess)
+
+			require.NoError(t, tc.ask(sess, other))
+
+			assert.True(t, succeeded(cs.lastSent()), "the answer: %v", cs.lastSent())
+			assert.Equal(t, tc.here, f.revoked(t, here), "this device")
+			assert.Equal(t, tc.other, f.revoked(t, other), "the other session")
+			assert.Equal(t, tc.here, len(f.trail(t, here)) == 1, "this device, on the trail")
+			assert.Equal(t, tc.other, len(f.trail(t, other)) == 1, "the other session, on the trail")
+			assert.True(t, isAccountSwitched(endedAs(t, sess)), "what the stream ends with")
+		})
+	}
+}
+
+// SO DOES ONE WHOSE STREAM IS CLOSING ALREADY. It has heard of the other account and waits
+// for a request in flight. Of what comes meanwhile the ending is carried out, and nothing else.
+func TestASignOutCountsOnAStreamThatIsClosing(t *testing.T) {
+	f := newRevokeFixture(t)
+	f.svc.sessionAccountSource = &fakeSessionAccounts{}
+	here, token := f.signIn(t, f.person(t))
+	ctx, closeTab := context.WithCancel(f.tokens.admitted(t, context.Background(), token))
+	defer closeTab()
+	tab := &bindingStream{captureStream: &captureStream{ctx: ctx}, first: executeQueryEnvelope("first"), extra: make(chan *memqlv1.MemqlClientMessage, 2)}
+	done := make(chan error, 1)
+	go func() { done <- f.svc.Stream(tab) }()
+	require.Eventually(t, func() bool { return f.svc.sessionStreams.size() == 1 }, 10*time.Second, 5*time.Millisecond, "the stream bound no account")
+	f.svc.sessionStreams.streams(here)[0].activeRequests.Store("in flight", context.CancelFunc(func() {}))
+
+	f.svc.closeSessionStreams(here)
+	tab.extra <- executeQueryEnvelope("late")
+	tab.extra <- &memqlv1.MemqlClientMessage{MessageId: "out", Payload: &memqlv1.MemqlClientMessage_RevokeCurrentSession{RevokeCurrentSession: &memqlv1.RevokeCurrentSessionMsg{}}}
+
+	err, ended := awaitStreamEnd(t, done, 20*time.Second)
+	require.True(t, ended, "the stream did not close")
+	assert.True(t, isAccountSwitched(err), "what the stream ends with: %v", err)
+	assert.Equal(t, AccountSwitchedReason, tab.closeReason())
+	assert.True(t, tab.lastSent().GetRevokeCurrentSessionResult().GetSuccess(), "the answer: %v", tab.lastSent())
+	assert.True(t, f.revoked(t, here), "the session stands, though its person signed out")
+	for _, sent := range tab.sent {
+		assert.NotEqual(t, "late", sent.GetCorrelateTo(), "it was carried out in the account that the session has left")
+	}
+}
+
 // AN ENDED SESSION IS ON THE AUDIT TRAIL, as it is after POST /auth/logout: who ended it,
 // which one, why and from where. Once: whoever asks again ends nothing.
 func TestAnEndedSessionIsOnTheTrail(t *testing.T) {

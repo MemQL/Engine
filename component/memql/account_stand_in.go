@@ -216,7 +216,7 @@ func accountInRowEngine(ctx context.Context) *MemQLEngine {
 }
 
 // operatorClientAccounts is the caller's client accounts for the account-row
-// arm: an organization operator's clientAccountRoles, nothing for anyone
+// arm: an organization operator's callerAccountRoles, nothing for anyone
 // else. Non-operators are decided by the organization boundary and staff by
 // accountsStaff; the arm exists only for the operators the declared tier
 // binds, so asking for anyone else would only cost a read. A synthetic actor
@@ -226,12 +226,14 @@ func (e *MemQLEngine) operatorClientAccounts(ctx context.Context) map[string]aut
 	if e == nil || ac == nil || ac.Synthetic || strings.TrimSpace(ac.UserId) == "" || !organizationOperator(ctx) {
 		return map[string]auth.AccountRole{}
 	}
-	return e.clientAccountRoles(ctx, ac.UserId)
+	places, _, _ := e.callerAccountRoles(ctx)
+	return places
 }
 
 // accountInRowAdmits is the row gate's half of the account-row arm: an
 // organization operator who is in a client account reads that account's row,
-// and writes it at Developer or above (the role the account gave them). The
+// and writes it at Developer or above (the role the account gave them, as it
+// counts on the call). The
 // SQL half is AccountScopeExpression.InAccount; both read
 // operatorClientAccounts, so they agree on every row.
 func accountInRowAdmits(ctx context.Context, id string, write bool) bool {

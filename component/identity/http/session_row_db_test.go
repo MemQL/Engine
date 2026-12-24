@@ -64,6 +64,18 @@ func TestWhatASignInLeavesOnItsSession(t *testing.T) {
 			},
 			map[string]any{"source": "oidc_cookie", "clientId": "", "identityId": ""},
 		},
+		"in the browser, with what it names": {
+			func(e *exchanging, w http.ResponseWriter, r *http.Request) (string, error) {
+				err := e.node.startBrowserSession(w, r, browserSessionSubject{
+					UserId: e.person, IdentityId: passkey,
+					lookup: func(context.Context) (*identity.UserRow, error) {
+						return e.node.Store.LookupUserById(asNode(), e.person)
+					},
+				}, "sign_in")
+				return cookiesOf(w)[adminCookieName], err
+			},
+			map[string]any{"source": "oidc_cookie", "clientId": "", "identityId": passkey},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newExchanging(t)

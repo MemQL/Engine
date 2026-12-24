@@ -218,6 +218,44 @@ func TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace(t *testi
 	require.Nil(t, storedVersionOf(t, e, catalogSupplier, "supplier-demoted-own"))
 }
 
+// A badge is not the owner role acting (primaryOwnerActs), whoever wears it. In a client
+// account that has not added them it reads and changes no operator record, through whichever
+// read, and the server files none there in its name. The same person's own session does all
+// of it, and the server does for them without a badge.
+func TestAnOwnersBadgeReachesNoOperatorRecordOfAnAccountTheyAreNotIn(t *testing.T) {
+	e := catalogCast(t)
+	rows := operatorRecords(t, e, "third")
+	supplier := func(id string) string {
+		return rawInsertOf(t, catalogSupplier, id, map[string]any{"name": "Supplier " + id, "accountId": "third"})
+	}
+	owner := func() context.Context { return ownSession(t, e, "primary-owner", auth.RoleOwner) }
+	require.Equal(t, allOf(rows), readsOf(t, e, owner, "the primary owner, in their own session", rows))
+
+	for _, terminal := range []string{"developer", "admin", "writer"} {
+		badge := func() context.Context { return badgeAt(t, e, "primary-owner", terminal) }
+		who := "an owner's badge at a terminal of the role " + terminal
+		require.Empty(t, readsOf(t, e, badge, who, rows))
+		require.False(t, rootsVisibleTo(t, e, badge(), byIdRead(catalogSupplier, "supplier-third"))["supplier-third"], "%s: the supplier, by id", who)
+		require.False(t, rootsVisibleTo(t, e, badge(), rawRead(catalogOffer))["offer-third"], "%s: the unbound browse of the offers", who)
+		refusedOperatorRecords(t, e, badge, who, "third")
+
+		filed := "supplier-by-a-badge-" + terminal
+		require.ErrorIs(t, writeOn(e, auth.ContextWithInternalOrigin(badge()), supplier(filed)), ErrClientAccountNotJoined, who)
+		require.Error(t, writeOn(e, badge(), supplier(filed)), who)
+		require.Nil(t, storedVersionOf(t, e, catalogSupplier, filed), who)
+	}
+
+	require.Equal(t, allOf(rows), readsOf(t, e, owner, "the primary owner, in their own session again", rows))
+	changesOperatorRecords(t, e, owner, "the primary owner, in their own session", "third", "Renamed in their own session", "sent")
+	for id, filed := range map[string]context.Context{
+		"supplier-own-session": auth.ContextWithInternalOrigin(owner()),
+		"supplier-for-them":    auth.ContextWithInternalOrigin(borrowedRequest(e, "primary-owner")),
+	} {
+		require.NoError(t, writeOn(e, filed, supplier(id)), id)
+		require.Equal(t, "third", bareAccount(storedVersionOf(t, e, catalogSupplier, id)["accountId"]), id)
+	}
+}
+
 // Placed at any role, they hold that role and nothing more on a client member's
 // private row; the operator records stay theirs at every role.
 func TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow(t *testing.T) {

@@ -21,11 +21,15 @@ package memql
 //     also what a tier chosen in haste says. A read floor on the lowest role is one
 //     that everybody reaches, so it is written as the public tier.
 //
+// What a concept does say about the rows of accounts shows them to no role below the
+// administrators (rowauthz_across_accounts.go).
+//
 // A BUNDLE MOUNTED FROM MEMQL_DSL_PATH IS TOLD, NOT REFUSED. It was not built
 // with the engine it meets, and a node that runs with one has to start after an
 // update as it did before. Its concepts are loaded as they are, and the node says
 // once at its start which of them leave their rows to whoever may read or write
-// data (warnUnstatedRules). Everything else is refused: what is built into a
+// data (warnUnstatedRules), and which show the rows of accounts so
+// (shownAcrossAccounts). Everything else is refused: what is built into a
 // program, and a tree somebody checks, because whoever builds or checks one can
 // write the line.
 
@@ -50,6 +54,10 @@ const (
 	RuleReasonUnstated  = "row_public_reason_unstated"
 )
 
+// RuleShownAcrossAccounts is the code of a concept and of a query that show the rows of
+// one account to people of another: to a role, which ranks the same in every account.
+const RuleShownAcrossAccounts = "row_shown_across_accounts"
+
 // readerForms and writerForm are what an author is shown to write. The language takes
 // via= as well. A concept with it shows its rows to nobody, so nothing here offers it.
 const (
@@ -62,22 +70,21 @@ const (
 )
 
 // unstatedRule is what a concept leaves unsaid about who reads and who writes
-// its rows, or nil.
+// its rows, or that it shows the rows of accounts by rank (shownByRank), or nil.
 func unstatedRule(c *memorynodes.Concept) *gateLoadRefusal {
 	refused := func(code, format string, args ...any) *gateLoadRefusal {
 		return &gateLoadRefusal{code: code, message: fmt.Sprintf("concept %q ", c.Name) + fmt.Sprintf(format, args...)}
 	}
+	shown := shownByRank(c, roleLadder{})
 	switch tier := c.RowAuthz; {
 	case tier == nil:
 		return refused(RuleReadersUnstated, "does not say who reads its rows. Write one of these above it: %s", readerForms)
 	case !judgesANewRow(tier) && !c.ServerWritten:
-		says, err := langparser.FormatRowAuthz(*tier)
-		if err != nil {
-			says = "@rowAuthz(" + string(tier.Tier) + ")"
-		}
-		return refused(RuleWritersUnstated, "does not say who writes its rows: %s leaves a new one to whoever may write data. Add %s", says, writerForm)
+		return refused(RuleWritersUnstated, "does not say who writes its rows: %s leaves a new one to whoever may write data. Add %s", rowAuthzAsWritten(tier), writerForm)
 	case tier.Tier == langparser.RowAuthzPublic && strings.TrimSpace(tier.Reason) == "":
 		return refused(RuleReasonUnstated, `is open to everybody who reads data and does not say why: add reason="..." to its @rowAuthz(public)`)
+	case shown != nil:
+		return shown
 	case everybodyReaches(tier.RankFloor):
 		writes := `@serverWritten(clusterOwner)`
 		if tier.Tier == langparser.RowAuthzOwned {
@@ -87,6 +94,15 @@ func unstatedRule(c *memorynodes.Concept) *gateLoadRefusal {
 			`which everybody has or stands above. Write @rowAuthz(public, requiresIdentity, reason="...") with %s`, tier.RankFloor, writes)
 	}
 	return nil
+}
+
+// rowAuthzAsWritten is a tier as its concept declares it.
+func rowAuthzAsWritten(tier *langparser.RowAuthzDecl) string {
+	says, err := langparser.FormatRowAuthz(*tier)
+	if err != nil {
+		return "@rowAuthz(" + string(tier.Tier) + ")"
+	}
+	return says
 }
 
 // everybodyReaches reports whether a read floor names the lowest role. One that
@@ -142,7 +158,8 @@ func (s ConceptSkip) isUnstated() bool {
 // warnUnstatedRules names the loaded concepts that leave their rows to whoever
 // may read or write data: those of a mounted bundle, because no other concept
 // that does is loaded. One that is open without a reason is not among them. It says
-// who reads the rows, and an operator cannot say why.
+// who reads the rows, and an operator cannot say why. Nor is one that shows the rows of
+// accounts by rank: the start names those together with the queries that show them.
 //
 // ONE LINE with the whole list. The list is what somebody acts on, and dozens of
 // lines at every start of every node are how a warning stops being read. It names the
@@ -152,7 +169,7 @@ func warnUnstatedRules(logger *slog.Logger, concepts map[string]*memorynodes.Con
 	var open []string
 	folders := map[string]bool{}
 	for id, c := range concepts {
-		if unstated := unstatedRule(c); unstated != nil && unstated.code != RuleReasonUnstated {
+		if unstated := unstatedRule(c); unstated != nil && (unstated.code == RuleReadersUnstated || unstated.code == RuleWritersUnstated) {
 			open = append(open, id+" ["+unstated.code+"]")
 			folder, _, _ := strings.Cut(c.DeclaredIn, "/")
 			folders[folder] = true

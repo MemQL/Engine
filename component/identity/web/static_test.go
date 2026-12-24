@@ -138,6 +138,71 @@ func TestTheConnectionsPageShowsOneTimeOnce(t *testing.T) {
 	}
 }
 
+// THE CODE NEVER STANDS IN AN ADDRESS. The node answers a touch with the callback and
+// the code in one, and the page for a tool never goes there: the address bar, the
+// history and whoever reads either would have the code. It hands the tool the code, the
+// tool's state and who answers in one form, which it sends once. The form is made of
+// parts. None of it is there before the person has touched their passkey, and none stays
+// once it is sent: the browser has what it sends by then.
+func TestTheToolsPageHandsTheCodeOverInAForm(t *testing.T) {
+	script := scripts(t)["tool.js"]
+	for _, want := range []string{
+		`import { take, Told, touchPasskey } from "./page.js";`,
+		`createElement("form")`,
+		`form.method = "post";`,
+		`form.action = asked.callback;`,
+		`["code", "state", "iss"]`,
+		`createElement("input")`,
+		"document.body.append(form);\n\tform.submit();\n\tform.remove();\n",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("tool.js does not hold %s", want)
+		}
+	}
+	for _, address := range []string{"location", "history", "window.open", "href", "fetch(", "console."} {
+		if strings.Contains(script, address) {
+			t.Errorf("tool.js holds %s", address)
+		}
+	}
+	for _, once := range []string{".submit()", ".onclick = ", "await touchPasskey("} {
+		if n := strings.Count(script, once); n != 1 {
+			t.Errorf("tool.js holds %s %d times, want once", once, n)
+		}
+	}
+	page := get(testServer(helper), issuerHost, authorizeTool(t, "")).Body.String()
+	for _, tag := range []string{"<form", "<input"} {
+		if strings.Contains(page, tag) {
+			t.Errorf("the page holds a %s> before anybody touched a passkey:\n%s", tag, page)
+		}
+	}
+}
+
+// WHOEVER STAYS ON THE PAGE CAN GO ON. Safari can ask the person whether to send a form
+// to an http address, and a browser tells the page nothing of a no. So a page that is
+// still there some seconds after it sent the form ends the step with words for the
+// person: they say what to press while the question stands, and what to do after a no.
+// A step that ends so gives the button back.
+func TestTheToolsPageComesBackWhenTheBrowserStaysOnIt(t *testing.T) {
+	scripts := scripts(t)
+	for name, parts := range map[string][]string{
+		"tool.js": {
+			"form.remove();\n\tawait new Promise((resolve) => setTimeout(resolve, 3000));\n\tthrow new Told(",
+			`"Your browser has not left this page yet. If it asks about a non-secure form, press Send. If you said no there and the tool still waits, sign in again."`,
+			"\t\t\tawait handOver(redirectTo);\n\t\t},\n",
+		},
+		"page.js": {
+			"await step();\n\t} catch (error) {\n\t\tconst words = error instanceof Told ? error.words : ",
+			"setDisabled(false);",
+		},
+	} {
+		for _, part := range parts {
+			if !strings.Contains(scripts[name], part) {
+				t.Errorf("%s does not hold %q", name, part)
+			}
+		}
+	}
+}
+
 // What a passkey signs names the host, and not the page on it. So one script
 // prompts for all of them, with options it asked the node for, and none takes
 // anything from the page's address or from another window.
@@ -158,16 +223,27 @@ func TestOneScriptPromptsAndNoneListensToOthers(t *testing.T) {
 	}
 }
 
-// A script that asks for a file the node does not serve would leave its page
-// without a word when a button is pressed.
+// A script that asks for a file the node does not serve, or for a name the file does
+// not give out, would leave its page without a word when a button is pressed.
 func TestWhatAScriptImportsIsServed(t *testing.T) {
-	imports := regexp.MustCompile(`(?m)^import .* from "\./([^"]+)";$`)
+	imports := regexp.MustCompile(`(?m)^import \{ (.*) \} from "\./([^"]+)";$`)
+	exports := regexp.MustCompile(`(?m)^export (?:async function|function|class|const) (\w+)`)
 	scripts, imported := scripts(t), 0
 	for name, script := range scripts {
-		for _, file := range imports.FindAllStringSubmatch(script, -1) {
+		for _, line := range imports.FindAllStringSubmatch(script, -1) {
 			imported++
-			if scripts[file[1]] == "" {
-				t.Errorf("%s imports %s, which is not served", name, file[1])
+			names, file := strings.Split(line[1], ", "), line[2]
+			if scripts[file] == "" {
+				t.Errorf("%s imports %s, which is not served", name, file)
+			}
+			given := map[string]bool{}
+			for _, export := range exports.FindAllStringSubmatch(scripts[file], -1) {
+				given[export[1]] = true
+			}
+			for _, wanted := range names {
+				if !given[wanted] {
+					t.Errorf("%s takes %s from %s, which does not give it out", name, wanted, file)
+				}
 			}
 		}
 		if n := strings.Count(script, "import "); n != len(imports.FindAllString(script, -1)) {

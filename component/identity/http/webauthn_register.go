@@ -279,7 +279,7 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	enroller, ok := s.requirePasskeyEnroller(w, r, "passkey_registration_challenge_denied")
+	enroller, ok := s.requirePasskeyEnroller(w, r, "passkey_registration_challenge_denied", 0)
 	if !ok {
 		return
 	}
@@ -389,7 +389,9 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	enroller, ok := s.requirePasskeyEnroller(w, r, "passkey_registration_denied")
+	// A ceremony that began in time may end after the sign-in's five minutes, for as
+	// long as its challenge lives (webauthnCeremonyFor leaves that at the default).
+	enroller, ok := s.requirePasskeyEnroller(w, r, "passkey_registration_denied", webauthn.DefaultChallengeTTL)
 	if !ok {
 		return
 	}
@@ -570,7 +572,10 @@ type passkeyEnroller struct {
 //     into the account, so the session authorizing it must be a person's own
 //     login and not a derived machine or grant class. And a session that
 //     still STANDS: not revoked, its person active, its token not older than
-//     the person's last change of role.
+//     the person's last change of role. Whoever has a passkey already adds
+//     another one only right after signing in with it, or with a sign-in
+//     letter (identity.MayAddAnotherPasskey); slack is how much later than
+//     that the step this is asked for may come.
 //  2. A single-use enrolment token (memql#3408), presented as
 //     `Authorization: Enrolment mql_enr_<...>`. This is the authority that
 //     exists for someone who has NO session yet -- which is the entire point:
@@ -596,7 +601,7 @@ type passkeyEnroller struct {
 // request carrying `Authorization: Enrolment ...` or `Authorization: Recovery
 // ...` is not also carrying a Bearer, and falling through to requireBearer
 // would answer it with a misleading "Authorization: Bearer <token> required".
-func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, deniedAction string) (passkeyEnroller, bool) {
+func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, deniedAction string, slack time.Duration) (passkeyEnroller, bool) {
 	if plain := strings.TrimSpace(extractAuthScheme(r, AuthSchemeEnrolment)); plain != "" {
 		return s.requireEnrolmentToken(w, r, deniedAction, plain)
 	}
@@ -626,11 +631,10 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 	// THE SESSION AUTHORIZING THE ENROLMENT MUST STILL STAND (session_standing.go).
 	//
 	// A passkey is a new way into the account that outlives the session it
-	// was registered from. This arm used to verify the token's signature and
-	// stop there, so a token of a session the person had just ended -- "sign
-	// out everywhere", which is what somebody presses when they think the
-	// account is in other hands -- could still register a credential for the
-	// rest of its fifteen minutes, and that credential would sign in for good.
+	// was registered from, and it signs in for good. The token's signature
+	// does not say whether that session has ended: it verifies for the rest
+	// of its fifteen minutes after "sign out everywhere", which is what
+	// somebody presses when they think the account is in other hands.
 	//
 	// It is asked at begin AND at finish, because both come through here: a
 	// session revoked between the two does not get to finish the ceremony.
@@ -650,15 +654,30 @@ func (s *Server) requirePasskeyEnroller(w http.ResponseWriter, r *http.Request, 
 		s.writeCodedError(w, r, http.StatusUnauthorized, code, message, standingLine(caller, nil)...)
 		return passkeyEnroller{}, false
 	}
+	// WHOEVER HAS A PASSKEY ADDS ANOTHER ONE RIGHT AFTER SIGNING IN
+	// (identity.MayAddAnotherPasskey). Refused and not checked are told apart as they
+	// are above: a 403 with a code of its own, audited, and a 503 to try again.
+	if err := s.Store.MayAddAnotherPasskey(r.Context(), userId, caller.SessionId, s.now(), slack); err != nil {
+		if !errors.Is(err, identity.ErrFreshSignInRequired) {
+			w.Header().Set("Retry-After", "1")
+			s.writeCodedError(w, r, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage,
+				standingLine(caller, err)...)
+			return passkeyEnroller{}, false
+		}
+		s.auditPasskey(r, deniedAction, userId, "", identity.AuditOutcomeBlocked, identity.FreshSignInRequiredCode, nil)
+		s.writeCodedError(w, r, http.StatusForbidden, identity.FreshSignInRequiredCode, err.Error(), standingLine(caller, nil)...)
+		return passkeyEnroller{}, false
+	}
 	return passkeyEnroller{UserId: userId}, true
 }
 
 // requireEnrolmentToken validates a presented enrolment token.
 //
 // Every rejection is audited with its own reason and answered with its own
-// error code. The codes are what the /enroll page branches on to tell the
-// holder which of the four things went wrong, so collapsing them into one
-// would delete a user-facing requirement, not just a log line.
+// error code. The codes are what the web app's page that adds a passkey by a
+// link (/identity/enroll) goes by to tell the holder what went wrong, so
+// collapsing them into one would delete a user-facing requirement, not just a
+// log line.
 func (s *Server) requireEnrolmentToken(w http.ResponseWriter, r *http.Request, deniedAction, plain string) (passkeyEnroller, bool) {
 	if s.Store == nil || s.Store.Engine == nil {
 		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
@@ -723,7 +742,7 @@ func (s *Server) requireActivePerson(w http.ResponseWriter, r *http.Request, den
 }
 
 // enrolmentRejectionCode maps a rejection state onto an HTTP status and the
-// stable code the /enroll page branches on.
+// stable code the page that adds a passkey by a link goes by.
 func enrolmentRejectionCode(state enrolment.State) (int, string) {
 	switch state {
 	case enrolment.StateExpired:
@@ -737,9 +756,9 @@ func enrolmentRejectionCode(state enrolment.State) (int, string) {
 	}
 }
 
-// enrolmentRejectionMessage is the API-side sentence for each state. The
-// page's own copy lives in the templ component; this is what a non-browser
-// caller (or a fetch that lost its page context) reads.
+// enrolmentRejectionMessage is the API-side sentence for each state. That
+// page has words of its own for them; this is what a non-browser caller (or a
+// fetch that lost its page context) reads.
 func enrolmentRejectionMessage(state enrolment.State) string {
 	switch state {
 	case enrolment.StateExpired:

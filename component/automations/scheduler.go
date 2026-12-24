@@ -147,9 +147,10 @@ func (s *Scheduler) ComponentName() common.ComponentName {
 	return ComponentName
 }
 
-// Order returns the startup order (after engine).
+// Order is the scheduler's place in the node's stop, highest first: before the
+// HTTP server (100) and the engine (60).
 func (s *Scheduler) Order() int {
-	return 150 // After engine (100)
+	return 150
 }
 
 // Ready returns a channel that is closed when the scheduler is ready.

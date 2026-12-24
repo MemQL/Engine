@@ -258,16 +258,15 @@ func TestHandleNodeBootstrap_RejectsUnknownTokenClass(t *testing.T) {
 	loggedOnce(t, log, ref, "tokenClass")
 }
 
-// TestHandleNodeBootstrap_EmptyTokenClassDefaultsToNode asserts
-// backward compatibility: pre-#342 callers that omit tokenClass
-// continue to get the class="node" mint path. This pins the
-// "tokenClass is optional, defaults to node" contract so a future
-// refactor can't accidentally make it required.
+// TestHandleNodeBootstrap_EmptyTokenClassDefaultsToNode asserts that
+// a caller that omits tokenClass gets the class="node" mint path. This
+// pins the "tokenClass is optional, defaults to node" contract so a
+// future refactor can't accidentally make it required.
 func TestHandleNodeBootstrap_EmptyTokenClassDefaultsToNode(t *testing.T) {
 	const secret = "secret"
 	s := newBootstrapTestServer(t, secret)
 
-	// No tokenClass on the body -- existing #338 clients look like this.
+	// No tokenClass on the body -- a node's own request looks like this.
 	body := `{"nodeId":"v1:cluster:node:bff-local","nodeType":"bff"}`
 	rec := driveBootstrapRequest(t, s, secret, body)
 

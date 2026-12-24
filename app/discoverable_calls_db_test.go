@@ -276,7 +276,8 @@ func TestWhatAsksNoAccountIsToldAsItRuns(t *testing.T) {
 		{"a writer who only looks on in a client's account", r.looksOn(t, "writer"),
 			[]string{"identity.createPATIdentity", "identity.updateMyName"}, append(owners, "identity.nodeTokenIdentitiesAdmin", "identity.pendingUserInvitations"), true},
 		{"a reader who only looks on in a client's account", r.looksOn(t, "reader"),
-			[]string{"identity.authActivityForSelf"}, []string{"identity.createPATIdentity", "identity.updateMyName"}, true},
+			[]string{"identity.authActivityForSelf", "identity.scheduleMyAccountDeletion", "identity.cancelMyScheduledDeletion"},
+			[]string{"identity.createPATIdentity", "identity.updateMyName"}, true},
 	} {
 		t.Run(who.name, func(t *testing.T) {
 			told, ran := who.person.mayDo(t), map[string]bool{}

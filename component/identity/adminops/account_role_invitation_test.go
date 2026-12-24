@@ -534,7 +534,8 @@ func TestTheEnginesRefusalRefusesAnAccountInvitation(t *testing.T) {
 	requireRefused(t, res, eng, audit, CodePermissionDenied, "account_invitation_role_refused", "identity admin: "+refusal.Error())
 }
 
-// An answer about another account than the one asked is not an answer.
+// An answer about another account than the one asked is not an answer: nothing is known of the
+// account that was asked about, so whoever invites is told to try again.
 func TestARosterOfAnotherAccountIsNotTrusted(t *testing.T) {
 	roster := acmeRoster("owner", true, false)
 	roster["accountId"] = "other"
@@ -543,7 +544,32 @@ func TestARosterOfAnotherAccountIsNotTrusted(t *testing.T) {
 
 	res := svc.IssueUserInvitation(ctxAs("viewer"), UserInvitation{Email: "kit@example.test", AccountId: "acme", AccountRole: "member"})
 
-	requireRefused(t, res, eng, audit, CodePermissionDenied, "account_invitation_role_refused", "")
+	requireRefused(t, res, eng, audit, CodeUnavailable, "account_access_unavailable", "")
+}
+
+// unreadAccount is what the engine says where nothing is known of an account and of whoever
+// asks: it could not read it, or whoever asked did not wait.
+var unreadAccount = map[string]error{
+	"it could not be read": fmt.Errorf("builtin accountAccess: %w", &memqlengine.BuiltinRefusal{
+		Status: 14, Code: memqlengine.CodeAccountAccessUnavailable, Sentence: "the account could not be read just now; try again: statement timeout"}),
+	"nobody waited for it": fmt.Errorf("builtin accountAccess: %w", context.DeadlineExceeded),
+}
+
+// WHAT CANNOT BE READ INVITES NOBODY, AND REFUSES NOBODY. Whoever asks is told to try again,
+// under a code of its own, and the trail says that it failed and not that somebody was stopped.
+func TestAnInvitationIntoAnAccountThatCannotBeReadIsNotRefused(t *testing.T) {
+	for name, unread := range unreadAccount {
+		t.Run(name, func(t *testing.T) {
+			eng := &rosterEngine{rosterErr: unread, groups: accountRoleGroups()}
+			svc, audit, _ := newAccountRoleService(t, eng)
+
+			res := svc.IssueUserInvitation(ctxAs("viewer"), UserInvitation{Email: "kit@example.test", AccountId: "acme", AccountRole: "member"})
+
+			requireRefused(t, res, eng, audit, CodeUnavailable, "account_access_unavailable",
+				"identity admin: the account could not be read just now, so nobody was invited; try again")
+			require.Equal(t, identity.AuditOutcomeFailure, audit.events[0].Outcome)
+		})
+	}
 }
 
 // A CLIENT'S INVITATION GIVES THE CLUSTER ROLE VIEWER, OR A ROLE OF THAT
@@ -693,6 +719,20 @@ func TestOnlyThePrimaryOwnerWithdrawsAnOwnerInvitation(t *testing.T) {
 		require.False(t, revoked(eng))
 		require.Equal(t, "account_owner_invitation_refused", audit.events[0].FailureReason)
 	})
+	for name, unread := range unreadAccount {
+		t.Run("the roster is not known: "+name, func(t *testing.T) {
+			eng := &rosterEngine{rosterErr: unread, invitation: ownerInvite}
+			svc, audit, _ := newAccountRoleService(t, eng)
+
+			res := svc.RevokeUserInvitation(ctxAs(auth.RoleOwner), "inv-owner")
+
+			require.Equal(t, int32(CodeUnavailable), res.Code, res.ErrorMessage)
+			require.Equal(t, "identity admin: the account could not be read just now, so the invitation was not withdrawn; try again", res.ErrorMessage)
+			require.False(t, revoked(eng))
+			require.Len(t, audit.events, 1)
+			require.Equal(t, []any{identity.AuditOutcomeFailure, "account_access_unavailable"}, []any{audit.events[0].Outcome, audit.events[0].FailureReason})
+		})
+	}
 	t.Run("the primary owner", func(t *testing.T) {
 		eng := &rosterEngine{roster: acmeRoster("", true, true), invitation: ownerInvite}
 		svc, _, _ := newAccountRoleService(t, eng)

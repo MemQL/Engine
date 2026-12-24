@@ -19,11 +19,10 @@ import (
 
 const (
 	WorkerDialerComponentName = common.ComponentName("nodeWorkerDialer")
-	// Place the dialer after NodeServer (48) and ParentConnector (46) so
-	// the local server is listening and a parent link (if any) is up
-	// before we start dialing workers. Before the gRPC transport
-	// (typically 50+) so its handlers see Connection set the first time
-	// they fire.
+	// The dialer's place in the node's stop, highest first: after the gRPC
+	// server (50), before NodeServer (48) and ParentConnector (46). A node
+	// with a database has stopped it before that, ahead of closing the pool
+	// it reads the workers from (releaseDatabasePools in app/run.go).
 	workerDialerOrder = 49
 
 	// Reconcile cadence: DB-event-driven reconciles are the primary
@@ -266,7 +265,7 @@ func NewWorkerDialer(
 	return wd
 }
 
-// Order returns the startup priority for the dialer.
+// Order is the dialer's place in the node's stop (workerDialerOrder).
 func (*WorkerDialer) Order() int {
 	return workerDialerOrder
 }

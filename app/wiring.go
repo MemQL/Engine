@@ -254,8 +254,8 @@ type Route struct {
 }
 
 // DoorPath is the path of this node's door for assistants, which is where an
-// AssistantDoor route is served. It is false on an app's own node, and on an
-// instance that accepts no assistant.
+// AssistantDoor route is served. It is false on an app's own node, on an
+// instance that accepts no assistant, and with authentication switched off.
 func (w *Wiring) DoorPath() (string, bool) {
 	if w.app.assistantDoor == nil {
 		return "", false

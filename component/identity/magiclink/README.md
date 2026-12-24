@@ -6,6 +6,8 @@ Leave the five browser delivery settings unset to keep it disabled. A deployment
 
 The interface posts to `/auth/email/methods` before offering email. Request queues delivery with a browser-bound cookie. A link can return to the root or one app path on the configured origin. The interface removes the fragment before loading settings. Only a confirmation posts the token to `/auth/email/complete`. The link lasts at most ten minutes. Cancel drops the cookie and attempts to consume any issued request. Queued delivery can still arrive. No binding means no session.
 
+The session names the letter that opened it. For five minutes a person who has a passkey can add another one from there, as after a touch of that passkey (`identity.MayAddAnotherPasskey`).
+
 Run `make test` with Docker available. The browser tests use a captured mailbox, check malformed destinations and cookie binding, and exercise cancellation, reuse, refresh and session standing across two replicas. Real mail delivery is outside this suite.
 
 For an in-process delivery adapter set the exact HTTPS browser origin,

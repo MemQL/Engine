@@ -137,7 +137,7 @@ func assistantDoorPath(door string) (string, error) {
 // secureOrLoopback accepts https, and plain http only where the request does
 // not leave the machine.
 func secureOrLoopback(u *url.URL) bool {
-	return u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname()))
+	return u.Scheme == "https" || (u.Scheme == "http" && IsLoopbackHost(u.Hostname()))
 }
 
 // ValidateAssistants checks the door address, every client that carries an

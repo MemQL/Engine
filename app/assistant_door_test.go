@@ -138,6 +138,8 @@ func TestProtectedResourceDocument(t *testing.T) {
 		{"another path", "api.example.test", "/.well-known/oauth-protected-resource/other"},
 		{"a path under the door's", "api.example.test", document + "/deeper"},
 		{"no path", "api.example.test", "/.well-known/oauth-protected-resource/"},
+		{"a live front door's host with two ports", "api.memql.acme.test:9999:1", document},
+		{"a live front door's host with two dots", "api.memql.acme.test..", document},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := askNode(a, http.MethodGet, tc.host, tc.path)
@@ -209,7 +211,8 @@ func TestTheDoorsPathIsGuardedHoweverItIsAsked(t *testing.T) {
 }
 
 // A HOST THE REQUEST NAMES IS LOOKED UP, NEVER REPEATED. What a 401 points to
-// is the configured address, or the live front door's own name.
+// is the configured address, or the live front door's own name. One port and
+// one trailing dot are read off a host; one with more names no door.
 func TestThePointerIsNeverBuiltFromTheRequest(t *testing.T) {
 	a, _ := apiNodeWithDoor(t, exampleDoor)
 	standInLiveDoor(a, "memql.acme.test", "a2")
@@ -225,7 +228,11 @@ func TestThePointerIsNeverBuiltFromTheRequest(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, rec.Code, host)
 		require.Equal(t, pointer, rec.Header().Get("WWW-Authenticate"), host)
 	}
-	for _, host := range []string{"", "api.ghost.test", "app.memql.acme.test", "id.memql.acme.test", "memql.acme.test", "example.test", "api.example.test.other.test", "xapi.example.test"} {
+	for _, host := range []string{
+		"", "api.ghost.test", "app.memql.acme.test", "id.memql.acme.test", "memql.acme.test", "example.test", "api.example.test.other.test", "xapi.example.test",
+		"api.memql.acme.test:9999:1", "api.memql.acme.test:other.test:1", "api.memql.acme.test..", "api.memql.acme.test.:9999:1",
+		"api.example.test:9999:1", "api.example.test..",
+	} {
 		rec := askNode(a, http.MethodPost, host, "/mcp")
 		require.Equal(t, http.StatusNotFound, rec.Code, "%q", host)
 		require.Empty(t, rec.Header().Values("WWW-Authenticate"), "%q", host)
@@ -453,6 +460,35 @@ func TestANodeWarnsOfADoorThatAnyPageMayAskAt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The gateway takes a request ahead of the routes, by a rule of its own. So the
+// start check is held to what the gateway does, and not to a copy of the rule.
+func TestADoorWhereTheGatewayAnswersIsRefused(t *testing.T) {
+	gateway, err := memqlgrpc.NewGateway(memqlgrpc.GatewayOptions{Logger: discardLogger(), Endpoint: "127.0.0.1:1"})
+	require.NoError(t, err)
+	t.Cleanup(gateway.Close)
+	refused := 0
+	for _, path := range []string{
+		"/MEMQL/Query", "/Memql/query", "/assist/memql/query", "/a/b/memql/query",
+		"/assist/MEMQL/Query", "/assist/memql/queries", "/xmemql/query", "/memql-query", "/mcp",
+	} {
+		passed := false
+		gateway.Middleware()(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { passed = true })).
+			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, path, nil))
+
+		a, _ := apiNodeWithDoor(t, "https://api.example.test"+path)
+		a.middlewareRoutes = memqlgrpc.InterceptedPaths()
+		err := a.checkDoorPath()
+		if passed {
+			require.NoError(t, err, path)
+			continue
+		}
+		refused++
+		require.ErrorContains(t, err, "https://api.example.test"+path, "the gateway answers at %s, and the node starts", path)
+		require.ErrorContains(t, err, memqlgrpc.GatewayPath)
+	}
+	require.Equal(t, 4, refused, "how many of these the gateway takes")
 }
 
 // THE ADDRESS IS READ ONCE, WHEN THE API NODE STARTS, and no other node reads

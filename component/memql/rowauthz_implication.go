@@ -6,7 +6,8 @@ package memql
 // decided by inspection, rather than guessing in either direction.
 //
 // The load asks it about a query whose gate opens nothing
-// (gatedElsewhereProblems), and the row-authorization tests measure enforcement
+// (gatedElsewhereProblems) and about one whose gate opens rows of accounts
+// (shownAcrossAccounts), and the row-authorization tests measure enforcement
 // with it.
 
 import (

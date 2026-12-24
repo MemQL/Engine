@@ -305,3 +305,21 @@ func TestOpenPathsAreThePathsLetPast(t *testing.T) {
 	_, reached := serveBearer(f.v, opts, func(r *http.Request) { r.URL.Path = "/other" })
 	assert.False(t, reached)
 }
+
+// With no open paths, only a session gets past: not what the other options
+// name, and not the probes' paths.
+func TestNoOpenPathsLetsNothingPastWithoutASession(t *testing.T) {
+	f := newStandingFixture(t)
+	opts := verifier.MiddlewareOptions{PublicPaths: []string{"/docs/"}, SelfAuthenticatedPaths: []string{"/inbound/"}, NoOpenPaths: true}
+	assert.Empty(t, opts.OpenPaths())
+	for _, path := range []string{"/docs", "/docs/x", "/inbound/x", "/health", "/healthz/x", "/readyz"} {
+		rec, reached := serveBearer(f.v, opts, func(r *http.Request) { r.URL.Path = path })
+		assert.False(t, reached, path)
+		assert.Equal(t, http.StatusUnauthorized, rec.Code, path)
+		_, reached = serveBearer(f.v, opts, func(r *http.Request) {
+			r.URL.Path = path
+			inHeader(f.session(t, 0))(r)
+		})
+		assert.True(t, reached, "%s refuses a person's session", path)
+	}
+}

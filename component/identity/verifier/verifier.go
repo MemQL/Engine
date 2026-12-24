@@ -39,6 +39,12 @@ var ErrUnknownKID = errors.New("verifier: unknown kid")
 // class.
 var errNotAnAssistant = errors.New("verifier: not an assistant's token")
 
+// TokenLeeway is how long after its end a token is still taken, because the
+// clocks of the node that issued it and of the one that reads it may differ. A
+// stream that ends with its token ends then too
+// (component/grpc/stream_standing.go).
+const TokenLeeway = 30 * time.Second
+
 // JWT `class` claim values, as component/identity.Class* mints them.
 // Repeated here so a per-node reader can switch on a class without
 // importing the issuer. See #105 / #109.
@@ -333,7 +339,7 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 		jwt.WithIssuer(v.issuer),
 		jwt.WithAudience(v.audience, identity.AssistantAudience(v.audience)),
 		jwt.WithValidMethods([]string{"EdDSA"}),
-		jwt.WithLeeway(30*time.Second),
+		jwt.WithLeeway(TokenLeeway),
 		jwt.WithTimeFunc(func() time.Time { return now }),
 	)
 	if err != nil {
@@ -420,12 +426,14 @@ type verifiedClaimsKey struct{}
 // VerifiedFromContext returns the credential the verifier admitted this
 // request under, as it verified it.
 //
-// The claims map on the context is what authorization reads. This is for the
-// one caller that has to ask the verifier's own question again later: a
-// long-lived stream re-checks whether its credential still stands
-// (standing.go), and that question is about the typed credential -- its
-// source and class decide whether it carries a session at all, and neither is
-// recoverable from the claims map for a credential that is not a JWT.
+// The claims map on the context is what authorization reads. This is for
+// whoever goes by the typed credential. A long-lived stream re-checks whether
+// its credential still stands (standing.go), and that question is about the
+// credential's source and class: they decide whether it carries a session at
+// all, and neither is recoverable from the claims map for a credential that is
+// not a JWT. Its class also decides whether a stream is a program's, which
+// sends only what a program may
+// (component/grpc/service_account_stream_interceptor.go).
 //
 // Absent on any context this package did not attach to: a stream admitted by
 // the operator or the anonymous interceptor carries none, and there is nobody

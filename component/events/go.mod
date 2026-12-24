@@ -5,10 +5,10 @@ go 1.26.8
 toolchain go1.27.5
 
 require (
-	github.com/MemQL/Engine/component/bus v1.0.0-alpha.7
-	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.7
-	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.7
-	github.com/MemQL/Engine/core v1.0.0-alpha.7
+	github.com/MemQL/Engine/component/bus v1.0.0-alpha.8
+	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.8
+	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.8
+	github.com/MemQL/Engine/core v1.0.0-alpha.8
 	google.golang.org/protobuf v1.36.12
 )
 

@@ -27,22 +27,27 @@ package memql
 // surface not reached through this handler is not covered. The complete
 // residual-bypass set is dataPlaneGateExemptions below -- enumerated, each
 // with its reason, asserted by TestDataPlaneGateExemptions_AreEnumerated so it
-// cannot grow silently. It is empty.
+// cannot grow silently. It is two calls: whoever is signed in as themselves and
+// may read the cluster's data may ask for their own account to be deleted, and
+// call that off.
 //
 // SINGLE BUCKET. `data` is one resource, not one per concept.
 
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
-// dataPlaneGateExemption names one principal or surface deliberately NOT
+// dataPlaneGateExemption names one principal, surface or call deliberately NOT
 // covered by the coarse data-plane capability gate, and why.
 type dataPlaneGateExemption struct {
-	// Name identifies the exempt principal or wire surface.
+	// Name identifies the exempt principal or wire surface. A call is named by
+	// its mutation, with the domain that declares it.
 	Name string
 	// Enforced reports whether this file enforces the exemption (an explicit
 	// skip in allowDataPlaneAccess) or whether it is simply a surface the gate
@@ -60,7 +65,20 @@ type dataPlaneGateExemption struct {
 // TestDataPlaneGateExemptions_AreEnumerated pins it exactly, so a future
 // exemption has to be added here (with a reason) and to that test, rather than
 // appearing as an untracked `if` somewhere in a handler.
-var dataPlaneGateExemptions = []dataPlaneGateExemption{}
+var dataPlaneGateExemptions = []dataPlaneGateExemption{
+	{
+		Name:     memqlengine.MutationScheduleMyAccountDeletion,
+		Enforced: true,
+		Reason: "a person asks for their own account to be deleted. It acts on nobody but whoever calls it, " +
+			"and it only asks: until the cooldown has passed it can be called off",
+	},
+	{
+		Name:     memqlengine.MutationCancelMyScheduledDeletion,
+		Enforced: true,
+		Reason: "a person calls off the deletion that they asked for. It acts on nobody but whoever calls it, " +
+			"and takes back what they only asked, so whoever may ask may also do this",
+	},
+}
 
 // dataPlaneRole resolves the role the gate decides on. An absent or
 // unrecognised role resolves to the least-privileged VALID role (reader), NOT
@@ -94,6 +112,9 @@ func dataPlaneRole(access *auth.AccessContext) auth.Role {
 //
 // The check is the global one, excluding grants attached to organizations so
 // a grant in one organization cannot authorize data outside it.
+//
+// It goes by what could be read of the caller's rights. Where a read of them failed, its
+// refusal is answered with a request to try again (refusedOrUnread).
 func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) (bool, string) {
 	access, _ := auth.AccessFromContext(ctx)
 	role := dataPlaneRole(access)
@@ -130,10 +151,39 @@ func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) 
 		// unavailability. Refusing here would report the wrong cause.
 		return true, ""
 	}
-	if verb := s.service.engine.DataVerbFor(ctx, query); verb != auth.VerbRead {
+	if verb := s.service.engine.DataVerbFor(ctx, query); verb != auth.VerbRead && !s.isExemptCall(ctx, query) {
 		return false, fmt.Sprintf(
 			"permission denied: role %q holds no %s capability on the data plane; this request writes",
 			role, verb)
 	}
 	return true, ""
+}
+
+// isExemptCall reports whether query is one of the calls in dataPlaneGateExemptions, with
+// nothing beside it, made by a person in their own session. It is asked about whoever may
+// read here and may not write: what either call gives back is a row.
+//
+// It goes by what the engine reads out of the query on this ctx, which is what it then runs
+// (LoneMutation). A badge at a shared terminal, a program that runs for a person, a personal
+// access token and a machine go the ordinary way: whether to leave is for the person to say
+// (auth.RequirePersonSession). Neither question goes by a row, so no read that fails
+// refuses anybody.
+//
+// Nothing that comes beside the query is stored with the row. Its origin is taken from a
+// node's message alone, and here the engine stores its own (contextWithEnvelopeProvenance).
+//
+// The assertion is made anew because the one on ctx is empty for a person whose role nobody
+// knows (bindQueryAuthority). They read here like a reader, and they ask like one.
+func (s *streamSession) isExemptCall(ctx context.Context, query string) bool {
+	principal, err := s.forwardedPrincipal()
+	if err != nil {
+		return false
+	}
+	if _, err := auth.RequirePersonSession(auth.ContextWithForwardedAuthority(ctx, principal.Authority)); err != nil {
+		return false
+	}
+	call := s.service.engine.LoneMutation(ctx, query)
+	return slices.ContainsFunc(dataPlaneGateExemptions, func(exempt dataPlaneGateExemption) bool {
+		return exempt.Enforced && exempt.Name == call
+	})
 }

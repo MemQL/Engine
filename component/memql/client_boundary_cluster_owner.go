@@ -56,7 +56,9 @@ package memql
 // WHY THE STORED ROLE: the exemption widens what a person reaches, and the role
 // on the context outlives a demotion, so it is read as the boundary reads a
 // stored role, once per person per request (primaryOwnerActs says where and
-// why). A demoted owner whose session still says owner gets nothing.
+// why). A demoted owner whose session still says owner gets nothing. Nor does
+// an owner who has come with a badge: whatever their stored role is, they act
+// with their terminal's at most.
 //
 // WHAT "RECORDED UNDER A CLIENT ACCOUNT" MEANS (recordedAccountMatch, asked with
 // the primary account alone). The row's accountId names an account other than
@@ -234,10 +236,11 @@ func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept stri
 // primaryOwnerActs reports whether the actor on ctx acts in the OWNER ROLE BY
 // THEIR STORED ROLE: a person the boundary judges (humanContentOperator) whose
 // user row says owner, read as the boundary reads a stored role
-// (contentIdentityRole, once per person per request). Memoised for the request
-// per actor at its first ask (judgedActorEntry), as the judged answer and the
-// allowed set are, so a read's predicates, its row gate and its cache key
-// carry one answer; computed each time without a memo.
+// (contentIdentityRole, once per person per request), and who has not come with
+// a badge. Memoised for the request per actor at its first ask
+// (judgedActorEntry), as the judged answer and the allowed set are, so a read's
+// predicates, its row gate and its cache key carry one answer; computed each
+// time without a memo.
 //
 // THE STORED ROLE, BECAUSE THE ANSWER WIDENS WHAT A PERSON REACHES. The role on
 // the context outlives a demotion (a session, a token), and an owner demoted
@@ -245,6 +248,11 @@ func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept stri
 // A read that fails, no such person, an inactive one and any other role answer
 // false.
 //
+//   - With a badge the answer is no, and no row is read for it
+//     (auth.BadgeCredential). A badge acts with its terminal's role at most, and
+//     no terminal lends the owner's (auth.UsableBadgeCeiling). So whoever wears
+//     one reaches an operator record as the role they act with does, and what
+//     the server does in their name under it goes no further.
 //   - In the person's own signed-in session the stored role is asked only
 //     when the session's role is the owner's too. A session holding a lower
 //     role is not acting in the owner role, and a promotion reaches it at the
@@ -256,9 +264,9 @@ func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept stri
 //     nothing else. An actor asked before a failure keeps its set anyway
 //     (judgedActorKey); this makes the order of the asks not matter.
 //   - Anywhere else (a borrow of them, an actor the server built, a token's
-//     claims, a forwarded hop, a badge), the stored role alone decides, which
-//     the judged test has read already: the same answer however the context
-//     was built, on this node or behind a mesh hop. The tier still reads the
+//     claims, a forwarded hop), the stored role alone decides, which the
+//     judged test has read already: the same answer however the context was
+//     built, on this node or behind a mesh hop. The tier still reads the
 //     role on the context, so a borrow (whose role is a writer's) gains only
 //     what the boundary took from it: the server's work in their name on these
 //     kinds, under internal origin, is not stopped by the account a row
@@ -268,7 +276,7 @@ func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept stri
 // and never asked (step 2 of humanContentOperator). A role test's persona is a
 // reserved user of its own, never the owner. Safe on a nil engine.
 func (e *MemQLEngine) primaryOwnerActs(ctx context.Context) bool {
-	if !e.humanContentOperator(ctx) {
+	if auth.BadgeCredential(ctx) || !e.humanContentOperator(ctx) {
 		return false
 	}
 	ac, _ := auth.AccessFromContext(ctx)

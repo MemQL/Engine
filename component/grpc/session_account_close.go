@@ -30,6 +30,13 @@ package memql
 // answer, for at most accountSwitchedDrain: a stream closed under its own
 // switch would lose the reply the client is waiting for.
 //
+// WHOEVER SIGNS OUT IS SIGNED OUT. A closing stream begins nothing new, because
+// its session has left the account it acts in. The three messages that end a
+// session of the caller's own (endsASession) are about no account, so they are
+// carried out all the same, and the stream closes after them. That may take
+// longer than accountSwitchedDrain: an ending goes to its end, within limits of
+// its own of up to a minute each (identity.ContextToItsEnd).
+//
 // THE BACKSTOP. An announcement can be lost (a mesh link down). A BUSY stream
 // notices anyway: each time a request context is built or an event is fanned
 // out, if two seconds passed since this stream last read its row, it reads it
@@ -61,7 +68,7 @@ const (
 	CloseReasonTrailer = "memql-close-reason"
 
 	// accountSwitchedDrain bounds how long a closing stream lets requests in
-	// flight finish first (see the header). Inside section 12's two seconds.
+	// flight finish first (see the header).
 	accountSwitchedDrain = 500 * time.Millisecond
 )
 
@@ -172,8 +179,8 @@ func (s *streamSession) endForAccountSwitch(how string) {
 }
 
 // endForAccountSwitchLocked records the terminal verdict before queuing it, so
-// handleMessage and event fan-out refuse new work even while older requests
-// drain. Caller holds accessMu (the backstop already does).
+// handleMessage and event fan-out refuse new work, an ending aside, even while
+// older requests drain. Caller holds accessMu (the backstop already does).
 func (s *streamSession) endForAccountSwitchLocked(how string) {
 	s.sessionAcct.switched = true
 	if s.logger != nil {
@@ -216,16 +223,25 @@ func (s *streamSession) leaveSessionStreams() {
 }
 
 // drainBeforeAccountSwitch waits, bounded, for requests in flight on this
-// stream to finish, so the reply to the switch that closes it is written.
+// stream to finish, so the reply to the switch that closes it is written. Of
+// what the client sends until then it carries out an ending, however long that
+// takes (see the header), and nothing else.
 func (s *streamSession) drainBeforeAccountSwitch() {
 	deadline := time.Now().Add(accountSwitchedDrain)
 	for time.Now().Before(deadline) {
+		select {
+		case in := <-s.inbox:
+			if endsASession(in.msg) {
+				_ = s.handleMessage(in.msg)
+			}
+			continue
+		case <-time.After(10 * time.Millisecond):
+		}
 		busy := false
 		s.activeRequests.Range(func(_, _ any) bool { busy = true; return false })
 		if !busy {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 }
 

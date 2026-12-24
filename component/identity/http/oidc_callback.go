@@ -196,11 +196,12 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 // party (component/identity/web finishSignIn), so the two factors agree about
 // where a signed-in browser goes:
 //
-//  1. The page that sent the person to sign in, when one did. An identity
-//     page that needs a signed-in visitor (/device, /me/*) parks its own path
-//     in the post-login cookie before bouncing to /login, and that cookie is
-//     Lax, so it comes back on this top-level navigation from the provider.
-//     TakePostLoginRedirect re-validates it as a same-origin path.
+//  1. The page that sent the person to sign in, when one did. A page of this
+//     origin that needs a signed-in visitor parks its own path in the
+//     post-login cookie before it sends them to sign in
+//     (identity.SetPostLoginRedirect); none in this repository does. The
+//     cookie is Lax, so it comes back on this top-level navigation from the
+//     provider. TakePostLoginRedirect re-validates it as a same-origin path.
 //  2. Otherwise the cluster's own shell, or /me when its origin cannot be
 //     named (postLoginLanding).
 //

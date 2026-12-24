@@ -432,7 +432,8 @@ func cloneStringMap(in map[string]string) map[string]string {
 	return out
 }
 
-// Order returns the startup order for the PeerManager.
+// Order is the PeerManager's place in the node's stop, highest first: after
+// everything that has a peer from it.
 func (*PeerManager) Order() int {
 	return peerManagerOrder
 }

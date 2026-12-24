@@ -74,10 +74,11 @@ func IsPersonSessionRequired(err error) bool { return errors.Is(err, errPersonSe
 // The reasons more than one path gives. A badge is a person signed in under a
 // role ceiling someone granted them, not a machine, and is told so.
 const (
-	badgeRefusal     = "a badge session acts under a ceiling granted to it, so sign in as yourself"
-	continuedRefusal = "work continued on a person's behalf is not that person's session"
-	patRefusal       = "a personal access token is not a session; sign in"
-	machineRefusal   = "a machine credential is not a person"
+	badgeRefusal      = "a badge session acts under a ceiling granted to it, so sign in as yourself"
+	appSessionRefusal = "a program that runs for a person acts for them and does not decide who may do what"
+	continuedRefusal  = "work continued on a person's behalf is not that person's session"
+	patRefusal        = "a personal access token is not a session; sign in"
+	machineRefusal    = "a machine credential is not a person"
 )
 
 func refusePersonSession(why string) error {
@@ -150,17 +151,19 @@ func RequirePersonSession(ctx context.Context) (string, error) {
 	return ac.UserId, nil
 }
 
-// MayChangeAuthority refuses a change of who may do what to a call that has only
-// part of somebody's authority, for a while: a badge at a shared terminal, which
-// acts under the terminal's ceiling and ends within minutes, and work carried on
+// MayChangeAuthority refuses a change of who may do what to a call that has
+// somebody's authority in part or for a while: a badge at a shared terminal, which
+// acts under the terminal's ceiling and ends within minutes, a program that runs
+// for a person, which acts with their role until its token ends, and work carried on
 // without a recorded grant (AccessContext.RoleStandIn). A role, a place in an
-// account, a grant, an invitation or a credential lasts longer than either.
+// account, a grant, an invitation or a credential lasts longer than each of them.
 //
 // NARROWER THAN RequirePersonSession, whose words and code it uses: a personal
 // access token and an assistant's token pass, because the rules about people say
 // what their owner may change. So do the cluster's own work and a call with no
-// actor. The badge's mark travels with a forwarded hop and with work that is
-// carried on under a badge's grant.
+// actor. The marks of a badge and of a program travel with a forwarded hop, and a
+// badge's with work that is carried on under its grant. A program's token leaves
+// no grant to carry work on under (CaptureExecutionAuthority).
 func MayChangeAuthority(ctx context.Context) error {
 	ac, _ := AccessFromContext(ctx)
 	switch {
@@ -168,6 +171,8 @@ func MayChangeAuthority(ctx context.Context) error {
 		return nil
 	case ac.badgeCredential:
 		return refusePersonSession(badgeRefusal)
+	case ac.appSession:
+		return refusePersonSession(appSessionRefusal)
 	case ac.RoleStandIn:
 		return refusePersonSession(continuedRefusal)
 	}
@@ -250,10 +255,9 @@ func personSession(ctx context.Context) (*AccessContext, string) {
 // covered without a change.
 //
 // FALSE, so the asker reads the stored role, for an actor FallbackFromClaims
-// built (its role is the token's claim: every authenticated HTTP route, and
-// the first sign-in racing the user row) and for an actor a mesh receiver
-// bound from a forwarded assertion (built from the origin node's actor). Both
-// still pass RequirePersonSession.
+// built (its role is the token's claim: a stream had no user row to go by) and
+// for an actor a mesh receiver bound from a forwarded assertion (built from the
+// origin node's actor). Both still pass RequirePersonSession.
 //
 // The subscription fan-out (component/memql subscriptionReadContext) decides
 // each live event on a context of its own, which carries the stream's actor

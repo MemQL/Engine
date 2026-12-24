@@ -207,7 +207,8 @@ func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (
 func (a *App) identityHTTPMiddleware() server.MiddlewareFunc {
 	return func(next http.Handler) http.Handler {
 		engineRoutes := verifier.HTTPMiddleware(a.identityVerifier, a.engineRouteOptions())(next)
-		signedIn := verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{Logger: a.Logger})(next)
+		// A signed-in route can answer under a probe's path, as /{page} does.
+		signedIn := verifier.HTTPMiddleware(a.identityVerifier, verifier.MiddlewareOptions{Logger: a.Logger, NoOpenPaths: true})(next)
 		door := a.assistantDoorMiddleware(next)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch a.appRouteSurface(r) {
@@ -234,19 +235,22 @@ func (a *App) engineRouteOptions() verifier.MiddlewareOptions {
 	}
 }
 
-// appRouteSurface is the surface of the app route the request matches, or 0
-// for a request no app route serves. The routes are fixed before the node
-// serves (createHTTPServer seals them), so reading them needs no lock.
+// appRouteSurface is the surface of the app route the router picks for the
+// request, or 0 for a request no app route serves. The routes are fixed before
+// the node serves (createHTTPServer seals them), so reading them needs no lock.
 //
-// The door for assistants is told by its path as well, so its check answers
-// there whatever the method, and whether or not an app serves it.
+// Only the router says which route that is. It goes by the escaped path, the
+// host and the method, so a path compared here could put the check of one route
+// in front of another. The path of the door for assistants counts only where
+// the router has no route: the door's check answers there whatever the method,
+// and whether or not an app serves it, and nothing is served behind it.
 func (a *App) appRouteSurface(r *http.Request) Surface {
-	if a.assistantDoor != nil && r.URL.Path == a.assistantDoor.path {
-		return AssistantDoor
-	}
 	if len(a.appRoutes) == 0 || a.mux == nil {
 		return 0
 	}
 	_, pattern := a.mux.Handler(r)
+	if pattern == "" && a.assistantDoor != nil && r.URL.Path == a.assistantDoor.path {
+		return AssistantDoor
+	}
 	return a.appRoutes[pattern]
 }

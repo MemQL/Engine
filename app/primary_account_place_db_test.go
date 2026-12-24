@@ -154,10 +154,10 @@ func TestAPlaceInThePrimaryAccountIsChangedByWhomeverTheRoleIsBelow(t *testing.T
 
 // WHOEVER COMES WITH A BADGE CHANGES NOTHING ABOUT WHO MAY DO WHAT.
 //
-// The owner holds their badge to a terminal, a writer's and an owner's. On the stream
+// The owner holds their badge to a terminal, a writer's and a developer's. On the stream
 // that the terminal has open, and over HTTP, they give nobody a place or a role, hand
 // nothing on and make no person: they are told to sign in as themselves. They read who
-// is in the account, and change their own name.
+// is in the account where the terminal's role does, and change their own name.
 func TestWhoeverComesWithABadgeChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 	n := startRuleNode(t)
 	waitForStartupRow(t, context.Background(), n.db, "v1:identity:group", groups.AccountGroupID(primaryAccount))
@@ -171,7 +171,7 @@ func TestWhoeverComesWithABadgeChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 		return rendered("builtin", "accountAccessUpdate", args)
 	}
 	owner := memqlengine.BareShortId(n.owner.user)
-	for terminal, badge := range map[string]*rulePerson{"writer": n.someone(t, "writer"), "owner": n.connect(t, "owner", owner)} {
+	for terminal, badge := range map[string]*rulePerson{"writer": n.someone(t, "writer"), "developer": n.someone(t, "developer")} {
 		grant, _, err := n.cluster.issuer.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{
 			UserId: n.owner.user, RoleCeiling: terminal, BadgeIdentityId: "v1:identity:identity:a-badge"}, time.Now().UTC())
 		require.NoError(t, err)
@@ -201,6 +201,10 @@ func TestWhoeverComesWithABadgeChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 		assert.Equal(t, "user", n.stored(t, personKind)[personKind+":"+member]["role"])
 
 		for _, got := range badge.everyRoute(t, rendered("builtin", "accountAccess", map[string]any{"accountId": primaryAccount})) {
+			if terminal == "writer" {
+				assert.Contains(t, got.refused, "account_access_refused", "at a terminal of %s, %s: who is in the account", terminal, got.route)
+				continue
+			}
 			assert.Empty(t, got.refused, "at a terminal of %s, %s: who is in the account", terminal, got.route)
 		}
 		name := "Named at a terminal of " + terminal

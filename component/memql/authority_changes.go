@@ -1,15 +1,16 @@
 package memql
 
-// authority_changes.go -- what a badge at a shared terminal does not change, and
-// work carried on without a recorded grant does not either: who may do what.
+// authority_changes.go -- what a badge at a shared terminal does not change, nor a
+// program that runs for a person, nor work carried on without a recorded grant: who
+// may do what.
 //
 // A role, a place in an account or a group, a grant, an owner, an invitation and a
-// credential outlast the minutes that a badge is good for, and the terminal's
-// ceiling says what may be done at the terminal. So whoever changes them comes as
-// themselves (auth.MayChangeAuthority), and with a credential that stands at that
-// moment (auth.CredentialStands): somebody who was suspended or signed out while they
-// were connected changes none of it. It is asked in two places, and no handler asks it
-// for itself:
+// credential outlast the minutes that a badge is good for and the hours that a
+// program's token is, and the terminal's ceiling says what may be done at the
+// terminal. So whoever changes them comes as themselves (auth.MayChangeAuthority), and
+// with a credential that stands at that moment (auth.CredentialStands): somebody who
+// was suspended or signed out while they were connected changes none of it. It is asked
+// in two places, and no handler asks it for itself:
 //
 //   - Where an operation is dispatched. One of authorityOperations is asked before its
 //     handler runs. The handler of any other, an app's among them, runs on a context
@@ -85,8 +86,8 @@ var authorityOperations = map[string]bool{
 	"integration.rbac.roleUpdate":                      true,
 }
 
-// ownRowMutations is what a badge does change on a row of them: the name, the photo
-// and the preferences of whoever wears it.
+// ownRowMutations is what a badge does change on a row of them, and a program that runs
+// for somebody: the name, the photo and the preferences of their own person.
 var ownRowMutations = map[string]bool{
 	"identity.updateMyName":        true,
 	"identity.updateMyPreferences": true,
@@ -109,9 +110,9 @@ func askOfCaller(ctx context.Context) (asked bool, err error) {
 }
 
 // startOperation is asked before an operation's handler runs, whatever the origin of the
-// call: the server's code that runs one for a badge does so for the badge. It answers the
-// context that the handler runs on. An operation of the list it asks for at once, and
-// refuses it with what the answer is.
+// call: the server's code that runs one for a badge does so for the badge, and one for a
+// program does so for the program. It answers the context that the handler runs on. An
+// operation of the list it asks for at once, and refuses it with what the answer is.
 func startOperation(ctx context.Context, executor string) (context.Context, error) {
 	if caller := ctx; auth.MayChangeAuthority(caller) != nil || auth.CredentialHasStanding(caller) {
 		// A handler may store from several goroutines: each waits for the one answer.

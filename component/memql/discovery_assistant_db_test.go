@@ -65,10 +65,11 @@ func TestDiscoveryAnswersForAnAssistantSession(t *testing.T) {
 		"a writer in an account": {discoveryKeeper, "keeper", auth.RoleWriter, "a2",
 			[]string{"accountById", "updateMyName", "governanceCanCreatePrincipal"},
 			[]string{"grantsForSubject", "createClientAccount", "setUserDisplayName", "createNode", "updateNodeHealth", "help", "nope"}},
-		// What writes takes a role that may write, whoever asks.
+		// What writes takes a role that may write, whoever asks. The two calls about
+		// the deletion of one's own account take one that reads.
 		"a reader in an account": {discoveryKeeper, "visitor", auth.RoleReader, "a2",
-			[]string{"accountById"},
-			[]string{"updateMyName", "governanceCanCreatePrincipal", "createClientAccount", "help", "nope"}},
+			[]string{"accountById", "scheduleMyAccountDeletion", "identity.cancelMyScheduledDeletion"},
+			[]string{"updateMyName", "governanceCanCreatePrincipal", "createClientAccount", "scheduleAccountDeletion", "cancelScheduledDeletion", "help", "nope"}},
 		"the owner": {owned, "operator", auth.RoleOwner, "self",
 			[]string{"accountById", "updateMyName", "governanceCanCreatePrincipal", "grantsForSubject", "createClientAccount", "setUserDisplayName", "createNode", "updateNodeHealth"},
 			[]string{"help", "nope"}},
@@ -92,6 +93,43 @@ func TestDiscoveryAnswersForAnAssistantSession(t *testing.T) {
 				assert.Equal(t, shown, its, "%s, asked by their assistant", function)
 			}
 		})
+	}
+}
+
+// SOMEBODY WHO ONLY READS IS TOLD OF TWO CALLS THAT WRITE, the ones with which they ask for
+// their own account to be deleted and call that off. A role written in capitals is the same
+// role. A mutation of the same name that is not the Engine's own is told to whoever may
+// write.
+func TestDiscoveryTellsAReaderOfTheirOwnDeletionAndNoOtherWrite(t *testing.T) {
+	writes := func(e *MemQLEngine, ctx context.Context) (told []string) {
+		e.Functions().Range(func(name string, fn *Function) bool {
+			if _, ok := e.DiscoverableFunction(ctx, name); ok && (fn.FunctionKind == "logic" || fn.MutationTemplate != nil) {
+				told = append(told, name)
+			}
+			return true
+		})
+		slices.Sort(told)
+		return told
+	}
+	e := discoveryKeeper(t)
+	for _, role := range []auth.Role{auth.RoleReader, "viewer", "READER"} {
+		for who, ctx := range map[string]context.Context{"them": discoveryPerson("visitor", role, "a2"), "their assistant": discoveryAssistant("visitor", role, "a2")} {
+			assert.Equal(t, []string{"identity.cancelMyScheduledDeletion", "identity.scheduleMyAccountDeletion"}, writes(e, ctx), "a %s, asked by %s", role, who)
+		}
+	}
+	require.Greater(t, len(writes(e, discoveryPerson("keeper", auth.RoleWriter, "a2"))), 2)
+
+	mountFolders(t, map[string]map[string]string{"annex": namesakes("", "")})
+	e, err, _ := startOverTree(t)
+	require.NoError(t, err)
+	reader, writer := discoveryPerson("visitor", auth.RoleReader, "self"), discoveryPerson("keeper", auth.RoleOwner, "self")
+	for _, name := range ownDeletionCalls {
+		for call, told := range map[string][2]bool{name: {false, false}, "annex." + name: {false, true}, "identity." + name: {true, true}} {
+			_, to := e.DiscoverableFunction(reader, call)
+			assert.Equal(t, told[0], to, "%s, to a reader", call)
+			_, to = e.DiscoverableFunction(writer, call)
+			assert.Equal(t, told[1], to, "%s, to somebody who writes", call)
+		}
 	}
 }
 

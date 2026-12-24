@@ -106,6 +106,40 @@ func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
 	require.False(t, e.primaryOwnerActs(system))
 }
 
+// A badge acts with its terminal's role at most, and no terminal lends the owner's
+// (auth.UsableBadgeCeiling). So whoever wears one does not act as the owner, on an operator
+// record as anywhere: the boundary and the hold cut it for them as for that role. Their
+// stored role is not even asked for to say so.
+func TestABadgeDoesNotActInTheOwnerRole(t *testing.T) {
+	mountCatalogKinds(t)
+	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
+	for _, terminal := range []auth.Role{auth.RoleDeveloper, auth.RoleAdmin, auth.RoleWriter} {
+		badge := badgeOn(t, boundaryTestRequest(in), "u", auth.RoleOwner, string(terminal))
+		e := contentEngine(badge)
+		require.False(t, e.primaryOwnerActs(badge), "%s", terminal)
+		require.False(t, storedRoleAsked(badge, "u"), "%s: the stored role was asked for", terminal)
+
+		withStoredRole(t, badge, "u", auth.RoleOwner)
+		require.True(t, e.humanContentOperator(badge), "%s: the boundary judges them", terminal)
+		require.False(t, e.primaryOwnerActs(badge), "%s", terminal)
+		require.False(t, e.ownerKeepsOperatorRecord(badge, catalogOffer), "%s", terminal)
+		require.Contains(t, boundaryShape(e.contentPredicate(badge, catalogOffer)), "accountId in [acme self ", "%s", terminal)
+
+		// The server's own code for them has the same badge.
+		require.False(t, e.primaryOwnerActs(auth.ContextWithInternalOrigin(badge)), "%s", terminal)
+	}
+	// With the owner's role on it, it is a badge all the same.
+	badge := badgeOn(t, boundaryTestRequest(in), "u", auth.RoleOwner, "developer")
+	ac, _ := auth.AccessFromContext(badge)
+	actor := *ac
+	actor.Role = auth.RoleOwner
+	badge = auth.ContextWithAccess(badge, &actor)
+	withStoredRole(t, badge, "u", auth.RoleOwner)
+	e := contentEngine(badge)
+	require.False(t, e.primaryOwnerActs(badge))
+	require.NotEqual(t, "const(true)", boundaryShape(e.clusterOwnerArmPredicate(badge, catalogOffer)))
+}
+
 // In the owner's own session the judged test reads nothing, and their allowed
 // set must not come to depend on the read the owner role's question makes:
 // asked first, a read that fails withholds the exemption and nothing else.

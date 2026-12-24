@@ -34,6 +34,46 @@ type accountAccessState struct {
 // row is not there yet, and fails on any other error).
 var errAccountUnavailable = errors.New("account_unavailable: this account is not active")
 
+// CodeAccountAccessUnavailable is what accountAccess and the preview of an owner change
+// answer with when something behind their answer could not be read, and a change of an
+// account on a node that has no database. A client keys its own words on it.
+const CodeAccountAccessUnavailable = "account_access_unavailable"
+
+// accountUnread is that answer: try again. Whether the caller may be told of the account was
+// not found out, so it says nothing of that. Whoever has ended their call is told that they
+// did.
+func accountUnread(caller context.Context, why error) error {
+	if caller.Err() != nil {
+		return why
+	}
+	return &BuiltinRefusal{
+		Status:   14, // Unavailable
+		Code:     CodeAccountAccessUnavailable,
+		Sentence: "the account could not be read just now; try again: " + why.Error(),
+	}
+}
+
+// accountRule holds what a rule said to whoever asks about an account (refuse). Any other error
+// of theirs is a read that failed.
+type accountRule struct{ said error }
+
+func (r *accountRule) refuse(why error) error {
+	r.said = why
+	return why
+}
+
+// answer is an error of such an ask as whoever called hears it: a rule's words as they are, and
+// of a read that failed that the account could not be read just now (accountUnread).
+func (r *accountRule) answer(caller context.Context, err error) error {
+	if r.said != nil {
+		return err
+	}
+	return accountUnread(caller, err)
+}
+
+// errNoAccountDatabase is why a node with no database reads no account.
+var errNoAccountDatabase = errors.New("this node has no database")
+
 // Only the reduced, authorized roster is returned by accountAccessBuiltin.
 func loadAccountAccess(ctx context.Context, db bun.IDB, accountID string) (*accountAccessState, error) {
 	account, found, err := authorityRow(ctx, db, conceptAccount, accountID)
@@ -275,16 +315,21 @@ func (s *accountAccessState) placesNewMembers(actor, target string) bool {
 // suspended makes no difference to whose place is whose to take away, and every
 // answer about a person's place is one about active people.
 func (s *accountAccessState) asIfActive(userID string) (*accountAccessState, error) {
-	row := s.users[userID]
-	p := accountRowPayload(row)
+	p := accountRowPayload(s.users[userID])
 	if p == nil || activeAuthorityUser(p) {
 		return s, nil
 	}
 	p["active"], p["deleted"] = true, false
+	return s.asIfTheirRowSaid(userID, p)
+}
+
+// asIfTheirRowSaid is the account as it stands with this in a person's row.
+func (s *accountAccessState) asIfTheirRowSaid(userID string, p map[string]any) (*accountAccessState, error) {
 	payload, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
 	}
+	row := s.users[userID]
 	row.Payload = payload
 	as := *s
 	as.users = maps.Clone(s.users)
@@ -310,6 +355,69 @@ func (s *accountAccessState) manager(userID string) auth.AccountRole {
 		return auth.AccountOwner
 	}
 	return s.role(userID)
+}
+
+// accountAsker is whoever asks about an account's people, as the gate of accountAccess and
+// its answer count them (inPerson, asker).
+type accountAsker struct {
+	id      string
+	primary bool                // they are the primary owner
+	in      *accountAccessState // the account that says who they are in it
+	most    auth.AccountRole    // the highest place there that counts for them
+}
+
+// role is what they manage the account's people with (manager), as it stands now: a change
+// that they made may have given their own place away.
+func (a accountAsker) role() auth.AccountRole {
+	return placeAtMost(a.in.manager(a.id), a.most)
+}
+
+// inPerson is somebody who asks in their own session: the rows say who they are. primary is
+// the primary owner (primaryOwnerInTx).
+func (s *accountAccessState) inPerson(actor, primary string) accountAsker {
+	return accountAsker{id: actor, primary: actor == primary, in: s, most: auth.AccountOwner}
+}
+
+// asker is whoever asks on ctx, somebody who is active here.
+//
+// WITH A BADGE IT IS THE LOWER OF TWO THAT ASKS, whoever wears it. For the role in their row
+// stands here the lower of it and the terminal's (badgeRole). Of their place it is what counts
+// everywhere (callerAccountRoles), here by the rows that this transaction holds: no more than
+// the terminal's own role stands for, with owning an account like a place in it, and owning the
+// instance for nothing. So a badge is told of an account what somebody is told in their own
+// session who has that role and, in the account, the place that counts.
+//
+// This is about who asks. Of the people who are listed, whoever wears the badge among them,
+// their own rows say what is told.
+func (s *accountAccessState) asker(ctx context.Context, actor, primary string) (accountAsker, error) {
+	if !auth.BadgeCredential(ctx) {
+		return s.inPerson(actor, primary), nil
+	}
+	person, most := accountRowPayload(s.users[actor]), highestPlaceOnCall(ctx)
+	if BareShortId(s.account.ID) != "self" || s.split() {
+		// Whether a membership is a place goes by the role in their row: primary staff
+		// need the account's approval at every terminal. On the primary account,
+		// while its ownership is not separate, the role is the place.
+		most = placeAtMost(s.role(actor), most)
+	}
+	person["role"] = string(badgeRole(ctx, auth.Role(stringFromAny(person["role"]))))
+	in, err := s.asIfTheirRowSaid(actor, person)
+	if err != nil {
+		return accountAsker{}, err
+	}
+	return accountAsker{id: actor, in: in, most: most}, nil
+}
+
+// badgeRole is the role that the badge on ctx acts with: the one on the call, or its
+// wearer's own, theirs, where that has been lowered since the stream began. Where
+// neither is a role that a terminal lends, it is a reader's, as on the badge itself.
+func badgeRole(ctx context.Context, theirs auth.Role) auth.Role {
+	ac, _ := auth.AccessFromContext(ctx)
+	role := auth.RoleAtMost(theirs, ac.Role)
+	if !auth.UsableBadgeCeiling(role) {
+		return auth.RoleReader
+	}
+	return role
 }
 
 func accessStrings(value any) []string {
@@ -381,8 +489,17 @@ func (s *accountAccessState) ceiling() []string {
 	return apps
 }
 
+// assignedApps is the apps of this account that a person has, and whether the
+// account says so of them at all.
 func (s *accountAccessState) assignedApps(userID string) ([]string, bool) {
-	if auth.AccountRoleRank(s.role(userID)) >= auth.AccountRoleRank(auth.AccountAdmin) {
+	return s.appsInPlace(userID, s.role(userID))
+}
+
+// appsInPlace is the same where their place counts as role (placeOnCall): from an
+// Admin's up all that the account has, and below it what their own row and their
+// groups name.
+func (s *accountAccessState) appsInPlace(userID string, role auth.AccountRole) ([]string, bool) {
+	if auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin) {
 		return s.ceiling(), true
 	}
 	member, found := s.member(userID)
@@ -422,21 +539,26 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		return nil, errors.New("account_access_refused: sign in as an account manager")
 	}
 	if e == nil || e.database() == nil {
-		return nil, errors.New("account_access_unavailable")
+		return nil, accountUnread(ctx, errNoAccountDatabase)
 	}
 	accountID := BareShortId(strings.TrimSpace(stringFromAny(args["accountId"])))
 	if accountID == "" {
 		return nil, errors.New("account_required")
 	}
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var answer map[string]any
 	var written []memorynodes.Node
+	var rule accountRule
 	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
 		s, err := loadAccountAccess(ctx, tx, accountID)
+		if errors.Is(err, errAccountUnavailable) {
+			return rule.refuse(err)
+		}
 		if err != nil {
 			return err
 		}
@@ -444,13 +566,17 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		accountID = BareShortId(s.account.ID)
 		actor := BareShortId(ac.UserId)
 		if !activeAuthorityUser(accountRowPayload(s.users[actor])) {
-			return errors.New("account_access_refused: this person is not active")
+			return rule.refuse(errors.New("account_access_refused: this person is not active"))
 		}
 		// The primary owner, from the rows this transaction holds
 		// (account_owner_change.go): the one person outside a client account
 		// who sees its people and replaces its owner. Never the role on the
 		// context, which a second owner-role person carries too.
 		primary, err := primaryOwnerInTx(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		who, err := s.asker(ctx, actor, primary)
 		if err != nil {
 			return err
 		}
@@ -465,7 +591,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		// list. Every other change (its people, groups, apps given to people,
 		// invitations) is its managers'. The roster below gives each of the
 		// kept readers only what their power needs (seesPeople).
-		role := s.manager(actor)
+		role := who.role()
 		op := stringFromAny(args["operation"])
 		leaving := write && op == "leave"
 		manages := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
@@ -474,23 +600,23 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 			return errOwnershipPage
 		case leaving, manages:
 		case accountID == "self":
-			return errors.New("account_access_refused: this account requires an owner, developer or admin")
-		case !write && (actor == primary || s.assignsApps(actor)):
+			return rule.refuse(errors.New("account_access_refused: this account requires an owner, developer or admin"))
+		case !write && (who.primary || who.in.assignsApps(actor)):
 			// Seeing its people (the primary owner, who may replace its
 			// owner); reading its app list. Every owner-role person is staff
 			// and so reads the app list anyway; what each reader sees is the
 			// roster's to decide (seesPeople), and only the primary owner
 			// sees the people from outside.
-		case write && op == "apps" && s.assignsApps(actor):
+		case write && op == "apps" && who.in.assignsApps(actor):
 			// The app list is primary staff's to set.
-		case write && op == "transfer" && actor == primary:
+		case write && op == "transfer" && who.primary:
 			// The primary owner replaces a client account's owner at any
 			// time, from outside it.
 		case role != "":
 			// In the account, below Admin: the primary account's refusal.
-			return errors.New("account_access_refused: this account requires an owner, developer or admin")
+			return rule.refuse(errors.New("account_access_refused: this account requires an owner, developer or admin"))
 		default:
-			return errors.New("account_access_refused: this client account has not added you; its owner or one of its managers can")
+			return rule.refuse(errors.New("account_access_refused: this client account has not added you; its owner or one of its managers can"))
 		}
 		if write {
 			if _, present := args["revision"]; !leaving && (!present || stringFromAny(args["revision"]) != stringFromAny(accountRowPayload(s.account)["accessRevision"])) {
@@ -501,7 +627,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 				return err
 			}
 		}
-		answer = s.roster(actor, primary)
+		answer = s.roster(who)
 		if leaving {
 			answer = map[string]any{"accountId": accountID, "left": true}
 		}
@@ -513,6 +639,9 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		return nil
 	})
 	if err != nil {
+		if !write {
+			err = rule.answer(caller, err)
+		}
 		return nil, err
 	}
 	e.announceAccountAccessWrites(ctx, ac.UserId, written)
@@ -524,7 +653,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 }
 
 // roster is the reduced answer accountAccess returns, for the actor the gate
-// let through.
+// let through (asker).
 //
 // WHAT EACH READER SEES. The account's managers see everything. A reader the
 // gate admits for a kept power only sees what that power needs: the primary
@@ -557,13 +686,13 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 // too. The people list is built from role(), which on a client account is
 // inAccount: a primary person whose membership row does not count is not one
 // of the account's people, and is offered as a candidate instead.
-func (s *accountAccessState) roster(actor, primary string) map[string]any {
-	role := s.manager(actor)
+func (s *accountAccessState) roster(who accountAsker) map[string]any {
+	role := who.role()
 	manages := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
 	client := BareShortId(s.account.ID) != "self"
-	replacesOwner := client && actor == primary
+	replacesOwner := client && who.primary
 	seesPeople := manages || replacesOwner
-	canTransfer := client && (actor == s.owner() || replacesOwner)
+	canTransfer := client && (role == auth.AccountOwner || replacesOwner)
 	invitations := []map[string]any{}
 	groups := []map[string]any{}
 	people := []map[string]any{}
@@ -619,7 +748,8 @@ func (s *accountAccessState) roster(actor, primary string) map[string]any {
 					}
 				}
 				people = append(people, person)
-			} else if s.placesNewMembers(actor, uid) {
+			} else if (client || role == auth.AccountOwner) && who.in.placesNewMembers(who.id, uid) {
+				// Of the primary account they are for its owner, which nobody is with a badge.
 				candidates = append(candidates, person)
 			}
 		}
@@ -637,7 +767,7 @@ func (s *accountAccessState) roster(actor, primary string) map[string]any {
 	return map[string]any{
 		"accountId": BareShortId(s.account.ID), "accountName": stringFromAny(accountRowPayload(s.account)["name"]), "ownerUserId": s.owner(), "primary": !client,
 		"actorRole": role, "inAccount": role != "", "canManageMembers": manages, "seesPeople": seesPeople,
-		"canTransfer": canTransfer, "canReplaceOwner": replacesOwner, "clusterOwner": s.clusterOwner(actor), "assignsApps": s.assignsApps(actor),
+		"canTransfer": canTransfer, "canReplaceOwner": replacesOwner, "clusterOwner": who.in.clusterOwner(who.id), "assignsApps": who.in.assignsApps(who.id),
 		"revision": stringFromAny(accountRowPayload(s.account)["accessRevision"]), "apps": s.ceiling(),
 		"people": people, "candidates": candidates, "groups": groups, "invitations": invitations,
 		"ownerInvitationPending": ownerInvitationPending,

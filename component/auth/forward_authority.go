@@ -213,7 +213,7 @@ var (
 	ErrForwardSystemRoleTooHigh      = errors.New("forwarded system principal asserts more than reader")
 	ErrForwardSystemImpersonatesUser = errors.New("forwarded system principal names a canonical user id")
 	ErrForwardUserClaimsSystemClass  = errors.New("forwarded user principal asserts the system credential class")
-	ErrForwardBadgeMissingCeiling    = errors.New("forwarded badge authority has no role ceiling")
+	ErrForwardBadgeMissingCeiling    = errors.New("forwarded badge authority has no usable role ceiling")
 	ErrForwardBadgeMissingExpiry     = errors.New("forwarded badge authority has no expiry")
 	ErrForwardCeilingNotApplied      = errors.New("forwarded authority role exceeds its own ceiling")
 	ErrForwardStrayCeiling           = errors.New("forwarded authority carries a ceiling its class will not enforce")
@@ -270,7 +270,8 @@ func VerifyForwardedAuthority(a ForwardedAuthority, now time.Time) (*AccessConte
 	}
 
 	if a.CredentialClass == ForwardedClassBadge {
-		if !IsValidRole(a.RoleCeiling) {
+		// The owner's role is no ceiling: everybody would pass the proof below.
+		if !UsableBadgeCeiling(a.RoleCeiling) {
 			return nil, fmt.Errorf("%w: %q", ErrForwardBadgeMissingCeiling, a.RoleCeiling)
 		}
 		// THE PROOF OF CLAMP. RoleAtMost is the exact function the producer's
@@ -308,6 +309,8 @@ func VerifyForwardedAuthority(a ForwardedAuthority, now time.Time) (*AccessConte
 
 	return &AccessContext{
 		badgeCredential:   a.CredentialClass == ForwardedClassBadge,
+		terminalRole:      terminalRole(a.CredentialClass, string(a.RoleCeiling)),
+		appSession:        a.CredentialClass == ForwardedClassAppSession,
 		UserId:            a.Subject,
 		RoleTestSessionID: a.RoleTestSessionID,
 		PrimaryEmail:      a.PrimaryEmail,

@@ -156,6 +156,13 @@ const docRowAuthz = "Declares WHO MAY SEE this concept's rows, once on the conce
 	"reads the concept like one that states nothing. A program that has one is refused at load, unless the query keeps to rows " +
 	"its callers read anyway, and the log names those of a mounted bundle.\n" +
 	"\n" +
+	"ROWS OF ACCOUNTS (@belongsTo(account)) are shown by rank to the administrators and those above them alone, because a role " +
+	"ranks the same in every account. rankVisible, a rankFloor below them, and a gated query that a role below them may call " +
+	"and whose filter leaves it more than its caller's own rows, would show the rows of one account to people of another. A program " +
+	"that has one is refused at load, and the log names those of a mounted bundle and the queries of the program that a right or " +
+	"a role of the bundle opens. account=\"accountId\" shows a row to the people of its own account, and lets " +
+	"them change it unless @serverWritten keeps that to the server.\n" +
+	"\n" +
 	"WHO WROTE A ROW of a public concept is told to whoever may read people (`read` on `principal`). To everybody else its " +
 	"`createdBy` is empty, an event of it names no `actor`, and a filter, a sort or a refine by `createdBy` finds none of its " +
 	"rows. Every other tier names the writer to whoever reads the row.\n" +

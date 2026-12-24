@@ -60,7 +60,7 @@ func ArchiveClientAccountBuild(args ArchiveClientAccountArgs) string {
 	return b.String()
 }
 
-// CancelMyScheduledDeletion -- Call the deletion of the CALLER's own account off, while it is still pending. It is for a person whose role may write, as asking for the deletion is. The row is stamped from actor.userId. Somebody else's is called off by an administrator (cancelUserDeletion).
+// CancelMyScheduledDeletion -- Call the deletion of the CALLER's own account off, while it is still pending. Whoever is signed in as themselves and may read the cluster's data may, as they may ask for it. The row is stamped from actor.userId. Somebody else's is called off by an administrator (cancelUserDeletion).
 //
 // Bound concept: v1:identity:user (machine-readable: BoundConcepts["cancelMyScheduledDeletion"] in generated_concepts.go).
 type CancelMyScheduledDeletionArgs struct {
@@ -624,7 +624,7 @@ func RevokePATIdentityBuild(args RevokePATIdentityArgs) string {
 	return b.String()
 }
 
-// ScheduleMyAccountDeletion -- Ask for the CALLER's own account to be deleted. accountDeletionSweep does it once the cooldown has passed (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, 30 days by default). Until then it can be called off, and asking again starts the cooldown anew. The row is stamped from actor.userId: there is no target argument, so nobody asks for somebody else's. It is for a person whose role may write: one who only reads is refused, as for every other mutation. The cluster's only owner is refused with the code last_owner, and whoever owns a client account that is active with account_owner_required: they hand it on to somebody else first.
+// ScheduleMyAccountDeletion -- Ask for the CALLER's own account to be deleted. accountDeletionSweep does it once the cooldown has passed (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, 30 days by default). Until then it can be called off, and asking again starts the cooldown anew. The row is stamped from actor.userId: there is no target argument, so nobody asks for somebody else's. Whoever is signed in as themselves and may read the cluster's data may ask. Where the role only reads, the request is this call and nothing else. The cluster's only owner is refused with the code last_owner, and whoever owns a client account that is active with account_owner_required: they hand it on to somebody else first.
 //
 // Bound concept: v1:identity:user (machine-readable: BoundConcepts["scheduleMyAccountDeletion"] in generated_concepts.go).
 type ScheduleMyAccountDeletionArgs struct {

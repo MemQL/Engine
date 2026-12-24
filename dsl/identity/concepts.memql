@@ -249,10 +249,11 @@ concept connectTicket {
 /// RFC 8628 device authorization grant state. One row per `POST /device/code` call.
 /// The device (a headless box, a hardened network, an editor extension that cannot bind a loopback
 /// listener) holds the plaintext `device_code` and polls `/oauth/token`; the human carries the
-/// short `user_code` to `/device` on a second device, signs in normally, and approves or denies.
+/// short `user_code` to a second device, signs in normally, and approves or denies there. Nothing in
+/// this repository serves the page for it.
 /// BOTH credentials are hashed at rest -- the plaintext device_code is returned exactly once in
 /// the `POST /device/code` response and the plaintext user_code is shown to the operator there and
-/// typed in at `/device`; neither is ever persisted. Single-use: `status` is the state
+/// typed in on the second device; neither is ever persisted. Single-use: `status` is the state
 /// machine (pending -> approved -> redeemed, or pending -> denied), and only a row in `approved`
 /// can be redeemed, exactly once. 10-minute TTL (expiresAt), independent of status.
 ///
@@ -271,20 +272,20 @@ concept connectTicket {
 concept deviceCode {
   clientId            string!  @description("OAuth client_id the device authorization was requested for. The token-grant redemption MUST verify the polling client matches; a mismatch is rejected and audited.")
   deviceCodeHash      string!  @description("SHA-256 hex digest of the plaintext `mql_dvc_<...>` device_code. Primary lookup key on the polling path. The plaintext is returned once in the POST /device/code response and never persisted.")
-  userCodeHash        string!  @description("SHA-256 hex digest of the CANONICALIZED user_code (uppercased, separator stripped). Lookup key at /device. The plaintext is displayed by the requesting device and typed by the human; never persisted.")
+  userCodeHash        string!  @description("SHA-256 hex digest of the CANONICALIZED user_code (uppercased, separator stripped). Lookup key once the human has typed it. The plaintext is displayed by the requesting device and typed by the human; never persisted.")
   status              enum("pending", "approved", "denied", "redeemed")!  @description("The state machine. `pending` = awaiting the human. `approved` = the human said yes and the device may redeem exactly once. `denied` = the human said no; polling returns access_denied forever. `redeemed` = tokens were issued; any further poll is rejected. Expiry is orthogonal and read off expiresAt.")
   scope               string  @description("Space-delimited OAuth scope requested by the device, echoed onto the issued session. Empty when the device requested none.")
   codeChallenge       string  @description("PKCE code_challenge (RFC 7636) supplied at POST /device/code. Empty when the device did not use PKCE. When set, the device_code grant REQUIRES a matching code_verifier, exactly as the authorization_code grant does.")
   codeChallengeMethod string  @description("PKCE method: S256 (required for new flows) or plain. Empty when codeChallenge is empty.")
-  expiresAt           datetime!  @description("Absolute expiration, ~10 minutes after creation per RFC 8628 §3.2. Past this the poll returns expired_token and /device refuses the code, regardless of status.")
+  expiresAt           datetime!  @description("Absolute expiration, ~10 minutes after creation per RFC 8628 §3.2. Past this the poll returns expired_token, regardless of status.")
   intervalSeconds     int!  @description("The minimum seconds the device must wait between polls, returned as `interval` in the device-authorization response and RE-READ on every poll. A poll that arrives sooner than this after lastPolledAt gets slow_down AND this value is increased by 5 (RFC 8628 §3.5), so an impatient client is progressively throttled rather than merely warned.")
   lastPolledAt        datetime  @description("Timestamp of the most recent /oauth/token poll against this row, stamped on EVERY poll including rejected ones. Paired with intervalSeconds to enforce the poll floor across replicas -- an in-memory clock would give each replica its own budget.")
-  approvedByUserId    string  @description("v1:identity:user.id of the human who approved (or denied) at /device. Stamped from actor.userId, never accepted from caller args. Empty while pending.")
+  approvedByUserId    string  @description("v1:identity:user.id of the human who approved (or denied). Stamped from actor.userId, never accepted from caller args. Empty while pending.")
   approvedAt          datetime  @description("Stamped when the human approved. Empty otherwise.")
   deniedAt            datetime  @description("Stamped when the human denied. Empty otherwise.")
   redeemedAt          datetime  @description("Stamped on the first successful token redemption. Single-use enforcement: the redeem transition also flips status to `redeemed`, so a replayed device_code is rejected.")
-  sourceIP            string  @description("IP the POST /device/code request came from. Shown to the approver at /device so they can tell their own request apart from someone else's, and kept as an abuse signal.")
-  userAgent           string  @description("User-Agent the POST /device/code request carried. Shown at /device for the same reason as sourceIP: it is the only evidence the approver has about what they are authorizing.")
+  sourceIP            string  @description("IP the POST /device/code request came from. Kept for the approver, who tells their own request apart from someone else's by it, and as an abuse signal.")
+  userAgent           string  @description("User-Agent the POST /device/code request carried. Kept for the same reason as sourceIP: the two are the only evidence the approver has about what they are authorizing.")
 
   @relationship(type="parent", field="approvedByUserId", target=user, direction="outgoing")
 }
@@ -346,7 +347,7 @@ concept oauthClient {
 @belongsTo(cluster)
 concept authSession {
   userId          string  @description("The person the session signs in, a v1:identity:user.id: the same person as subject. It is the row's owner, so it is what a person's own lists read by, and sign out everywhere with them. Every sign-in writes it. The schema keeps it optional. A row without it is in no list of a person's own, and the administrators' list, which reads by subject, shows it.")
-  identityId      string  @description("v1:identity:identity the session was minted from (typically the magic_link variant). Empty on a first-party cookie's session, which does not record it.")
+  identityId      string  @description("What the session was opened with, a v1:identity:identity: a passkey of the person's, or their sign-in letter (magic_link). Written once, at the sign-in. Empty where the sign-in names neither, as one through a company's directory or on a device does. Right after a sign-in that is named here a person who has a passkey may add another one.")
   subject         string!  @description("JWT subject claim: the person's user id, as the sign-in wrote it. Its SPELLING varies, and the field declares no @relationship, so the engine stores it as written: the session that created the person holds the bare id identity minted at that sign-in, every later sign-in the canonical v1:identity:user:<id>. A read keyed on it asks for both spellings of the id it holds, as liveAuthSessionsForClientSystem and sessionsForSubjectAdmin do.")
   tokenHash       string!  @description("SHA-256 hex digest of the session's FIRST access token, written once at sign-in and never rewritten by a refresh; the plain token is never stored. It therefore identifies the session for that one token only, and is NOT how revocation is checked: that reads the row by its id, which every token of the session carries as `sid`. Its one reader is logout, which finds the session behind the first-party cookie stamped at sign-in.")
   source          enum("bff_exchange", "oidc_cookie", "device_code", "assistant")!  @description("Which auth flow created the row. bff_exchange = bearer-token path (Authorization: Bearer). oidc_cookie = memql_auth-cookie path. device_code = RFC 8628 device grant redeemed at /oauth/token (editor and CLI sign-ins). assistant = a connection the person approved for an assistant, which acts for them and is not one of their sign-ins. It stays a value of its own, for connections alone. What makes a device-originated session, or an assistant's, distinguishable in a person's session list and in an incident review.")

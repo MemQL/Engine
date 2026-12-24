@@ -57,7 +57,8 @@ func TestPeopleKeepTheWritesThatAreTheirs(t *testing.T) {
 		assert.Equal(t, before["role"], after["role"], "a change to one's own row keeps the role")
 		assert.Equal(t, before["primaryEmail"], after["primaryEmail"], "and the address")
 	}
-	// Whoever only reads writes nothing, their own row included.
+	// Whoever only reads writes none of that, their own row included. They ask for the
+	// deletion of their account and call it off, as anybody does who may read.
 	for _, p := range []*rulePerson{n.reader, viewer} {
 		before := of(p)
 		for _, w := range own {
@@ -65,12 +66,13 @@ func TestPeopleKeepTheWritesThatAreTheirs(t *testing.T) {
 				assert.Contains(t, got.refused, "holds no create capability on the data plane", "%s, as the %s: %s", got.route, p.role, w.name)
 			}
 		}
+		assert.Equal(t, before, of(p))
 		for _, name := range []string{"scheduleMyAccountDeletion", "cancelMyScheduledDeletion"} {
 			for _, got := range p.everyRoute(t, rendered("mutation", name, nil)) {
-				assert.Contains(t, got.refused, "holds no create capability on the data plane", "%s, as the %s: %s", got.route, p.role, name)
+				assert.Empty(t, got.refused, "%s, as the %s: %s", got.route, p.role, name)
 			}
 		}
-		assert.Equal(t, before, of(p))
+		assert.Equal(t, with(before, "deletionScheduledAt", ""), of(p))
 	}
 
 	// A person is made by somebody who manages people, below their own role.

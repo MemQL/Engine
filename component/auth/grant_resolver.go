@@ -653,6 +653,8 @@ func ContextWithReadFailures(ctx context.Context) (context.Context, *ReadFailure
 // memos where they are. It is for an answer that the request keeps: what the
 // request has read before stands behind it too, costs nothing more, and tells
 // this holder of a read that failed as it tells whoever else asks (grantsFor).
+// It is also for a call from its start, before there is a memo: every question
+// that is asked until one is installed reads for itself.
 func ContextHearingReadFailures(ctx context.Context) (context.Context, *ReadFailures) {
 	if ctx == nil {
 		ctx = context.Background()

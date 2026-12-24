@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -43,20 +44,30 @@ type accountRoster struct {
 	groups map[string]bool
 }
 
+// errAccountUnread is accountRoster's error where nothing was said of the account
+// or of whoever asks. Whether they may do what they asked is not known then, so it
+// is answered with CodeUnavailable, and never as a refusal.
+var errAccountUnread = errors.New("the account could not be read just now")
+
 // accountRoster asks the engine about one account. Deliberately the caller's
 // own context, with no internal-origin or synthetic elevation: the engine
 // resolves current account authority, and a refusal (somebody the account has
 // not added, a person who is not active, an account that is not active) comes
-// back as the error, in the engine's words. An answer about another account
-// than the one asked is refused, never trusted.
+// back as the error, in the engine's words. An account that could not be read,
+// and an answer about another account than the one asked, which is never
+// trusted, are errAccountUnread.
 func (s *Service) accountRoster(ctx context.Context, accountID string) (accountRoster, error) {
 	result, err := s.Engine.Execute(ctx, fmt.Sprintf("builtin accountAccess(accountId: %s)", langparser.QuoteString(accountID)))
+	var refusal *memql.BuiltinRefusal
+	if errors.As(err, &refusal) && refusal.Status == CodeUnavailable || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return accountRoster{}, s.accountUnread(accountID, err)
+	}
 	if err != nil {
 		return accountRoster{}, err
 	}
 	rows := memql.MaterializeRows(result)
 	if len(rows) != 1 {
-		return accountRoster{}, errors.New("account_access_unreadable: the engine gave no answer about this account")
+		return accountRoster{}, s.accountUnread(accountID, errors.New("the engine gave no answer about it"))
 	}
 	state := rows[0]
 	if payload, ok := state["payload"].(map[string]any); ok {
@@ -71,7 +82,7 @@ func (s *Service) accountRoster(ctx context.Context, accountID string) (accountR
 		groups:                 map[string]bool{},
 	}
 	if roster.accountID != memql.BareShortId(accountID) {
-		return accountRoster{}, errors.New("account_access_unreadable: the engine answered about another account")
+		return accountRoster{}, s.accountUnread(accountID, errors.New("the engine answered about another account"))
 	}
 	if groups, ok := state["groups"].([]any); ok {
 		for _, raw := range groups {
@@ -81,6 +92,15 @@ func (s *Service) accountRoster(ctx context.Context, accountID string) (accountR
 		}
 	}
 	return roster, nil
+}
+
+// accountUnread is errAccountUnread, with why in the log.
+func (s *Service) accountUnread(accountID string, why error) error {
+	if s.Logger != nil {
+		s.Logger.Warn("identity admin: the account of an invitation could not be read",
+			slog.String("account", accountID), slog.String("error", why.Error()))
+	}
+	return errAccountUnread
 }
 
 // confines reports whether every group named is one of the account's own: the

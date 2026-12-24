@@ -112,9 +112,11 @@ what "The approval" says. Whatever goes back names the issuer as `iss`, letter
 by letter as the metadata does, because one assistant may be connected to many
 instances.
 
-The page is served only when the instance accepts an assistant. A content
-security policy lets it load the node's own files alone, from
-`/assistant/static/`, so nothing in it is inline.
+An assistant gets the page only while the instance accepts assistants. The same
+address has a page of its own for a tool on the person's own computer, on every
+instance ([LOCAL_TOOLS.md](LOCAL_TOOLS.md)). A content security policy lets a
+page load the node's own files alone, from `/assistant/static/`, so nothing in
+it is inline.
 
 A passkey belongs to one domain, so each door has its page on the host its
 people sign in on:
@@ -144,9 +146,9 @@ gets a 404.
 
 What the page refuses:
 
-- A client that is no assistant of the settings, or a callback they do not list
-  for it, gets a 400 page. So does a request with two of either. The browser is
-  never sent to an address the settings do not list.
+- A client that the settings name neither as an assistant nor as a tool, or a
+  callback they do not list for it, gets a 400 page. So does a request with two
+  of either. The browser is never sent to an address the settings do not list.
 - The rest goes back to the callback, with the `state` that came: a parameter
   that comes twice as `invalid_request`, a response type other than `code` as
   `unsupported_response_type`, a missing challenge or another method as
@@ -212,6 +214,12 @@ with `unauthorized_client`: `POST /auth/magic-link`, `GET /auth/oidc/start`,
 registration, `POST /auth/webauthn/register/begin` and `/finish`. The page tells
 whoever used no passkey to ask an administrator for a link that adds one
 (`IssueEnrolmentLink`), in case they have none.
+
+Whoever has a passkey adds another one within five minutes of signing in with
+it, or with a sign-in letter (`identity.MayAddAnotherPasskey`). From any other
+session the registration routes answer `fresh_sign_in_required`, and so does
+`IssueEnrolmentLink` when a person asks for a link for themselves. A first
+passkey is added from any session. A link from an administrator needs none.
 
 What else is refused, by the code the page gets:
 

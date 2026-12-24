@@ -70,7 +70,11 @@ const (
 	CodeFailedPrecondition = 9
 	CodePermissionDenied   = 7
 	CodeInternal           = 13
-	CodeUnauthenticated    = 16
+	// CodeUnavailable says that whether the caller may do this could not be read
+	// just now. Nothing was decided about them and nothing was changed, so they
+	// try again: it is never answered as PermissionDenied.
+	CodeUnavailable     = 14
+	CodeUnauthenticated = 16
 )
 
 // Result is the uniform outcome of every operation.
@@ -224,8 +228,9 @@ type Service struct {
 	// Now is a test-friendly clock. nil = time.Now().UTC.
 	Now func() time.Time
 
-	// IdentityBaseURL resolves the PUBLIC base URL of the identity service --
-	// the origin an enrolment link has to point at (memql#3408).
+	// IdentityBaseURL resolves the PUBLIC base URL of the identity service,
+	// from which the links are composed: an invitation points at it, and an
+	// enrolment link at the web app beside it (enrolmentPage).
 	//
 	// A seam rather than a string because this Service is constructed on every
 	// node with an engine, and the answer is not the same on all of them. The
@@ -236,8 +241,10 @@ type Service struct {
 	// cluster can open. The wiring layer resolves it properly and this package
 	// stays out of the environment.
 	//
-	// Optional: nil, empty, or non-https refuses IssueEnrolmentLink with an
-	// actionable message and leaves every other operation untouched.
+	// Optional: nil, empty, non-https, or an address that is not
+	// identity.DOMAIN refuses IssueEnrolmentLink with an actionable message.
+	// The first three refuse IssueUserInvitation too. Every other operation is
+	// untouched.
 	IdentityBaseURL func(ctx context.Context) string
 
 	// RegistrationPolicy resolves the cluster's registration mode and its

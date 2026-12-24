@@ -620,12 +620,19 @@ query authSession authSessionByRefreshTokenHash {
 // reachable from the wire. Its caller is the identity store, which stamps
 // internal origin for this one read.
 //
-// THE SHAPE IS THE HASH-FREE ONE. The check reads revokedAt and nothing else,
-// so the query names authSessionAdminSummary, which carries none of the three
+// THE SHAPE IS THE HASH-FREE ONE. Nobody who asks by id needs a digest, so
+// the query names authSessionAdminSummary, which carries none of the three
 // token digests. A @serverOnly read never reaches a wire and its Go caller
 // reads the row itself, so today the shape decides nothing; it is chosen so
 // that if the gate were ever lifted, this read would not hand out the digests
 // the refresh path looks sessions up by.
+//
+// THE STANDING CHECK reads revokedAt and why. Others want more of the same
+// row, such as whose session it is before they end it
+// (identity.Store.RevokeOwnAuthSession). The rule for adding another passkey
+// (identity.Store.MayAddAnotherPasskey) asks that as well, and whether it is
+// an assistant's, and with what and when it began (identityId, which the
+// shape does not have, and firstAuthenticatedAt).
 //
 // Intentionally does NOT filter on revokedAt: a revoked row is exactly the
 // row the check has to find.
@@ -1931,7 +1938,9 @@ query user usersScheduledForDeletion {
 // SIGNED-IN human, but it still cannot be actor-scoped: the row was
 // minted by a device that had no user attached, so `approvedByUserId`
 // is empty at exactly the moment this read has to succeed. What bounds
-// it is the user_code's own entropy plus the per-IP limiter on /device.
+// it is the user_code's own entropy and the ten minutes it lives; whatever
+// serves the page a code is typed on has to limit the tries as well.
+// Nothing in this repository serves one.
 //
 // Both return rows in ANY status so the caller can distinguish
 // authorization_pending from access_denied from expired_token, which
@@ -1949,8 +1958,8 @@ query deviceCode deviceCodeByDeviceCodeHash {
   shape   deviceCodeFull
 }
 
-/// Verification lookup by userCodeHash. Returns rows in every status so /device can tell the person
-/// "already approved" / "denied" / "expired" apart from "no such code".
+/// Verification lookup by userCodeHash. Returns rows in every status so whoever asks can tell the
+/// person "already approved" / "denied" / "expired" apart from "no such code".
 @serverOnly
 @unbounded("device code by unique userCodeHash -- a credential lookup bounded to a single row")
 query deviceCode deviceCodeByUserCodeHash {
@@ -2201,15 +2210,23 @@ query identity signInIdentitiesForSelf {
 // signInIdentitiesForUser
 // =======================
 //
-// The same row set as signInIdentitiesForSelf, for a NAMED user, asked before any
-// actor exists.
+// The same row set as signInIdentitiesForSelf, for a NAMED user.
 //
-// WHY IT CANNOT BE THE SELF-SCOPED ONE. The single caller is the identity
-// service's owner-claimed check, which answers "has the cluster's owner ever
-// authenticated" during identity boot -- the same first-run window as
-// `activeUsers`, where there is no actor at all.
-// `row.userId == actor.userId` would evaluate against an empty actor, return zero rows,
-// and report every claimed cluster as unclaimed.
+// WHY IT CANNOT BE THE SELF-SCOPED ONE, caller by caller. Where the person asked
+// about is not the actor, `row.userId == actor.userId` returns zero rows, and each of
+// these would take that for an answer.
+//
+//   - The owner-claimed check asks "has the cluster's owner ever authenticated"
+//     during identity boot -- the same first-run window as `activeUsers`, where
+//     nobody is signed in. Every claimed cluster would be reported as unclaimed.
+//     The setup of an owner asks the same of the past (includeHistory).
+//   - A recovery key works only while its owner has no other way in. Whoever
+//     presents one is not signed in, and every key would work.
+//   - The rule for adding another passkey (component/identity/fresh_sign_in.go) asks
+//     about the person whose credential was verified. While a passkey is registered
+//     that person is not the actor yet, and everybody would pass for somebody without
+//     one. An enrolment link for oneself does have them as the actor, and goes by the
+//     same rule.
 //
 // WHY THE QUESTION EXISTS. The install writes the owner user row when it
 // bootstraps from env, so the cluster has a named owner a passkey-enrolment link
@@ -2226,20 +2243,23 @@ query identity signInIdentitiesForSelf {
 // filter keys on a caller-supplied userId with no caller check, so leaving it on
 // the wire would let any authenticated client enumerate how recoverable somebody
 // else's account is. The projection carries no credential material either way.
-// Origin is runtime-enforced against auth.CallOrigin, and the one caller stamps
+// Origin is runtime-enforced against auth.CallOrigin, and each caller stamps
 // auth.ContextWithInternalOrigin.
 
 /// List a NAMED user's ACTIVE sign-in routes -- magic-link and passkey credentials only.
-/// Backs the identity service's check of whether the cluster's owner has ever authenticated.
+/// Backs the identity service's checks of whether the cluster's owner has ever authenticated and
+/// whether the owner of a recovery key can still sign in, and its rule for when a person who has a
+/// passkey may add another one.
 /// Projection is identitySummary: the type and the label, no credential material.
 ///
-/// Why actor.userId scoping is not the fix: the caller runs BEFORE any actor exists. This
-/// answers "has this cluster's owner ever signed in" during identity boot -- the same
-/// first-run window as activeUsers -- so `row.userId == actor.userId` would evaluate against
-/// an empty actor, match zero rows, and report every claimed cluster as unclaimed. That is
-/// the same circularity that keeps activeUsers and userByEmail server-only, and the reason
-/// the self-scoped twin
-/// signInIdentitiesForSelf cannot serve this caller.
+/// Why actor.userId scoping is not the fix: the person asked about is not the actor yet. Nobody is
+/// signed in during identity boot -- the same first-run window as activeUsers -- or where a recovery
+/// key is presented, and whoever registers a passkey is known by a credential the identity service
+/// has just verified. So `row.userId == actor.userId` would match zero rows, and report every claimed
+/// cluster as unclaimed and every person as one without a passkey. That is the same circularity that
+/// keeps activeUsers and userByEmail server-only, and the reason the self-scoped twin
+/// signInIdentitiesForSelf cannot serve these callers. An enrolment link for oneself does have the
+/// person as its actor, and goes by the same rule for another passkey.
 /// includeHistory also admits revoked routes and OIDC credentials for first-passkey
 /// recovery. The identity service reads the recorded owner before issuing any grant;
 /// a previous sign-in credential must never reopen ownership setup.

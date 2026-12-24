@@ -57,6 +57,11 @@ func (s *streamSession) forwardedPrincipal() (auth.ForwardedPrincipal, error) {
 	class := s.credentialClass
 	ceiling := s.credentialCeiling
 	expiresAt := s.badgeExpiresAt
+	if end, ends := endsWithItsToken(s.currentCredentialLocked()); ends {
+		// A program acts for a while as a badge does, and says until when: as
+		// long as its stream lasts.
+		expiresAt = end
+	}
 	// The names come from the session IDENTITY, not from the AccessContext --
 	// an AccessContext carries none. Read inside the same critical section as
 	// the rest for the reason stated above: handleRotateAuth swaps s.identity

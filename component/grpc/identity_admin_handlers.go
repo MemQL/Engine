@@ -70,6 +70,10 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 	// never from the message: an audit field a caller can set is an audit
 	// field a caller can forge.
 	ctx = adminops.ContextWithSourceIP(ctx, streamSourceAddress(ctx))
+	// The session it is asked from, for a link that adds a passkey to the
+	// caller's own account (adminops.ContextWithSessionId). It is the one of the
+	// credential this stream runs on now, and never one that a message names.
+	ctx = adminops.ContextWithSessionId(ctx, s.currentSessionId())
 
 	var res adminops.Result
 	switch req := msg.GetRequest().(type) {

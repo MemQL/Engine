@@ -119,7 +119,9 @@ func TestRotateAuthCarriesTheNewActorsOwnSession(t *testing.T) {
 	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(before, second)), "the superseded context vouches for the new actor")
 	require.Equal(t, 1, delivered(t, s, rec, primaryGroup()), "the rotated stream withheld a group of the primary account")
 
-	rotate(issueBadge(ownStreamPerson, "owner", 5*time.Minute))
+	// The terminal's role is the person's own, so the badge alone says that it is not them.
+	svc.identityResolver = signInReading("developer")
+	rotate(issueBadge(ownStreamPerson, "developer", 5*time.Minute))
 	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(s.rankScopeContext(), s.currentAccess())),
 		"a badge rotated in was carried as the person's own session")
 }

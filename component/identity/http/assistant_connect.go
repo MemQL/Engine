@@ -24,8 +24,9 @@ import (
 // approve route trades the ticket for the code.
 //
 // AN APPROVAL IS NOT A SIGN-IN. The same touch signs a person in to any other
-// client, and leaves them a browser session. Here it starts no session and sets
-// no cookie, and the code is for a session of the assistant's own. So:
+// client, and leaves them a browser session unless that client is a tool on their
+// computer. Here it starts no session and sets no cookie, and the code is for a
+// session of the assistant's own. So:
 //
 //   - THE PASSKEY IS THE ONLY WAY IN. A link in an email, an upstream sign-in,
 //     a device code and a new passkey each prove something, but not that the
@@ -508,8 +509,8 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, refused *connect
 	s.writeCodedError(w, r, refused.status, refused.code, refused.diagnosis, attrs...)
 }
 
-// writeConnectAnswer sends what the page needs to go on. It holds a code or a
-// ticket, so no cache keeps it.
+// writeConnectAnswer sends what the page needs to go on after a touch, for an
+// assistant, a tool or a web app. It may hold a code or a ticket, so no cache keeps it.
 func writeConnectAnswer(w http.ResponseWriter, answer WebAuthnLoginFinishResponse) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, answer)

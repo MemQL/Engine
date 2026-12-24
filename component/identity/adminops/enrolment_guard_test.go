@@ -16,14 +16,9 @@ import (
 // minted FOR is an authorization question and not only who may mint one.
 //
 // The link authorizes exactly one action -- register a passkey as the named
-// user -- and neither the /enroll page nor the WebAuthn ceremony compares any
-// ranks. So the holder of a link for the owner's account becomes the owner.
-//
-// Until the guard this file pins, IssueEnrolmentLink compared nothing: the
-// target had to EXIST and nothing more. An admin could mint a link for the
-// OWNER and take the cluster. That predates the admission capability; adding
-// developer to the callers made it worse, which is why it is closed here
-// rather than inherited.
+// user -- and neither the page it opens nor the WebAuthn ceremony compares any
+// ranks. So the holder of a link for the owner's account becomes the owner,
+// and IssueEnrolmentLink compares the two before it mints one.
 
 // roledEngine answers the target read with one row carrying a chosen role.
 // Its answers about client accounts pass, so a case is decided by rank.
@@ -130,9 +125,9 @@ func TestEnrolmentLinkRefusesATargetTheCallerDoesNotOutrank(t *testing.T) {
 	}
 }
 
-// Minting one for YOURSELF is always allowed -- registering another passkey of
-// your own is the ordinary case, and the rank rule must not refuse it just
-// because you do not outrank yourself.
+// Minting one for YOURSELF is no question of rank: the rank rule must not refuse
+// it just because you do not outrank yourself. Whoever has a passkey already asks
+// right after signing in (enrolment_own_link_test.go). This caller has none.
 func TestEnrolmentLinkAllowsMintingForYourself(t *testing.T) {
 	// ctxAs stamps this user id; the target read answers with the same one.
 	svc, _ := serviceWithTarget(t, "admin", "v1:identity:user:caller")
@@ -142,5 +137,30 @@ func TestEnrolmentLinkAllowsMintingForYourself(t *testing.T) {
 
 	if res.Code == CodePermissionDenied {
 		t.Fatalf("an admin was refused an enrolment link for their own account: %s", res.Message)
+	}
+}
+
+// The link opens a page of the web app, and the identity address says where the
+// web app is. One that does not say it gives no link, and leaves no row behind
+// that nobody could use. An invitation, whose link needs that address alone, is
+// not concerned.
+func TestAnEnrolmentLinkNeedsThePlaceOfTheWebApp(t *testing.T) {
+	const address = "https://sign-in.example.test"
+	svc, audit := serviceWithTarget(t, "reader", "")
+	svc.IdentityBaseURL = func(context.Context) string { return address }
+
+	res := svc.IssueEnrolmentLink(ctxAs(auth.RoleOwner), EnrolmentLink{UserId: "v1:identity:user:target"})
+
+	if res.OK || res.Code != CodeInvalidArgument || res.EnrolmentURL != "" || !strings.HasSuffix(res.ErrorMessage, address) {
+		t.Errorf("want a refusal that names the address, got %+v", res)
+	}
+	if len(audit.events) != 1 || audit.events[0].FailureReason != "identity_base_url_unusable" {
+		t.Errorf("want an identity_base_url_unusable audit event, got %+v", audit.events)
+	}
+	if calls := svc.Engine.(*roledEngine).calls; calls != 0 {
+		t.Errorf("%d statements were sent for a link that cannot be composed", calls)
+	}
+	if base, reason := svc.invitationBaseURL(t.Context()); base != address || reason != "" {
+		t.Errorf("an invitation's address: %q, %q", base, reason)
 	}
 }

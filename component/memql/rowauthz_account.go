@@ -139,7 +139,7 @@ type AccountScopeExpression struct {
 	// the row's id: an organization operator reads the row of an account they
 	// are in (client approval, account_stand_in.go). It lowers to a match on
 	// the row id against both spellings of every account in the caller's
-	// clientAccountRoles, or to false when they are in none or are not an
+	// callerAccountRoles, or to false when they are in none or are not an
 	// operator. The fields above are ignored. v1:accounts:account ORs it
 	// beside RankExempt; the row gate's twin is accountInRowAdmits, and both
 	// read operatorClientAccounts, so they cannot disagree.
@@ -553,7 +553,7 @@ func (e *MemQLEngine) accountScopeFor(ctx context.Context) *accountScope {
 // the client boundary does not judge reads their stored role when the role on
 // the context is a borrowed stand-in, and below staff their memberships and
 // the groups those name. A person the boundary judges reads
-// clientAccountRoles instead: their user row, every account row, their own
+// callerAccountRoles instead: their user row, every account row, their own
 // memberships and the groups those name; off their own signed-in session they
 // also read their stored role, the read that judged them. The request's memo
 // holds each of those answers, so a second ask in the request reads nothing.

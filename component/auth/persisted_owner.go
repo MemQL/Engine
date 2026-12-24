@@ -67,6 +67,11 @@ func CaptureExecutionAuthority(ctx context.Context) (map[string]any, error) {
 // replica. A recorded ceiling can only narrow the CURRENT stored role. Neither
 // a maintenance parent nor a caller-supplied input lends authority. Restricted
 // badge grants keep their expiry and ceiling across the durable hop.
+//
+// A badge's recorded ceiling is the role that was on the call
+// (CaptureExecutionAuthority), and counts as the terminal's from there on
+// (BadgeTerminalRole): work that goes on after the hop has no more of a place in
+// an account than that role stands for.
 func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant map[string]any, resolver *IdentityResolver) (context.Context, error) {
 	owner := strings.TrimSpace(ownerUserId)
 	if owner == "" {
@@ -91,7 +96,14 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 				return nil, ErrPersistedWorkAuthorityExpired
 			}
 			if class == ForwardedClassBadge {
+				// Asked after the expiry, so that a grant that has run out says that it
+				// has (ErrPersistedWorkAuthorityExpired), also when its ceiling is the
+				// owner's. One whose ceiling this node does not know is invalid, above,
+				// before its expiry is asked.
 				ceiling = Role(storedCeiling)
+				if !UsableBadgeCeiling(ceiling) {
+					return nil, fmt.Errorf("auth: invalid persisted work authority")
+				}
 			}
 		}
 		var err error

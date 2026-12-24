@@ -38,10 +38,34 @@ func callers(t *testing.T) map[string]struct {
 	badgeAt := func(terminal auth.Role) context.Context {
 		return with(map[string]any{"class": auth.ForwardedClassBadge, "role_ceiling": string(terminal)})
 	}
+	program := func() context.Context { return with(map[string]any{"class": auth.ForwardedClassAppSession}) }
+	// passedOn is a program's call on the node that carries it out for another one. All that
+	// this one has of it is what the other said.
+	passedOn := func() context.Context {
+		t.Helper()
+		ac, _ := auth.AccessFromContext(program())
+		says, err := auth.ForwardedAuthorityForUser(ac, auth.ForwardedClassAppSession, "", time.Now().Add(time.Hour), time.Now())
+		require.NoError(t, err)
+		actor, err := auth.VerifyForwardedAuthority(says, time.Now())
+		require.NoError(t, err)
+		return auth.BindForwardedContext(context.Background(), says.Principal().Claims, actor, says)
+	}
 	carriedOn := func(grant map[string]any) context.Context {
 		t.Helper()
 		ctx, err := auth.ContextWithPersistedOwner(context.Background(), person, grant, resolver)
 		require.NoError(t, err)
+		return ctx
+	}
+	// asOwner puts the owner's role on whoever comes with a badge. No terminal gives it
+	// (auth.UsableBadgeCeiling). It is here so that their role refuses them nothing, and
+	// what does is the badge.
+	asOwner := func(ctx context.Context) context.Context {
+		t.Helper()
+		ac, _ := auth.AccessFromContext(ctx)
+		actor := *ac
+		actor.Role = auth.RoleOwner
+		ctx = auth.ContextWithAccess(ctx, &actor)
+		require.True(t, auth.BadgeCredential(ctx))
 		return ctx
 	}
 	soon := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
@@ -49,15 +73,17 @@ func callers(t *testing.T) map[string]struct {
 		ctx context.Context
 		may bool
 	}{
-		"a badge at an owner's terminal":            {badgeAt(auth.RoleOwner), false},
+		"a badge with the owner's role":             {asOwner(badgeAt(auth.RoleDeveloper)), false},
 		"a badge at an administrator's terminal":    {badgeAt(auth.RoleAdmin), false},
 		"a badge at a viewer's terminal":            {badgeAt("viewer"), false},
-		"the server's code for a badge":             {auth.ContextWithInternalOrigin(badgeAt(auth.RoleOwner)), false},
-		"work carried on with a badge's grant":      {carriedOn(map[string]any{"roleCeiling": "owner", "credentialClass": auth.ForwardedClassBadge, "expiresAt": soon}), false},
+		"the server's code for a badge":             {auth.ContextWithInternalOrigin(asOwner(badgeAt(auth.RoleDeveloper))), false},
+		"work carried on with a badge's grant":      {asOwner(carriedOn(map[string]any{"roleCeiling": "developer", "credentialClass": auth.ForwardedClassBadge, "expiresAt": soon})), false},
+		"a program that runs for them":              {program(), false},
+		"such a program, for another node":          {passedOn(), false},
+		"the server's code for such a program":      {auth.ContextWithInternalOrigin(program()), false},
 		"work carried on without a grant":           {carriedOn(nil), false},
 		"their own session":                         {with(map[string]any{}), true},
 		"a personal access token":                   {with(map[string]any{"pat_id": "v1:identity:identity:pat"}), true},
-		"an app's token":                            {with(map[string]any{"class": auth.ForwardedClassAppSession}), true},
 		"work carried on with a session's grant":    {carriedOn(map[string]any{"roleCeiling": "owner", "credentialClass": auth.ForwardedClassUser}), true},
 		"the server's code for their own session":   {auth.ContextWithInternalOrigin(with(map[string]any{})), true},
 		"the cluster's own work, for no one person": {auth.ContextWithInternalOrigin(systemActorContext(context.Background())), true},
@@ -88,9 +114,9 @@ func everyOperation(t *testing.T, reached *string) (*MemQLEngine, []*BuiltinFunc
 }
 
 // AN OPERATION THAT CHANGES WHO MAY DO WHAT is refused to a badge before its handler
-// runs, and before it is asked what the terminal's role may do. So is it to work carried
-// on without a grant. Every other operation answers them, and every one answers the
-// owner's own session and their tokens.
+// runs, and before it is asked what the terminal's role may do. So is it to a program that
+// runs for somebody, and to work carried on without a grant. Every other operation answers
+// them, and every one answers the owner's own session and their personal access tokens.
 func TestNoOperationChangesWhoMayDoWhatForABadge(t *testing.T) {
 	var reached string
 	e, calls := everyOperation(t, &reached)
@@ -115,7 +141,7 @@ func TestNoOperationChangesWhoMayDoWhatForABadge(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, 6*20, refused)
+	require.Equal(t, 9*20, refused)
 }
 
 // aWrite is a client's own, and guarded where it changes who may do what.
@@ -188,7 +214,8 @@ func TestNoWriteChangesWhoMayDoWhatForABadge(t *testing.T) {
 // IT IS CHANGED WITH A CREDENTIAL THAT STANDS. Each of the same operations and writes asks
 // about the credential that its caller came with, once and before anything is done, and is
 // refused with what that says. Whatever changes nothing of the kind does not ask, and
-// neither does a badge, which is refused as it is, nor what the server does for itself.
+// neither do a badge and a program, which are refused as they are, nor what the server does
+// for itself.
 func TestWhoMayDoWhatIsChangedWithACredentialThatStands(t *testing.T) {
 	var reached string
 	asked, ended := 0, errors.New("the credential has ended")
@@ -298,8 +325,8 @@ func TestAnOperationThatAnotherCallsIsAskedForBoth(t *testing.T) {
 		"for the same person, whose credential has ended": {"their own session", ended, with("their own session"), hasEnded, 1, 0},
 		"as the system":                                   {"their own session", nil, system, nil, 1, 0},
 		"as the system, for a credential that has ended":  {"their own session", ended, system, hasEnded, 1, 0},
-		"as the system, for a badge":                      {"a badge at an owner's terminal", nil, system, auth.IsPersonSessionRequired, 0, 0},
-		"with a person's rights, for a badge":             {"a badge at an owner's terminal", nil, with("their own session"), auth.IsPersonSessionRequired, 0, 0},
+		"as the system, for a badge":                      {"a badge with the owner's role", nil, system, auth.IsPersonSessionRequired, 0, 0},
+		"with a person's rights, for a badge":             {"a badge with the owner's role", nil, with("their own session"), auth.IsPersonSessionRequired, 0, 0},
 		"with work that has no grant":                     {"their own session", nil, with("work carried on without a grant"), auth.IsPersonSessionRequired, 1, 0},
 	} {
 		for _, other := range []string{"", "integration.fixture.other", "integration.rbac.grantSet"} {

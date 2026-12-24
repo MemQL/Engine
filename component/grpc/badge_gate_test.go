@@ -2,8 +2,9 @@ package memql
 
 // Badge expiry gate tests (memql#2513): an expired class="badge"
 // operator grant must stop doing work mid-stream (rotation is durable
-// and session revocation is stream-open-only), while control frames
-// stay admitted so the client can rotate back to the terminal bearer.
+// and a grant has no session that an open stream could be asked about
+// again), while control frames stay admitted so the client can rotate
+// back to the terminal bearer.
 
 import (
 	"context"
@@ -16,6 +17,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 func badgeStreamClaims(class string, exp time.Time) map[string]any {
@@ -216,4 +218,68 @@ func TestARoleTestsRefusalsCarryTheirCodes(t *testing.T) {
 		ref := publicQueryError(t, msgs[0].GetQueryError().GetError(), codes.PermissionDenied, "role_test_restricted")
 		loggedOnce(t, log, ref, "INFO", "role_test_restricted: test sessions cannot manage credentials")
 	})
+}
+
+// aRoleTestAsks is each request that an administrator's message can carry, by its name in
+// the protocol, and whether a role test sends it. It is written down here a second time:
+// what a role test sends goes by roleTestPayloadGate (server.go), and a request that is new
+// is a decision made in both places.
+var aRoleTestAsks = map[string]bool{
+	"update_user_profile":           true,
+	"set_user_role":                 true,
+	"set_user_suspended":            true,
+	"set_user_shared_mailbox":       true,
+	"revoke_user_token":             true,
+	"revoke_node_token":             true,
+	"revoke_enrolment_link":         true,
+	"revoke_user_invitation":        true,
+	"set_oauth_client_cors_origins": true,
+	"review_access_request":         true, // to reject it, and for nothing else
+
+	"issue_enrolment_link":    false,
+	"issue_user_invitation":   false,
+	"rotate_recovery_key":     false,
+	"reset_sign_in_policy":    false,
+	"update_cluster_settings": false,
+}
+
+// A ROLE TEST SENDS WHAT IS NAMED FOR IT OF AN ADMINISTRATOR'S REQUESTS, and is refused every
+// other one: one that the protocol has and nobody has named, and one of a newer client that
+// this node does not know.
+func TestARoleTestSendsOnlyTheAdministratorsRequestsNamedForIt(t *testing.T) {
+	test := onAGrant(&streamSession{}, auth.RoleTestClass)
+	verdict := func(request *memqlv1.IdentityAdminMsg) badgeGateVerdict {
+		return test.badgeGate(&memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: request}})
+	}
+	fields := (&memqlv1.IdentityAdminMsg{}).ProtoReflect().Descriptor().Oneofs().ByName("request").Fields()
+	for i := range fields.Len() {
+		field, request := fields.Get(i), &memqlv1.IdentityAdminMsg{}
+		request.ProtoReflect().Set(field, request.ProtoReflect().NewField(field))
+		if review := request.GetReviewAccessRequest(); review != nil {
+			review.Decision = "reject"
+		}
+		sends, named := aRoleTestAsks[string(field.Name())]
+		switch {
+		case !named:
+			t.Errorf("aRoleTestAsks does not name %s. If it issues no credential and leaves the sign-in policies and the cluster's "+
+				"settings as they are, a role test may send it: name it in roleTestPayloadGate (component/grpc/server.go) then. "+
+				"Name it here in any case.", field.Name())
+		case sends && verdict(request) != badgeGateAllow:
+			t.Errorf("a role test is refused %s, and aRoleTestAsks says that it sends it", field.Name())
+		case !sends && verdict(request) != badgeGateRestricted:
+			t.Errorf("a role test sends %s, and aRoleTestAsks says that it does not", field.Name())
+		}
+	}
+	for name := range aRoleTestAsks {
+		if fields.ByName(protoreflect.Name(name)) == nil {
+			t.Errorf("aRoleTestAsks has %s, and an administrator's message can carry no such request", name)
+		}
+	}
+
+	for _, decision := range []string{"approve", "", "Reject", "reject "} {
+		review := &memqlv1.ReviewAccessRequestRequest{Decision: decision}
+		require.Equal(t, badgeGateRestricted, verdict(&memqlv1.IdentityAdminMsg{Request: &memqlv1.IdentityAdminMsg_ReviewAccessRequest{ReviewAccessRequest: review}}),
+			"a review that says %q is no rejection", decision)
+	}
+	require.Equal(t, badgeGateRestricted, verdict(&memqlv1.IdentityAdminMsg{RequestId: "newer"}), "a request that this node does not know")
 }

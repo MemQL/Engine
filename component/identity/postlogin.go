@@ -118,8 +118,8 @@ func clearPostLoginCookie(w http.ResponseWriter) {
 //   - Must contain no control characters. A CR or LF in a Location
 //     header is response splitting.
 //
-// The query string is preserved -- it is how a verification page
-// carries the code the user is mid-way through approving.
+// The query string is preserved -- it is how a page carries what the
+// user is mid-way through.
 func SafeRelativeRedirect(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

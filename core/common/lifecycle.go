@@ -104,8 +104,10 @@ func (l *Lifecycle) Stop(ctx context.Context, logger *slog.Logger) error {
 	l.mu.Unlock()
 
 	if cancel == nil {
+		// An ordinary stop of a node gets here, so this is no warning: what reads
+		// its database is stopped before the pool closes, and again with the rest.
 		if logger != nil {
-			logger.Warn("stop skipped; not running")
+			logger.Info("stop skipped; not running")
 		}
 
 		return ErrLifecycleNotRunning

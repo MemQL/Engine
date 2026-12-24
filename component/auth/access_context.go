@@ -39,6 +39,20 @@ type AccessContext struct {
 	// this package's resolvers and its forwarded-assertion verifier set it.
 	// Read through BadgeCredential.
 	badgeCredential bool
+	// terminalRole is the role that the terminal lends at which a badge was
+	// held, and empty on every other actor. Role is the lower of this and the
+	// wearer's own and does not say which of the two it is, so whatever goes by
+	// the terminal alone asks for this: how far a place in an account counts
+	// with a badge. Set with badgeCredential, by the same three, and unexported
+	// as that is. Read through BadgeTerminalRole.
+	terminalRole Role
+	// appSession marks an actor resolved from the token of a program that runs
+	// for a person (class app_session), direct or forwarded. Its Role is the
+	// person's own and whole, so nothing else on the actor says that it is a
+	// program that acts and not the person. MayChangeAuthority goes by it. It is
+	// a field of the actor for the reason badgeCredential is, unexported as that
+	// is, and set by the same three.
+	appSession bool
 	// signIn is the mark IdentityResolver.LoadFromClaims leaves on the actor
 	// it built for a person's sign-in: whom it resolved, and the role it read
 	// off their user row, before a badge's ceiling clamped Role. It is how
@@ -321,4 +335,23 @@ func (ac *AccessContext) IsClusterOwner() bool {
 func BadgeCredential(ctx context.Context) bool {
 	ac, ok := AccessFromContext(ctx)
 	return ok && ac != nil && ac.badgeCredential
+}
+
+// BadgeTerminalRole is the role that the shared terminal lends at which the
+// acting principal held their badge, and false for whoever came without one.
+// It is set where the mark that BadgeCredential reads is set, so it is the same
+// on the node the stream opened on and on a node behind a mesh hop.
+//
+// A badge that names no terminal counts as at a reader's. Work that goes on
+// after a durable hop has the role that was on the call for its terminal's
+// (ContextWithPersistedOwner).
+func BadgeTerminalRole(ctx context.Context) (Role, bool) {
+	if !BadgeCredential(ctx) {
+		return "", false
+	}
+	ac, _ := AccessFromContext(ctx)
+	if ac.terminalRole == "" {
+		return RoleReader, true
+	}
+	return ac.terminalRole, true
 }

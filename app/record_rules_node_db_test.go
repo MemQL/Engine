@@ -55,8 +55,9 @@ func (p *rulePerson) who() string {
 	return cmp.Or(p.as, p.role)
 }
 
-// startRuleNode starts the node on an empty database of the test's own.
-func startRuleNode(t *testing.T) *ruleNode {
+// startRuleNode starts the node on an empty database of the test's own, with what the
+// test changes about it.
+func startRuleNode(t *testing.T, changes ...func(*App)) *ruleNode {
 	t.Helper()
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -66,7 +67,7 @@ func startRuleNode(t *testing.T) *ruleNode {
 	t.Setenv("MEMORY_NODES_DATABASE_MAX_IDLE_CONNS", "10")
 	// On a busy machine an answer may take longer than a node gives one in service.
 	t.Setenv("MEMQL_SERVER_WRITE_TIMEOUT_MS", fmt.Sprint((3 * patient).Milliseconds()))
-	cluster, api, log := startAPINode(t, ctx, "an API node that is asked who may write and read")
+	cluster, api, log := startAPINode(t, ctx, "an API node that is asked who may write and read", changes...)
 	n := &ruleNode{cluster: cluster, log: log, replica: api}
 	n.owner, n.developer, n.admin = n.someone(t, "owner"), n.someone(t, "developer"), n.someone(t, "admin")
 	n.writer, n.reader = n.someone(t, "writer"), n.someone(t, "reader")

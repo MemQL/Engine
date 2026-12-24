@@ -229,6 +229,20 @@ func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
 	passkeySignIn(t, ctx, addr, passkey, string(handle), "owner")
 	_, named := namesItself(t, addr)
 	require.False(t, named, "an instance that accepts no assistant announces nothing for one")
+	page := func(path string) (int, string) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+path, nil)
+		require.NoError(t, err)
+		asBehindTheProxy(req)
+		status, body := sendToNode(t, req)
+		return status, string(body)
+	}
+	// A tool on the person's own computer has its page here as well. The settings give
+	// this one no name, so it goes by its id.
+	status, asks := page(toolAsks("example-client"))
+	require.Equal(t, http.StatusOK, status, asks)
+	require.Contains(t, asks, "<bdi>example-client</bdi> on this computer wants to sign in as you.")
+	status, _ = page("/connections")
+	require.Equal(t, http.StatusNotFound, status, "there is no assistant whose connection a person could end")
 	t.Run("no reissue after claim", func(t *testing.T) {
 		t.Setenv("MEMQL_IDENTITY_BOOTSTRAP_CLAIM_REVISION", "3")
 		restart(t)

@@ -176,7 +176,31 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.Equal(t, developerID, rows[0]["id"])
 	require.Equal(t, "developer", rows[0]["role"])
 
-	// 8. THE STANDING READ, asked of the sign-in node through the SDK with
+	// 8. ANOTHER PASSKEY OF THE OWNER'S, by a link that they issue for themselves on
+	// the API node. An hour after they signed in there is none. Right after signing in
+	// with the passkey they have there is one, and the new passkey signs them in too.
+	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{firstAuthenticatedAt}', to_jsonb(?::text))
+		WHERE concept = 'v1:identity:authSession'`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano))
+	require.NoError(t, err)
+	reply, err := conn.Dispatcher().SendAndWait(ctx, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{
+		IdentityAdmin: &memqlv1.IdentityAdminMsg{RequestId: "own-link", Request: &memqlv1.IdentityAdminMsg_IssueEnrolmentLink{
+			IssueEnrolmentLink: &memqlv1.IssueEnrolmentLinkRequest{UserId: string(handle)},
+		}},
+	}})
+	require.NoError(t, err)
+	require.Equal(t, identity.FreshSignInRequiredCode, reply.GetIdentityAdminResult().GetErrorReason(), "%v", reply)
+	signedInAgain, err := client.Connect(ctx, client.ConnectConfig{
+		Endpoint: apiStream,
+		Token:    passkeySignIn(t, ctx, signInHTTP, passkey, string(handle), "again").AccessToken,
+		Logger:   api.Logger,
+	})
+	require.NoError(t, err)
+	t.Cleanup(signedInAgain.Close)
+	another, anotherHandle := enrolByLink(t, ctx, signedInAgain, signInHTTP, string(handle))
+	require.Equal(t, string(handle), memql.BareShortId(anotherHandle))
+	passkeySignIn(t, ctx, signInHTTP, another, anotherHandle, "another-passkey")
+
+	// 9. THE STANDING READ, asked of the sign-in node through the SDK with
 	// the sign-in's own token, as a server holding the sign-in asks it: the
 	// sign-in stands, and a second read answers the same revision.
 	signInNode := "http://" + signInHTTP
@@ -188,7 +212,7 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, standing, again, "an unchanged sign-in read two answers")
 
-	// 9. THE SIGN-OUT, through the sign-in node's logout: the same token,
+	// 10. THE SIGN-OUT, through the sign-in node's logout: the same token,
 	// still within its life, now reads as a sign-in that has ended.
 	status, body := postToNode(t, signInHTTP, "/auth/logout", "", map[string]string{"refresh_token": tokens.RefreshToken})
 	require.Equal(t, http.StatusNoContent, status, string(body))
@@ -196,7 +220,7 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, client.Standing{SignedOut: true}, standing)
 
-	// 10. AN ASSISTANT, connected by the owner, who is signed in nowhere by now.
+	// 11. AN ASSISTANT, connected by the owner, who is signed in nowhere by now.
 	// The passkey alone approves it, and the code is for the one account the
 	// owner is in.
 	code := connectHelper(t, signInHTTP, passkey, string(handle))
@@ -476,23 +500,32 @@ func completeOwnerPasskey(t *testing.T, signInHTTP, enrolment string) (*nodesPas
 }
 
 // bringIn has the owner bring in a person with no mail: the owner creates them
-// on the API node and issues an enrolment link there, and the person enrols a
-// passkey with it on the sign-in node. It returns the passkey and the handle that
-// it answers with.
+// on the API node, and the person enrols a passkey by a link (enrolByLink).
 func bringIn(t *testing.T, ctx context.Context, owner *client.Connection, signInHTTP string, person client.CreateUserArgs) (*nodesPasskey, string) {
 	t.Helper()
 	_, err := client.NewQueryClient(owner.Dispatcher()).CreateUser(ctx, person)
 	require.NoError(t, err)
+	return enrolByLink(t, ctx, owner, signInHTTP, person.UserId)
+}
+
+// enrolByLink has the owner issue an enrolment link on the API node, and the person it is
+// for enrols a passkey with it on the sign-in node. It returns the passkey and the handle
+// that it answers with.
+func enrolByLink(t *testing.T, ctx context.Context, owner *client.Connection, signInHTTP, userID string) (*nodesPasskey, string) {
+	t.Helper()
 	issued := administer(t, ctx, owner, &memqlv1.IdentityAdminMsg{
-		RequestId: "enrol-" + person.UserId,
+		RequestId: "enrol-" + userID,
 		Request: &memqlv1.IdentityAdminMsg_IssueEnrolmentLink{
-			IssueEnrolmentLink: &memqlv1.IssueEnrolmentLinkRequest{UserId: person.UserId},
+			IssueEnrolmentLink: &memqlv1.IssueEnrolmentLinkRequest{UserId: userID},
 		},
 	})
-	link, err := url.Parse(issued.GetEnrolmentUrl())
+	// The page reads what follows the #, as a form is written.
+	page, given, _ := strings.Cut(issued.GetEnrolmentUrl(), "#")
+	require.Regexp(t, `^https://os\..+/identity/enroll$`, page, "the page that adds a passkey")
+	parameters, err := url.ParseQuery(given)
 	require.NoError(t, err)
-	enrolmentCode := link.Query().Get("code")
-	require.NotEmpty(t, enrolmentCode, "the link carries its code: %s", link.Redacted())
+	enrolmentCode := parameters.Get("code")
+	require.NotEmpty(t, enrolmentCode, "the link carries no code")
 
 	passkey := newNodesPasskey(t)
 	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
@@ -511,7 +544,7 @@ func bringIn(t *testing.T, ctx context.Context, owner *client.Connection, signIn
 	return passkey, string(handle)
 }
 
-// administer has the owner do something to another person on the API node.
+// administer has the owner do something to a person on the API node.
 func administer(t *testing.T, ctx context.Context, owner *client.Connection, does *memqlv1.IdentityAdminMsg) *memqlv1.IdentityAdminResult {
 	t.Helper()
 	reply, err := owner.Dispatcher().SendAndWait(ctx, &memqlv1.MemqlClientMessage{

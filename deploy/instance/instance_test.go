@@ -135,9 +135,11 @@ func TestOnlyDedicatedProfileAddsPostgres(t *testing.T) {
 }
 
 // A node that is to end serves for five seconds more, then waits up to 25 for the
-// streams of its clients, and only then writes down that it has stopped. One that is
-// killed before that counts as a node for up to half an hour. The 30 seconds that
-// Kubernetes gives it otherwise are over just then.
+// streams of its clients, and only then writes down that it has stopped. The 30 seconds
+// that Kubernetes gives it otherwise are over just then. An API node that is killed
+// before it has written that counts as a node until half an hour after its last sign of
+// life, and up to ten minutes more (pruneStaleClusterNodes, dsl/cluster). An identity
+// node is missed sooner, by the API node (TopologyReconciler, component/node).
 func TestANodeHasTheTimeToSayThatItHasStopped(t *testing.T) {
 	for _, name := range []string{"identity", "api"} {
 		for _, r := range read(t, "base/"+name+".yaml") {

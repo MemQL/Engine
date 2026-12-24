@@ -62,10 +62,15 @@ func (s *Server) StartBrowserSessionFor(w http.ResponseWriter, r *http.Request, 
 // magic-link verifier yields an email, a WebAuthn assertion yields a user
 // id, and neither should have to translate itself into the other's terms
 // to get a session.
+//
+// IdentityId is the passkey or the sign-in letter that proved it, for the
+// session to name: right after one of them a person may add another passkey
+// (identity.MayAddAnotherPasskey). It is empty where the factor names neither.
 type browserSessionSubject struct {
-	UserId string
-	Email  string
-	lookup func(context.Context) (*identity.UserRow, error)
+	UserId     string
+	Email      string
+	IdentityId string
+	lookup     func(context.Context) (*identity.UserRow, error)
 }
 
 // startBrowserSession stamps the first-party session cookies for an
@@ -191,7 +196,7 @@ func (s *Server) startBrowserSession(
 		SessionId:   sessionId,
 		Subject:     subject.UserId,
 		UserId:      subject.UserId,
-		IdentityId:  "", // the factor that proved this is the caller's business
+		IdentityId:  subject.IdentityId,
 		TokenHash:   hashCode(jwt),
 		RefreshHash: refreshHash,
 		Source:      "oidc_cookie",

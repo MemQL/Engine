@@ -34,6 +34,32 @@ script as it was sent. */ -}}
 </html>
 {{end}}
 
+{{define "tool"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/tool.js" type="module"></script>
+</head>
+<body>
+<main id="tool"
+	data-client-id="{{.ClientID}}"
+	data-callback="{{.Callback}}"
+	data-state="{{.State}}"
+	data-code-challenge="{{.Challenge}}"
+	data-code-challenge-method="{{.ChallengeMethod}}">
+<h1>{{.Instance}}</h1>
+<p class="ask"><bdi>{{.Tool}}</bdi> on this computer wants to sign in as you.</p>
+<p>Go on only if you started it yourself. It can then do what you can do.</p>
+<p>If Safari asks about a non-secure form after the touch, press Send. The form goes to this computer only.</p>
+<p class="actions">
+<button type="button">Sign in with your passkey</button>
+<a class="button" href="{{.Cancel}}">Cancel</a>
+</p>
+</main>
+</body>
+</html>
+{{end}}
+
 {{define "refused"}}<!doctype html>
 <html lang="en">
 <head>

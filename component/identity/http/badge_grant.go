@@ -21,6 +21,9 @@ package http
 // role_ceiling = the terminal's own role, clamped at AccessContext
 // resolution, and the stream's per-envelope expiry gate stops an
 // expired grant mid-stream. See component/identity/jwt.go ClassBadge.
+//
+// SIGN A TERMINAL IN AS SOMEBODY WHO IS NO OWNER. The owner's role is no
+// ceiling, so an owner's terminal takes no badge (terminal_role_owner).
 
 import (
 	"context"
@@ -32,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/badge"
@@ -146,6 +150,16 @@ func (s *Server) handleBadgeGrant(w http.ResponseWriter, r *http.Request) {
 		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, "terminal_role_missing")
 		s.writeCodedError(w, r, http.StatusForbidden, "terminal_role_missing",
 			"the terminal session carries no role; a badge grant needs a role to set its ceiling")
+		return
+	}
+	// A role that stands as high as the owner is no usable ceiling either: it
+	// limits nobody. A role that this node does not know is not taken for one:
+	// its grant is minted, and a node that does not know it either holds the
+	// operator to a reader's role.
+	if auth.NoTerminalLends(auth.Role(terminalRole)) {
+		s.auditBadgeGrant(ctx, terminalUserId, "", "", sourceIP, identity.AuditOutcomeBlocked, "terminal_role_owner")
+		s.writeCodedError(w, r, http.StatusForbidden, "terminal_role_owner",
+			"a terminal signed in as an owner cannot take badges; sign the terminal in with a lower role")
 		return
 	}
 	// THE TERMINAL'S SESSION MUST STILL STAND (memql#2513). The identity node

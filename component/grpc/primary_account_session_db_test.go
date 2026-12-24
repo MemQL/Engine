@@ -120,6 +120,9 @@ func (d *doors) waysIn(t *testing.T, id string) map[string]cameIn {
 			"sub": user, "pat_id": "v1:identity:identity:a-token", "exp": float64(now.Add(time.Hour).Unix())}, true),
 	}
 	for _, terminal := range d.roles {
+		if terminal == "owner" {
+			continue // an owner's terminal takes no badge
+		}
 		badge, _, err := d.issuer.IssueBadgeGrantToken(identity.BadgeGrantIssueInput{
 			UserId: user, RoleCeiling: terminal, BadgeIdentityId: "v1:identity:identity:a-badge"}, now)
 		require.NoError(t, err)
@@ -253,7 +256,8 @@ func TestWhateverSomebodyCameInWithAnAccountAsksAsThePeoplePageDoes(t *testing.T
 }
 
 // A logic runs for whoever calls it, so what it calls is asked for by them: with a badge
-// it takes nobody out of an account and makes no person. What it reads it still answers.
+// it takes nobody out of an account and makes no person. What it reads of the account it
+// answers as it answers somebody who has the terminal's role.
 func TestALogicChangesNothingAboutWhoMayDoWhatForABadge(t *testing.T) {
 	const domain = "frontdesk"
 	memqldsl.RegisterTree(domain, fstest.MapFS{
@@ -293,19 +297,23 @@ logic deskLooksUp {
 		require.NoError(t, err)
 		return n
 	}
+	looksUp := func(in cameIn) string { return in.account(t, "logic deskLooksUp", nil) }
+	aUsers := looksUp(d.waysIn(t, "a-user")[ownSessionWay])
+	require.NotEmpty(t, aUsers, "somebody whose role is user is told who is in the account")
 	ways := d.waysIn(t, "a-owner")
 	for _, tc := range []struct {
-		way string
-		may bool
+		way  string
+		may  bool
+		told string // why it does not look the account up, or nothing
 	}{
-		{atTheTerminalOf + "owner", false}, {atTheTerminalOf + "admin", false}, {atTheTerminalOf + "user", false}, {workForThem, false},
-		{ownSessionWay, true}, {ownTokenWay, true},
+		{atTheTerminalOf + "developer", false, ""}, {atTheTerminalOf + "admin", false, ""}, {atTheTerminalOf + "user", false, aUsers}, {workForThem, false, ""},
+		{ownSessionWay, true, ""}, {ownTokenWay, true, ""},
 	} {
 		in, before := ways[tc.way], made()
 		d.place(t, "another-user", "user", true)
 		out := in.account(t, "logic deskTakesOut", map[string]any{"userId": "another-user"})
 		person := in.account(t, "logic deskMakesAPerson", map[string]any{"userId": fmt.Sprintf("new-%d", time.Now().UnixNano())})
-		assert.Empty(t, in.account(t, "logic deskLooksUp", nil), tc.way)
+		assert.Equal(t, tc.told, looksUp(in), tc.way)
 		role := d.stored(t, "v1:identity:user:another-user", "role")
 		if tc.may {
 			assert.Empty(t, out+person, tc.way)

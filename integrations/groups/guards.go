@@ -53,6 +53,10 @@ const (
 	CodeAccountNotActive        = "group_account_not_active"
 	CodeTargetUserNotFound      = "group_target_user_not_found"
 	CodeAccountKindNotCreatable = "group_account_kind_not_creatable"
+
+	// CodeCheckUnavailable refuses nobody: what the answer goes by could not be read, and
+	// whoever asks is told to try again.
+	CodeCheckUnavailable = "group_check_unavailable"
 )
 
 // Lifecycle values, written out because the store, the capabilities and the
@@ -175,6 +179,7 @@ func RefusalCode(err error) string {
 		CodeNoCaller, CodeCapabilityMissing, CodeSelfAddRefused, CodeRankNotBelowCaller,
 		CodeGroupAccountActive, CodeGroupNotActive, CodeGroupNotFound, CodeAccountNotFound,
 		CodeAccountNotActive, CodeTargetUserNotFound, CodeAccountKindNotCreatable,
+		CodeCheckUnavailable,
 	} {
 		if strings.Contains(msg, code) {
 			return code

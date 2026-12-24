@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/badge"
@@ -369,6 +371,55 @@ func TestHandleBadgeGrant_EmptyTerminalRole(t *testing.T) {
 	rec := driveBadgeGrant(t, s, bearer, BadgeGrantRequest{BadgeId: badgeId})
 	require.Equal(t, http.StatusForbidden, rec.Code, "body=%s", rec.Body.String())
 	require.Equal(t, "terminal_role_missing", decodeBadgeGrant(t, rec).ErrorCode)
+}
+
+// A TERMINAL SIGNED IN AS AN OWNER TAKES NO BADGE. A grant has the terminal's role for its
+// limit, and a role that stands as high as the owner limits nobody. It is refused with a
+// code of its own before the badge is looked up, and the audit trail has it once. Every
+// other terminal takes badges, one whose role this node does not know too.
+func TestBadgeGrant_AnOwnersTerminalIsRefused(t *testing.T) {
+	const badgeId = "04:A3:1B:9C"
+	hash := badge.HashBadgeId(badgeId)
+	for name, node := range authtest.Nodes {
+		auth.SetCapabilityCatalog(node.Catalog)
+		t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
+		tap := func(t *testing.T, role string) (*Server, *badgeStubEngine, *capturingAudit, *logLines, *httptest.ResponseRecorder) {
+			t.Helper()
+			engine := &badgeStubEngine{rows: map[string]map[string]any{
+				hash: badgeRow("v1:identity:identity:bdg-1", badgeOperatorUser, true, hash),
+			}}
+			s, audit, log := newBadgeGrantTestServer(t, engine), &capturingAudit{}, &logLines{}
+			s.Audit, s.Logger = audit, log.logger()
+			return s, engine, audit, log, driveBadgeGrant(t, s, mintTerminalBearer(t, s, role), BadgeGrantRequest{BadgeId: badgeId})
+		}
+		for _, role := range node.NotLent {
+			t.Run(name+", a terminal whose role is "+role, func(t *testing.T) {
+				_, engine, audit, log, rec := tap(t, role)
+				const why = "a terminal signed in as an owner cannot take badges; sign the terminal in with a lower role"
+				loggedOnce(t, log, answered(t, rec, http.StatusForbidden, codedShape, "terminal_role_owner", why), why)
+				for _, query := range engine.queries {
+					require.NotContains(t, query, "badgeByKeyHash")
+				}
+				events := audit.all()
+				require.Len(t, events, 1)
+				require.Equal(t, "badge_grant_denied", events[0].Action)
+				require.Equal(t, identity.AuditOutcomeBlocked, events[0].Outcome)
+				require.Equal(t, "terminal_role_owner", events[0].FailureReason)
+				require.Equal(t, badgeTerminalUser, events[0].ActorUserId)
+			})
+		}
+		for _, role := range node.Lent {
+			t.Run(name+", a terminal whose role is "+role, func(t *testing.T) {
+				s, _, audit, _, rec := tap(t, role)
+				require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+				claims, err := s.Issuer.VerifyAccessToken(decodeBadgeGrant(t, rec).AccessToken, time.Now().UTC())
+				require.NoError(t, err)
+				require.Equal(t, badgeOperatorUser, claims.Subject)
+				require.Equal(t, role, claims.RoleCeiling)
+				require.Equal(t, "badge_grant_issued", audit.all()[0].Action)
+			})
+		}
+	}
 }
 
 // A badge signs in the person it names, so that person is active, as whoever signs in

@@ -54,8 +54,8 @@ package memql
 // envelope reader the read path uses. Two spellings of one rule is how a
 // reader and a writer drift into disagreeing about the very thing they
 // both exist to describe. A cluster owner who comes with a badge does not
-// have that escape here: whose a row is says who may do what with it
-// (keepsWhoseItIs, authority_changes.go).
+// have that escape here, nor does a program that runs for one: whose a row is
+// says who may do what with it (keepsWhoseItIs, authority_changes.go).
 //
 // ID SPELLING, and the ORDERING it rests on. This stamps
 // the caller id exactly as the actor envelope carries it -- normally the

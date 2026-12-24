@@ -5,7 +5,7 @@
 // Routes mounted by Server.Mount:
 //
 //	POST /auth/magic-link  -- issue a magic link (or access request); application/json bodies only
-//	GET  /auth/complete    -- consume a magic link, redirect to client
+//	POST /auth/email/*     -- ask for a sign-in letter in the browser and complete it there (browser_email.go)
 //	POST /oauth/token      -- redeem auth code for tokens
 //	POST /register         -- RFC 7591 dynamic client registration (public clients)
 //	POST /auth/refresh     -- rotate refresh token
@@ -103,7 +103,8 @@ type Server struct {
 	Accounts identity.AccountsFunc
 
 	// Now is the clock the codes of an assistant's approval, and the tickets of
-	// this node's own pages, expire by. Nil is time.Now.
+	// this node's own pages, expire by, and by which a sign-in is fresh enough to
+	// add another passkey. Nil is time.Now.
 	Now func() time.Time
 
 	// SignInNotifier delivers the new-sign-in email (memql#4305), fired
@@ -210,9 +211,10 @@ type Server struct {
 	doorCeremonies sync.Map
 
 	// DeviceCodes backs the RFC 8628 device authorization grant
-	// (memql#3410): POST /device/code here, the verification page in
-	// component/identity/web, and the device_code grant on
-	// /oauth/token. Nil leaves /device/code returning
+	// (memql#3410): POST /device/code here and the device_code grant on
+	// /oauth/token. Between the two a person answers for the device, on
+	// a page that nothing in this repository serves
+	// (DeviceVerificationPath). Nil leaves /device/code returning
 	// temporarily_unavailable and the grant refusing -- binaries
 	// without an engine do not half-serve the flow.
 	DeviceCodes *devicecode.Store
@@ -352,10 +354,6 @@ func (s *Server) Mount(mux *http.ServeMux) {
 
 	mux.Handle("POST /auth/magic-link", wrapHandler(http.HandlerFunc(s.cors(magicLink.ServeHTTP))))
 	mux.HandleFunc("OPTIONS /auth/magic-link", wrap(s.cors(s.handleOptions)))
-	// GET /auth/complete is mounted by component/identity/web now
-	// (memql#4302). It renders a confirmation page rather than consuming a
-	// credential, and both muxes are served by ONE http.ServeMux -- so a
-	// registration left here would panic at boot rather than shadow.
 	// UPSTREAM SIGN-IN (memql#4611). Two documented HTTP exceptions of the kind
 	// the identity service already carries: the other party is a BROWSER
 	// performing an OAuth redirect, and there is no gRPC form of "the user was
@@ -396,9 +394,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// RFC 8628 device authorization request (memql#3410). Public by
 	// design -- the requesting device has no credential yet; the
 	// client_id must resolve and the per-IP limiter bounds the rest.
-	// The human-facing verification page (GET /device) is mounted by
-	// component/identity/web, and the redemption is a grant on
-	// /oauth/token above.
+	// The redemption is a grant on /oauth/token above.
 	mux.HandleFunc("POST /device/code", wrap(s.cors(s.handleDeviceCode)))
 	mux.HandleFunc("OPTIONS /device/code", wrap(s.cors(s.handleOptions)))
 
@@ -423,10 +419,9 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("OPTIONS /auth/webauthn/register/finish", wrap(s.cors(s.handleOptions)))
 
 	// WebAuthn passkey login (memql#3407). UNAUTHENTICATED by nature --
-	// this pair IS the authentication -- and it ends in the same auth
-	// code /auth/complete produces, so /oauth/token cannot tell which
-	// factor ran. Per-IP rate-limited and HTTPS-required inside the
-	// handlers.
+	// this pair IS the authentication -- and it ends in an auth code for
+	// /oauth/token, which does not ask which factor ran. Per-IP
+	// rate-limited and HTTPS-required inside the handlers.
 	mux.HandleFunc("POST /auth/webauthn/login/begin", wrap(s.cors(s.handleWebAuthnLoginBegin)))
 	mux.HandleFunc("OPTIONS /auth/webauthn/login/begin", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/login/finish", wrap(s.cors(s.handleWebAuthnLoginFinish)))
@@ -435,8 +430,9 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// The connect page's last request, from a person in several accounts
 	// (assistant_connect.go), and the one that ends a connection
 	// (assistant_connections.go). Only this node's own pages send them, from its
-	// own origin, so they have no CORS. Like the pages, they are there only when
-	// the instance accepts an assistant.
+	// own origin, so they have no CORS. Both are about an assistant, so they are
+	// there only when the instance accepts one. The sign-in page for a tool, which
+	// is there without one too, sends neither.
 	if s.Cfg.AssistantsOn() {
 		mux.HandleFunc("POST /authorize/approve", wrap(s.handleAssistantApprove))
 		mux.HandleFunc("POST /connections/end", wrap(s.handleEndConnection))

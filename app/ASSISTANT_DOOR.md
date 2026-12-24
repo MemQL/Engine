@@ -5,7 +5,7 @@ example `https://api.example.test/mcp`. An app outside the Engine answers
 there. The Engine says where the door is, and lets in an assistant whose
 session was issued for exactly that address. Nobody else gets in: not a person,
 not a service account, and not an assistant whose session is for another
-address.
+address. The session opens the door's route and no other route of the node.
 
 ## What it needs
 
@@ -15,6 +15,10 @@ address.
 - The public address of the sign-in node, for the document below:
   `MEMQL_IDENTITY_BASE_URL`, or else `https://identity.` with the domain in the
   instance's settings.
+- For an account's front door to be a door as well: an app that declares the
+  query `accountFrontDoorsOpen`. It returns the `reservedName`, `accountId` and
+  `status` of each, and one whose status is `live` counts. The Engine does not
+  declare it, and without it only the instance's own address is a door.
 - An app that serves the path, with a route of the `AssistantDoor` surface:
 
 ```go
@@ -233,6 +237,11 @@ not told the code. Its sentence is on the node's log and nowhere else.
 return nil, &memql.BuiltinRefusal{Status: int32(codes.NotFound), Code: "notice_not_found", Sentence: "no open notice has this id: " + id}
 ```
 
+`capability_not_held`, and a handler's own refusal with the status
+`PermissionDenied`, say that the person may not do this. When a read of their
+rights failed during the call, nobody can say so. The app is told 503
+`session_check_unavailable` then, and can ask again.
+
 With any other error the call has failed, and it is logged as a failure of the
 node's. So it is when a call that the handler makes is refused and the handler
 hands that error on, in whatever words: by then the handler was at work, and may
@@ -252,14 +261,14 @@ is.
 
 ## The pointer and the document
 
-A 401 tells the client where to read how to get in (RFC 6750):
+Both follow OAuth 2.0 Protected Resource Metadata (RFC 9728). A 401 tells the
+client where to read how to get in (section 5.1):
 
 ```
 WWW-Authenticate: Bearer resource_metadata="https://api.example.test/.well-known/oauth-protected-resource/mcp"
 ```
 
-The document there (RFC 9728) says which address to ask a token for, and who
-issues one:
+The document there says which address to ask a token for, and who issues one:
 
 ```json
 {"resource": "https://api.example.test/mcp",

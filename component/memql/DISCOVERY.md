@@ -33,6 +33,12 @@ account. There the person's role in the cluster decides, as it does for the call
 So someone who only looks on in a client's account is told there of their own
 access tokens.
 
+What writes, a mutation or a logic, is told to a role that may create data. Two
+mutations are told to a role that only reads as well. With
+`scheduleMyAccountDeletion` whoever is signed in as themselves and may read the
+cluster's data asks for the deletion of their own account, and with
+`cancelMyScheduledDeletion` they call it off.
+
 A mutation over a kind that the cluster's owner alone writes
 (`@rowAuthz(clusterOwner)`) is told to the owner alone, because no row decides
 such a write. Once the two owner roles are separate

@@ -81,12 +81,12 @@ func RejectMessage(err error) string {
 // and it asks the verifier it was given (Verifier.CheckStanding), which
 // refuses every person until a checker has been installed.
 //
-// IT RUNS ONCE HERE, AT STREAM OPEN. An open stream outlives the token it was
+// IT RUNS ONCE HERE, AT STREAM OPEN. A person's stream outlives the token it was
 // opened with, and nothing in this package watches it afterwards: a stream's
 // credential changes under in-stream rotation, which only the stream's own
 // handler sees. MemqlService.Stream therefore re-checks its CURRENT
-// credential on a timer and at every rotation
-// (component/grpc/stream_standing.go).
+// credential on a timer and at every rotation, and ends a program's stream with
+// its token (component/grpc/stream_standing.go).
 func StreamInterceptor(v *Verifier, logger *slog.Logger) grpc.StreamServerInterceptor {
 	if v == nil {
 		return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {

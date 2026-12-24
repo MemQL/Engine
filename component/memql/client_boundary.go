@@ -26,7 +26,7 @@ package memql
 //     never judged and costs no read, in any context (boundaryMayJudge).
 //     Otherwise the boundary changes nothing for them.
 //   - WHAT THEY MAY REACH (approvedOperatorAccounts). The primary account, the
-//     client accounts they are in (clientAccountRoles, read from rows on every
+//     client accounts they are in (callerAccountRoles, read from rows on every
 //     request), and the account the server's own work is marked for.
 //   - WHICH ROWS THAT IS (contentPredicate). One expression per kind, compiled
 //     to SQL for the scan and evaluated in Go by the row gate, so a page is
@@ -420,7 +420,7 @@ type contentIdentityEntry struct {
 // actor is judged, at the first ask of the judged test, and the allowed set,
 // at the first ask of the set. The two are apart because the judged test is
 // asked on paths that need nothing more, and the set costs the reads of where
-// the person is placed (clientAccountRoles). Every reader of the set reads the
+// the person is placed (callerAccountRoles). Every reader of the set reads the
 // one memoised here, however late it was first asked.
 type judgedActorEntry struct {
 	once   answerOnce
@@ -637,12 +637,14 @@ func (e *MemQLEngine) allowedSetFor(ctx context.Context) (allowedSet, bool) {
 // primary account, for an account they are not in and for a caller the
 // boundary does not judge.
 //
+// With a badge it is what counts of that role on the call (callerAccountRoles).
+//
 // It reads the actor's one allowed set (allowedSetFor), never
-// clientAccountRoles itself, so the role a write is judged by comes from the
+// callerAccountRoles itself, so the role a write is judged by comes from the
 // answer the request's reads, its cache key and MayAccessAccountContent were
 // built from (judgedActorKey says why that is one answer). The two can differ:
 // when the request's read of the person's stored role failed, the set holds no
-// account and no role (resolveAllowedSet), while clientAccountRoles still
+// account and no role (resolveAllowedSet), while callerAccountRoles still
 // answers where the person is placed.
 func (e *MemQLEngine) allowedRoleIn(ctx context.Context, account string) auth.AccountRole {
 	allowed, judged := e.allowedSetFor(ctx)
@@ -674,7 +676,7 @@ func (e *MemQLEngine) resolveAllowedSet(ctx context.Context, ac *auth.AccessCont
 	}
 	var set allowedSet
 	if identified {
-		set.roles, set.primary = e.accountRolesForBoundary(ctx, ac.UserId)
+		set.roles, set.primary, _ = e.callerAccountRoles(ctx)
 		if !set.primary.split || set.primary.role != "" {
 			set.accounts = append(set.accounts, primaryAccountBareId())
 		}
@@ -1419,6 +1421,11 @@ func (e *MemQLEngine) clientBoundaryFingerprint(ctx context.Context) string {
 // its cluster-role meaning and is never a place. For integrations and the
 // identity component, which must ask the engine and never re-derive the rule.
 //
+// It says what the rows say of whoever is named. What the caller's own place
+// opens is asked with OrganizationCapable, MayManageClientAccount or
+// AccountBulkAccess, which go by what counts of it on the call
+// (callerAccountRoles).
+//
 // A FAILED READ ANSWERS "" ("not in it"). This reads through the tolerant
 // reader, clientAccountRoles, which notes a failure and answers an empty set.
 // That is right for a caller that only GIVES on presence. A caller that
@@ -1450,14 +1457,15 @@ func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
 // A caller the boundary does not judge is answered true: the rules that
 // already bind them decide, and this adds nothing. So are the primary account
 // and no account, which are not a client's. A judged person needs the role
-// the account gave them to be Admin or above.
+// the account gave them, as it counts on the call (callerAccountRoles), to be
+// Admin or above.
 func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID string) bool {
 	account := BareShortId(strings.TrimSpace(accountID))
 	if account == "" || account == primaryAccountBareId() || !e.humanContentOperator(ctx) {
 		return true
 	}
-	ac, _ := auth.AccessFromContext(ctx)
-	return auth.AccountRoleRank(e.clientAccountRoles(ctx, ac.UserId)[account]) >= auth.AccountRoleRank(auth.AccountAdmin)
+	places, _, _ := e.callerAccountRoles(ctx)
+	return auth.AccountRoleRank(places[account]) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
 // AccountBulkAccess reports whether the caller may handle account's rows in
@@ -1488,18 +1496,20 @@ func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID stri
 //     over every kind of row with no per-row admission, which no other role
 //     in an account is given, so a client's own Admin is refused like primary
 //     staff the account placed as one. A primary person's own operator
-//     session is judged and takes this rule, not the one above.
+//     session is judged and takes this rule, not the one above. With a badge
+//     it is the role that counts on the call: a Developer's at a developer's
+//     terminal, and at none an Owner's.
 //
 // The role is read where the request already holds it: a judged person's from
 // their allowed set (allowedSetFor), the one answer the request's predicates and
-// cache key also read, and anybody else's from clientAccountRoles. Each is
+// cache key also read, and anybody else's from callerAccountRoles. Each is
 // memoised on the request's memo when one is installed (Execute installs one),
 // so the asks made on one memo read the person's places once: a handler's and
 // the move's first. The move's asks under the authority lock use a memo of
 // their own (moveAccountRows says why), and the download route, which runs
 // outside Execute, reads them at each ask. A read that failed answers no role,
 // and so false: the allowed set of a person whose stored role could not be
-// read is empty, and clientAccountRoles answers a failure as in nothing.
+// read is empty, and callerAccountRoles answers a failure as in nothing.
 //
 // Read from rows on every request and never from memory one node holds, so a
 // person an account removed on one replica is refused at their next request to
@@ -1525,12 +1535,12 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 	if e.unjudgedOrganizationOperator(ctx) {
 		return true
 	}
-	var role auth.AccountRole
-	if set, judged := e.allowedSetFor(ctx); judged {
-		role = set.roles[bare]
-	} else {
-		role = e.clientAccountRoles(ctx, ac.UserId)[bare]
+	set, judged := e.allowedSetFor(ctx)
+	places := set.roles
+	if !judged {
+		places, _, _ = e.callerAccountRoles(ctx)
 	}
+	role := places[bare]
 	return role == auth.AccountOwner || role == auth.AccountDeveloper
 }
 
@@ -1552,6 +1562,9 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 //     is enough to refuse: a credential minted for the person opens that
 //     account too.
 //
+// Of the caller it is the role that counts on the call (callerAccountRoles), of
+// the target what the rows say.
+//
 // Somebody who is suspended is answered for as when they were active. They are
 // still in the accounts that placed them, and what they were given reaches them
 // again when the suspension is lifted.
@@ -1561,8 +1574,17 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 // fails, which here would say the target belongs to nobody and let the caller
 // through. So who is in what is read here with its failure returned, outside
 // the request memo, whose answer may rest on a failure nobody heard.
+//
+// Nor is it said that the caller is no manager. Somebody whose own role could not
+// be read is judged (humanContentOperator), so the failure behind that answer is
+// returned as well, also where an earlier question of the request met it.
 func (e *MemQLEngine) MayManageClientPerson(ctx context.Context, targetUserID string) (bool, error) {
-	if !e.humanContentOperator(ctx) {
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	judged := e.humanContentOperator(asking)
+	if err := failures.Err(); err != nil {
+		return false, err
+	}
+	if !judged {
 		return true, nil
 	}
 	target := BareShortId(strings.TrimSpace(targetUserID))
@@ -1586,8 +1608,7 @@ func (e *MemQLEngine) MayManageClientPerson(ctx context.Context, targetUserID st
 	if len(theirs) == 0 {
 		return true, nil
 	}
-	ac, _ := auth.AccessFromContext(ctx)
-	mine, err := e.readClientAccountRoles(ctx, BareShortId(strings.TrimSpace(ac.UserId)))
+	mine, err := e.readCallerAccountRoles(ctx)
 	if err != nil {
 		return false, err
 	}

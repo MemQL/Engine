@@ -176,6 +176,9 @@ builtin accountlessPlace {
 }
 
 /// Read the account manager's reduced roster and current access revision.
+/// Whoever came with a badge is answered as the role they act with. Their own place in the
+/// account, its owner's too, counts for no more than the terminal's role stands for. An account
+/// that could not be read is account_access_unavailable: ask again.
 @executor("accountAccess")
 builtin accountAccess {
   accountId string!
@@ -212,8 +215,8 @@ builtin accountSwitch {
 /// transfer hands a client account on. The primary account is refused whoever asks
 /// (ownership_page_required): it is handed on at the ownership page, with the passkey of whoever
 /// gives it and of whoever gets it.
-/// Whoever came with a badge is refused (person_session_required), here and by every operation
-/// that changes who may do what.
+/// Whoever came with a badge is refused (person_session_required), and so is a program that runs
+/// for somebody, here and by every operation that changes who may do what.
 @executor("accountAccessUpdate")
 builtin accountAccessUpdate {
   name string
@@ -234,15 +237,16 @@ builtin accountAccessUpdate {
 // integration over the engine's rule (component/memql/account_owner_change.go).
 // The change itself is accountAccessUpdate's transfer. It declares no capability: who may change a
 // client account's owner is the account's owner or the primary owner, read from
-// the rows, and the engine answers nobody else, because the notices name the
-// account's people.
+// the rows, and the engine answers nobody else, nor either of them with a badge,
+// because the notices name the account's people.
 
 /// What changing a client account's owner to one of its people would do, without doing it: one
 /// row {allowed, refusal, rendered, notices}. refusal is the sentence the change would be refused
 /// with, "" when allowed. notices is each email the change would send, {to: {name, email}, kind,
 /// subject, text}, in the words it would be sent with; rendered is false, and the words empty, on a
-/// node that has none. Only the account's owner and the primary owner are answered, and nobody about
-/// the primary account (ownership_page_required). Writes nothing.
+/// node that has none. Only the account's owner and the primary owner are answered, in their own
+/// session and not with a badge, and nobody about the primary account (ownership_page_required). An
+/// account that could not be read is account_access_unavailable: ask again. Writes nothing.
 @executor("integration.accounts.ownerChangePreview")
 builtin accountOwnerChangePreview {
   accountId  string!  @description("The client account, as its bare id or v1:accounts:account:<bare>.")

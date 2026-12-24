@@ -38,8 +38,9 @@ type Service struct {
 	// already import this one.
 	httpMounter HTTPMounter
 
-	// webMounter mounts the pages the node draws itself: the connect page
-	// of an assistant (component/identity/web). Same interface shape as
+	// webMounter mounts the pages the node draws itself
+	// (component/identity/web): the connect page of an assistant, the sign-in
+	// page for a tool, and a person's connections. Same interface shape as
 	// httpMounter, and for the same reason.
 	webMounter HTTPMounter
 

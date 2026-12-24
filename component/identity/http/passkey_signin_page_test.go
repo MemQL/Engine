@@ -35,6 +35,10 @@ import (
 // that is not identity's gets the code for its own callback and NOTHING ELSE:
 // no browser session, and no ceremony whose whole product is that session.
 //
+// A callback on the person's own computer is a tool's. Its code signs in that tool
+// and nothing beside it: whichever page the person touched their passkey on, their
+// browser is given no session of its own.
+//
 // What the rule reads is the origin inside the assertion: the browser writes
 // it, the authenticator signs over it, and the request's Origin header is
 // neither. A server can send any header it likes; it cannot make a passkey
@@ -48,7 +52,8 @@ const (
 
 // signInPageServer is an installation with a product in front of it: its
 // OAuth client has a callback on the product's front page and one on its
-// sandbox.
+// sandbox. A passkey can be touched on the product's front page, beside
+// identity's own page and the shell.
 func signInPageServer(t *testing.T, a *httpSoftwareAuthenticator) (*Server, *passkeyLoginEngine, *recordingAudit) {
 	t.Helper()
 	s, engine := newPasskeyLoginServer(t, loginPasskeyRow(a, passkeyTestUserId, 0, true))
@@ -60,6 +65,11 @@ func signInPageServer(t *testing.T, a *httpSoftwareAuthenticator) (*Server, *pas
 		}},
 		identity.RegisteredClient{ClientId: "shell", RedirectURIs: []string{signInShell + "/auth/callback"}},
 	)
+	s.webauthnCeremonyOnce.Do(func() {
+		s.webauthnCeremonyValue, s.webauthnCeremonyErr = webauthn.New(webauthn.Config{BaseURL: s.Cfg.BaseURL,
+			UIOrigins: append(s.passkeyUIOrigins(), signInProduct), ShellOrigin: s.Cfg.ShellOrigin(), ChallengeBackend: s.challengeBackend()})
+	})
+	require.NoError(t, s.webauthnCeremonyErr)
 	return s, engine, audit
 }
 
@@ -105,14 +115,16 @@ func TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt(t *testing.T) {
 		begin WebAuthnLoginBeginRequest
 		admit bool
 		// session: identity's own browser session rides on the answer. Only
-		// for a page that is identity's.
+		// for a page that is identity's, and not beside the code of a tool: with
+		// a loopback callback the tool is signed in, and the browser is not.
 		session bool
 	}{
-		{"identity's own page, for a client with a loopback callback", passkeyTestOrigin, pkceBeginRequest(), true, true},
+		{"identity's own page, for a client with a loopback callback", passkeyTestOrigin, pkceBeginRequest(), true, false},
 		{"identity's own page, for a product", passkeyTestOrigin, signInAs("canvas", signInProduct+"/auth/callback"), true, true},
-		{"the shell, for a client with a loopback callback", signInShell, pkceBeginRequest(), true, true},
+		{"the shell, for a client with a loopback callback", signInShell, pkceBeginRequest(), true, false},
 		{"the shell, for a product", signInShell, signInAs("canvas", signInProduct+"/auth/callback"), true, true},
 		{"the shell, for a product's sandbox", signInShell, signInAs("canvas", signInSandbox+"/auth/callback"), true, true},
+		{"a product's page, for itself", signInProduct, signInAs("canvas", signInProduct+"/auth/callback"), true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newHTTPSoftwareAuthenticator(t)
@@ -128,7 +140,8 @@ func TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt(t *testing.T) {
 
 			// Identity's browser session is three cookies and one of them IS a
 			// shell's access token. A page that is not identity's is answered
-			// with no cookie of any name: nothing was started for it.
+			// with no cookie of any name, and so is a touch for a tool: nothing
+			// was started for either.
 			cookies := map[string]bool{}
 			for _, c := range rec.Result().Cookies() {
 				cookies[c.Name] = true
@@ -137,7 +150,7 @@ func TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt(t *testing.T) {
 				require.True(t, cookies[adminCookieName] && cookies[refreshCookieName],
 					"a sign-in on one of identity's pages leaves identity's browser session: %v", cookies)
 			} else {
-				require.Empty(t, cookies, "identity's browser session is not this page's to be handed")
+				require.Empty(t, cookies, "identity's browser session is nobody's to be handed here")
 				require.Zero(t, engine.sessionsCreated(), "no session row exists for a session nobody was given")
 			}
 
@@ -170,6 +183,47 @@ func TestAPasskeySignInHandsItsCodeOnlyToAPageThatMayHoldIt(t *testing.T) {
 			require.Equal(t, passkeyTestUserId, refusals[0].ActorUserId)
 			require.Equal(t, tc.page, refusals[0].Detail["page"])
 			require.Equal(t, tc.begin.ClientId, refusals[0].Detail["clientId"])
+		})
+	}
+}
+
+// A TOUCH FOR A TOOL SIGNS IN THE TOOL, AND NOT THE BROWSER. The person started a
+// program on their own computer. A session in the browser beside it is one that they
+// did not ask for, and it would outlive the program. The host of the callback alone
+// says whether it is a tool's: a tool that keeps a passkey in a file, and has no
+// browser, asks with the same callback and gets the same answer.
+func TestATouchForAToolStartsNoSessionInTheBrowser(t *testing.T) {
+	for callback, session := range map[string]bool{
+		"http://127.0.0.1:7421/callback":  false,
+		"http://127.0.0.1/callback":       false,
+		"http://localhost:7421/callback":  false,
+		"http://LocalHost:7421/callback":  false,
+		"http://[::1]:7421/callback":      false,
+		"https://127.0.0.1:7421/callback": false,
+
+		signInProduct + "/auth/callback":               true,
+		"https://127.0.0.1.canvas.test/auth/callback":  true,
+		"https://localhost.canvas.test/auth/callback":  true,
+		"https://canvas.test/localhost/127.0.0.1/back": true,
+	} {
+		t.Run(callback, func(t *testing.T) {
+			a := newHTTPSoftwareAuthenticator(t)
+			a.signCount = 1
+			s, engine, _ := signInPageServer(t, a)
+			s.Cfg.RegisteredClients = []identity.RegisteredClient{{ClientId: "canvas", RedirectURIs: []string{callback}}}
+
+			rec := runPasskeyLogin(t, s, a, passkeyTestUserId, signInAs("canvas", callback))
+			require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
+			require.Equal(t, "no-store", rec.Header().Get("Cache-Control"), "the answer holds the code")
+			require.True(t, strings.HasPrefix(decodeLoginFinish(t, rec).RedirectTo, callback), "the code goes to the callback")
+			require.NotNil(t, engine.authCode, "the sign-in mints its code either way")
+			if session {
+				require.NotEmpty(t, cookiesOf(rec)[adminCookieName])
+				require.Equal(t, 1, engine.sessionsCreated())
+				return
+			}
+			require.Empty(t, rec.Header().Values("Set-Cookie"))
+			require.Zero(t, engine.sessionsCreated())
 		})
 	}
 }

@@ -117,8 +117,10 @@ type meshMembership interface {
 const (
 	TopologyReconcilerComponentName = common.ComponentName("nodeTopologyReconciler")
 
-	// reconcilerOrder places the reconciler late in startup (after the engine,
-	// DB, and peer manager), matching the worker dialer's neighborhood.
+	// reconcilerOrder is the reconciler's place in the node's stop, highest
+	// first: before the engine (60), the database (50) and the peer manager
+	// (45), which it reads. A node with a database has stopped it before that,
+	// ahead of closing the pool (releaseDatabasePools in app/run.go).
 	reconcilerOrder = 95
 
 	// reconcilerLockKey is a dedicated 64-bit advisory-lock id for the
@@ -184,7 +186,7 @@ func NewTopologyReconciler(
 	return r
 }
 
-// Order runs the reconciler late in the startup sequence.
+// Order is the reconciler's place in the node's stop (reconcilerOrder).
 func (*TopologyReconciler) Order() int { return reconcilerOrder }
 
 func (r *TopologyReconciler) run(ctx context.Context, markStarted func()) error {

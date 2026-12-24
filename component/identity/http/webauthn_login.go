@@ -38,10 +38,11 @@ package http
 //     which is exactly what makes the button a progressive enhancement
 //     rather than a second front door. memql#4610 added ONE named
 //     exception -- an explicit `firstParty: true` ceremony that mints no
-//     auth code and produces only the browser session -- so that /enroll,
-//     which has no relying party and never will, can end holding a
-//     session instead of an instruction. Silence is still refused; only
-//     the request that asks for that arm by name gets it, and the full
+//     auth code and produces only the browser session -- so that the web
+//     app's page that adds a passkey by a link (/identity/enroll), which
+//     has no relying party and never will, can end holding a session
+//     instead of an instruction. Silence is still refused; only the
+//     request that asks for that arm by name gets it, and the full
 //     argument sits at the branch in handleWebAuthnLoginBegin.
 //   - A sign-count regression is refused and audited as the spec's
 //     cloned-authenticator signal. A zero counter from an authenticator
@@ -89,8 +90,10 @@ const maxPasskeyLoginBody = 64 * 1024
 
 // authCodeTTL is how long a minted auth code stays redeemable. Same 60
 // seconds the magic-link verifier stamps: the code is handed straight to
-// the client's callback, so its life is a redirect, not a user's
-// attention span.
+// the client's callback, so its life is one step of the browser. The most
+// a person does in it is to answer their browser, which can ask before it
+// sends a local tool its form over http (LOCAL_TOOLS.md). Whoever takes
+// longer than that signs in again.
 const authCodeTTL = 60 * time.Second
 
 // WebAuthnLoginBeginRequest is the JSON body for
@@ -249,12 +252,12 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	//     `firstParty: true`. It mints NO auth code. Its whole product is
 	//     the memql_admin cookie startBrowserSession already stamps on arm 1
 	//     (memql#3920), plus a destination this server computes for itself.
-	//     It exists because /enroll has no relying party and never will --
-	//     an enrolment link is opened out of an email, not by an application
-	//     -- so without it a person who has just made a passkey there is
-	//     told to go and sign in with the credential they produced ten
-	//     seconds earlier (memql#4610, and the friction memql#4601 exists to
-	//     remove).
+	//     It exists because the web app's page that adds a passkey by a link
+	//     (/identity/enroll) has no relying party and never will -- an
+	//     enrolment link is opened out of an email, not by an application --
+	//     so without it a person who has just made a passkey there is told
+	//     to go and sign in with the credential they produced ten seconds
+	//     earlier (memql#4610, and the friction memql#4601 exists to remove).
 	//  3. An ASSISTANT's, for a client the settings call one. It is held to
 	//     more than arm 1 and ends in an approval, not in a sign-in:
 	//     assistant_connect.go.
@@ -473,9 +476,10 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 	// THE RULE. A sign-in asserted on one of the issuer's own pages (its
 	// origin, or the shell that renders its sign-in screen for every client:
 	// Ceremony.IssuersOwnPage) is for whichever client that page says, and
-	// leaves identity's browser session, as before. A sign-in asserted on any
-	// other page gets a code for a callback ON THAT PAGE'S ORIGIN, which is
-	// the property a redirect has, and nothing else:
+	// leaves identity's browser session unless that client is a tool on the
+	// person's computer (ownPage, below). A sign-in asserted on any other page
+	// gets a code for a callback ON THAT PAGE'S ORIGIN, which is the property a
+	// redirect has, and nothing else:
 	//
 	//   - not a code for a callback anywhere else (callback_elsewhere);
 	//   - not the ceremony that mints no code, whose whole product is the
@@ -605,9 +609,9 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 	// sentence is why: there, the session IS the whole attempt. A cookie
 	// that failed to stamp costs nothing extra on the relying-party arm
 	// because the client still got its code, but on this one it would leave
-	// a caller holding a success response and no session -- and /enroll acts
-	// on that response by navigating, so the person would land on a page
-	// that asks them to sign in with no idea why.
+	// a caller holding a success response and no session -- and the web app
+	// acts on that response by navigating, so the person would land on a
+	// page that asks them to sign in with no idea why.
 	//
 	// ONLY FOR A PAGE THAT IS THE ISSUER'S. This session is identity's own,
 	// for the shell, and it rides on the answer to whoever called. A page that
@@ -615,9 +619,17 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 	// is not handed this beside it (see the rule after FinishLogin). It loses
 	// nothing it was meant to have: the single sign-on this cookie buys is
 	// between identity's pages.
-	if ownPage {
+	//
+	// AND NOT BESIDE THE CODE OF A TOOL. A callback on the person's own computer
+	// is a program there, and the code signs in that program alone. The person
+	// asked for nothing in this browser, and a session in it would outlive what
+	// they touched their passkey for. The callback decides, and not the page: a
+	// tool that keeps a passkey in a file, and has no browser, is answered the
+	// same.
+	if ownPage && !isLoopbackCallback(asserted.OAuth.RedirectURI) {
 		if err := s.startBrowserSession(w, r, browserSessionSubject{
-			UserId: userId,
+			UserId:     userId,
+			IdentityId: asserted.Row.ID,
 			lookup: func(ctx context.Context) (*identity.UserRow, error) {
 				return s.Store.LookupUserById(ctx, userId)
 			},
@@ -644,7 +656,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		"relyingPartyId": ceremony.RPID(),
 	})
 
-	writeJSON(w, http.StatusOK, WebAuthnLoginFinishResponse{
+	writeConnectAnswer(w, WebAuthnLoginFinishResponse{
 		Success:    true,
 		RedirectTo: target,
 	})
@@ -709,6 +721,13 @@ func signInPageRefusal(ownPage bool, page string, oauth webauthn.OAuthContext) s
 		return "callback_elsewhere"
 	}
 	return ""
+}
+
+// isLoopbackCallback reports whether a redirect URI is on the computer of whoever
+// asked: the callback of a tool there. No callback at all is none.
+func isLoopbackCallback(redirectURI string) bool {
+	u, err := url.Parse(strings.TrimSpace(redirectURI))
+	return err == nil && identity.IsLoopbackHost(u.Hostname())
 }
 
 // callbackOrigin is the origin a browser would report for a page at the given

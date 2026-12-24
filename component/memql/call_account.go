@@ -37,9 +37,9 @@ package memql
 //     account, below).
 //
 // The call account is never an authorization input: it records, and opens a
-// row to nobody. The session key it reads is, unlike it, an authorization
-// input (component/auth/session_account.go says how). Here it only decides
-// which account a NEW row records.
+// row to nobody. Nor does any rule on rows read the session's account. What asks
+// for that one itself goes by it (discovery.go), and never opens more than the
+// person's places do. Here it only decides which account a NEW row records.
 //
 // # Why this is not the organization default
 //
@@ -82,13 +82,18 @@ package memql
 // # A wrong answer is kept
 //
 // An update carries a row's account forward and nothing rewrites it, so an
-// account recorded from this answer stays. This therefore never GUESSES: a
-// person the principal table cannot resolve, and a read that failed,
-// both answer "", which is no account from the call. Answering the primary
+// account recorded from this answer stays. So a read of its own that failed
+// decides nothing: a person the principal table cannot resolve, and a read that
+// failed, both answer "", which is no account from the call. Answering the primary
 // account in their place would be an assertion nobody made, and "in no group" is
 // only ever the result of a read that succeeded. So is "not on the day-one
 // list": a read of the list that failed is a failed read like any other, and
 // never decides where a person's rows go.
+//
+// The session's account (rule 2) is read elsewhere, and this sees only whether
+// one is bound. A stream that could not read it yet binds none (component/grpc
+// session_account_stream.go). Rules 4 to 6 answer then, and a row created in that
+// time records the account that they give, and keeps it.
 
 import (
 	"context"

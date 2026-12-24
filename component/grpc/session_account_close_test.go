@@ -189,6 +189,21 @@ func TestAClosingStreamLetsItsRequestsAnswerFirst(t *testing.T) {
 	}
 }
 
+// A closing stream begins nothing of what the client still sends, but for an
+// ending, also when nothing is in flight.
+func TestAClosingStreamCarriesOutAnEndingAndNothingElse(t *testing.T) {
+	s, cs := gateTestSession(t, nil, auth.RoleWriter)
+	s.inbox = make(chan received, 2)
+	s.inbox <- received{msg: &memqlv1.MemqlClientMessage{MessageId: "hello", Payload: &memqlv1.MemqlClientMessage_ClientHello{ClientHello: &memqlv1.ClientHello{}}}}
+	s.inbox <- received{msg: &memqlv1.MemqlClientMessage{MessageId: "out", Payload: &memqlv1.MemqlClientMessage_RevokeAllSessions{RevokeAllSessions: &memqlv1.RevokeAllSessionsMsg{}}}}
+	if err := s.finishWithVerdict(accountSwitchedStatus()); !isAccountSwitched(err) {
+		t.Fatalf("got %v", err)
+	}
+	if len(cs.sent) != 1 || cs.sent[0].GetCorrelateTo() != "out" || cs.sent[0].GetRevokeAllSessionsResult() == nil {
+		t.Fatalf("the closing stream answered %v, want the ending alone", cs.sent)
+	}
+}
+
 // A backstop discovered while dispatching an inbox message takes the same
 // finalization path as a selected verdict: drain first, then attach the reason.
 func TestABackstopCloseDrainsAndSetsTheTrailerOnTheRealStream(t *testing.T) {

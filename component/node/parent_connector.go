@@ -14,7 +14,7 @@ import (
 
 const (
 	ParentConnectorComponentName = common.ComponentName("nodeParentConnector")
-	parentConnectorOrder         = 46 // after PeerManager (45), before NodeServer
+	parentConnectorOrder         = 46 // stops after NodeServer (48), before PeerManager (45)
 )
 
 // ParentConnector dials the node's parent peer and keeps a single
@@ -69,9 +69,8 @@ func NewParentConnector(identity *Identity, peerMgr *PeerManager, logger *slog.L
 	return pc
 }
 
-// Order places this after PeerManager so the heartbeat interval is
-// available, but before NodeServer/EventBridge so the stream is up by
-// the time events start flowing.
+// Order is the connector's place in the node's stop, highest first: before
+// the PeerManager its connection is registered with.
 func (*ParentConnector) Order() int {
 	return parentConnectorOrder
 }

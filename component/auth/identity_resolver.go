@@ -31,12 +31,16 @@ func NewIdentityResolver(engine QueryRunner, logger *slog.Logger) *IdentityResol
 	return &IdentityResolver{Engine: engine, Logger: logger}
 }
 
-// ErrUserNotProvisioned means the caller has a valid JWT but no
-// v1:identity:user record exists yet. Callers typically fall back to
-// a claims-derived AccessContext so first-login requests racing the
-// magic-link verifier's user-row insert don't fail with
-// PermissionDenied.
+// ErrUserNotProvisioned means the caller has a valid JWT and no active
+// v1:identity:user row is its subject's: the subject names no person, as
+// that of the operator's key, or a person who is not active. A person's
+// row is written before a token is minted for them. Callers typically
+// fall back to a claims-derived AccessContext (FallbackFromClaims).
 var ErrUserNotProvisioned = errors.New("auth: user not provisioned in database")
+
+// ErrUserUnread means that the row of the person whom the token names could
+// not be read, so that nobody knows their role. The engine's error is in it.
+var ErrUserUnread = errors.New("auth: user could not be read")
 
 // LoadFromClaims resolves the AccessContext for the current JWT
 // claims. On success the returned AccessContext has UserId, Role,
@@ -51,7 +55,7 @@ var ErrUserNotProvisioned = errors.New("auth: user not provisioned in database")
 //
 // If step 2 returns no rows, ErrUserNotProvisioned is returned so the
 // caller can decide whether to short-circuit with a claims-based
-// fallback. All other engine errors propagate.
+// fallback. A read that failed is ErrUserUnread.
 //
 // The actor records whom this sign-in resolved and the role it read off the
 // row (AccessContext.signIn). No other constructor records them, so
@@ -84,7 +88,7 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 	userQuery := fmt.Sprintf(`query userByIdSystem(userId: %s)`, quoteJSON(userId))
 	user, err := r.Engine.ExecuteShaped(ContextWithInternalOrigin(ctx), userQuery)
 	if err != nil {
-		return nil, fmt.Errorf("userByIdSystem: %w", err)
+		return nil, fmt.Errorf("%w: userByIdSystem: %w", ErrUserUnread, err)
 	}
 	userRow := firstRow(user)
 	if userRow == nil {
@@ -94,6 +98,8 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 	stored := Role(stringField(userRow, "role"))
 	return &AccessContext{
 		badgeCredential: stringClaim(claims, "class") == ForwardedClassBadge,
+		terminalRole:    terminalRole(stringClaim(claims, "class"), stringClaim(claims, "role_ceiling")),
+		appSession:      stringClaim(claims, "class") == ForwardedClassAppSession,
 		// Whom this sign-in resolved and the role it read for them, taken
 		// before the badge ceiling below so that a clamped actor does not
 		// match it. This is the only place the mark is set
@@ -115,31 +121,26 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 // role_ceiling claim carries the TERMINAL's role at grant time; the
 // operator's effective role is at most that ceiling, so a privileged
 // operator badging into a low-privilege kiosk never elevates the
-// stream. Every other class passes through unchanged.
+// stream. That ceiling stands below the owner, and a grant without a
+// usable one is clamped to the least-privileged role rather than trusted
+// at row level (terminalRole). Every other class passes through unchanged.
 func applyBadgeRoleCeiling(claims map[string]any, resolved Role) Role {
-	if stringClaim(claims, "class") != "badge" {
+	ceiling := terminalRole(stringClaim(claims, "class"), stringClaim(claims, "role_ceiling"))
+	if ceiling == "" {
 		return resolved
-	}
-	ceiling := Role(strings.ToLower(stringClaim(claims, "role_ceiling")))
-	if !IsValidRole(ceiling) {
-		// A badge grant without a usable ceiling is clamped to the
-		// least-privileged role rather than trusted at row level --
-		// fail closed on a malformed grant.
-		ceiling = RoleReader
 	}
 	return RoleAtMost(resolved, ceiling)
 }
 
 // FallbackFromClaims returns a best-effort AccessContext derived
-// solely from the JWT claims, used when LoadFromClaims reports
-// ErrUserNotProvisioned (typically the first request on a brand-new
-// login, racing the magic-link verifier's user+identity inserts).
+// solely from the JWT claims, used when LoadFromClaims has no row to go
+// by: none is the subject's (ErrUserNotProvisioned), or it could not be
+// read (ErrUserUnread).
 //
 // It records no sign-in mark (AccessContext.signIn), because its role is the
 // token's claim and not a user row's. So RoleIsOwnSession is false for its
 // actor, and a gate that asks whether a role is the person's own reads their
-// stored role instead. That covers every authenticated HTTP route
-// (component/server http_access.go) as well as the first-login race.
+// stored role instead.
 func FallbackFromClaims(claims map[string]any) *AccessContext {
 	subject := stringClaim(claims, "sub")
 	email := firstNonEmptyClaim(claims, "email", "preferred_username")
@@ -150,14 +151,15 @@ func FallbackFromClaims(claims map[string]any) *AccessContext {
 	}
 	return &AccessContext{
 		badgeCredential:   stringClaim(claims, "class") == ForwardedClassBadge,
+		terminalRole:      terminalRole(stringClaim(claims, "class"), stringClaim(claims, "role_ceiling")),
+		appSession:        stringClaim(claims, "class") == ForwardedClassAppSession,
 		UserId:            subject,
 		RoleTestSessionID: roleTestSessionID(claims),
 		PrimaryEmail:      email,
 		// Best-effort, from the OIDC-style name claims the identity issuer
-		// stamps (component/identity/jwt.go). This path runs when there is no
-		// user row to read yet, so the claim is the only name that exists;
-		// when the row lands, LoadFromClaims takes over and the row wins.
-		// Empty is fine -- a client renders the email it already holds.
+		// stamps (component/identity/jwt.go): without the user row the claim is
+		// the only name there is. Empty is fine -- a client renders the email it
+		// already holds.
 		DisplayName: displayNameFromClaims(claims),
 		Role:        applyBadgeRoleCeiling(claims, role),
 	}

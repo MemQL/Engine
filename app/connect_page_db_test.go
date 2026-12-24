@@ -42,6 +42,20 @@ var helperChallenge = func() string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }()
 
+// toolAsks is the address, on a sign-in node, at which a tool on the person's own
+// computer opens the page. client is what it calls itself.
+func toolAsks(client string) string {
+	return "/authorize?" + url.Values{
+		"client_id":             {client},
+		"redirect_uri":          {nodesRedirectURI},
+		"response_type":         {"code"},
+		"response_mode":         {"form_post"},
+		"state":                 {"s1"},
+		"code_challenge":        {strings.Repeat("c", 43)},
+		"code_challenge_method": {"S256"},
+	}.Encode()
+}
+
 // declareFrontDoors declares which front doors the accounts of an instance have,
 // as an app outside the engine does. The engine has no concept of its own for
 // them: it asks accountFrontDoorsOpen, and without one no front door is live.
@@ -102,6 +116,9 @@ query frontDoor accountFrontDoorsOpen {
 // account is drawn on that door's host, and so is the page of a person's
 // connections, which it names. A host that is no live front door of this
 // instance gets nothing, and a client that registered itself gets no page.
+//
+// The same holds for a tool on the person's own computer. Its page is on the host of
+// the issuer alone, and may send a form to the tool.
 func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 	keepProcessState(t)
 	openFrontDoor := declareFrontDoors(t)
@@ -113,16 +130,17 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 	_, err := rand.Read(seed)
 	require.NoError(t, err)
 	for name, value := range map[string]string{
-		"MEMQL_SERVICE_NAME":              "memql",
-		"MEMQL_DATABASE_DSN":              dsn,
-		"MEMQL_DEPLOY_PROVIDER":           "docker-local",
-		"MEMQL_IDENTITY_ENABLED":          "true",
-		"MEMQL_IDENTITY_BASE_URL":         nodesIdentityOrigin,
-		"MEMQL_IDENTITY_SIGNING_KEY_B64":  base64.StdEncoding.EncodeToString(seed),
-		"MEMQL_IDENTITY_BRAND_NAME":       "Example Organization",
-		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN": "test",
-		"MEMQL_ASSISTANT_DOOR_URL":        helperDoor,
-		"MEMQL_ASSISTANT_CLIENTS":         "[" + helperClient + "]",
+		"MEMQL_SERVICE_NAME":                "memql",
+		"MEMQL_DATABASE_DSN":                dsn,
+		"MEMQL_DEPLOY_PROVIDER":             "docker-local",
+		"MEMQL_IDENTITY_ENABLED":            "true",
+		"MEMQL_IDENTITY_BASE_URL":           nodesIdentityOrigin,
+		"MEMQL_IDENTITY_SIGNING_KEY_B64":    base64.StdEncoding.EncodeToString(seed),
+		"MEMQL_IDENTITY_BRAND_NAME":         "Example Organization",
+		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN":   "test",
+		"MEMQL_ASSISTANT_DOOR_URL":          helperDoor,
+		"MEMQL_ASSISTANT_CLIENTS":           "[" + helperClient + "]",
+		"MEMQL_IDENTITY_REGISTERED_CLIENTS": `[{"clientId":"example-tool","redirectURIs":["` + nodesRedirectURI + `"],"name":"Example tool"}]`,
 	} {
 		t.Setenv(name, value)
 	}
@@ -163,22 +181,31 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, page)
 	require.Contains(t, page, "<bdi>Helper</bdi> wants to connect to <bdi>Example Organization</bdi> and act as you.")
 	require.Contains(t, page, "You can end this at any time at identity.test/connections.")
-	hasItsOwnHeaders := func(resp *http.Response) {
+	hasItsOwnHeaders := func(resp *http.Response, forms string) {
 		t.Helper()
 		require.Equal(t, []string{"no-referrer"}, resp.Header.Values("Referrer-Policy"))
 		require.Equal(t, []string{"no-store"}, resp.Header.Values("Cache-Control"))
 		require.Equal(t, []string{"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; " +
-			"frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}, resp.Header.Values("Content-Security-Policy"))
+			"frame-ancestors 'none'; base-uri 'none'; form-action " + forms}, resp.Header.Values("Content-Security-Policy"))
 	}
-	hasItsOwnHeaders(resp)
+	hasItsOwnHeaders(resp, "'none'")
+
+	resp, toolPage := get("identity.test", toolAsks("example-tool"))
+	require.Equal(t, http.StatusOK, resp.StatusCode, toolPage)
+	require.Contains(t, toolPage, "<h1>Example Organization</h1>")
+	require.Contains(t, toolPage, "<bdi>Example tool</bdi> on this computer wants to sign in as you.")
+	hasItsOwnHeaders(resp, "http://127.0.0.1:7421")
+	resp, body := get("id.memql.acme.test", toolAsks("example-tool"))
+	require.Equal(t, http.StatusFound, resp.StatusCode, body)
+	require.Equal(t, nodesIdentityOrigin+toolAsks("example-tool"), resp.Header.Get("Location"))
 
 	for _, host := range []string{"identity.test", "id.memql.acme.test"} {
 		resp, connections := get(host, "/connections")
 		require.Equal(t, http.StatusOK, resp.StatusCode, host)
-		hasItsOwnHeaders(resp)
+		hasItsOwnHeaders(resp, "'none'")
 		require.Contains(t, connections, "Assistants that can act as you here.")
 		for file, on := range map[string]string{
-			"connect.js": page, "connections.js": connections, "pages.css": page + connections, "page.js": "",
+			"connect.js": page, "tool.js": toolPage, "connections.js": connections, "pages.css": page + connections, "page.js": "",
 		} {
 			resp, _ := get(host, "/assistant/static/"+file)
 			require.Equal(t, http.StatusOK, resp.StatusCode, file)
@@ -207,15 +234,23 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 		require.Equal(t, http.StatusNotFound, resp.StatusCode, "a host that is no live front door")
 	}
 
-	// It has the assistant's name and callback, and the node knows it for every
-	// other sign-in.
+	// It has the assistant's name and the callback of either, and the node knows it for
+	// every other sign-in.
 	system, store := identity.ContextWithSystemActor(ctx), &identity.Store{Engine: signIn.engine}
-	require.NoError(t, store.CreateOAuthClient(system, "registered-itself", "Helper", []string{"https://assistant.example/callback"},
+	callbacks := []string{"https://assistant.example/callback", nodesRedirectURI}
+	require.NoError(t, store.CreateOAuthClient(system, "registered-itself", "Helper", callbacks,
 		"authorization_code", "code", "none", time.Now().UTC().Format(time.RFC3339)))
-	require.True(t, identity.ClientAllowsRedirectURI(system, identity.Config{}, store, "registered-itself", "https://assistant.example/callback"))
-	resp, page = get("identity.test", strings.Replace(authorize, url.QueryEscape("https://assistant.example/client.json"), "registered-itself", 1))
-	require.Equal(t, http.StatusBadRequest, resp.StatusCode, page)
-	require.Contains(t, page, "This app is not allowed to connect here.")
+	for _, callback := range callbacks {
+		require.True(t, identity.ClientAllowsRedirectURI(system, identity.Config{}, store, "registered-itself", callback))
+	}
+	for _, asks := range []string{
+		strings.Replace(authorize, url.QueryEscape("https://assistant.example/client.json"), "registered-itself", 1),
+		toolAsks("registered-itself"),
+	} {
+		resp, page = get("identity.test", asks)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, page)
+		require.Contains(t, page, "This app is not allowed to connect here.")
+	}
 }
 
 // issuerOf is what a sign-in node that accepts assistants calls itself. A client

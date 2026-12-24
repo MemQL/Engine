@@ -43,7 +43,12 @@ type MiddlewareOptions struct {
 	// unsigned request by design, which is an operator decision this middleware
 	// cannot see and does not certify.
 	SelfAuthenticatedPaths []string
-	UnauthorizedHandler    func(http.ResponseWriter, *http.Request)
+	// NoOpenPaths has the middleware let nothing past without a session: not
+	// the paths above, and not the probes', which are open otherwise. It is for
+	// routes that were told apart before they come here, by the route and not
+	// by the path.
+	NoOpenPaths         bool
+	UnauthorizedHandler func(http.ResponseWriter, *http.Request)
 	// AssistantDoor is set only for the door, the address outside assistants
 	// call. It returns the address the request arrived at, as a token issued
 	// for it names it, or false where there is no door, which is answered 404.
@@ -56,11 +61,18 @@ type MiddlewareOptions struct {
 
 // OpenPaths are the paths HTTPMiddleware lets past with no credential under
 // these options, each with what lies under it: the public ones, the
-// self-authenticated ones, and the probes', which it always adds.
+// self-authenticated ones, and the probes', which it adds itself. There are
+// none under NoOpenPaths.
 func (o MiddlewareOptions) OpenPaths() []string {
-	return slices.Concat(
-		slices.Sorted(maps.Keys(normalizePublicPathSet(o.PublicPaths))),
-		slices.Sorted(maps.Keys(normalizeSelfAuthSet(o.SelfAuthenticatedPaths))))
+	public, selfAuthenticated := o.openPathSets()
+	return slices.Concat(slices.Sorted(maps.Keys(public)), slices.Sorted(maps.Keys(selfAuthenticated)))
+}
+
+func (o MiddlewareOptions) openPathSets() (public map[string]struct{}, selfAuthenticated map[string]bool) {
+	if o.NoOpenPaths {
+		return nil, nil
+	}
+	return normalizePublicPathSet(o.PublicPaths), normalizeSelfAuthSet(o.SelfAuthenticatedPaths)
 }
 
 // HTTPMiddleware wraps an HTTP handler with bearer-token verification.
@@ -89,8 +101,7 @@ func HTTPMiddleware(v *Verifier, opts MiddlewareOptions) func(http.Handler) http
 	if opts.AssistantDoor != nil {
 		return func(next http.Handler) http.Handler { return assistantDoor(v, opts, next) }
 	}
-	publicPaths := normalizePublicPathSet(opts.PublicPaths)
-	selfAuthPaths := normalizeSelfAuthSet(opts.SelfAuthenticatedPaths)
+	publicPaths, selfAuthPaths := opts.openPathSets()
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

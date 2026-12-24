@@ -45,7 +45,7 @@ func bootstrapTestDB(t *testing.T) *sql.DB {
 	require.NoError(t, err)
 	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dbtest.DSN()), pgdriver.WithConnParams(map[string]any{"search_path": schema})))
 	t.Cleanup(func() { db.Close(); _, _ = admin.Exec("DROP SCHEMA " + schema + " CASCADE"); admin.Close() })
-	for _, name := range []string{"20261211000000_identity","20261219120000_first_owner"} {
+	for _, name := range []string{"20261211000000_identity", "20261219120000_first_owner"} {
 		migration, err := os.ReadFile("../../database/memory-nodes/migrations/" + name + ".up.sql")
 		require.NoError(t, err)
 		_, err = db.Exec(string(migration))

@@ -38,7 +38,7 @@ package memql
 //     of these kinds, to the primary account when nothing else decides
 //     (account_assignment_rules.go, rules 3, 5 and 6).
 //   - WHO IT DOES NOT BIND (unplacedReaderExempt). The cluster acting for
-//     itself, and the primary owner in any context.
+//     itself, and the primary owner in any context but with a badge.
 //   - THE ONE PREDICATE (unplacedPredicate). One expression per kind and
 //     reader, compiled to SQL for the scan and evaluated in Go by the row gate
 //     (unplacedRowAllowed), so a page is never cut after it was fetched and the
@@ -458,9 +458,10 @@ func unplacedOwnerField(concept string) string {
 //
 // THE PRIMARY OWNER IS EXEMPT IN ANY CONTEXT, their own session, a bare actor
 // or borrowed work in their name alike: the rule says "the primary owner", and
-// work borrowed in their name is theirs. Who they are comes from the request's
-// snapshot, so a primary account that names somebody else takes effect at the
-// node's next refresh.
+// work borrowed in their name is theirs. With a badge alone they are bound: it
+// acts with the role of a terminal, and none lends an owner's. Who they are comes
+// from the request's snapshot, so a primary account that names somebody else takes
+// effect at the node's next refresh.
 //
 // THE ANONYMOUS ACTOR IS BOUND, and is asked first because its id is one
 // auth.ActsForNoPerson answers for. It reads public kinds only, which the rule
@@ -488,6 +489,9 @@ func (e *MemQLEngine) unplacedReaderExempt(ctx context.Context) bool {
 	}
 	if auth.ActsForNoPerson(ctx, ac.UserId) || auth.ServerMadeClusterOwner(ctx, ac.UserId) {
 		return true
+	}
+	if auth.BadgeCredential(ctx) {
+		return false
 	}
 	state := e.unplacedStateFor(ctx)
 	return state != nil && state.primaryOwner != "" && BareShortId(ac.UserId) == state.primaryOwner

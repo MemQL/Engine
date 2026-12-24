@@ -20,7 +20,7 @@ func TestABadgeCredentialIsMarkedByTheResolverAndTheForwardedAssertion(t *testin
 		return ContextWithAccess(context.Background(), ac)
 	}
 
-	// The fallback resolver: a first request racing the user row.
+	// The fallback: a stream had no user row to go by.
 	badge := badgeClaims("reader")
 	badge["role"] = "admin"
 	if !BadgeCredential(carrying(FallbackFromClaims(badge))) {
@@ -81,5 +81,88 @@ func TestABadgeCredentialIsMarkedByTheResolverAndTheForwardedAssertion(t *testin
 	}
 	if BadgeCredential(context.Background()) {
 		t.Error("a context with no actor read as a badge")
+	}
+}
+
+// THE TERMINAL'S OWN ROLE COMES WITH A BADGE (BadgeTerminalRole). The role on the call is the lower
+// of that and the wearer's, and does not say which of the two it is. Whoever wears the badge, the
+// terminal's is the same by their row, by their token and on a node behind a mesh hop, and it is
+// written as the instance knows it. A grant that names a role which no terminal lends counts as one
+// of a reader's terminal, and is not passed on.
+func TestABadgeCarriesTheRoleOfItsTerminal(t *testing.T) {
+	installFake(t, &fakeCatalog{ranks: map[string]int{
+		"owner": 400, "developer": 300, "admin": 200, "user": 100, "writer": 100, "clerk": 75, "viewer": 50, "reader": 50}})
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	of := func(ac *AccessContext) (Role, bool) {
+		return BadgeTerminalRole(ContextWithAccess(context.Background(), ac))
+	}
+	for limit, lends := range map[string]Role{
+		"developer": RoleDeveloper, "Admin": RoleAdmin, "writer": RoleWriter, "user": "user", "CLERK": "clerk", "viewer": "viewer", "reader": RoleReader,
+		"owner": RoleReader, "grand-vizier": RoleReader, "": RoleReader,
+	} {
+		for _, wearer := range []string{"owner", "developer", "admin", "writer", "reader"} {
+			claims := badgeClaims(limit)
+			claims["role"] = wearer
+			byRow, err := NewIdentityResolver(&stubRunner{role: wearer}, nil).LoadFromClaims(context.Background(), claims)
+			if err != nil {
+				t.Fatalf("LoadFromClaims: %v", err)
+			}
+			ways := map[string]*AccessContext{"by their row": byRow, "by the token": FallbackFromClaims(claims)}
+			passedOn, err := ForwardedAuthorityForUser(byRow, ForwardedClassBadge, Role(limit), now.Add(time.Minute), now)
+			if err != nil {
+				t.Fatalf("ForwardedAuthorityForUser: %v", err)
+			}
+			verified, err := VerifyForwardedAuthority(passedOn, now)
+			if UsableBadgeCeiling(Role(limit)) != (err == nil) {
+				t.Errorf("the badge of somebody whose role is %s, with the limit %q, on another node: %v", wearer, limit, err)
+			}
+			if err == nil {
+				ways["on another node"] = verified
+			}
+			for way, ac := range ways {
+				if role, badge := of(ac); role != lends || !badge {
+					t.Errorf("the badge of somebody whose role is %s, with the limit %q, %s: the terminal's role is %q, %v; want %q", wearer, limit, way, role, badge, lends)
+				}
+				// It is no other when somebody's role on the call is.
+				lowered := *ac
+				lowered.Role = RoleReader
+				if role, _ := of(&lowered); role != lends {
+					t.Errorf("with the limit %q, %s: once their role on the call is a reader's, the terminal's is %q", limit, way, role)
+				}
+			}
+		}
+	}
+
+	// What goes on after a durable hop knows of the role on the call alone, and has that for its
+	// terminal's.
+	resolver := NewIdentityResolver(&stubRunner{role: "reader"}, nil)
+	atADevelopers, err := resolver.LoadFromClaims(context.Background(), badgeClaims("developer"))
+	if err != nil {
+		t.Fatalf("LoadFromClaims: %v", err)
+	}
+	goesOn, err := ContextWithPersistedOwner(context.Background(), atADevelopers.UserId, map[string]any{
+		"roleCeiling": string(atADevelopers.Role), "credentialClass": ForwardedClassBadge, "expiresAt": time.Now().Add(time.Minute).Format(time.RFC3339Nano)}, resolver)
+	if err != nil {
+		t.Fatalf("ContextWithPersistedOwner: %v", err)
+	}
+	if role, badge := BadgeTerminalRole(goesOn); role != RoleReader || !badge {
+		t.Errorf("work that goes on as a reader began it at a developer's terminal: the terminal's role is %q, %v", role, badge)
+	}
+
+	// An actor that has a badge's mark and names no terminal counts as at a reader's. Whoever came
+	// without a badge is at none, whatever their token says beside its class.
+	if role, badge := of(&AccessContext{badgeCredential: true, Role: RoleAdmin}); role != RoleReader || !badge {
+		t.Errorf("a badge that names no terminal: %q, %v", role, badge)
+	}
+	own := badgeClaims("admin")
+	own["class"], own["role"] = "user", "admin"
+	for name, ctx := range map[string]context.Context{
+		"their own session":  ContextWithAccess(context.Background(), FallbackFromClaims(own)),
+		"work in their name": ContextWithUserActor(goesOn, "somebody"),
+		"nobody":             context.Background(),
+	} {
+		if role, badge := BadgeTerminalRole(ctx); role != "" || badge {
+			t.Errorf("%s is at a terminal of the role %q, %v", name, role, badge)
+		}
 	}
 }

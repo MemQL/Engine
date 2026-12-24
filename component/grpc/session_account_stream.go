@@ -27,11 +27,19 @@ package memql
 // no stamp: its host alone resolves the same live door row.
 //
 // A FAILED READ BINDS NOTHING for that request and logs a warning naming the
-// subject. It is retried by a later request, no sooner than
-// sessionAccountRetryEvery, rather than frozen for the life of the stream: the
-// stream's actor is resolved once, so a read that failed at open would
-// otherwise leave the stream unbound until it reconnected. Unbound is judged by
-// the rules that held before account switching.
+// subject. The request is told of it (auth.NoteReadFailure), so that nobody is
+// refused as somebody who works in no account while that could not be read. It is
+// retried by a later request, no sooner than sessionAccountRetryEvery, rather
+// than left until the stream's actor is resolved again: only a rotation does
+// that, or a request after the person's own row could not be read, and the
+// stream would stay unbound until then. An unbound request reads and changes what
+// a bound one does: that goes by the person's role, grants and memberships, in
+// all of their accounts. A new row that takes its account from the call gets the
+// one that those give (component/memql call_account.go, rules 4 to 6). A new
+// organization-owned row that names no account gets the one that
+// organizationDefaultAccount gives, or is refused where it gives none. Either row
+// keeps that account when the session's is bound later. What asks for the
+// session's account itself finds none.
 //
 // ROTATION. The credential's person and session are re-read at rotation: the
 // rotated-in token is verified and judged as a stream open would be, and the
@@ -42,6 +50,7 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -52,9 +61,9 @@ import (
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
-// sessionAccountRetryEvery is the earliest a failed read is tried again.
-// Section 12's window, so a stream that missed one read is back within the
-// bound the record promises for a switch.
+// sessionAccountRetryEvery is the earliest a failed read is tried again, of the
+// session's account or of the person's own row (ensureAccess). It is also how
+// often a busy stream reads the account again (checkSessionAccountLocked).
 const sessionAccountRetryEvery = 2 * time.Second
 
 // sessionAccountSource is the engine's half of the binding; the interface
@@ -87,6 +96,7 @@ type streamSessionAccount struct {
 	userID  string // bare id of the person the row was read for
 	value   auth.SessionAccount
 	bound   bool
+	unread  error // why nothing is bound: the read failed
 	retryAt time.Time
 	// readAt is when the row was last read successfully; the backstop reads
 	// again no sooner than sessionAccountRetryEvery after it
@@ -95,9 +105,10 @@ type streamSessionAccount struct {
 	readAt     time.Time
 	registered string
 	// switched is terminal for this stream. Once an announcement or the
-	// backstop proves the account changed, no new message or event may execute
-	// on the old stream, and bindSessionAccountOf never lends its old answer to
-	// one more request. Contexts already built keep their bounded drain.
+	// backstop proves the account changed, no new message but an ending
+	// (endsASession), and no event, may execute on the old stream, and
+	// bindSessionAccountOf never lends its old answer to one more request.
+	// Contexts already built keep their bounded drain.
 	switched bool
 }
 
@@ -181,7 +192,10 @@ func (s *streamSession) readSessionAccountLocked() {
 	}
 	got, err := src.SessionAccountFor(s.stream.Context(), sa.sid, sa.userID, s.doorAccountFromStream(src))
 	if err != nil {
-		sa.bound = false
+		sa.bound, sa.unread = false, err
+		if errors.Is(err, memqlengine.ErrSessionAccountMismatch) {
+			sa.unread = nil // It was read: the session is another person's.
+		}
 		sa.retryAt = time.Now().Add(sessionAccountRetryEvery)
 		if s.logger != nil {
 			s.logger.Warn("session account: the read failed; requests carry no account until it is read again",
@@ -189,7 +203,7 @@ func (s *streamSession) readSessionAccountLocked() {
 		}
 		return
 	}
-	sa.value, sa.bound, sa.retryAt, sa.readAt = got, true, time.Time{}, time.Now()
+	sa.value, sa.bound, sa.unread, sa.retryAt, sa.readAt = got, true, nil, time.Time{}, time.Now()
 }
 
 // checkSessionAccountLocked is THE BACKSTOP for a missed announcement: for a
@@ -222,8 +236,9 @@ func (s *streamSession) checkSessionAccountLocked() bool {
 		return false
 	}
 	// Contexts already built keep the old answer for their bounded drain. The
-	// terminal flag below stops every NEW message or event from executing on
-	// this stream; the next stream binds the replacement account.
+	// terminal flag below stops every NEW message but an ending, and every
+	// event, from executing on this stream; the next stream binds the
+	// replacement account.
 	sa.readAt = time.Now().Add(time.Hour)
 	s.endForAccountSwitchLocked("backstop")
 	return true
@@ -238,17 +253,32 @@ func (s *streamSession) checkSessionAccount() bool {
 }
 
 // bindCaller is THE ONE PLACE a request context on this stream gets its actor,
-// the credential that the stream runs on now and its session's account: ac is
-// what ensureAccess returned, and the context that comes back carries all
-// three. A handler that needs the caller on a context calls this and nothing
-// else.
+// the credential that the stream runs on now, the name that an app's run writes
+// under and its session's account: ac is what ensureAccess returned, and the
+// context that comes back carries all four. A handler that needs the caller on a
+// context calls this and nothing else.
 //
 // The account is bound only while ac is still the stream's actor: a rotation
 // that swapped the actor while the request was built binds no account for the
 // old one, which could not match the new person anyway
 // (auth.ContextWithSessionAccount records whom it was bound for).
 func (s *streamSession) bindCaller(ctx context.Context, ac *auth.AccessContext) context.Context {
-	return s.bindSessionAccountOf(auth.ContextWithAccess(s.bindCredentialOf(ctx, ac), ac), ac)
+	return s.bindSessionAccountOf(auth.ContextWithAccess(bindAuthor(s.bindCredentialOf(ctx, ac), ac), ac), ac)
+}
+
+// bindAuthor has what an app's run stores say the same of who wrote it as what
+// its person stores in their own session: their address
+// (auth.ActorFromToken). A person's own token has it in its claims. An app's
+// names only the person, so it comes from the row that ac was resolved from.
+// Where that has none, or nobody could read it, their id is the author.
+func bindAuthor(ctx context.Context, ac *auth.AccessContext) context.Context {
+	claims, _ := auth.ClaimsFromContext(ctx)
+	if ac == nil || ac.PrimaryEmail == "" || claims["class"] != auth.ForwardedClassAppSession {
+		return ctx
+	}
+	claims = auth.CloneClaims(claims)
+	claims["email"] = ac.PrimaryEmail
+	return auth.ContextWithToken(auth.ContextWithClaims(ctx, claims), auth.BuildTokenInfo(claims))
 }
 
 // bindSessionAccountOf adds the session's account to a context whose actor was
@@ -266,9 +296,10 @@ func (s *streamSession) bindSessionAccountOf(ctx context.Context, ac *auth.Acces
 	} else if !ended && s.access == ac {
 		ended = s.checkSessionAccountLocked()
 	}
-	value, bound := sa.value, !ended && !sa.switched && s.access == ac && sa.sid != "" && sa.bound
+	value, bound, unread := sa.value, !ended && !sa.switched && s.access == ac && sa.sid != "" && sa.bound, sa.unread
 	s.accessMu.Unlock()
 	if !bound {
+		auth.NoteReadFailure(ctx, unread)
 		return ctx
 	}
 	return auth.ContextWithSessionAccount(ctx, ac.UserId, value)

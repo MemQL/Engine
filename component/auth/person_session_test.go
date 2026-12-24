@@ -372,8 +372,8 @@ func TestRoleIsOwnSessionAdmitsOnlyTheActorItsSignInResolved(t *testing.T) {
 		}
 	}
 	for name, ctx := range map[string]context.Context{
-		// Its role is the token's claim, not a user row's: every authenticated
-		// HTTP route, and the first sign-in racing the user row.
+		// Its role is the token's claim, not a user row's: a stream had no user
+		// row to go by.
 		"an actor built from the token's claims": ContextWithAccess(ContextWithClaims(context.Background(), claims), FallbackFromClaims(claims)),
 		// Built from the origin node's actor, which may itself have been a
 		// writer the server built there.

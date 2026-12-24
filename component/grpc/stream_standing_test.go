@@ -109,7 +109,9 @@ type streamStandingFixture struct {
 	rows *streamRows
 }
 
-func newStreamStandingFixture(t *testing.T) *streamStandingFixture {
+// newStreamStandingFixture is one. The verifier has its keys from an endpoint that answers
+// from the start, unless a test puts something before it.
+func newStreamStandingFixture(t *testing.T, before ...func(http.Handler) http.Handler) *streamStandingFixture {
 	t.Helper()
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
@@ -120,7 +122,11 @@ func newStreamStandingFixture(t *testing.T) *streamStandingFixture {
 	require.NoError(t, km.Load())
 	iss, err := identity.NewJWTIssuer(km, identity.Config{Enabled: true, BaseURL: srv.URL, JWTAudience: "memql", KeyDir: dir})
 	require.NoError(t, err)
-	mux.Handle("/.well-known/jwks.json", jwksTestHandler(km))
+	keys := http.Handler(jwksTestHandler(km))
+	for _, put := range before {
+		keys = put(keys)
+	}
+	mux.Handle("/.well-known/jwks.json", keys)
 	vcfg := verifier.Config{BaseURL: srv.URL, ExpectedAudience: "memql", JWKSRefreshInterval: time.Hour, JWKSFetchTimeout: 5 * time.Second}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	cache, err := verifier.NewJWKSCache(vcfg, logger)

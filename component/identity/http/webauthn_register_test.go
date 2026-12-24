@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -236,7 +237,8 @@ type passkeyStubEngine struct {
 	recovery map[string]any
 	// signInRoutes is what signInIdentitiesForUser returns -- the input to the
 	// memql#3967 break-glass gate. Empty means the owner is locked out, which
-	// is the state that ADMITS a redemption.
+	// is the state that ADMITS a redemption. Whether an enrolment by bearer needs
+	// a fresh sign-in goes by the same rows: empty is a person with no passkey.
 	signInRoutes []map[string]any
 
 	// sessionRevoked and sessionMissing describe the session row of the
@@ -244,6 +246,9 @@ type passkeyStubEngine struct {
 	// standing check reads it. Both false is a live session.
 	sessionRevoked bool
 	sessionMissing bool
+	// signedIn is what that row says about the sign-in: userId, identityId and
+	// firstAuthenticatedAt. Without them it says nothing about it.
+	signedIn map[string]any
 	// standingFailure makes both reads of the standing check fail.
 	standingFailure error
 	// noPerson makes userByIdSystem find nobody: the person behind the bearer
@@ -284,6 +289,7 @@ func (e *passkeyStubEngine) Execute(_ context.Context, query string) (*memqlengi
 			return e.nodes()
 		}
 		row := map[string]any{"id": "v1:identity:authSession:" + passkeyTestSession}
+		maps.Copy(row, e.signedIn)
 		if e.sessionRevoked {
 			row["revokedAt"] = "2026-12-01T00:00:00Z"
 			row["revokedReason"] = "all_sessions"
@@ -337,6 +343,13 @@ func (e *passkeyStubEngine) Execute(_ context.Context, query string) (*memqlengi
 		return e.nodes()
 	}
 	return e.nodes()
+}
+
+// signedInWith makes the enroller somebody who has this passkey, and who opened the
+// session with it at that time.
+func (e *passkeyStubEngine) signedInWith(passkey string, at time.Time) {
+	e.signInRoutes = []map[string]any{{"id": passkey, "userId": passkeyTestUserId, "identityType": "passkey", "active": true}}
+	e.signedIn = map[string]any{"userId": passkeyTestUserId, "identityId": passkey, "firstAuthenticatedAt": at.UTC().Format(time.RFC3339Nano)}
 }
 
 func passkeyRow(id, userId, credentialId string, active bool) map[string]any {
@@ -516,6 +529,7 @@ func TestHandleWebAuthnRegisterBegin_ExcludesTheCallersExistingPasskeys(t *testi
 			passkeyRow("v1:identity:identity:pk-2", passkeyTestUserId, "Y3JlZC10d28", false),
 		},
 	}
+	engine.signedInWith("v1:identity:identity:pk-1", time.Now())
 	s := newPasskeyTestServer(t, engine)
 	bearer := mintPasskeyBearer(t, s, passkeyTestUserId, "writer")
 
@@ -772,4 +786,141 @@ func TestMount_RegistersWebAuthnRoutes(t *testing.T) {
 		require.NotEmpty(t, pattern, "POST %s is not mounted", path)
 		require.NotNil(t, handler)
 	}
+}
+
+// ---------------------------------------------------------------------
+// whoever has a passkey adds another one (identity.MayAddAnotherPasskey)
+// ---------------------------------------------------------------------
+
+// adding is a person who has a passkey and wants to add another one, at a node whose
+// clock says how long ago they signed in.
+type adding struct {
+	*Server
+	t      *testing.T
+	engine *passkeyStubEngine
+	audit  *recordingAudit
+	log    *logLines
+	bearer string
+	ago    time.Duration
+}
+
+func newAdding(t *testing.T) *adding {
+	t.Helper()
+	signedIn := time.Now().UTC()
+	a := &adding{t: t, audit: &recordingAudit{}, log: &logLines{}, engine: &passkeyStubEngine{
+		forSelf: []map[string]any{passkeyRow("v1:identity:identity:pk-1", passkeyTestUserId, "Y3JlZC1vbmU", true)},
+	}}
+	a.engine.signedInWith("v1:identity:identity:pk-1", signedIn)
+	a.Server = newPasskeyTestServer(t, a.engine)
+	a.Audit, a.Logger = a.audit, a.log.logger()
+	a.Now = func() time.Time { return signedIn.Add(a.ago) }
+	a.bearer = mintPasskeyBearer(t, a.Server, passkeyTestUserId, "writer")
+	return a
+}
+
+// begins asks for a challenge, that long after the sign-in.
+func (a *adding) begins(ago time.Duration) (*httptest.ResponseRecorder, WebAuthnRegisterBeginResponse) {
+	a.t.Helper()
+	a.ago = ago
+	return drivePasskeyBegin(a.t, a.Server, a.bearer)
+}
+
+// finishes answers a challenge with a new passkey, that long after the sign-in.
+func (a *adding) finishes(ago time.Duration, begun WebAuthnRegisterBeginResponse) *httptest.ResponseRecorder {
+	a.t.Helper()
+	a.ago = ago
+	require.NotNil(a.t, begun.CreationOptions)
+	return drivePasskey(a.t, a.Server, "/auth/webauthn/register/finish", a.bearer, WebAuthnRegisterFinishRequest{
+		ChallengeId: begun.ChallengeId,
+		Credential:  newHTTPSoftwareAuthenticator(a.t).create(begun.CreationOptions.Response.Challenge.String()),
+	}, a.handleWebAuthnRegisterFinish)
+}
+
+// THE CEREMONY STARTS WITHIN FIVE MINUTES OF THE SIGN-IN, and one that did may end
+// after them, as long as its challenge lives. The person takes that time: they pick
+// where the new passkey goes and touch it.
+func TestAnotherPasskeyIsRegisteredRightAfterSigningIn(t *testing.T) {
+	for name, at := range map[string]struct{ begun, finished time.Duration }{
+		"at once":                       {time.Second, 10 * time.Second},
+		"begun in time, finished after": {4*time.Minute + 50*time.Second, 5*time.Minute + 20*time.Second},
+		"at the last moment of both":    {5 * time.Minute, 10 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newAdding(t)
+			rec, begun := a.begins(at.begun)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			rec = a.finishes(at.finished, begun)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Len(t, a.engine.mutations, 1)
+			require.Contains(t, a.engine.mutations[0], "createPasskeyIdentity")
+		})
+	}
+}
+
+// AN OLDER SESSION ADDS NONE. The caller gets a code to act on, the node's log says
+// what to do about it, and the attempt is on the audit trail like every refusal of
+// this ceremony. Nothing is issued and nothing is written, at either step.
+func TestAnotherPasskeyIsNotRegisteredFromAnOldSession(t *testing.T) {
+	refused := func(t *testing.T, a *adding, rec *httptest.ResponseRecorder, action string) {
+		t.Helper()
+		ref := answered(t, rec, http.StatusForbidden, codedShape, "fresh_sign_in_required", "sign in again")
+		line := loggedOnce(t, a.log, ref, "sign in again with a passkey you have, or with a sign-in letter, and add the new one within five minutes")
+		require.Equal(t, []any{passkeyTestUserId, passkeyTestSession}, []any{line["subject"], line["session_id"]})
+		require.NotContains(t, rec.Body.String(), "challengeId")
+		var blocked []identity.AuditEvent
+		for _, ev := range a.audit.snapshot() {
+			if ev.Outcome == identity.AuditOutcomeBlocked {
+				blocked = append(blocked, ev)
+			}
+		}
+		require.Len(t, blocked, 1)
+		require.Equal(t, []string{action, "fresh_sign_in_required", passkeyTestUserId},
+			[]string{blocked[0].Action, blocked[0].FailureReason, blocked[0].ActorUserId})
+		require.Empty(t, a.engine.mutations)
+	}
+	t.Run("begun too late", func(t *testing.T) {
+		a := newAdding(t)
+		rec, _ := a.begins(5*time.Minute + time.Second)
+		refused(t, a, rec, "passkey_registration_challenge_denied")
+	})
+	t.Run("finished too late", func(t *testing.T) {
+		a := newAdding(t)
+		rec, begun := a.begins(4*time.Minute + 50*time.Second)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		refused(t, a, a.finishes(10*time.Minute+time.Second, begun), "passkey_registration_denied")
+	})
+}
+
+// THE FIRST PASSKEY comes from any session that stands, however old it is and however
+// it was opened: there is no other one yet to sign in with.
+func TestTheFirstPasskeyIsRegisteredFromAnOldSession(t *testing.T) {
+	a := newAdding(t)
+	a.engine.forSelf = nil
+	a.engine.signInRoutes = []map[string]any{{"id": "v1:identity:identity:letter", "userId": passkeyTestUserId, "identityType": "magic_link", "active": true}}
+	delete(a.engine.signedIn, "identityId")
+	rec, begun := a.begins(24 * time.Hour)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = a.finishes(24*time.Hour+time.Minute, begun)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// A SIGN-IN THAT CANNOT BE CHECKED IS NOT TOO OLD. The caller is told to try again, and
+// nothing is recorded as blocked, because nothing was decided. Nothing goes ahead
+// either.
+func TestASignInThatCannotBeCheckedIsNeitherTakenNorRefused(t *testing.T) {
+	a := newAdding(t)
+	rec, begun := a.begins(time.Minute)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	a.Store = &identity.Store{Engine: failing{a.engine, "signInIdentitiesForUser"}}
+
+	again, _ := a.begins(time.Minute)
+	for step, rec := range map[string]*httptest.ResponseRecorder{"begin": again, "finish": a.finishes(time.Minute, begun)} {
+		ref := answered(t, rec, http.StatusServiceUnavailable, codedShape, "session_check_unavailable", "the statement failed")
+		loggedOnce(t, a.log, ref, "the statement failed")
+		require.Equal(t, "1", rec.Header().Get("Retry-After"), step)
+	}
+	for _, ev := range a.audit.snapshot() {
+		require.NotEqual(t, identity.AuditOutcomeBlocked, ev.Outcome, "%s: %s", ev.Action, ev.FailureReason)
+	}
+	require.Empty(t, a.engine.mutations)
 }

@@ -450,20 +450,7 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		})
 	}
 
-	// Always create a magic_link identity row keyed deterministically
-	// off (userId, email-hash) so re-using the same email is idempotent
-	// (a new time-series version under the same id rather than a new
-	// row).
-	identityId := composeMagicLinkIdentityId(userId, row.Email)
-	if err := v.Store.CreateIdentityMagicLink(ctx, identityId, userId, "Magic-link sign-in"); err != nil {
-		// Non-fatal: log + continue. The user row exists; the
-		// missing identity row only affects the admin UI's "credentials"
-		// list.
-		if v.Logger != nil {
-			v.Logger.Warn("magiclink: create identity row failed",
-				slog.String("error", err.Error()))
-		}
-	}
+	identityId := v.LetterIdentity(ctx, userId, row.Email)
 
 	// Mint the auth code.
 	plainCode, codeHash, err := newAuthCode()
@@ -550,6 +537,26 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		Bootstrap:    bootstrap,
 		AdminSession: adminSession,
 	}, nil
+}
+
+// LetterIdentity records an address as a way in of the person who just opened
+// a letter sent to it, and returns the id of that magic_link identity: what
+// their session names as the thing it was opened with.
+//
+// The id is made of the person and the address, so another letter to the same
+// address is a new version of the same row. A row that cannot be written stops
+// no sign-in, because the letter has already proved who this is: the session
+// then names an identity that is not there, and counts for no more than one
+// that names none (identity.MayAddAnotherPasskey).
+func (v *Verifier) LetterIdentity(ctx context.Context, userId, email string) string {
+	identityId := composeMagicLinkIdentityId(userId, email)
+	if err := v.Store.CreateIdentityMagicLink(ctx, identityId, userId, "Magic-link sign-in"); err != nil {
+		if v.Logger != nil {
+			v.Logger.Warn("magiclink: create identity row failed",
+				slog.String("error", err.Error()))
+		}
+	}
+	return identityId
 }
 
 // audit is a nil-guard around the AuditLogger.

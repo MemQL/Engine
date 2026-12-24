@@ -267,7 +267,7 @@ func validateRegisterRedirectURIs(in []string) ([]string, error) {
 		case "https":
 			// always allowed
 		case "http":
-			if !isLoopbackRegisterHost(u.Hostname()) {
+			if !identity.IsLoopbackHost(u.Hostname()) {
 				return nil, errors.New("http redirect_uri is only allowed for loopback hosts (127.0.0.1, localhost, ::1): " + uri)
 			}
 		default:
@@ -276,15 +276,4 @@ func validateRegisterRedirectURIs(in []string) ([]string, error) {
 		out = append(out, uri)
 	}
 	return out, nil
-}
-
-// isLoopbackRegisterHost reports whether host is a loopback host for the
-// purpose of the http-redirect exception.
-func isLoopbackRegisterHost(host string) bool {
-	switch strings.ToLower(host) {
-	case "127.0.0.1", "localhost", "::1":
-		return true
-	default:
-		return false
-	}
 }

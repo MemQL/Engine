@@ -102,7 +102,7 @@ func TestAcceptAgainstARealEngineHandsOffToEnrolment(t *testing.T) {
 			"written and the invitation already spent: %v", err)
 	}
 	if out.EnrolmentCode == "" {
-		t.Fatal("accept returned no enrolment code; /enroll would have nothing to redeem")
+		t.Fatal("accept returned no enrolment code; there would be nothing to register a first passkey with")
 	}
 
 	t.Run("the enrolment token is attributed to the inviter and names the invitation", func(t *testing.T) {

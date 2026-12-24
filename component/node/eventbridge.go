@@ -20,7 +20,7 @@ import (
 
 const (
 	EventBridgeComponentName = common.ComponentName("nodeEventBridge")
-	eventBridgeOrder         = 46 // after PeerManager (45), before NodeServer (48)
+	eventBridgeOrder         = 46 // stops after NodeServer (48), before PeerManager (45)
 
 	// meshMaxHops is how many links a copy may travel (memql#5338): every
 	// node within 16 links of an event's origin hears it, and nothing relays a
@@ -120,7 +120,7 @@ func NewEventBridge(identity *Identity, localBus *events.Bus, peerManager *PeerM
 	return eb
 }
 
-// Order returns the startup order.
+// Order is the bridge's place in the node's stop, highest first.
 func (*EventBridge) Order() int {
 	return eventBridgeOrder
 }

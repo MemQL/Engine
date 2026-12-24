@@ -134,8 +134,12 @@ func TestAnAnswerIsWholeOrTellsOfTheReadThatFailed(t *testing.T) {
 	_, err := hierarchyCall(t, e, "client-owner", clientOwnerRole, "client", map[string]any{
 		"revision": revision, "operation": "members", "userIds": []string{"developer-a", "developer-b"}, "role": "developer"})
 	require.NoError(t, err)
-	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
 	admitToAccount(t, e, "client", "dev", auth.AccountDeveloper)
+	// Another developer of the instance owns an account, which has a Developer too.
+	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
+	seedAccountOwnedBy(t, e, "dev2", auth.RoleDeveloper, "held", "Held")
+	seedGroup(t, e, "acct-held", "Held", "account", "held")
+	admitToAccount(t, e, "held", "developer-b", auth.AccountDeveloper)
 	// The organization has an owner of its own, who has no role of the instance's.
 	seedPrincipal(t, e, "org-owner", clientOwnerRole)
 	seedGroup(t, e, "acct-self", "Primary", "account", "self")
@@ -235,6 +239,34 @@ func TestAnAnswerIsWholeOrTellsOfTheReadThatFailed(t *testing.T) {
 				return err == nil && found
 			})
 		},
+		// A place that was not read is less here too, and whoever asks is told by an error of its own.
+		"what their places count for": func(ctx context.Context) (forWhat []string) {
+			listening, failures := auth.ContextWithReadFailures(ctx)
+			places, primary, err := e.callerAccountRoles(listening)
+			if err == nil && failures.Err() != nil {
+				return []string{"a read failed, and it is no error"}
+			}
+			auth.NoteReadFailure(ctx, err)
+			places["self"] = primary.role
+			for account, place := range places {
+				for _, lesser := range placesGiven {
+					if auth.AccountRoleRank(place) >= auth.AccountRoleRank(lesser) {
+						forWhat = append(forWhat, account+" as "+string(lesser))
+					}
+				}
+			}
+			return forWhat
+		},
+		"whether they handle all of an account": func(ctx context.Context) []string { return yes(e.AccountBulkAccess(ctx, "client")) },
+		// What was not read is an error here, and is never said as a no.
+		"whether they act for one of its people": func(ctx context.Context) []string {
+			may, err := e.MayManageClientPerson(ctx, "member")
+			if err != nil {
+				auth.NoteReadFailure(ctx, err)
+				return nil
+			}
+			return []string{fmt.Sprint(may)}
+		},
 		"whether they are told who made a record": func(ctx context.Context) []string { return yes(mayReadPeople(ctx)) },
 		"whether no account holds them back":      func(ctx context.Context) []string { return yes(!e.humanContentOperator(ctx)) },
 		"whether they act as the owner":           func(ctx context.Context) []string { return yes(e.primaryOwnerActs(ctx)) },
@@ -245,6 +277,15 @@ func TestAnAnswerIsWholeOrTellsOfTheReadThatFailed(t *testing.T) {
 			return nil
 		},
 		"whether their peers are known": func(ctx context.Context) []string { _, known := e.developerPeerOwners(ctx); return yes(known) },
+		"who is no peer of theirs": func(ctx context.Context) (others []string) {
+			peers, known := e.developerPeerOwners(ctx)
+			for _, who := range []string{"dev", "dev2", "developer-a", "developer-b", "member"} {
+				if _, peer := peers[who]; known && !peer {
+					others = append(others, who)
+				}
+			}
+			return others
+		},
 		"whose records their rank opens": func(ctx context.Context) []string {
 			scope := e.rankScopeFor(ctx)
 			return append(slices.Collect(maps.Keys(scope.readOwners)), slices.Collect(maps.Keys(scope.writeOwners))...)
@@ -284,8 +325,21 @@ func TestAnAnswerIsWholeOrTellsOfTheReadThatFailed(t *testing.T) {
 			return contextWithRankScopeMemo(contextWithAccountScopeMemo(auth.ContextWithUserActor(context.Background(), user), e), e)
 		}
 	}
+	badge := func(user, terminal string) func() context.Context {
+		return func() context.Context { return contextWithRankScopeMemo(badgeAt(t, e, user, terminal), e) }
+	}
 	less := map[string]bool{}
 	for name, asks := range map[string]func() context.Context{
+		"a client's owner, with a badge":             badge("client-owner", "writer"),
+		"the organization's owner, with a badge":     badge("org-owner", "viewer"),
+		"the instance's owner, with a badge":         badge("primary-owner", "developer"),
+		"with a badge, a developer of the instance":  badge("dev", "developer"),
+		"the same, who owns an account":              badge("dev2", "developer"),
+		"a developer at an administrator's terminal": badge("dev", "admin"),
+		"with a badge, whoever was a developer when their stream began": func() context.Context {
+			stream := badgeOn(t, context.Background(), "client-owner", auth.RoleDeveloper, "developer")
+			return contextWithRankScopeMemo(contextWithAccountScopeMemo(stream, e), e)
+		},
 		"a client's owner":                     session("client-owner", clientOwnerRole),
 		"work for a client's owner":            work("client-owner"),
 		"unattended work for a client's owner": func() context.Context { return auth.ContextWithUnattendedAccount(work("client-owner")(), "client") },
@@ -294,6 +348,7 @@ func TestAnAnswerIsWholeOrTellsOfTheReadThatFailed(t *testing.T) {
 		"the organization's owner":             session("org-owner", clientOwnerRole),
 		"the instance's owner":                 session("primary-owner", auth.RoleOwner),
 		"work for the instance's owner":        work("primary-owner"),
+		"work for somebody in no account":      work("stranger"),
 		"a developer of the instance":          session("dev", auth.RoleDeveloper),
 		"somebody with a role made here":       session("auditor", "auditor"),
 		"somebody with a right of their own":   session("member", clientOwnerRole),

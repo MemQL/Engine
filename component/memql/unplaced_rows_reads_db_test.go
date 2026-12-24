@@ -487,7 +487,10 @@ func TestAnUndeclaredKindsLeftoverIsThePrimaryOwnersOnly(t *testing.T) {
 		require.True(t, rootsVisibleTo(t, e, ctx(), rawRead(catalogAttachment))["att-leftover"], "%s reads the leftover", name)
 		require.True(t, gateAdmitsStored(t, e, ctx(), catalogAttachment, "att-leftover"), "the gate admits %s", name)
 	}
-	for name, ctx := range map[string]func() context.Context{"member": member(t, e), "own2": ownerTwo(t, e), "a developer": developer(t, e)} {
+	for name, ctx := range map[string]func() context.Context{"member": member(t, e), "own2": ownerTwo(t, e), "a developer": developer(t, e),
+		// No terminal lends an owner's role, so whoever wears the badge is nobody's owner there.
+		"the primary owner's badge": func() context.Context { return badgeAt(t, e, "primary-owner", "developer") },
+	} {
 		require.Equal(t, readByNone, readEveryWay(t, e, ctx, catalogAttachment, "Attached", "att-leftover"), "%s reads the leftover", name)
 		require.Equal(t, readByAll, readEveryWay(t, e, ctx, catalogAttachment, "Attached", "att-fresh"), "%s reads the fresh attachment", name)
 	}

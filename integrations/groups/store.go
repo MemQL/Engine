@@ -114,6 +114,7 @@ func (s *Store) rows(ctx context.Context, query string) ([]map[string]any, error
 	}
 	res, err := s.engine.Execute(SystemActorContext(ctx), query)
 	if err != nil {
+		auth.NoteReadFailure(ctx, err) // for whoever tells a refusal from a failure by it (handleGroupPeople)
 		return nil, fmt.Errorf("groups: %s: %w", firstWord(query), err)
 	}
 	return memql.MaterializeRows(res), nil

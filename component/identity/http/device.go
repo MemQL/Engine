@@ -11,9 +11,9 @@ package http
 // elaborate.
 //
 // The endpoint is HTTP because RFC 8628 is defined over HTTP: the
-// device polls a token endpoint and the human visits a URL. Both are
-// the identity service's HTTP routes, alongside /oauth/token itself,
-// which this grant slots into.
+// device polls a token endpoint and the human visits a URL. The first
+// is /oauth/token, which this grant slots into. The second is for a page
+// that nothing in this repository serves (DeviceVerificationPath).
 //
 // Conventions are those of the other credential routes: HTTPS required (both
 // credentials are bearer secrets in a JSON body), hash-at-rest with the
@@ -213,16 +213,16 @@ func (s *Server) handleDeviceCode(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// DeviceVerificationURI is the absolute URL of the human-facing
-// verification page. Exported because the wiring layer and tests both
-// need to agree with what the response advertises.
+// DeviceVerificationURI is the absolute URL that the response tells the
+// device to show a person.
 func (s *Server) DeviceVerificationURI() string {
 	base := strings.TrimRight(strings.TrimSpace(s.Cfg.BaseURL), "/")
 	return base + DeviceVerificationPath
 }
 
-// DeviceVerificationPath is the path component of the verification
-// page, mounted by component/identity/web.
+// DeviceVerificationPath is the path component of the page on which a
+// person answers for the device. Nothing in this repository serves one;
+// whatever does records the answer with devicecode.Store.Approve or Deny.
 const DeviceVerificationPath = "/device"
 
 // deviceAuthorizationRequest is the parsed POST /device/code body.

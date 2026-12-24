@@ -311,9 +311,14 @@ func (r *recordRules) rankOf(user string) int {
 }
 
 // manages says whether somebody decides about the people of an account: its owner and
-// the managers that it has, and of a client's account the owner of the instance too.
+// the managers that it has, and of a client's account the owner of the instance too. With
+// a badge they stand in it no higher than the terminal's role does.
 func (r *recordRules) manages(p *rulePerson, account string) bool {
-	return p.role == "owner" || r.place(p.user, account) >= auth.AccountRoleRank(auth.AccountAdmin)
+	stands := r.place(p.user, account)
+	if p.badge {
+		stands = min(stands, r.ranks[p.role])
+	}
+	return p.role == "owner" || stands >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
 // ofAClient is the client's account that somebody is in, if they are in one.

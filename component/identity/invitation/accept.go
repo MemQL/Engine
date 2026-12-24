@@ -17,7 +17,8 @@ import (
 type AcceptDeps struct {
 	// Store owns the invitation and user rows.
 	Store *identity.Store
-	// Enrolments owns the enrolment-token rows the /enroll page redeems.
+	// Enrolments owns the enrolment-token rows: a passkey is registered with
+	// such a token by whoever has no session yet.
 	Enrolments *enrolment.Store
 	// InternalEmail reports whether an address belongs to one of the
 	// cluster's own domains (MEMQL_IDENTITY_INTERNAL_DOMAINS). Nil means no
@@ -216,7 +217,7 @@ const conceptUser = "v1:identity:user"
 
 // Accept spends a user invitation: it provisions the user row for the invited
 // address and role, marks the invitation accepted, and mints the enrolment
-// token that the /enroll page will consume.
+// token that their first passkey is registered with.
 //
 // One function rather than three seams because the three steps have to agree
 // about ordering and failure, and that argument belongs in one place next to

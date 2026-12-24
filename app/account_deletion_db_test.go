@@ -5,14 +5,26 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+	"nhooyr.io/websocket"
+	"nhooyr.io/websocket/wsjson"
 
+	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
+	memqlgrpc "github.com/MemQL/Engine/component/grpc"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
@@ -72,42 +84,296 @@ func refusedWith(t *testing.T, got ruleAnswer, status, code, what string) {
 	assert.Contains(t, got.refused, "failure_kind=refusal", "%s: what the log says", what)
 }
 
-// A person asks for the deletion of their own account and calls it off again,
-// over either route, and it is nobody else's to ask for.
+// notTheirsToWrite is what the node's log says of a write by whoever only reads.
+const notTheirsToWrite = `holds no create capability on the data plane`
+
+// onlooker is a role that the owner makes for the instance (ownRole). It only reads.
+const onlooker = "onlooker"
+
+func onlyReads(p *rulePerson) bool {
+	return p.role == "viewer" || p.role == onlooker || strings.EqualFold(p.role, "reader")
+}
+
+// A person asks for the deletion of their own account, sees on their own row
+// since when it is pending, and calls it off again, over either route and with
+// every role that reads, one of the instance's own among them. It is nobody
+// else's to ask for. A role written in capitals is the same role, and a person
+// is the same one by their bare id.
 func TestAPersonAsksForTheDeletionOfTheirOwnAccountAndCallsItOff(t *testing.T) {
 	n := startRuleNode(t)
-	people := []*rulePerson{n.developer, n.admin, n.writer, n.someone(t, "user")}
+	n.ownRole(t, onlooker, 60)
+	byTheBareId := n.connect(t, "reader", memqlengine.BareShortId(n.person(t, "reader")))
+	byTheBareId.as = "reader, by the bare id,"
+	people := []*rulePerson{n.developer, n.admin, n.writer, n.someone(t, "user"), n.reader, n.someone(t, "viewer"), n.someone(t, "READER"),
+		n.someone(t, onlooker), byTheBareId}
 	for i, p := range people {
-		somebodyElse := langparser.QuoteString(people[(i+1)%len(people)].user)
+		user, somebodyElse := personKind+":"+memqlengine.BareShortId(p.user), langparser.QuoteString(people[(i+1)%len(people)].user)
 		for _, route := range []struct {
 			name string
 			ask  func(*testing.T, string) ruleAnswer
 		}{{"over the stream", p.overTheStream}, {"over HTTP", p.overHTTP}} {
-			t.Run("the "+p.role+" "+route.name, func(t *testing.T) {
+			t.Run("the "+p.who()+" "+route.name, func(t *testing.T) {
 				before, since := n.stored(t, personKind), time.Now().Add(-time.Second)
+				pending := func() string {
+					rows := route.ask(t, `query currentUser()`).rows
+					require.Len(t, rows, 1)
+					at, _ := rows[0]["deletionScheduledAt"].(string)
+					assert.Equal(t, n.asked(t)[user], at)
+					return at
+				}
 
 				got := route.ask(t, `mutation scheduleMyAccountDeletion()`)
 				require.Empty(t, got.refused)
-				at, err := time.Parse(time.RFC3339Nano, n.asked(t)[p.user])
+				at, err := time.Parse(time.RFC3339Nano, pending())
 				require.NoError(t, err)
 				assert.WithinRange(t, at, since, time.Now().Add(time.Second))
 				require.Empty(t, route.ask(t, `mutation cancelMyScheduledDeletion()`).refused)
-				assert.Empty(t, n.asked(t)[p.user], "called off")
+				assert.Empty(t, pending(), "called off")
 
 				// Neither names a person, so somebody else's id changes nothing about them.
+				// With one in it, it is not the call that whoever only reads may make.
 				for _, statement := range []string{
 					`mutation scheduleMyAccountDeletion(userId: ` + somebodyElse + `)`,
 					`mutation cancelMyScheduledDeletion(userId: ` + somebodyElse + `)`,
 				} {
-					require.Empty(t, route.ask(t, statement).refused, statement)
+					got := route.ask(t, statement)
+					if onlyReads(p) {
+						assert.Contains(t, got.refused, notTheirsToWrite, statement)
+						continue
+					}
+					require.Empty(t, got.refused, statement)
 				}
 
 				// All of it moved one field of one row.
 				after := n.stored(t, personKind)
-				delete(before[p.user], "deletionScheduledAt")
-				delete(after[p.user], "deletionScheduledAt")
+				delete(before[user], "deletionScheduledAt")
+				delete(after[user], "deletionScheduledAt")
 				assert.Equal(t, before, after)
 			})
+		}
+	}
+}
+
+// WHOEVER ONLY READS WRITES WITH THESE TWO CALLS AND WITH NOTHING ELSE, each as a
+// request of its own. One that holds a call and something besides is refused, and
+// nothing is stored: neither what stands beside the call nor the call itself.
+func TestWhoeverOnlyReadsWritesNothingBesideTheRequestAboutTheirAccount(t *testing.T) {
+	n := startRuleNode(t)
+	n.ownRole(t, onlooker, 60)
+	looksOn, somebodyElse := n.someone(t, onlooker), langparser.QuoteString(n.writer.user)
+	const renames = `mutation updateMyName(firstName: "Ana", displayName: "Ana")`
+	versions := func() int64 { return n.versionsOf(t, personKind) + n.versionsOf(t, clientAccount) }
+	for _, ask := range []func(*testing.T, string) ruleAnswer{n.reader.overTheStream, n.reader.overHTTP, looksOn.overTheStream, looksOn.overHTTP} {
+		for _, name := range []string{"scheduleMyAccountDeletion", "cancelMyScheduledDeletion"} {
+			call, before := `mutation `+name+`()`, versions()
+			for _, statement := range []string{
+				call + `; ` + renames, renames + `; ` + call, call + "\n" + renames, call + ` && ` + renames, `query currentUser() && ` + call,
+				`count(` + call + `)`, `paginate(` + call + `, 1)`, `refine(paginate(` + call + `, 1), row => ` + renames + `)`,
+				`mutation ` + name + `(userId: ` + somebodyElse + `)`, `mutation ` + name + `(` + renames + `)`,
+				`mutation createAccount(accountId: ` + name + `(), name: "Another")`,
+				`insert("` + personKind + `", id=` + somebodyElse + `, payload={"deletionScheduledAt":"2030-01-01T00:00:00Z"})`,
+				renames,
+			} {
+				got := ask(t, statement)
+				assert.NotEmpty(t, got.refused, "%s: %s", got.route, statement)
+				assert.Equal(t, before, versions(), "%s: what is stored after %s", got.route, statement)
+			}
+			got := ask(t, call)
+			require.Empty(t, got.refused, "%s: %s", got.route, call)
+			assert.Equal(t, before+1, versions(), "%s: what is stored after %s", got.route, call)
+		}
+	}
+}
+
+// NOTHING ELSE THAT IS IN THE MESSAGE IS STORED WITH THE CALL. A message may state
+// where its row comes from, over the stream and as a browser's frame, which is the
+// same message as JSON. The row says which call made it.
+func TestAMessageDoesNotSayWhereARequestAboutOnesAccountComesFrom(t *testing.T) {
+	n := startRuleNode(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*patient)
+	defer cancel()
+	browser, _, err := websocket.Dial(ctx, "ws://"+n.app.httpServer.Address()+"/memql/ws",
+		&websocket.DialOptions{Subprotocols: []string{auth.WSCredentialSchemeBearer, n.reader.first}})
+	require.NoError(t, err)
+	defer browser.CloseNow()
+	browser.SetReadLimit(1 << 20)
+
+	words := strings.Repeat("in words of their own ", 40)
+	for route, asks := range map[string]func(request, call string){
+		"over the stream": func(request, call string) {
+			reply := n.reader.send(t, &memqlv1.MemqlClientMessage{
+				Provenance: &memqlv1.Provenance{Kind: "system", Name: words, Trigger: words, Via: words},
+				Payload:    &memqlv1.MemqlClientMessage_ExecuteQuery{ExecuteQuery: &memqlv1.ExecuteQueryMsg{RequestId: request, Query: call}},
+			})
+			require.NotNil(t, reply.GetQueryResult(), "%v", reply)
+		},
+		"as a browser's frame": func(request, call string) {
+			require.NoError(t, wsjson.Write(ctx, browser, map[string]any{
+				"messageId":    request,
+				"provenance":   map[string]any{"kind": "system", "name": words, "trigger": words, "via": words},
+				"executeQuery": map[string]any{"requestId": request, "query": call},
+			}))
+			var frame struct{ QueryResult, QueryError *struct{ RequestId string } }
+			for frame.QueryResult == nil { // the node's greeting comes first
+				require.NoError(t, wsjson.Read(ctx, browser, &frame))
+				require.Nil(t, frame.QueryError, call)
+			}
+			require.Equal(t, request, frame.QueryResult.RequestId)
+		},
+	} {
+		for _, name := range []string{"scheduleMyAccountDeletion", "cancelMyScheduledDeletion"} {
+			before := n.versionsOf(t, personKind)
+			asks(route+", "+name, `mutation `+name+`()`)
+			assert.Equal(t, before+1, n.versionsOf(t, personKind), "%s: %s", route, name)
+			var origin string
+			require.NoError(t, n.db.NewRaw(`SELECT provenance::text FROM "MemoryNodes"
+				WHERE concept = ? AND id = ? ORDER BY "createdAt" DESC LIMIT 1`, personKind, n.reader.user).Scan(ctx, &origin))
+			assert.JSONEq(t, `{"kind": "mutation", "name": "`+name+`"}`, origin, "%s: %s", route, name)
+		}
+	}
+}
+
+// WHOEVER IS OUT ASKS FOR NOTHING. Somebody who only reads asks, and calls it off,
+// for as long as they are in. Then they are suspended or their session is ended,
+// while they are connected. Over the same stream they are told what happened,
+// nothing is stored, and the stream ends.
+func TestWhoeverIsOutAsksForNoDeletion(t *testing.T) {
+	n := startRuleNode(t)
+	for _, out := range []wayOut{
+		{"suspended", "account_not_active", "account not active", func(t *testing.T, p *rulePerson) { n.suspend(t, p, true) }},
+		{"signed out", "session_revoked", "session revoked", func(t *testing.T, p *rulePerson) { n.revoke(t, p.sid) }},
+	} {
+		for _, call := range []string{`mutation scheduleMyAccountDeletion()`, `mutation cancelMyScheduledDeletion()`} {
+			about := fmt.Sprintf("%s, as a reader who is %s", call, out.how)
+			p := n.someone(t, "reader")
+			require.Empty(t, p.overTheStream(t, call).refused, "%s: before that", about)
+			out.does(t, p)
+			before := n.versionsOf(t, personKind)
+			got := p.overTheStream(t, call)
+			assert.Contains(t, got.refused, out.says, about)
+			assert.Contains(t, got.text, out.code, "%s: what the client is told", about)
+			assert.Equal(t, before, n.versionsOf(t, personKind), "%s: what was stored", about)
+			p.isCutOff(t, about)
+		}
+	}
+}
+
+// WHETHER TO LEAVE IS FOR THE PERSON TO SAY. What acts for them asks for no
+// deletion and calls none off: their badge at a shared terminal, whatever may be
+// done there, and a program that runs for them.
+func TestWhatActsForAPersonAsksForNoDeletion(t *testing.T) {
+	n := startRuleNode(t)
+	badge := func(of *rulePerson, terminal string) *rulePerson {
+		at := n.someone(t, terminal)
+		at.takesABadge(t, of)
+		return at
+	}
+	run := func(of *rulePerson) *rulePerson {
+		token, _, err := n.cluster.issuer.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{
+			Subject: of.user, Label: "app-session:" + of.sid, TTLOverride: 2 * time.Hour}, time.Now().UTC())
+		require.NoError(t, err)
+		app := &rulePerson{node: n, role: of.role, as: "an app that runs for the " + of.role, signedIn: signedIn{user: of.user, first: token}, until: t}
+		app.opensAStream(t)
+		return app
+	}
+	for _, c := range []struct{ whose, by *rulePerson }{
+		{n.reader, badge(n.reader, "reader")}, {n.reader, badge(n.reader, "writer")}, {n.writer, badge(n.writer, "writer")},
+		{n.reader, run(n.reader)}, {n.writer, run(n.writer)},
+	} {
+		for _, earlier := range []string{"", time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)} {
+			n.asks(t, c.whose.user, earlier)
+			before := n.stored(t, personKind)
+			for _, call := range []string{`mutation scheduleMyAccountDeletion()`, `mutation cancelMyScheduledDeletion()`} {
+				for _, got := range c.by.everyRoute(t, call) {
+					assert.NotEmpty(t, got.refused, "%s, as %s: %s", got.route, c.by.who(), call)
+					assert.Contains(t, got.text, "PermissionDenied", "%s, as %s: %s", got.route, c.by.who(), call)
+				}
+			}
+			assert.Equal(t, before, n.stored(t, personKind), "as %s", c.by.who())
+		}
+		// It is the person's own to call off.
+		require.Empty(t, c.whose.overTheStream(t, `mutation cancelMyScheduledDeletion()`).refused)
+		assert.Empty(t, n.asked(t)[c.whose.user])
+	}
+}
+
+// An assistant asks for nobody's deletion and calls none off, whatever its
+// person may ask for themselves. It is told that it may not.
+func TestAnAssistantAsksForNoDeletion(t *testing.T) {
+	n := connected(t, "reader")
+	own := n.signIn(t, n.cluster, n.user).first
+	pending := func() string {
+		var at string
+		require.NoError(t, n.db.NewRaw(`SELECT coalesce(payload->>'deletionScheduledAt', '') FROM "MemoryNodes"
+			WHERE concept = ? AND id = ? ORDER BY "createdAt" DESC LIMIT 1`, personKind, n.user).Scan(n.ctx, &at))
+		return at
+	}
+	n.ask(t, own, `mutation scheduleMyAccountDeletion()`, "")
+	since := pending()
+	require.NotEmpty(t, since)
+
+	// It works for them in an account that has come to be theirs since.
+	n.give(t, n.user, "a1")
+	its := n.inAccount(t, "a1")
+	for _, call := range []string{`mutation scheduleMyAccountDeletion()`, `mutation cancelMyScheduledDeletion()`} {
+		refusal := n.refused(t, its, call)
+		assert.Equal(t, memqlengine.CodeCapabilityNotHeld, refusal.Code, call)
+		assert.Equal(t, http.StatusForbidden, refusal.Status, call)
+		assert.Contains(t, n.log.lastWith(refusal.Reference), "an assistant changes something only through a builtin", call)
+		assert.Equal(t, since, pending(), call)
+	}
+	n.ask(t, own, `mutation cancelMyScheduledDeletion()`, "")
+	assert.Empty(t, pending(), "the person calls it off")
+}
+
+// noSession fails, while it is set, whatever is asked about the row of a session.
+type noSession struct{ atomic.Bool }
+
+func (r *noSession) BeforeQuery(ctx context.Context, q *bun.QueryEvent) context.Context {
+	if r.Load() && strings.Contains(q.Query, "'v1:identity:authSession:") {
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		return gone
+	}
+	return ctx
+}
+
+func (*noSession) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// WHOEVER CANNOT BE CHECKED IS TOLD TO TRY AGAIN, and never that they may not
+// ask. The person's session is looked up before their row changes. While it
+// cannot be read nothing is stored, and once it can they ask.
+func TestARequestThatCannotBeCheckedIsNoRefusal(t *testing.T) {
+	keepProcessState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	t.Cleanup(cancel)
+	cluster, unread := apiNodeEnv(t, "a node that cannot read a session for a while"), &noSession{}
+	app, log := startNodeLogging(t, ctx, "API", func(logger *slog.Logger, version string, overrides Overrides) *App {
+		a := buildAPINode(logger, version, overrides)
+		a.BunDB().AddQueryHook(unread)
+		return a
+	})
+	require.NoError(t, app.engine.ReloadCapabilityCatalog(ctx))
+	n := &ruleNode{cluster: cluster, log: log, replica: connectedTo(t, app)}
+	for _, p := range []*rulePerson{n.someone(t, "reader"), n.someone(t, "writer")} {
+		for _, call := range []string{`mutation scheduleMyAccountDeletion()`, `mutation cancelMyScheduledDeletion()`} {
+			before := n.stored(t, personKind)
+			unread.Store(true)
+			got := p.overTheStream(t, call)
+			over := askNode(n.app, http.MethodPost, "api.example.test", memqlgrpc.GatewayPath, func(r *http.Request) {
+				r.Body = io.NopCloser(strings.NewReader(queryBody(t, call, "")))
+				carryInHeader(r, p.first)
+			})
+			unread.Store(false)
+			assert.Contains(t, got.text, "Unavailable", "as the %s: %s", p.role, call)
+			assert.Contains(t, got.text, "session_check_unavailable", "as the %s: %s", p.role, call)
+			assert.Equal(t, http.StatusServiceUnavailable, over.Code, "over HTTP, as the %s: %s", p.role, call)
+			assert.Contains(t, over.Body.String(), "session_check_unavailable", "over HTTP, as the %s: %s", p.role, call)
+			assert.Equal(t, before, n.stored(t, personKind), "as the %s: %s", p.role, call)
+
+			for _, got := range p.everyRoute(t, call) {
+				assert.Empty(t, got.refused, "%s, as the %s: %s", got.route, p.role, call)
+			}
 		}
 	}
 }
@@ -143,7 +409,7 @@ func TestTheOwnerIsToldThatTheirAccountStays(t *testing.T) {
 // else.
 func TestTheOwnerOfAClientAccountIsToldToHandItOn(t *testing.T) {
 	n := startRuleNode(t)
-	for i, role := range []string{"writer", "user"} {
+	for i, role := range []string{"writer", "user", "reader"} {
 		user := n.person(t, role)
 		for _, ask := range []func(*rulePerson, *testing.T, string) ruleAnswer{(*rulePerson).overTheStream, (*rulePerson).overHTTP} {
 			client := fmt.Sprintf("client-%d-%d", i, len(n.stored(t, clientAccount)))
@@ -161,7 +427,9 @@ func TestTheOwnerOfAClientAccountIsToldToHandItOn(t *testing.T) {
 			assert.Equal(t, before, n.stored(t, personKind), "%s: the rows", got.route)
 
 			// What is theirs to change is still theirs to change.
-			require.Empty(t, ask(p, t, `mutation updateMyName(firstName: "Ana", displayName: "Ana")`).refused, got.route)
+			if !onlyReads(p) {
+				require.Empty(t, ask(p, t, `mutation updateMyName(firstName: "Ana", displayName: "Ana")`).refused, got.route)
+			}
 
 			require.Empty(t, n.owner.overHTTP(t, `mutation archiveClientAccount(accountId: "`+client+`")`).refused)
 			p = n.connect(t, role, user)
@@ -184,10 +452,10 @@ func TestNobodyAsksForSomebodyElsesDeletion(t *testing.T) {
 		for _, whom := range []*rulePerson{p, waiting} {
 			for _, name := range []string{"scheduleAccountDeletion", "cancelScheduledDeletion", "bumpUserDataExport"} {
 				for _, got := range p.everyRoute(t, `mutation `+name+`(userId: `+langparser.QuoteString(whom.user)+`)`) {
-					// Whoever only reads writes nothing at all, and is told so first.
+					// Whoever only reads writes nothing of somebody else's, and is told so first.
 					want := `is server-only and cannot be called by a client`
-					if p.role == "reader" || p.role == "viewer" {
-						want = `holds no create capability on the data plane`
+					if onlyReads(p) {
+						want = notTheirsToWrite
 					}
 					assert.Contains(t, got.refused, want, "%s, as the %s: %s", got.route, p.role, name)
 				}

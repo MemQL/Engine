@@ -1254,7 +1254,26 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	if fp := e.clientBoundaryFingerprint(ctx); fp != "" {
 		signature = "boundary:" + fp + "\x1f" + signature
 	}
+	// A BADGE (badgeFingerprint), on every plan of one, for the boundary's reason:
+	// what counts of its wearer's place decides rows that an expansion reaches,
+	// whatever the plan names. A badge at a terminal of its wearer's own role or a
+	// higher one is the same person with the same role as their own session, in which
+	// all of their place counts, so no term above tells these apart.
+	if fp := badgeFingerprint(ctx); fp != "" {
+		signature = "badge:" + fp + "\x1f" + signature
+	}
 	return signature
+}
+
+// badgeFingerprint is what a badge's own term in the result cache's key says: who
+// acts, with which role, and the highest place in an account that counts at the
+// terminal (highestPlaceOnCall), which the role on the call does not say. "" for
+// everybody else.
+func badgeFingerprint(ctx context.Context) string {
+	if !auth.BadgeCredential(ctx) {
+		return ""
+	}
+	return actorCacheKeyComponent(ctx) + "|" + string(highestPlaceOnCall(ctx))
 }
 
 // planIsUnbound reports whether the plan resolved no declared concept

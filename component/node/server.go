@@ -126,7 +126,7 @@ func (*NodeServer) ComponentName() common.ComponentName {
 	return NodeServerComponentName
 }
 
-// Order returns the startup priority.
+// Order is the node server's place in the node's stop, highest first.
 func (*NodeServer) Order() int {
 	return nodeServerOrder
 }

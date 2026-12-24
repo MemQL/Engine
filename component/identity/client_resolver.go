@@ -21,7 +21,8 @@ import (
 // (cheap, no DB hit, and operator config always wins), then the store.
 //
 // /authorize is the exception and reads the static slice alone. It answers
-// assistants, and a client that registered itself is never one.
+// assistants, and tools on a person's own computer (Config.LocalTool). A client
+// that registered itself is never one of either.
 
 // ResolveClient returns the RegisteredClient for clientId, checking the
 // static config FIRST, then the DB-backed oauthClient store. Returns nil when

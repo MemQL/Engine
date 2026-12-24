@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/MemQL/Engine/component/node"
 	"github.com/MemQL/Engine/core/common"
 )
 
@@ -141,15 +143,26 @@ func runApplication(cfg RunConfig, application *App) {
 	cfg.Logger.Info("shutdown complete")
 }
 
-// releaseDatabasePools closes the user streams that still hold a request and
-// then the database pool, so a drained node gives its connections back before
-// the process ends.
+// releaseDatabasePools stops what reads the instance's nodes on its own clock,
+// closes the user streams that still hold a request and then the database pool,
+// so a drained node gives its connections back before the process ends.
 func (a *App) releaseDatabasePools(timeout time.Duration) {
 	if a == nil || a.db == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// A read under way needs the pool until it ends, so the node waits for it.
+	// First, because a stream that is held may use up the time there is. And both
+	// at once, so a database that does not answer is waited for once.
+	var readers sync.WaitGroup
+	for _, dep := range a.Dependencies {
+		switch dep.(type) {
+		case *node.WorkerDialer, *node.TopologyReconciler:
+			readers.Go(func() { dep.Stop(ctx) })
+		}
+	}
+	readers.Wait()
 	if a.grpcServer != nil {
 		a.grpcServer.Stop(ctx)
 	}

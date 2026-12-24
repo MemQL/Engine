@@ -102,6 +102,7 @@ func TestAnAppsRoutesKeepTheSurfaceTheyDeclare(t *testing.T) {
 	require.NoError(t, w.Handle(Route{Pattern: "GET /notices/{id}", Surface: Public, Handler: ok}))
 	require.NoError(t, w.Handle(Route{Pattern: "POST /notices/{id}", Surface: SignedIn, Handler: ok}))
 	require.NoError(t, w.Handle(Route{Pattern: "GET /api/concepts/notices", Surface: SignedIn, Handler: ok}))
+	require.NoError(t, w.Handle(Route{Pattern: "GET /{page}", Surface: SignedIn, Handler: ok}))
 	a.handleRoute("GET /healthz", ok)
 	a.handleRoute("GET /engine-only", ok)
 	served := a.identityHTTPMiddleware()(a.mux)
@@ -114,6 +115,9 @@ func TestAnAppsRoutesKeepTheSurfaceTheyDeclare(t *testing.T) {
 		{http.MethodPost, "/notices/n1", http.StatusUnauthorized},
 		{http.MethodGet, "/api/concepts/notices", http.StatusUnauthorized},
 		{http.MethodGet, "/healthz", http.StatusOK},
+		// These are the app's page route, not the probe's.
+		{http.MethodGet, "/health", http.StatusUnauthorized},
+		{http.MethodGet, "/healthz%2Fnotices", http.StatusUnauthorized},
 		{http.MethodGet, "/engine-only", http.StatusUnauthorized},
 	} {
 		rec := httptest.NewRecorder()

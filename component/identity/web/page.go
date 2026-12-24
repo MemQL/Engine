@@ -31,6 +31,19 @@ type connectPage struct {
 	Cancel          string
 }
 
+// toolPage is the same for the page on which a tool on the person's own computer asks to
+// sign in as them.
+type toolPage struct {
+	Instance        string
+	Tool            string
+	ClientID        string
+	Callback        string
+	State           string
+	Challenge       string
+	ChallengeMethod string
+	Cancel          string
+}
+
 // refusedPage is the page of a request that goes nowhere. Says is what the person
 // is told of it, and Reference is the one its line on the log has.
 type refusedPage struct {

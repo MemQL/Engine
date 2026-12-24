@@ -19,7 +19,7 @@ export const failures = {
 
 // Told is an error whose words are for the person. It has the node's code when it
 // was the node that refused.
-class Told extends Error {
+export class Told extends Error {
 	constructor(words, code) {
 		super();
 		this.words = words;
@@ -37,7 +37,7 @@ function base64url(buffer) {
 	return base64.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
-// post sends one request to the node. These pages sign nobody in, so no cookie
+// post sends one request to the node. No page signs the browser in, so no cookie
 // goes along and none is kept.
 export async function post(path, body) {
 	const response = await fetch(path, {

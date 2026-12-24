@@ -87,7 +87,8 @@ type AccessTokenClaims struct {
 	// terminal's own role; the identity resolver clamps the operator's
 	// row-resolved role to at most this value (auth.RoleAtMost), so a
 	// privileged operator badging into a low-privilege kiosk never
-	// elevates the stream. Empty for every other class.
+	// elevates the stream. Never the owner's role, which limits nobody
+	// (auth.UsableBadgeCeiling). Empty for every other class.
 	RoleCeiling string `json:"role_ceiling,omitempty"`
 	// Door, Assistant, Account and AccountName say what a
 	// class="assistant" token is for: the one address that honours it, the
@@ -120,7 +121,8 @@ const (
 	// (ExecuteQuery / Subscribe + control frames). It can NOT mint
 	// credentials, manage identities, or send invites. This is the credential the in-cluster deploy
 	// gate (AnalysisTemplate) uses for its authenticated query; PATs stay the
-	// human-CLI credential.
+	// human-CLI credential. An open stream takes no new token of this class and
+	// ends with the one it was opened with, as an app's run does (below).
 	ClassServiceAccount = "service_account"
 	// ClassAppSession marks a delegated app run's back-channel
 	// credential (memql#4857). It is NOT ClassServiceAccount, and the
@@ -140,6 +142,16 @@ const (
 	// of the two a route means: one that serves a person's own bytes has
 	// somebody to serve them to here, and resolving an actor for a machine
 	// subject would invent a person to own them.
+	//
+	// It is what tells the program from its person, too. A program reads and
+	// stores what they may, and what it stores names them as its author. It
+	// changes nobody's rights, theirs included, as a badge does not: what is
+	// decided about who may do what lasts longer than its token does
+	// (auth.MayChangeAuthority).
+	//
+	// It cannot renew its token on an open stream. So its stream ends when the
+	// token does, half a minute allowed for clocks that differ, and it opens a
+	// new one with a new token (component/grpc/stream_standing.go).
 	ClassAppSession = "app_session"
 	// ClassBadge marks a short-lived shared-terminal operator grant
 	// (memql#2513): a registered badge/device id presented at an
@@ -147,11 +159,12 @@ const (
 	// into this token so writes during the operator's window carry
 	// their identity. sub = the OPERATOR's v1:identity:user id; the
 	// role_ceiling claim (stamped from the terminal's own role at grant
-	// time) caps the resolved AccessContext role so badging in never
-	// elevates the terminal's privileges; the per-envelope expiry gate
-	// on streamSession stops an expired grant from continuing to act as
-	// the operator mid-stream. NOT named "operator" -- that scheme is
-	// taken by the MEMQL_MASTER_KEY Authorization: Operator path.
+	// time, which stands below the owner) caps the resolved AccessContext
+	// role so badging in never elevates the terminal's privileges; the
+	// per-envelope expiry gate on streamSession stops an expired grant
+	// from continuing to act as the operator mid-stream. NOT named
+	// "operator" -- that scheme (Authorization: Operator) is taken by the
+	// cluster operator's own key, MEMQL_OPERATOR_KEY (auth.EnvOperatorKey).
 	ClassBadge = "badge"
 	// ClassAssistant marks the token of a named assistant (assistant.go)
 	// that works for a person in one of their accounts. sub and sid name
@@ -474,9 +487,10 @@ type ServiceAccountIssueInput struct {
 // mint below and deliberately sharing its body -- the ONLY difference is the
 // class claim, and two copies of this would drift on the next field added.
 //
-// The class carries one narrowing on its own, the pin on what its stream may
-// send. The caller is responsible for the others (the named user must exist and
-// be active, the TTL is capped, the session id is the label); see
+// The class carries three narrowings on its own: the pin on what its stream may
+// send, the end of that stream with the token, and the refusal of every change of
+// who may do what. The caller is responsible for the others (the named user must
+// exist and be active, the TTL is capped, the session id is the label); see
 // mintAppSessionCredential (http/node_bootstrap.go).
 func (j *JWTIssuer) IssueAppSessionAccessToken(in ServiceAccountIssueInput, now time.Time) (string, time.Time, error) {
 	return j.issueLabelledAccessToken(ClassAppSession, in, now)
@@ -485,7 +499,8 @@ func (j *JWTIssuer) IssueAppSessionAccessToken(in ServiceAccountIssueInput, now 
 // IssueServiceAccountAccessToken mints a class="service_account" JWT for a
 // machine principal (#691). The per-node JWKS verifier on the BFF/mesh admits
 // it with no DB lookup; the service-account interceptor pins it to the
-// read/query surface. Short-lived + rotatable; there is no refresh path.
+// read/query surface. Short-lived, and there is no refresh path: whoever goes on
+// mints another one and opens a new stream with it.
 func (j *JWTIssuer) IssueServiceAccountAccessToken(in ServiceAccountIssueInput, now time.Time) (string, time.Time, error) {
 	return j.issueLabelledAccessToken(ClassServiceAccount, in, now)
 }
@@ -551,7 +566,9 @@ type BadgeGrantIssueInput struct {
 	// RoleCeiling is the terminal's own role at grant time. The
 	// identity resolver clamps the operator's row-resolved role to at
 	// most this value, so the grant is attribution-grade: it never
-	// elevates the terminal's privileges. Required.
+	// elevates the terminal's privileges. Required, and never a role that
+	// stands as high as the owner: such a role limits nobody
+	// (auth.UsableBadgeCeiling), so no grant is minted with it.
 	RoleCeiling string
 	// BadgeIdentityId is the v1:identity:identity row id of the badge
 	// that authorized this grant, stamped onto the NodeId claim slot
@@ -578,6 +595,11 @@ func (j *JWTIssuer) IssueBadgeGrantToken(in BadgeGrantIssueInput, now time.Time)
 	}
 	if strings.TrimSpace(in.RoleCeiling) == "" {
 		return "", time.Time{}, errors.New("identity: BadgeGrantIssueInput.RoleCeiling required")
+	}
+	// A role that this node does not know is not refused here: every node that
+	// reads the grant asks for itself (auth.UsableBadgeCeiling).
+	if auth.NoTerminalLends(auth.Role(in.RoleCeiling)) {
+		return "", time.Time{}, errors.New("identity: BadgeGrantIssueInput.RoleCeiling must stand below the owner")
 	}
 	mat := j.keys.Current()
 	if mat == nil {

@@ -163,7 +163,8 @@ func TestADirectorySignInSendsTheBrowserOn(t *testing.T) {
 	})
 
 	t.Run("back to the identity page that sent the person to sign in", func(t *testing.T) {
-		// /device and /me/* park their own path before bouncing to /login.
+		// A page that needs a signed-in visitor parks its own path before it
+		// sends them to sign in.
 		s := federatedServer(t, p)
 		rec := callback(s, goodQuery(), stateCookie(p.nonce),
 			&http.Cookie{Name: identity.PostLoginCookieName, Value: "/device?user_code=ABCD-EFGH"})

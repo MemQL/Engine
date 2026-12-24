@@ -323,6 +323,84 @@ func TestALiveDoorsHostHonoursOnlyTokensIssuedForIt(t *testing.T) {
 	})
 }
 
+// AN ASSISTANT'S SESSION OPENS THE DOOR'S ROUTE AND NO OTHER.
+//
+// The router picks another app's signed-in route for each request here, though
+// most ask for the door's address, or for one that reads like it. It goes by the
+// path as it is escaped, and by the host and the method, and the door's path
+// alone tells none of these. The route it picks is the one whose check decides:
+// the person's own token gets there, which shows that the router does pick it,
+// and the assistant's does not. That check leaves no path open: the last three
+// are at or under the paths of the node's probes, and are refused all the same.
+func TestAnAssistantTokenOpensTheDoorsRouteAndNoOther(t *testing.T) {
+	n := newDoorNode(t)
+	person := n.mint(t, n.cluster, n.user, "s1")
+	const host, connect = "api.example.test", http.MethodConnect
+	for _, tc := range []struct {
+		name, door string // the door's path; an app serves it for POST
+		other      string // the other app's route
+		method     string
+		host, path string
+		redirects  bool // the router answers with a redirect to the other route
+	}{
+		{name: "an escaped slash", door: "/assist/mcp", other: "/{page}", method: "POST", host: host, path: "/assist%2Fmcp"},
+		{name: "an escaped slash in small letters", door: "/assist/mcp", other: "/{page}", method: "GET", host: host, path: "/assist%2fmcp"},
+		{name: "one escaped slash of two", door: "/assist/v1/mcp", other: "/{app}/{page}", method: "POST", host: host, path: "/assist%2Fv1/mcp"},
+		{name: "an escaped slash, and a route for all that is left", door: "/assist/mcp", other: "/{page...}", method: "POST", host: host, path: "/assist%2Fmcp"},
+		{name: "an escaped slash, and a route on one host", door: "/assist/mcp", other: "api.example.test/{page}", method: "POST", host: host, path: "/assist%2Fmcp"},
+		{name: "a route on one host", door: "/mcp", other: "api.example.test/mcp", method: "POST", host: host, path: "/mcp"},
+		{name: "a route on one host and port", door: "/mcp", other: "api.example.test:8080/mcp", method: connect, host: host + ":8080", path: "/mcp"},
+		{name: "a route for another method", door: "/mcp", other: "DELETE /mcp", method: "DELETE", host: host, path: "/mcp"},
+		{name: "a route for the methods left", door: "/mcp", other: "/{page}", method: "GET", host: host, path: "/mcp"},
+		{name: "a slash behind", door: "/mcp", other: "/mcp/", method: "POST", host: host, path: "/mcp/"},
+		{name: "a slash behind that the router adds", door: "/mcp", other: "/mcp/", method: "GET", host: host, path: "/mcp", redirects: true},
+		{name: "a dot segment that the router takes out", door: "/assist/mcp", other: "/{page}", method: "POST", host: host, path: "/x/../assist%2Fmcp", redirects: true},
+		{name: "a dot segment that the router leaves", door: "/assist/mcp", other: "CONNECT /{a}/{b}/{c}", method: connect, host: host, path: "/assist/./mcp"},
+		{name: "a probe's path", door: "/assist/mcp", other: "/{page}", method: "GET", host: host, path: "/health"},
+		{name: "a path under a probe's", door: "/mcp", other: "/{page...}", method: "GET", host: host, path: "/healthz/mcp"},
+		{name: "an escaped slash after a probe's path", door: "/assist/mcp", other: "/{page}", method: "POST", host: host, path: "/readyz%2F..%2Fassist%2Fmcp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			address := "https://api.example.test" + tc.door
+			n.app.mux, n.app.appRoutes, n.app.registeredRoutes = http.NewServeMux(), nil, nil
+			n.app.openAssistantDoor(address)
+			var reached []string
+			serve := func(pattern string, surface Surface) {
+				require.NoError(t, (&Wiring{app: n.app, name: "notices"}).Handle(Route{Pattern: pattern, Surface: surface, Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+					reached = append(reached, pattern)
+				})}))
+			}
+			serve("POST "+tc.door, AssistantDoor)
+			serve(tc.other, SignedIn)
+			send := func(method, path, token string) (int, string) {
+				reached = nil
+				rec := askNode(n.app, method, tc.host, path, func(r *http.Request) {
+					if token != "" {
+						carryInHeader(r, token)
+					}
+				})
+				return rec.Code, rec.Body.String()
+			}
+
+			code, body := send(tc.method, tc.path, n.token(t, func(in *identity.AssistantIssueInput) { in.Door = address }))
+			require.Empty(t, reached, "the assistant's token opened another app's route")
+			require.Equal(t, http.StatusUnauthorized, code, body)
+			require.Contains(t, body, `"code":"caller_class_rejected"`)
+
+			code, body = send(tc.method, tc.path, "")
+			require.Empty(t, reached)
+			require.Equal(t, http.StatusUnauthorized, code, body)
+
+			code, body = send(tc.method, tc.path, person)
+			if tc.redirects {
+				require.Equal(t, http.StatusTemporaryRedirect, code, body)
+				return
+			}
+			require.Equal(t, []string{tc.other}, reached, "the router does not pick this route: %d %s", code, body)
+		})
+	}
+}
+
 // THE WHOLE NODE, AS ITS PROGRAM STARTS IT: the address comes from the setting,
 // an app outside the engine mounts the door where the node says it is, and
 // every request goes over loopback. The live front door is a row the engine's
@@ -492,10 +570,12 @@ query frontDoor accountFrontDoorsOpen {
 		require.Equal(t, clientPointer, header.Get("WWW-Authenticate"))
 		code, _, body = send(t, http.MethodPost, host, "/mcp", n.token(t, func(in *identity.AssistantIssueInput) { in.Door, in.Account = clientDoor, "a2" }))
 		require.Equal(t, http.StatusOK, code, body)
-		for _, other := range []string{"api.ghost.test", "app.memql.acme.test"} {
+		for _, other := range []string{"api.ghost.test", "app.memql.acme.test", host + ":9999:1", host + ".."} {
 			code, header, _ := send(t, http.MethodPost, other, "/mcp", good)
-			require.Equal(t, http.StatusNotFound, code, other)
+			require.Equal(t, http.StatusNotFound, code, "%s: %s", other, header.Get("WWW-Authenticate"))
 			require.Empty(t, header.Get("WWW-Authenticate"), other)
+			code, _, body := send(t, http.MethodGet, other, document, "")
+			require.Equal(t, http.StatusNotFound, code, "%s: %s", other, body)
 		}
 	})
 

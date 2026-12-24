@@ -213,7 +213,8 @@ func (s *Store) LookupByDeviceCodeHash(ctx context.Context, hash string) (*Row, 
 	return s.lookup(ctx, "deviceCodeByDeviceCodeHash", "deviceCodeHash", hash)
 }
 
-// LookupByUserCodeHash backs the verification page.
+// LookupByUserCodeHash finds the row by the code a person typed, for a page
+// that asks them to answer. Nothing in this repository serves one.
 func (s *Store) LookupByUserCodeHash(ctx context.Context, hash string) (*Row, error) {
 	return s.lookup(ctx, "deviceCodeByUserCodeHash", "userCodeHash", hash)
 }
@@ -315,10 +316,10 @@ func rowFromNode(n *memqlv1.MemoryNode) *Row {
 	}
 }
 
-// userAgentMaxLen bounds what a device can write into a row that a
-// human will later be shown. The approval page renders this string, so
-// an unbounded one is both a storage cost and a place to hide a wall of
-// text that pushes the Approve / Deny buttons off the screen.
+// userAgentMaxLen bounds what a device can write into a row. The string is
+// there for whoever is asked to approve the device, so an unbounded one is
+// both a storage cost and a place to hide a wall of text that pushes the
+// buttons off their screen.
 //
 // The bound is in BYTES rather than runes deliberately: what it protects is
 // storage and render width, and a byte budget bounds both. The cut, however,
@@ -342,8 +343,7 @@ const userAgentMaxLen = 256
 // for its own request just by sending a long enough UA with an accent in it
 // (memql#3611). The %q is fixed at the call site; this fixes the other half,
 // because a string that is not valid UTF-8 is worth refusing to create whatever
-// the next consumer happens to be -- json.Marshal replaces it with U+FFFD, and
-// the approval page renders it.
+// the next consumer happens to be -- json.Marshal replaces it with U+FFFD.
 //
 // utf8.DecodeLastRuneInString returns (RuneError, 1) for an invalid trailing
 // sequence, which is exactly the case being backed out of, so the loop drops

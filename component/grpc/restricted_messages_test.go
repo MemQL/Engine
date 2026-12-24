@@ -214,6 +214,9 @@ func TestAnAppsRunSendsNoRestrictedMessage(t *testing.T) {
 // WHOEVER IS OUT HEARS THAT, AND NOTHING ELSE. The session of somebody who was suspended or
 // given another role may act in another account by then. That would tell the client to open
 // the same stream again.
+//
+// Whoever stands is refused for the account that their session has left, but for an ending,
+// which goes by no account and comes to its handler.
 func TestARestrictedMessageSaysFirstThatItsCredentialIsOver(t *testing.T) {
 	f := newStreamStandingFixture(t)
 	for name, message := range restrictedMessages(t) {
@@ -226,6 +229,12 @@ func TestARestrictedMessageSaysFirstThatItsCredentialIsOver(t *testing.T) {
 				f.rows.set(func(r *streamRows) { delete(r.epochs, streamStandingUser) })
 			}
 			err := sess.handleMessage(message)
+			if stands && anEnding[name] {
+				require.NoError(t, err, name)
+				require.NotNil(t, sent.lastSent(), "%s was not answered", name)
+				assert.Equal(t, name+"_result", nameOfAnswer(sent.lastSent()), "it did not come to its handler")
+				continue
+			}
 			if stands {
 				assert.True(t, isAccountSwitched(err), "%s, over an account that changed: %v", name, err)
 				assert.Nil(t, sent.lastSent(), "%s was answered in an account that the session has left", name)

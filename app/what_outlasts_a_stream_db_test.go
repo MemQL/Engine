@@ -4,13 +4,11 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
-	"github.com/MemQL/Engine/component/identity"
 )
 
 // wayOut is how somebody who is connected stops being whom their stream was opened for,
@@ -88,37 +86,29 @@ func TestWhoeverIsOutChangesNothingThatOutlastsTheirStream(t *testing.T) {
 // AN APP THAT RUNS FOR SOMEBODY DOES WHAT THEY MAY DO NOW.
 //
 // It has a stream of its own, for as long as its run lasts, and acts with the role that its
-// person had when the stream opened. An administrator's app makes a person. Then the
-// administrator is suspended or given another role, and the app asks for one more: it is
-// told what happened, nobody is made, and its stream ends. On a new one it may do what its
+// person had when the stream opened. An administrator's app keeps a record. Then the
+// administrator is suspended or given another role. The node asks about every open stream
+// again and again: the app's ends, and says what happened. On a new one it may do what its
 // person may, which for somebody suspended is nothing.
 func TestAnAppActsForSomebodyAsTheyAreNow(t *testing.T) {
-	n := startRuleNode(t)
+	n := startRuleNode(t, func(node *App) { node.grpcServer.SetStandingRecheckInterval(recheckEvery) })
 	for _, out := range n.waysOut() {
 		about := fmt.Sprintf("the app of an administrator who is %s", out.how)
 		whose := n.someone(t, "admin")
-		token, _, err := n.cluster.issuer.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{
-			Subject: whose.user, Label: "app-session:" + whose.sid, TTLOverride: 2 * time.Hour}, time.Now().UTC())
-		require.NoError(t, err)
-		app := &rulePerson{node: n, role: whose.role, as: about, signedIn: signedIn{user: whose.user, first: token}, until: t}
-		app.opensAStream(t)
-		makes := func(name string) ruleAnswer {
-			return app.overTheStream(t, rendered("mutation", "createUser", map[string]any{
-				"userId": name, "displayName": name, "primaryEmail": name + "@example.test", "role": "viewer"}))
+		app := n.aProgramOf(t, whose)
+		keeps := func(name string) ruleAnswer {
+			return app.overTheStream(t, rendered("mutation", "createAccount", map[string]any{"accountId": name, "name": name}))
 		}
-		before := n.versionsOf(t, personKind)
-		require.Empty(t, makes("before-"+whose.sid).refused, about)
-		require.Greater(t, n.versionsOf(t, personKind), before, "%s: before that", about)
+		before := n.versionsOf(t, customerKind)
+		require.Empty(t, keeps("before-"+whose.sid).refused, about)
+		require.Greater(t, n.versionsOf(t, customerKind), before, "%s: before that", about)
 
 		out.does(t, whose)
-		before = n.versionsOf(t, personKind)
-		got := makes("after-" + whose.sid)
-		assert.Contains(t, got.refused, out.says, about)
-		assert.Contains(t, got.text, out.code, "%s: what the client is told", about)
-		assert.Equal(t, before, n.versionsOf(t, personKind), "%s: who was made", about)
 		app.isCutOff(t, about)
+		assert.True(t, refusedAs(app.conn.Dispatcher().RecvErr(), out.code), "%s: the stream ended with %v", about, app.conn.Dispatcher().RecvErr())
 
-		_, who, err := n.dial(t, token)
+		before = n.versionsOf(t, customerKind)
+		_, who, err := n.dial(t, app.first)
 		if out.how == "suspended" {
 			assert.True(t, refusedAs(err, out.code), "%s: a new stream: %v", about, err)
 			continue
@@ -126,7 +116,7 @@ func TestAnAppActsForSomebodyAsTheyAreNow(t *testing.T) {
 		require.NoError(t, err, about)
 		assert.Equal(t, "reader", who.GetRole(), about)
 		app.opensAStream(t)
-		assert.NotEmpty(t, makes("again-"+whose.sid).refused, "%s: on a new stream", about)
-		assert.Equal(t, before, n.versionsOf(t, personKind), "%s: who was made on a new stream", about)
+		assert.NotEmpty(t, keeps("again-"+whose.sid).refused, "%s: on a new stream", about)
+		assert.Equal(t, before, n.versionsOf(t, customerKind), "%s: what was kept on a new stream", about)
 	}
 }

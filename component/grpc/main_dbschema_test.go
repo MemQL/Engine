@@ -43,6 +43,10 @@ import (
 // false of this one; it was corrected during the landing review rather than
 // left as a comment asserting something the code does not do.)
 func TestMain(m *testing.M) {
+	// No server of these tests takes a certificate from the shell they are run in. A
+	// test that is about one sets it.
+	_ = os.Unsetenv("MEMQL_GRPC_TLS_CERT_FILE")
+	_ = os.Unsetenv("MEMQL_GRPC_TLS_KEY_FILE")
 	if _, err := dbtest.EnsureSchema(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "dbtest.EnsureSchema: %v\n", err)
 		os.Exit(1)

@@ -1610,9 +1610,9 @@ mutation user setUserSharedMailbox {
 // approveDeviceCode / denyDeviceCode stamp approvedByUserId from
 // actor.userId and never accept it, so the recorded approver is the
 // signed-in human who approved, not a value the request could carry.
-// The handler re-checks the row's status before
-// calling either, which is what keeps a second approval from silently
-// overwriting the first approver's id.
+// Neither looks at the row's status. Whoever calls one has to read it
+// first: a second approval would write its approver's id over the
+// first one's.
 
 /// Persist a device-authorization row at POST /device/code time, born `pending`. Both credentials
 /// arrive pre-hashed; neither plaintext is ever passed to the engine.
@@ -1665,8 +1665,8 @@ mutation deviceCode touchDeviceCodePoll {
 ///
 /// @serverOnly. The approver is actor.userId already, and that is not enough: a person answers for the
 /// device whose code they typed, and only while it waits, and a mutation checks neither. Whatever
-/// serves the page that asks them does both first (devicecode.Store.Approve). Nothing in this
-/// repository serves one.
+/// serves the page that asks them has to check both before it calls this (devicecode.Store.Approve).
+/// Nothing in this repository serves one.
 @serverOnly
 @actor
 mutation deviceCode approveDeviceCode {
@@ -2422,9 +2422,10 @@ mutation authSession rotateAuthSession {
 // accountDeletionSweep cron picks the row up later and hard-deletes
 // it once MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS have elapsed.
 //
-// A person whose role may write asks for their own with
-// scheduleMyAccountDeletion, and nobody asks for somebody else's:
-// an administrator suspends a person, which can be taken back.
+// Whoever is signed in as themselves and may read the cluster's
+// data asks for their own, with scheduleMyAccountDeletion. Nobody
+// asks for somebody else's: an administrator suspends a person,
+// which can be taken back.
 //
 // Partial-update via update() so the caller doesn't have to re-pass
 // every @required field on the user. Only deletionScheduledAt
@@ -2712,10 +2713,11 @@ mutation user clearMyAvatar {
 /// Ask for the CALLER's own account to be deleted. accountDeletionSweep does it once the cooldown
 /// has passed (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, 30 days by default). Until then it can be
 /// called off, and asking again starts the cooldown anew. The row is stamped from actor.userId:
-/// there is no target argument, so nobody asks for somebody else's. It is for a person whose role
-/// may write: one who only reads is refused, as for every other mutation. The cluster's only owner
-/// is refused with the code last_owner, and whoever owns a client account that is active with
-/// account_owner_required: they hand it on to somebody else first.
+/// there is no target argument, so nobody asks for somebody else's. Whoever is signed in as
+/// themselves and may read the cluster's data may ask. Where the role only reads, the request is
+/// this call and nothing else. The cluster's only owner is refused with the code last_owner, and
+/// whoever owns a client account that is active with account_owner_required: they hand it on to
+/// somebody else first.
 @actor
 mutation user scheduleMyAccountDeletion {
   update {
@@ -2724,9 +2726,9 @@ mutation user scheduleMyAccountDeletion {
   }
 }
 
-/// Call the deletion of the CALLER's own account off, while it is still pending. It is for a person
-/// whose role may write, as asking for the deletion is. The row is stamped from actor.userId.
-/// Somebody else's is called off by an administrator (cancelUserDeletion).
+/// Call the deletion of the CALLER's own account off, while it is still pending. Whoever is signed in
+/// as themselves and may read the cluster's data may, as they may ask for it. The row is stamped from
+/// actor.userId. Somebody else's is called off by an administrator (cancelUserDeletion).
 @actor
 mutation user cancelMyScheduledDeletion {
   update {

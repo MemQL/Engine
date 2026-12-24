@@ -46,9 +46,9 @@ import (
 //
 // FAILS CLOSED IN BOTH UNRESOLVABLE DIRECTIONS. A caller whose role does
 // not resolve ranks 0 and is refused; a floor whose slug does not resolve
-// is refused for EVERYONE rather than treated as rank 0, which would be a
-// floor that admits the whole cluster. The load-time check below is what
-// makes the second case unreachable in a booted engine -- this is its
+// ranks 0 as well, and is refused for EVERYONE, because the whole cluster
+// clears it. So is one that names a role which ranks 0 or below. The
+// load-time check below refuses the start for either -- this is its
 // runtime backstop, not a duplicate of it.
 func (e *MemQLEngine) refuseBelowRequiredRank(ctx context.Context, fn *Function, name string) error {
 	if fn == nil {
@@ -68,11 +68,10 @@ func (e *MemQLEngine) refuseBelowRequiredRank(ctx context.Context, fn *Function,
 	}
 	ladder := e.rankLadder(ctx)
 	floor := ladder.rankOf(required)
-	if floor == 0 {
+	if floor <= 0 {
 		return fmt.Errorf(
-			"%q declares @requiresRank(%q), which names no role in this cluster's ladder. "+
-				"Refusing the call rather than treating an unresolvable floor as rank 0, "+
-				"which would admit every caller",
+			"%q declares @requiresRank(%q), which names no role that ranks above 0 in this cluster's ladder. "+
+				"Refusing the call rather than holding it to a floor that every caller clears",
 			name, required)
 	}
 	ac, _ := auth.AccessFromContext(ctx)

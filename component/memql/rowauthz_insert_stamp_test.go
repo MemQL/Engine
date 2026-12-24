@@ -206,7 +206,7 @@ func TestTheStampReusesTheWriteGuardEscapeSet(t *testing.T) {
 		{"authenticated writer", callerCtx("user-attacker"), false},
 		{"admin (NOT an escape)", adminRoleCtx("user-admin"), false},
 		{"cluster owner", ownerRoleCtx("user-operator"), true},
-		{"cluster owner with a badge", callers(t)["a badge at an owner's terminal"].ctx, false},
+		{"cluster owner with a badge", callers(t)["a badge with the owner's role"].ctx, false},
 		{"internal origin", auth.ContextWithInternalOrigin(callerCtx("user-a")), true},
 		{"explicit client origin", auth.ContextWithClientOrigin(callerCtx("user-a")), false},
 	}

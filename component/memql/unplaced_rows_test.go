@@ -243,6 +243,7 @@ func TestWhoTheRuleBinds(t *testing.T) {
 		"a developer":                        ownSessionContext(t, background, "dev", auth.RoleDeveloper),
 		"a viewer":                           bareActorCtx(&auth.AccessContext{UserId: "viewer-person", Role: auth.Role("viewer")}),
 		"work borrowed in another's name":    auth.ContextWithUserActor(background, "member"),
+		"the primary owner's badge":          badgeOn(t, background, "po", auth.RoleOwner, "developer"),
 		"the anonymous actor":                auth.ContextWithAnonymousActor(background),
 		"the anonymous role without a flag":  bareActorCtx(&auth.AccessContext{UserId: auth.AnonymousUserId, Role: auth.RoleAnonymous}),
 		"the anonymous flag on another role": bareActorCtx(&auth.AccessContext{UserId: auth.AnonymousUserId, Role: auth.RoleReader, IsAnonymous: true}),

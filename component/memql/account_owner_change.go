@@ -363,47 +363,55 @@ func (e *MemQLEngine) applyOwnerChange(ctx context.Context, tx bun.Tx, w *accoun
 // false, Refusal the change's own words, no notice). Somebody who may not
 // change the owner at all is not answered, as the change refuses them: the
 // notices name the account's people, and only its owner and the primary owner
-// may read them. Of the primary account it names nobody, to nobody, as the change
-// refuses everybody there (errOwnershipPage).
+// may read them. A badge is neither, whoever wears it: it acts with its terminal's
+// role at most, no terminal lends an owner's (auth.UsableBadgeCeiling), and the
+// change is made in a person's own session. Of the primary account it names nobody,
+// to nobody, as the change refuses everybody there (errOwnershipPage). When it
+// cannot read them, it says so (accountUnread).
 func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, userID string) (AccountOwnerChangePreview, error) {
 	ac, ok := auth.AccessFromContext(ctx)
 	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" {
 		return AccountOwnerChangePreview{}, errors.New("account_access_refused: sign in as an account manager")
 	}
 	if e == nil || e.database() == nil {
-		return AccountOwnerChangePreview{}, errors.New("account_access_unavailable")
+		return AccountOwnerChangePreview{}, accountUnread(ctx, errNoAccountDatabase)
 	}
 	accountID = BareShortId(strings.TrimSpace(accountID))
 	if accountID == "" {
 		return AccountOwnerChangePreview{}, errors.New("account_required")
 	}
 	target := BareShortId(strings.TrimSpace(userID))
+	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var out AccountOwnerChangePreview
+	var rule accountRule
 	// REPEATABLE READ, so the state and the primary account are one instant.
 	err := e.database().RunInTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
 		s, err := loadAccountAccess(ctx, tx, accountID)
+		if errors.Is(err, errAccountUnavailable) {
+			return rule.refuse(err)
+		}
 		if err != nil {
 			return err
 		}
 		accountID = BareShortId(s.account.ID)
 		actor := BareShortId(ac.UserId)
 		if !activeAuthorityUser(accountRowPayload(s.users[actor])) {
-			return errors.New("account_access_refused: this person is not active")
+			return rule.refuse(errors.New("account_access_refused: this person is not active"))
 		}
 		if accountID == primaryAccountBareId() {
-			return errOwnershipPage
+			return rule.refuse(errOwnershipPage)
 		}
 		if s.owner() == "" {
-			return errors.New("account_owner_required: this account has no unambiguous owner")
+			return rule.refuse(errors.New("account_owner_required: this account has no unambiguous owner"))
 		}
 		primary, err := primaryOwnerInTx(ctx, tx, s)
 		if err != nil {
 			return err
 		}
-		if actor != s.owner() && actor != primary {
-			return errOwnerChangeOwnerOnly
+		if auth.BadgeCredential(ctx) || actor != s.owner() && actor != primary {
+			return rule.refuse(errOwnerChangeOwnerOnly)
 		}
 		if refusal := s.ownerChangeRefusal(primary, actor, target); refusal != nil {
 			out.Refusal = refusal.Error()
@@ -414,7 +422,7 @@ func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, 
 		return nil
 	})
 	if err != nil {
-		return AccountOwnerChangePreview{}, err
+		return AccountOwnerChangePreview{}, rule.answer(caller, err)
 	}
 	return out, nil
 }

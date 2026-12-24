@@ -10,14 +10,38 @@ import (
 	"github.com/MemQL/Engine/component/memql"
 )
 
+// handleGroupPeople answers with a group's people (groupPeople), or says that it could
+// not be checked just now.
+//
+// A READ THAT FAILED IS NO ANSWER ABOUT WHOEVER ASKS. Which groups they are in, what they
+// were granted and whether the client boundary judges them are each read here, and a reader
+// that cannot read answers with what it has and notes that (auth.NoteReadFailure). A refusal
+// that was worked out then may be a wrong one, so nobody is told it: they hear to try again.
+// Somebody whom their role lets through in their own session stands by it, as at every gate
+// that a grant could not be read for (auth.grantsFor). With a badge nothing is listed then:
+// what could not be read may be what holds it back.
+func (i *Integration) handleGroupPeople(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	reading, failures := auth.ContextWithReadFailures(ctx)
+	people, err := i.groupPeople(reading, asString(args["groupId"]))
+	unread := failures.Err()
+	if unread == nil || ctx.Err() != nil || err == nil && !auth.BadgeCredential(ctx) {
+		return people, err
+	}
+	return nil, &memql.BuiltinRefusal{
+		Status:   14, // Unavailable
+		Code:     CodeCheckUnavailable,
+		Sentence: "who may see this group's people could not be checked just now; try again: " + unread.Error(),
+	}
+}
+
 // groupPeople projects only an already-authorized organization's roster. A
 // delegated admin never scans global users or looks up arbitrary identities.
-func (i *Integration) handleGroupPeople(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+func (i *Integration) groupPeople(ctx context.Context, groupID string) ([]memorynodes.MemoryNode, error) {
 	c, err := resolveCaller(ctx)
 	if err != nil {
 		return nil, err
 	}
-	g, err := i.requireActiveGroup(ctx, asString(args["groupId"]))
+	g, err := i.requireActiveGroup(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +121,10 @@ func (i *Integration) handleGroupPeople(ctx context.Context, args map[string]any
 // them) and the primary owner, the person the primary account names, whose
 // one kept power over a client account they are not in is seeing its
 // people (primaryOwnerInTx, never the role a request carries, so a
-// second owner-role person outside the account is refused here). So the
+// second owner-role person outside the account is refused here). Whoever has
+// come with a badge it counts as the role they act with, with their place in
+// the account as far as the terminal's own role goes, and as nobody's owner
+// (accountAsker in component/memql). So the
 // roster is read before anything is listed, through the same account access
 // the five other doors write through, and nothing is listed unless it says
 // so. The read takes the account authority lock and loads the account's state,

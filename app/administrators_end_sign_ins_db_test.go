@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
 	"testing"
 	"time"
@@ -428,11 +429,17 @@ func (n *signInEndings) recorded(t *testing.T, ctx context.Context, id string) [
 
 // startAPINode is an API node on a database of its own, built by the builder
 // its program calls, with a connection to its stream. It takes the tokens of
-// the cluster's key.
-func startAPINode(t *testing.T, ctx context.Context, purpose string) (*standingCluster, *replica, *lockedBuffer) {
+// the cluster's key. What a test changes about it is changed before it starts.
+func startAPINode(t *testing.T, ctx context.Context, purpose string, changes ...func(*App)) (*standingCluster, *replica, *lockedBuffer) {
 	t.Helper()
 	cluster := apiNodeEnv(t, purpose)
-	app, log := startNodeLogging(t, ctx, "API", buildAPINode)
+	app, log := startNodeLogging(t, ctx, "API", func(logger *slog.Logger, version string, overrides Overrides) *App {
+		built := buildAPINode(logger, version, overrides)
+		for _, change := range changes {
+			change(built)
+		}
+		return built
+	})
 	require.NoError(t, app.engine.ReloadCapabilityCatalog(ctx))
 	return cluster, connectedTo(t, app), log
 }

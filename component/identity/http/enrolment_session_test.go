@@ -312,3 +312,25 @@ func TestPasskeyLoginFinish_FirstPartyArmStillRefusesARevokedCredential(t *testi
 	require.Nil(t, adminCookie(t, rec), "a refused assertion stamped a session cookie")
 	require.NotContains(t, strings.Join(engine.mutations, "\n"), "mutation createAuthSession")
 }
+
+// ---------------------------------------------------------------------
+// a link is enough by itself
+// ---------------------------------------------------------------------
+
+// Whoever sent the link decided that a passkey may be added with it, and its holder may
+// have no session at all. So a person who has a passkey adds another one with a link as
+// well, and is not asked when or how they signed in.
+func TestAnEnrolmentLinkAddsAnotherPasskeyWithoutASignIn(t *testing.T) {
+	plain, hash, err := enrolment.Mint()
+	require.NoError(t, err)
+	s, engine := newEnrolThenSignInServer(t, hash)
+	engine.forSelf = []map[string]any{passkeyRow("v1:identity:identity:pk-1", passkeyTestUserId, "Y3JlZC1vbmU", true)}
+	engine.signedInWith("v1:identity:identity:pk-1", time.Now().Add(-24*time.Hour))
+
+	rec := registerViaEnrolment(t, s, newHTTPSoftwareAuthenticator(t), plain)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	for _, q := range engine.queries {
+		require.NotContains(t, q, "authSessionByIdSystem")
+		require.NotContains(t, q, "signInIdentitiesForUser")
+	}
+}

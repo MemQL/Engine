@@ -271,11 +271,6 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	// ===================================================================
 	// DELIVERY (memql#4584)
 	// ===================================================================
-	// Until this block existed, issuing an invitation sent nothing. The row
-	// was correct, the link was correct, the portal said "Send the
-	// invitation" and the recipient waited for an email that no code path
-	// could ever have produced.
-	//
 	// THE SEND RUNS AFTER THE ROW IS COMMITTED, AND ITS FAILURE IS NOT THE
 	// OPERATION'S FAILURE. Both halves of that are deliberate:
 	//
@@ -552,24 +547,16 @@ func (s *Service) invitationBaseURL(ctx context.Context) (string, string) {
 	return base, ""
 }
 
-// invitationURL composes the redeem link.
+// invitationURL composes the link an invitation is mailed and handed over as.
+// The parameter is `code`, as it is in the link that adds a passkey
+// (enrolmentURL).
 //
-// IT POINTS AT /invitation, NOT /login (memql#4601). What was here sent the
-// recipient to `/login?invitation=<token>` and this comment claimed the token
-// arrived "already filled in". It did not: nothing in the tree ever read that
-// query parameter, so an invitee landed on a bare email box, was bounced into
-// the invite-only stage, and was asked to paste back the credential they had
-// just been handed -- which then failed too, because the form that asked for it
-// posted no address. Redemption had never once succeeded.
-//
-// /invitation resolves the token server-side and tells the holder what it says.
-// The parameter is `code`, matching /enroll and /recover, which are the two
-// other pages in this app that a credential-bearing link lands on.
-//
-// THE OLD SPELLING IS STILL HONOURED at the other end -- invitationCodeFrom
-// accepts `invitation` as well as `code` -- because links composed by earlier
-// builds are sitting in mailboxes now, and the people holding them are exactly
-// the people this change exists to rescue.
+// Nothing in this repository serves /invitation. The token in the link is what
+// a sign-in letter for the invited address is asked for with (`invitationId` at
+// POST /auth/magic-link). Completing such a letter spends the invitation
+// (magiclink.Verifier.Finish), and nothing here completes one either: Finish is
+// called for the owner's claim alone (magiclink.OwnerClaim), which takes no
+// letter of an invitation.
 func invitationURL(base, plainToken string) string {
 	return base + "/invitation?code=" + url.QueryEscape(plainToken)
 }

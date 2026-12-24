@@ -161,6 +161,79 @@ func TestGroupPeopleOfAClientAccount(t *testing.T) {
 	}
 }
 
+// WHOEVER WEARS A BADGE is shown an account's people where somebody is who has the role on the
+// call. The right to manage groups is asked for with that role. A client account's own roster
+// counts their place there as far as the terminal's role goes, and nobody as the primary owner.
+// The same people's own sessions are judged by who they are.
+func TestGroupPeopleForABadgeGoByItsTerminalsRole(t *testing.T) {
+	w := newBoundaryWorld(t)
+	require.NoError(t, w.i.store.WriteGroup(SystemActorContext(context.Background()), Group{ID: "acct-self", Name: "Primary", Kind: KindAccount, AccountID: "self", Status: StatusActive}))
+	w.member(t, "acct-self", "owner", map[string]any{"accountId": "self"})
+
+	const mayNot, outside, below = "", "account_access_refused: this client account has not added you", "account_access_refused: this account requires an owner, developer or admin"
+	asked := func(name string, ctx context.Context, group string, people []string, refused string) {
+		t.Helper()
+		got, err := rosterIds(t, w, ctx, group)
+		switch {
+		case people != nil:
+			require.NoError(t, err, "%s, of %s", name, group)
+			require.Equal(t, people, got, "%s, of %s", name, group)
+		case refused == mayNot:
+			require.Equal(t, CodeCapabilityMissing, RefusalCode(err), "%s, of %s: %v", name, group, err)
+		default:
+			require.ErrorContains(t, err, refused, "%s, of %s", name, group)
+		}
+	}
+	ofClient, ofPrimary := []string{"client-owner", "lead", "member"}, []string{"owner"}
+	type told struct {
+		people  []string
+		refused string
+	}
+	for _, tc := range []struct {
+		wearer          string
+		role            auth.Role
+		at              []auth.Role
+		client, primary told
+	}{
+		{"owner", auth.RoleOwner, []auth.Role{auth.RoleReader, auth.RoleWriter}, told{refused: mayNot}, told{refused: mayNot}},
+		{"owner", auth.RoleOwner, []auth.Role{auth.RoleAdmin}, told{refused: outside}, told{people: ofPrimary}},
+		{"owner", auth.RoleOwner, []auth.Role{auth.RoleDeveloper}, told{refused: mayNot}, told{people: ofPrimary}},
+		{"owner", auth.RoleOwner, nil, told{people: ofClient}, told{people: ofPrimary}},
+		{"lead", auth.RoleDeveloper, []auth.Role{auth.RoleReader, auth.RoleWriter}, told{refused: mayNot}, told{refused: mayNot}},
+		{"lead", auth.RoleDeveloper, []auth.Role{auth.RoleAdmin, auth.RoleDeveloper}, told{people: ofClient}, told{people: ofPrimary}},
+		{"lead", auth.RoleDeveloper, nil, told{people: ofClient}, told{people: ofPrimary}},
+		{"client-owner", "viewer", []auth.Role{auth.RoleReader, auth.RoleWriter, auth.RoleAdmin, auth.RoleDeveloper}, told{refused: mayNot}, told{refused: mayNot}},
+	} {
+		sessions := map[string]context.Context{}
+		for _, terminal := range tc.at {
+			sessions[fmt.Sprintf("%s's badge at a terminal of the role %s", tc.wearer, terminal)] = badgeCtx(tc.wearer, tc.role, terminal)
+		}
+		if tc.at == nil {
+			sessions[tc.wearer+" in their own session"] = as(tc.wearer, tc.role)
+		}
+		for name, ctx := range sessions {
+			for _, group := range []string{"acct-client", "client-team"} {
+				asked(name, ctx, group, tc.client.people, tc.client.refused)
+			}
+			asked(name, ctx, "acct-self", tc.primary.people, tc.primary.refused)
+		}
+	}
+
+	// A grant of their own, or of a group they are in, counts for a badge as it counts at every
+	// other call of it (auth.SubjectFromContext). It lets the groups be managed, and the
+	// account still says who sees its people.
+	seed := SystemActorContext(context.Background())
+	require.NoError(t, w.i.store.WriteGroup(seed, Group{ID: "board", Name: "Board", Kind: KindCustom, Status: StatusActive}))
+	for _, person := range []string{"lead", "member"} {
+		require.NoError(t, w.i.store.WriteMembership(seed, Membership{ID: MembershipID("board", person), GroupID: "board", UserID: person, Origin: OriginAdded, Status: StatusActive}, "owner", ""))
+	}
+	w.exec(t, fmt.Sprintf(`mutation writeGrant(grantId: %s, subjectKind: "group", subjectId: "board", verb: "update", resourceType: "group", effect: "allow", grantedBy: "people-boundary-fixture")`,
+		langparser.QuoteString(auth.GrantRowID(auth.SubjectKindGroup, "board", auth.VerbUpdate, auth.ResourceGroup))))
+	asked("lead's badge at a writer's terminal, with the grant", badgeCtx("lead", auth.RoleDeveloper, auth.RoleWriter), "acct-client", nil, below)
+	asked("member's badge at a reader's terminal, with the grant", badgeCtx("member", auth.RoleWriter, auth.RoleReader), "acct-client", ofClient, "")
+	asked("member in their own session, with the grant", as("member", auth.RoleWriter), "acct-client", ofClient, "")
+}
+
 // THE OTHER DOORS ALREADY ASK THE ACCOUNT: a client account's group
 // is created, renamed, archived and its members changed only through account
 // access management, which refuses somebody the account has not added. This

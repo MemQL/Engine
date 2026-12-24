@@ -625,11 +625,15 @@ func TestPasskeyLoginPKCEConstantsMatch(t *testing.T) {
 // The result was backwards: the stronger, phishing-resistant factor got
 // worse single sign-on than the weaker one. An operator who signed in
 // through the editor was asked for the passkey again by the portal.
+//
+// The client is a web app, which lives in the browser that the session is
+// for. A tool with a callback on the person's own computer is signed in
+// alone (TestATouchForAToolStartsNoSessionInTheBrowser).
 func TestHandleWebAuthnLoginFinish_LeavesABrowserSession(t *testing.T) {
 	a := newHTTPSoftwareAuthenticator(t)
-	s, _ := newPasskeyLoginServer(t, loginPasskeyRow(a, passkeyTestUserId, 0, true))
+	s, _, _ := signInPageServer(t, a)
 
-	rec := runPasskeyLogin(t, s, a, passkeyTestUserId, pkceBeginRequest())
+	rec := runPasskeyLogin(t, s, a, passkeyTestUserId, signInAs("canvas", signInProduct+"/auth/callback"))
 	require.Equal(t, http.StatusOK, rec.Code, "body=%s", rec.Body.String())
 
 	var session *http.Cookie
@@ -654,9 +658,9 @@ func TestHandleWebAuthnLoginFinish_LeavesABrowserSession(t *testing.T) {
 // who authenticated, with the role off their directory row.
 func TestHandleWebAuthnLoginFinish_SessionNamesTheUserWhoAuthenticated(t *testing.T) {
 	a := newHTTPSoftwareAuthenticator(t)
-	s, _ := newPasskeyLoginServer(t, loginPasskeyRow(a, passkeyTestUserId, 0, true))
+	s, _, _ := signInPageServer(t, a)
 
-	rec := runPasskeyLogin(t, s, a, passkeyTestUserId, pkceBeginRequest())
+	rec := runPasskeyLogin(t, s, a, passkeyTestUserId, signInAs("canvas", signInProduct+"/auth/callback"))
 	require.Equal(t, http.StatusOK, rec.Code)
 
 	var raw string

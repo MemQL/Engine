@@ -26,7 +26,7 @@ import (
 func assistantToken(t *testing.T, iss *identity.JWTIssuer, person, session string) string {
 	t.Helper()
 	tok, _, err := iss.IssueAssistantAccessToken(identity.AssistantIssueInput{
-		UserId: person, Role: "owner", SessionId: session,
+		UserId: person, Role: "developer", SessionId: session,
 		Door: "https://api.example.test/mcp", Assistant: "helper", Account: "a1", AccountName: "Example Organization",
 	}, time.Now().UTC())
 	require.NoError(t, err)
@@ -95,7 +95,7 @@ func TestSignInRoutesRefuseAnAssistant(t *testing.T) {
 				return rec
 			}
 
-			own := ask(mintPasskeyBearer(t, s, passkeyTestUserId, "owner"))
+			own := ask(mintPasskeyBearer(t, s, passkeyTestUserId, "developer"))
 			require.Equal(t, route.own, own.Code, "the person's own token: %s", own.Body.String())
 
 			log.Reset()

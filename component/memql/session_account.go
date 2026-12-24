@@ -18,10 +18,10 @@ package memql
 //   - SwitchSessionAccount: the person's own choice, at sign-in or from a
 //     profile. LastAccount reads what the last choice left.
 //
-// Nothing reads these answers to decide what a person may reach. The stream
-// and HTTP binding (session_account_binding.go) puts the session's account on
-// a request's context, and the call's account follows it for new rows
-// (call_account.go).
+// The stream puts the session's account on a request's context (component/grpc
+// session_account_stream.go), and the call's account follows it for new rows
+// (call_account.go). No rule on rows reads it. What asks for it itself goes by it
+// (discovery.go), and never opens more than the person's places do.
 //
 // # Nothing here lives in one node's memory
 //

@@ -174,9 +174,10 @@ func (s *assistantStream) RecvMsg(m any) error {
 
 // isAssistantPayload returns true for the messages an assistant's stream takes:
 // a query, and what it takes to open the stream, acknowledge and cancel one.
-// Rotation is not among them, so a stream ends with the token it was opened
-// with, and neither is a subscription. A message added to the protocol is
-// refused until it is named here.
+// Neither a rotation nor a subscription is among them: the door opens a stream
+// for each call and closes it with the answer (Gateway.Query), so none outlasts
+// its call or needs another token. A message added to the protocol is refused
+// until it is named here.
 func isAssistantPayload(payload any) bool {
 	switch payload.(type) {
 	case *memqlv1.MemqlClientMessage_ClientHello,

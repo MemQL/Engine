@@ -245,11 +245,11 @@ type MemqlClientMessage struct {
 	MessageId   string                 `protobuf:"bytes,1,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
 	CorrelateTo string                 `protobuf:"bytes,2,opt,name=correlate_to,json=correlateTo,proto3" json:"correlate_to,omitempty"`
 	Metadata    map[string]string      `protobuf:"bytes,3,rep,name=metadata,proto3" json:"metadata,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// Caller-stamped provenance for cross-node propagation. When set,
-	// the receiver re-hydrates ctx so any rows the request writes are
-	// attributed to the originator, not the receiver's default. When
-	// unset the engine's auto-stamping path applies (Mutation /
-	// Direct defaults).
+	// Where the rows that the request writes come from, for a call that one
+	// node passes on to another. The receiver takes it from a stream whose
+	// credential is a node's, and attributes the rows to the originator. A
+	// client leaves it unset: from any other stream it is not taken, and the
+	// engine stores the origin that it knows itself (Mutation / Direct).
 	Provenance *Provenance `protobuf:"bytes,100,opt,name=provenance,proto3" json:"provenance,omitempty"`
 	// Types that are valid to be assigned to Payload:
 	//
@@ -1161,7 +1161,8 @@ func (*MemqlServerMessage_IdentityAdminResult) isMemqlServerMessage_Payload() {}
 // propagate the caller's originating attribution across hops -- otherwise a
 // row written on the receiver gets stamped with the receiver's default
 // Mutation(name) and loses the "kicked off by seed X / automation Y / etc."
-// context.
+// context. The receiver takes it from a node and from nobody else: any other
+// row has the origin that the engine knows (MemqlClientMessage.provenance).
 //
 // `kind` is a closed enum (engine-validated): seed | mutation | automation |
 // direct | system | migration. See component/provenance for the Go-side
@@ -2738,9 +2739,10 @@ type MyAccessResult struct {
 	// says now, and a rename that never reaches the rail is a console
 	// disagreeing with the account page next to it.
 	//
-	// Empty when no user row resolved (a first request racing the
-	// registration insert, a PAT with no provisioned user). Not an error: a
-	// client renders the email instead, which it already holds.
+	// Where no row is the caller's (an operator key, a service account) or it
+	// could not be read, it is the name in their claims. Empty when there is
+	// none. Not an error: a client renders the email instead, which it already
+	// holds.
 	DisplayName string `protobuf:"bytes,7,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"`
 	// groups, account_ids, every_account and primary_staff are the caller's
 	// GRANT: which client groups they are in, and therefore whose rows they
@@ -3082,10 +3084,15 @@ func (x *RevokeCurrentSessionMsg) GetRequestId() string {
 // RevokeCurrentSessionResult - error_code values:
 //
 //	""                  -- success
-//	"no_session"        -- no session row matched the caller's token
-//	                       (already revoked, expired, or never issued).
-//	                       The frontend still clears local state.
-//	"unauthenticated"   -- no bearer token on the stream metadata
+//	"no_session"        -- none of the caller's own sessions is the one that
+//	                       the connection's credential names, so there is
+//	                       nothing to end. success is true all the same, and
+//	                       the client still clears local state.
+//	"unauthenticated"   -- the connection's credential carries no session
+//	"unavailable"       -- the node has no engine to ask
+//
+// A session that is over already is answered with a QueryErrorMsg instead. The
+// code in its metadata says why, such as session_revoked, and the stream ends.
 type RevokeCurrentSessionResult struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -4978,7 +4985,9 @@ type IdentityAdminResult struct {
 	// Short human-readable summary of what changed, for the console's status
 	// line. Never carries a credential or a payload.
 	Message string `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
-	// The enrolment link, set by issue_enrolment_link ONLY.
+	// The enrolment link, set by issue_enrolment_link ONLY. It opens the page of
+	// the web app that adds a passkey, https://os.DOMAIN/identity/enroll#code=CODE,
+	// and what stands behind the # is in no request for that page.
 	//
 	// The one field on this reply that carries a credential, and deliberately
 	// so: the link IS that call's product, the plaintext token exists nowhere
@@ -5054,8 +5063,10 @@ type IdentityAdminResult struct {
 	// that is not lifted names `not_suspended`, `own_suspension`,
 	// `deletion_pending`, `address_in_use` or `user_version_changed`, besides
 	// the words that any request here can be refused with, such as
-	// `role_not_admin`, `target_outranks_caller` or `session_revoked`. Empty
-	// when nothing was refused, and on a refusal that names none.
+	// `role_not_admin`, `target_outranks_caller` or `session_revoked`. An
+	// enrolment link for oneself names `fresh_sign_in_required` when the
+	// caller has to sign in again first. Empty when nothing was refused, and
+	// on a refusal that names none.
 	ErrorReason   string `protobuf:"bytes,14,opt,name=error_reason,json=errorReason,proto3" json:"error_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6003,6 +6014,9 @@ func (x *UpdateClusterSettingsRequest) GetRefreshCookieSameSite() string {
 // audit trail and the same refusal shape as the operations above. The
 // minted link comes back on IdentityAdminResult.enrolment_url and is shown
 // once.
+//
+// A person may ask for one for themselves as well. Whoever has a passkey
+// asks within five minutes of signing in with it, or with a sign-in letter.
 type IssueEnrolmentLinkRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The account the link enrols a passkey into.
@@ -6064,7 +6078,7 @@ func (x *IssueEnrolmentLinkRequest) GetTtlSeconds() int32 {
 // expires -- the issuer's undo for a link sent to the wrong address.
 //
 // Separate from consumption all the way down: a revoked link and a spent one
-// are told apart on the /enroll page, because "you already used this" and
+// are told apart on the page it opens, because "you already used this" and
 // "somebody cancelled this" call for different next steps.
 type RevokeEnrolmentLinkRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`

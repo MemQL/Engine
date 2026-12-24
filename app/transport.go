@@ -54,7 +54,7 @@ func (a *App) transportBase() {
 				DB:     &identity.EngineAuditSink{Engine: a.engine, Logger: a.Logger},
 			},
 			Logger: a.Logger,
-			// The PUBLIC sign-in origin an enrolment link must point at.
+			// The PUBLIC sign-in origin, which the links are composed from.
 			// Resolved per call, so an instance that gets its domain from the
 			// settings row after start-up composes correct links without a
 			// restart.
@@ -187,7 +187,8 @@ func (a *App) verifiedStreamChain() grpc.StreamServerInterceptor {
 	// Service accounts and apps that run for a person: a class="service_account"
 	// or class="app_session" identity-issued JWT pinned to the read and query
 	// surface, verified through the same JWKS verifier. For an app's run the
-	// person is asked about as for a session of their own.
+	// person is asked about as for a session of their own. The stream of either
+	// ends with its token.
 	serviceAccountChecked := memqlgrpc.NewServiceAccountStreamInterceptor(operatorChecked, a.identityVerifier, a.Logger)
 	// Anonymous: a stream carrying NO credential at all, on an instance whose
 	// operator opted into an anonymous surface. Default OFF, and off it is a
@@ -296,9 +297,9 @@ func (a *App) unauthenticatedSurfaceRoutes(wholeMux bool) []string {
 	return routes
 }
 
-// publicIdentityBaseURL resolves the public origin of the sign-in node: where
-// an enrolment link must point, and where the document of the door for
-// assistants says to get a token.
+// publicIdentityBaseURL resolves the public origin of the sign-in node: what an
+// enrolment link and an invitation are composed from, and where the document of
+// the door for assistants says to get a token.
 //
 // NOT MEMQL_IDENTITY_VERIFIER_BASE_URL, which is the only sign-in address an
 // API node has: that is the IN-CLUSTER service address, a good place to fetch
