@@ -59,6 +59,30 @@ func cameWithARole(account, membership map[string]any, user string) bool {
 		auth.AccountRoleRank(membershipAccountRole(membership)) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
+// IsSeparateOrganizationOwner reports whether a person owns the organization while the
+// two owner roles are separate. Their role on the instance can be any, and
+// MayManageClientPerson speaks of client accounts alone, so whoever is about to make a
+// way to sign in as somebody asks this as well.
+//
+// It says what the primary account's row says as it stands, whoever asks, and of
+// somebody who is suspended too. A read that failed is an error, as is a row that cannot
+// be read and no database to ask: none of them says that the person is not the owner.
+func (e *MemQLEngine) IsSeparateOrganizationOwner(ctx context.Context, userID string) (bool, error) {
+	db := e.authorityReader(ctx)
+	if db == nil {
+		return false, errors.New("the primary account is not available")
+	}
+	row, found, err := authorityRow(ctx, db, conceptAccount, primaryAccountBareId())
+	if err != nil || !found {
+		return false, err
+	}
+	account := accountRowPayload(row)
+	if account == nil {
+		return false, errors.New("the primary account's row cannot be read")
+	}
+	return boolFromAny(account["separateOwnership"]) && sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), userID), nil
+}
+
 // placeOwner makes the organization's owner a member of it, if they are none.
 func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error {
 	if _, exists := w.s.member(user); exists {

@@ -108,6 +108,66 @@ func TestIndependentOwnership(t *testing.T) {
 	require.Error(t, err)
 }
 
+// Whoever is about to make a way to sign in as somebody asks whether that person owns
+// the organization apart from the instance. It is said by the rows as they stand on
+// every replica, whoever asks, and a read that failed is no "no".
+func TestWhoOwnsTheOrganizationApartFromTheInstance(t *testing.T) {
+	e, other := claimedInstance(t)
+	ctx := context.Background()
+	owners := func() (who []string) {
+		t.Helper()
+		for _, person := range []string{"operator", "recipient", "staff", "nobody-with-such-an-id", ""} {
+			owns, err := e.IsSeparateOrganizationOwner(ctx, person)
+			require.NoError(t, err, person)
+			for name, ask := range map[string]func() (bool, error){
+				"the whole id":      func() (bool, error) { return e.IsSeparateOrganizationOwner(ctx, userRef(person)) },
+				"the other replica": func() (bool, error) { return other.IsSeparateOrganizationOwner(ctx, person) },
+			} {
+				same, err := ask()
+				require.NoError(t, err, "%s, %s", person, name)
+				require.Equal(t, owns, same, "%s, %s", person, name)
+			}
+			if owns {
+				who = append(who, person)
+			}
+		}
+		return who
+	}
+	require.Empty(t, owners(), "while the two owner roles are one")
+	require.NoError(t, e.StartOwnership(ctx, "operator", ""))
+	require.Empty(t, owners(), "while the organization has no owner")
+	handOn(t, e, "organization", "operator", "recipient")
+	require.Equal(t, []string{"recipient"}, owners())
+
+	// They own it while they are suspended as well.
+	row := storedVersionOf(t, e, conceptIdentityUser, "recipient")
+	row["active"] = false
+	seedAuthorityFixture(t, e, conceptIdentityUser, "recipient", row)
+	require.Equal(t, []string{"recipient"}, owners(), "suspended")
+	row["active"] = true
+	seedAuthorityFixture(t, e, conceptIdentityUser, "recipient", row)
+
+	handOn(t, e, "organization", "recipient", "staff")
+	require.Equal(t, []string{"staff"}, owners(), "handed on")
+
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	for name, ask := range map[string]func() (bool, error){
+		"a read that failed": func() (bool, error) { return e.IsSeparateOrganizationOwner(stopped, "recipient") },
+		"no database":        func() (bool, error) { return (&MemQLEngine{}).IsSeparateOrganizationOwner(ctx, "recipient") },
+		"no engine":          func() (bool, error) { return (*MemQLEngine)(nil).IsSeparateOrganizationOwner(ctx, "recipient") },
+	} {
+		owns, err := ask()
+		require.Error(t, err, name)
+		require.False(t, owns, name)
+	}
+	// A row that says nothing that can be read is no answer either.
+	_, err := e.database().ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = '[]' WHERE concept = ?`, conceptAccount)
+	require.NoError(t, err)
+	_, err = e.IsSeparateOrganizationOwner(ctx, "staff")
+	require.Error(t, err, "a row that is no record")
+}
+
 func TestManagedOwnership(t *testing.T) {
 	e, _ := ownerFixture(t, "recipient@example.test")
 	for _, r := range []OwnershipRequest{

@@ -96,6 +96,15 @@ nobody a place in the organization: not while they hold it, and not afterwards.
 Whoever loses one is there what the organization itself made them. Explicit
 business permissions and any additional application policy still apply.
 
+While two people hold the two roles, only the Instance Owner makes a way to
+sign in as the Organization Owner, whatever that person's instance role is: a
+link that adds a passkey, a recovery key, a badge, or sign-in letters turned
+back on. Anybody else who manages people is refused with `organization_owner`,
+and with `organization_owner_unreadable` when who the owner is could not be
+read. The Organization Owner's own are theirs to make as before. Suspending
+them, ending their sign-ins and changing their profile or instance role go by
+rank, as for everybody.
+
 The migration creates storage and changes no assignment. Do not replay the
 first-owner setup on a claimed installation. Run `make test` with a local
 test database to exercise both modes and concurrent replicas.

@@ -100,9 +100,12 @@ type clientAnswers struct {
 	personNotManaged   bool
 	personErr          error
 	accountsNotManaged map[string]bool
+	ownsOrganization   bool
+	ownerErr           error
 
 	askedPerson  []string
 	askedAccount []string
+	askedOwner   []string
 }
 
 func (a *clientAnswers) MayManageClientPerson(_ context.Context, targetUserID string) (bool, error) {
@@ -111,6 +114,13 @@ func (a *clientAnswers) MayManageClientPerson(_ context.Context, targetUserID st
 		return false, a.personErr
 	}
 	return !a.personNotManaged, nil
+}
+
+// IsSeparateOrganizationOwner is whether the person owns the organization apart from
+// the instance (component/memql/ownership.go).
+func (a *clientAnswers) IsSeparateOrganizationOwner(_ context.Context, userID string) (bool, error) {
+	a.askedOwner = append(a.askedOwner, userID)
+	return a.ownsOrganization && a.ownerErr == nil, a.ownerErr
 }
 
 func (a *clientAnswers) MayManageClientAccount(_ context.Context, accountID string) bool {

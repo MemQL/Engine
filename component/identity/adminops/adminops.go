@@ -543,8 +543,14 @@ type clientPersonAuthority interface {
 // answer opens nothing. The operator is told the answer is missing, not that
 // they were refused.
 //
+// The organization's owner is asked about first (refuseOrganizationOwner): the
+// primary account is no client account, so the engine's answer here leaves them out.
+//
 // Regression tests: client_person_guard_test.go.
 func (s *Service) refuseClientPerson(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
+	if refusal, refused := s.refuseOrganizationOwner(ctx, action, act, user, detail); refused {
+		return refusal, true
+	}
 	authority, answers := s.Engine.(clientPersonAuthority)
 	managed, err := false, errNoClientAccountAnswer
 	if answers {
@@ -566,6 +572,48 @@ func (s *Service) refuseClientPerson(ctx context.Context, action string, act act
 // errNoClientAccountAnswer is refuseClientPerson's failure for an engine that
 // cannot say which client accounts a person is in.
 var errNoClientAccountAnswer = errors.New("the engine cannot answer about client accounts")
+
+// organizationOwnerAuthority is the engine's answer to whether a person owns the
+// organization apart from the instance (component/memql's IsSeparateOrganizationOwner),
+// asserted on Engine as clientPersonAuthority is.
+type organizationOwnerAuthority interface {
+	IsSeparateOrganizationOwner(ctx context.Context, userID string) (bool, error)
+}
+
+// refuseOrganizationOwner keeps a way to sign in as the Organization Owner the Instance
+// Owner's to make, once two people hold the two owner roles. The Organization Owner's
+// role on the instance can be as low as a Viewer's, so the rank tree lets every
+// developer and admin act on them, and whoever signs in as them has the organization.
+//
+// The Instance Owner makes one for anybody, and everybody for themselves, as before, so
+// neither waits for the engine's answer. For the rest a missing answer opens nothing.
+//
+// Regression tests: organization_owner_guard_test.go.
+func (s *Service) refuseOrganizationOwner(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
+	if principalOf(act.userID, string(act.role)).IsOwner || samePerson(act.userID, user.ID) {
+		return Result{}, false
+	}
+	authority, answers := s.Engine.(organizationOwnerAuthority)
+	owns, err := false, errNoOrganizationOwnerAnswer
+	if answers {
+		owns, err = authority.IsSeparateOrganizationOwner(ctx, user.ID)
+	}
+	if err != nil {
+		return s.refuse(ctx, CodeFailedPrecondition, action, act, user.ID, user.PrimaryEmail, detail,
+			identity.AuditOutcomeFailure, "organization_owner_unreadable",
+			"identity admin: who owns the instance's organization could not be read, so nothing was changed"), true
+	}
+	if !owns {
+		return Result{}, false
+	}
+	return s.refuse(ctx, CodePermissionDenied, action, act, user.ID, user.PrimaryEmail, detail,
+		identity.AuditOutcomeBlocked, "organization_owner",
+		"identity admin: that person owns the instance's organization, and only the Instance Owner can do this for them"), true
+}
+
+// errNoOrganizationOwnerAnswer is refuseOrganizationOwner's failure for an engine that
+// cannot say who owns the organization.
+var errNoOrganizationOwnerAnswer = errors.New("the engine cannot answer about the organization's owner")
 
 func (a actor) userContext() auth.UserContext {
 	return auth.UserContext{ID: a.userID, Email: a.email, Role: a.role}
