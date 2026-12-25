@@ -23,6 +23,7 @@ import (
 	"github.com/MemQL/Engine/app"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/secret"
 )
 
 // The sign-in node's public origin, as a proxy in front of it serves it.
@@ -172,10 +173,13 @@ func TestTheBoardJoinsTheEngineThroughTheSeamAlone(t *testing.T) {
 
 // nodeEnv points the next node at its own addresses, and returns its mesh
 // address. Each node has an id of its own, as each pod has its own host
-// name: the mesh tells nodes apart by it.
+// name: the mesh tells nodes apart by it. It holds no master key: the settings
+// of whoever runs the tests may hold one, and a node reads both when it starts.
 func nodeEnv(t *testing.T, nodeType, httpAddress string) string {
 	t.Helper()
 	mesh := loopbackAddress(t)
+	t.Setenv(secret.EnvMasterKey, "")
+	t.Setenv(secret.EnvSecondMasterKey, "")
 	t.Setenv("MEMQL_NODE_ID", nodeType+"-1")
 	t.Setenv("MEMQL_NODE_TYPE", nodeType)
 	t.Setenv("MEMQL_SERVER_ADDRESS", httpAddress)

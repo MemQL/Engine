@@ -16,7 +16,7 @@ import (
 
 // assistant_store.go -- the rows of a connection: the one-time code a person's
 // approval issues, the session the code is exchanged for, and the ticket that
-// keeps the approval page's place between two requests.
+// keeps a page's place between two requests.
 //
 // A person approves an assistant with their passkey on a page that starts no
 // session, and the exchange of the code has no caller either. So nothing here
@@ -30,7 +30,8 @@ import (
 // client a person keeps when the client's settings name no limit.
 const DefaultAssistantSessions = 5
 
-// ConnectTicketTTL is how long a ticket of the approval page works.
+// ConnectTicketTTL is how long after a touch of their passkey a person can still do
+// what they touched it for. A ticket that also shows something may live longer.
 const ConnectTicketTTL = 5 * time.Minute
 
 const connectTicketConcept = "v1:identity:connectTicket"
@@ -39,7 +40,7 @@ const connectTicketConcept = "v1:identity:connectTicket"
 var (
 	// ErrConnectTicketNotFound means no ticket has the id.
 	ErrConnectTicketNotFound = errors.New("identity.store: connect ticket not found")
-	// ErrConnectTicketExpired means the ticket outlived ConnectTicketTTL.
+	// ErrConnectTicketExpired means the ticket's time is over.
 	ErrConnectTicketExpired = errors.New("identity.store: connect ticket expired")
 	// ErrConnectTicketAlreadyConsumed means the ticket was used before, or by
 	// another request at the same moment.
@@ -202,8 +203,10 @@ func (s *Store) ListAssistantSessions(ctx context.Context, userId string) ([]Aut
 // the passkey's answer from one request of a page to the next.
 type ConnectTicketRow struct {
 	// Purpose is "connect" for a ticket that finishes one authorization
-	// request, and "connections" for one that lets the person end their
-	// connections. The second names no client and none of a request's parts.
+	// request, "connections" for one that lets the person end their
+	// connections, and "master-key" for one that lets an owner replace the
+	// instance's master key. Only the first names a client and the parts of a
+	// request.
 	ID, TicketHash, Purpose                                                    string
 	ClientId, RedirectURI, State, CodeChallenge, CodeChallengeMethod, Resource string
 	UserId, IdentityId                                                         string

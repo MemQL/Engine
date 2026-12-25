@@ -36,6 +36,7 @@ import (
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/masterkey"
 	"github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/node"
 	"github.com/MemQL/Engine/component/server"
@@ -122,6 +123,7 @@ type App struct {
 	automationScheduler *automations.Scheduler
 	automationLoader    *automations.Loader
 	stepRegistry        *automationSteps.Registry
+	masterKey           *masterkey.Service
 
 	// Phase 4: integrations
 	// identityService is the sign-in node's own service; nil on the API node.

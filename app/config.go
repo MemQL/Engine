@@ -9,6 +9,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/component/metrics"
+	"github.com/MemQL/Engine/component/secret"
 	"github.com/MemQL/Engine/component/server"
 )
 
@@ -26,6 +27,15 @@ import (
 func (a *App) configAndAuth() {
 	if _, err := a.overrides.LoadServiceEnvOpt(); err != nil {
 		a.fatal("failed to load service environment options", "error", err)
+	}
+
+	// A second master key that is set and unusable stops the start-up, on every
+	// node type. A node without it would run and fail at the first secret
+	// another node has sealed; refused here, it leaves the nodes that serve in
+	// place during a rolling restart. The first key stops nothing: a node
+	// without one runs, and says so when a secret is asked for.
+	if _, err := secret.HeldKeys(); errors.Is(err, secret.ErrSecondKeyUnusable) {
+		a.fatal("the second master key cannot be used", "error", secret.ErrSecondKeyUnusable)
 	}
 
 	a.mux = http.NewServeMux()

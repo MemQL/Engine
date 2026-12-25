@@ -35,7 +35,7 @@ import (
 // The row is created THROUGH THE ENGINE, as registerNode creates it. A row
 // inserted straight into the table is not one update() can read back, so a
 // fixture built that way sends every write down persistHealthTransition's
-// self-heal insert -- which takes no report and blanks deploymentId and
+// self-heal insert -- which carries the report too, and blanks deploymentId and
 // labels -- and the test would be measuring the fallback, not the heartbeat.
 // deploymentId and labels surviving the heartbeat is the proof it did not.
 func TestTheMeshReportIsWrittenKeptAndRead(t *testing.T) {

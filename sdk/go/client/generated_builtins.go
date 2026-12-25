@@ -681,6 +681,21 @@ func LanguageStatusBuild(args LanguageStatusArgs) string {
 	return "builtin languageStatus()"
 }
 
+// MasterKeyReplacement -- Where replacing this instance's master key stands, for an owner. ONE row: state (one_key, not_ready, ready, running, held or done) and next, what a person does about it; page, the address of the instance's own page where an owner starts it, empty on a node that does not know it; from and to, the marks of the key that goes and of the one that takes its place (a mark names a key and gives nothing of it away); startedAt and pass, of the last replacement between these two; finishedAt, when one between them last came to its end, and sealedAgain, how many values all of them have sealed again; quietSince, when the work last made progress, only while it goes on and that is more than ten minutes ago; heldBy[], what stands in its way: tables, and nodes that do not hold both keys, or did not while the last pass ran, and when it is done the nodes that another start would wait for; gone[], those of these nodes that are not in service any more; nodes[], every node in service with the marks of the keys it says it holds; credentials[] (kind, name) and counted[] (kind, records), what stood under the key that goes, until one between other keys starts.
+type MasterKeyReplacementArgs struct {
+}
+
+// MasterKeyReplacement calls the engine builtin masterKeyReplacement.
+func (qc *QueryClient) MasterKeyReplacement(ctx context.Context, args MasterKeyReplacementArgs) (*Result, error) {
+	call := MasterKeyReplacementBuild(args)
+	return qc.executeNamed(ctx, "masterKeyReplacement", call)
+}
+
+func MasterKeyReplacementBuild(args MasterKeyReplacementArgs) string {
+	_ = args
+	return "builtin masterKeyReplacement()"
+}
+
 // RevokeUserSession -- End one sign-in session of a person, for an operator holding `update` on `principal`: an owner, a developer or an admin. It is the ending beside sessionsForSubjectAdmin, which lists a person's sessions to the same operators. The person is signed out there and signs in again to go on.
 // The handler rechecks the gate on every invocation, and refuses a person the caller's role may not act on: an owner may act on everybody, the others on whoever ranks below them. Whether the person is active makes no difference. A person ends a session of their own over the stream instead (RevokeCurrentSession, RevokeSession, RevokeAllSessions), which asks for no role.
 // Each refusal has a typed code, and the caller is told it.

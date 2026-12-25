@@ -34,6 +34,10 @@ servers and its nodes. It knows nothing of any app, client or screen.
 | `make nodes` | Checks the rules, then builds the sign-in node and the API node into `bin/`. |
 | `make local-up` | Checks the rules, then starts or reopens a private, single-node k3d instance. |
 | `make local-down` | Deletes that local instance and its persistent volumes. |
+| `make local-key-new` | Gives every node of a local instance a new master key, and keeps the old one beside it. |
+| `make local-key-swap` | Lets the two master keys change places: the way back while the old one is still there. |
+| `make local-key-drop` | Takes the old master key away once it opens nothing any more. |
+| `make local-key-fetch` | Brings the master keys that a local instance uses into its state directory, when that is from an earlier day. |
 | `make test-local` | Claims an owner and queries the bare nodes on a fresh k3d installation, then removes it. |
 | `make db-image` | Builds the database image, once its checks pass. |
 | `make images` | Runs `make test` on the current commit, then builds the identity, API and database release images from it. |
@@ -103,13 +107,13 @@ The output file is replaced once every registry digest matches the receipt.
 
 ### Local instance
 
-The local targets use k3d, kubectl, Docker, OpenSSL, Go, and the database image
-built by `make db-image`. Select a cluster with `LOCAL_INSTANCE` (default
-`memql-local`) and its private directory with `LOCAL_STATE`. Keep that directory
-for subsequent runs. It holds the kubeconfig, database credentials and signing
-keys. The cluster exposes its Kubernetes API on loopback and leaves your current
-context alone. The `identity` and `api` Services expose HTTP on 8080 and the
-API stream on 50051. Use the instance kubeconfig for port forwarding.
+The local targets use k3d, kubectl, Docker, OpenSSL, jq, Perl, Go, and the
+database image built by `make db-image`. Select a cluster with `LOCAL_INSTANCE`
+(default `memql-local`) and its private directory with `LOCAL_STATE`. Keep that
+directory for subsequent runs. It holds the kubeconfig, database credentials and
+signing keys. The cluster exposes its Kubernetes API on loopback and leaves your
+current context alone. The `identity` and `api` Services expose HTTP on 8080 and
+the API stream on 50051. Use the instance kubeconfig for port forwarding.
 
 The provider-neutral Kustomize profiles live in `deploy/instance`. The default
 `dedicated` profile creates PostgreSQL with a persistent volume. For `shared`,
@@ -117,7 +121,16 @@ set `LOCAL_DATABASE_MODE=shared` and supply `LOCAL_DATABASE_DSN` through the
 environment on first use. Use a separately provisioned logical database and
 role for each instance. The shared profile leaves the server in place when the
 instance is removed. `LOCAL_NAMESPACE`, `LOCAL_DOMAIN`, and `LOCAL_IDENTITY_ORIGIN`
-select the namespace, instance domain, and sign-in origin.
+select the namespace, instance domain, and sign-in origin. The namespace is
+written down in the state directory, and every later command goes by that.
+
+The first three `local-key` commands replace the master key while the instance
+runs. Between the first and the last an owner starts what seals every stored
+secret again: [the four steps](component/masterkey/MASTER_KEY.md). Each command
+can be stopped at any moment and run again. The state directory then holds the
+keys that were taken away too, for its owner alone. When it is older than the
+instance, these commands and `make local-up` stop before they write over a key,
+and `make local-key-fetch` brings it home.
 
 ## Rules
 

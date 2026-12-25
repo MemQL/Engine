@@ -115,6 +115,25 @@ export async function take(step, place) {
 	}
 }
 
+export function paragraph(...parts) {
+	const made = document.createElement("p");
+	made.append(...parts);
+	return made;
+}
+
+// shown is a time as the person's own browser writes times.
+export const shown = (time) => new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+// when says what happened at a time.
+export function when(what, time) {
+	const at = document.createElement("time");
+	at.dateTime = time;
+	at.textContent = shown(time);
+	const made = paragraph(`${what} `, at);
+	made.className = "when";
+	return made;
+}
+
 // named is a name among the page's own words. Whichever way its characters run,
 // they turn none of those words.
 export function named(name) {

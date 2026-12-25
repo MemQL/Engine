@@ -431,6 +431,10 @@ type CreateNodeArgs struct {
 	DeploymentId string
 	Provider     string
 	Region       string
+	// The node's own delivery report, when the node makes its own row: see updateNodeHealth. A write that omits it keeps the stored one.
+	Mesh map[string]any
+	// The marks of the keys the node holds, sent and kept like `mesh`.
+	Keys map[string]any
 }
 
 // CreateNode calls the engine mutation createNode.
@@ -506,6 +510,20 @@ func CreateNodeBuild(args CreateNodeArgs) string {
 		}
 		b.WriteString("region: ")
 		b.WriteString(quoteMemQL(args.Region))
+	}
+	if args.Mesh != nil {
+		if b.Len() > 20 {
+			b.WriteString(", ")
+		}
+		b.WriteString("mesh: ")
+		b.WriteString(renderMemQLValue(args.Mesh))
+	}
+	if args.Keys != nil {
+		if b.Len() > 20 {
+			b.WriteString(", ")
+		}
+		b.WriteString("keys: ")
+		b.WriteString(renderMemQLValue(args.Keys))
 	}
 	b.WriteString(")")
 	return b.String()
@@ -1236,6 +1254,8 @@ type UpdateNodeHealthArgs struct {
 	Health   string
 	LastSeen string
 	Mesh     map[string]any
+	// The marks of the keys the node holds. Sent as `mesh` is: by the node about itself alone.
+	Keys map[string]any
 }
 
 // UpdateNodeHealth calls the engine mutation updateNodeHealth.
@@ -1265,6 +1285,13 @@ func UpdateNodeHealthBuild(args UpdateNodeHealthArgs) string {
 		}
 		b.WriteString("mesh: ")
 		b.WriteString(renderMemQLValue(args.Mesh))
+	}
+	if args.Keys != nil {
+		if b.Len() > 26 {
+			b.WriteString(", ")
+		}
+		b.WriteString("keys: ")
+		b.WriteString(renderMemQLValue(args.Keys))
 	}
 	b.WriteString(")")
 	return b.String()

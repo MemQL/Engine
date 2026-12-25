@@ -58,6 +58,11 @@ import (
 // which has no way to open a session without the request pool's limits.
 var ErrMaintenanceSessionUnavailable = errors.New("maintenance session unavailable on this database")
 
+// ErrUnreadableDSN answers whoever opens a session or a pool here when no
+// connection can be made of the DSN. It says no more: what the URL parser and the
+// driver have to say about it can be the DSN itself, with the password in it.
+var ErrUnreadableDSN = errors.New("the DSN cannot be read")
+
 // maintenanceConnParams is sessionConnParams without the statement timeout.
 // The idle limits stay, so the server still reaps a session whose process
 // died; the caller bounds every statement itself.
@@ -88,6 +93,23 @@ func (d *Database) OpenMaintenanceSession(ctx context.Context) (*sql.Conn, func(
 	case d.config.dsn != nil:
 		dsn = *d.config.dsn
 	}
+	return d.openMaintenanceSessionOn(ctx, dsn)
+}
+
+// OpenMainSession opens the same kind of session on the main DSN, also when a
+// direct endpoint is configured: for a program that runs once beside the nodes
+// without a pool of its own, and has to see what theirs see. A transaction
+// pooler can stand in front of that DSN, so the caller SETs nothing for the
+// session. It would stay on the backend, for whoever is given that next.
+func (d *Database) OpenMainSession(ctx context.Context) (*sql.Conn, func(), error) {
+	dsn := ""
+	if d.config.dsn != nil {
+		dsn = *d.config.dsn
+	}
+	return d.openMaintenanceSessionOn(ctx, dsn)
+}
+
+func (d *Database) openMaintenanceSessionOn(ctx context.Context, dsn string) (*sql.Conn, func(), error) {
 	if d.config.maintenanceOpener == nil || dsn == "" {
 		return nil, nil, ErrMaintenanceSessionUnavailable
 	}
@@ -102,8 +124,26 @@ func OpenMaintenanceSessionDSN(ctx context.Context, dsn string) (*sql.Conn, func
 	return openMaintenanceSession(ctx, maintenanceSQLOpener(), "bun:pg", dsn)
 }
 
+// readDSN has opener make a pool of the DSN.
+func readDSN(opener SQLOpener, driverName, dsn string) (*sql.DB, error) {
+	return readable(func() (*sql.DB, error) { return opener(driverName, dsn) })
+}
+
+// readable is the pool or the connector that open makes of a DSN. That connects
+// nothing yet, so whatever goes wrong here is wrong with the DSN. The driver panics
+// at one that it cannot read.
+func readable[T any](open func() (T, error)) (made T, err error) {
+	defer func() {
+		if recover() != nil || err != nil {
+			var none T
+			made, err = none, ErrUnreadableDSN
+		}
+	}()
+	return open()
+}
+
 func openMaintenanceSession(ctx context.Context, opener SQLOpener, driverName, dsn string) (*sql.Conn, func(), error) {
-	db, err := opener(driverName, dsn)
+	db, err := readDSN(opener, driverName, dsn)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open maintenance session: %w", err)
 	}

@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 // SeedClientAccount installs a client account that already has its owner, for
@@ -32,8 +30,13 @@ import (
 func SeedClientAccount(t testing.TB, db *sql.DB, accountID, name, ownerID string, apps ...string) {
 	t.Helper()
 	if db == nil {
-		db = sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(DSN())))
-		t.Cleanup(func() { _ = db.Close() })
+		own, err := openPool(DSN())
+		if err != nil {
+			t.Fatalf("%v", err)
+			return
+		}
+		t.Cleanup(func() { _ = own.Close() })
+		db = own
 	}
 	const account = "v1:accounts:account"
 	const group = "v1:identity:group"

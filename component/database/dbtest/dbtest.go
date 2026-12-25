@@ -30,8 +30,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/database"
@@ -84,6 +82,18 @@ func EnsureSchema(ctx context.Context) (reachable bool, err error) {
 	return onceReachable, onceErr
 }
 
+// openPool opens a pool on what MEMQL_DATABASE_DSN names. The driver panics at a DSN
+// that it cannot read, and quotes it. That would put the password into the output of the
+// tests, so the error here names the variable and says no more of the DSN.
+func openPool(dsn string) (pool *sql.DB, err error) {
+	defer func() {
+		if recover() != nil {
+			pool, err = nil, fmt.Errorf("%s: %w", dsnEnv, database.ErrUnreadableDSN)
+		}
+	}()
+	return sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), nil
+}
+
 // ensureSchema creates and builds the process's database, and returns how to
 // drop it. It is EnsureSchema without the once, so its cases can be tested.
 func ensureSchema(ctx context.Context) (reachable bool, drop func(), err error) {
@@ -96,7 +106,10 @@ func ensureSchema(ctx context.Context) (reachable bool, drop func(), err error) 
 		return false, nil, nil
 	}
 
-	admin := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(server))), pgdialect.New())
+	admin, err := openPool(server)
+	if err != nil {
+		return false, nil, err
+	}
 	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	perr := admin.PingContext(pingCtx)
 	cancel()
@@ -180,11 +193,14 @@ func buildTables(ctx context.Context, dsn string) error {
 // dropDatabase drops the process's database from the server, closing whatever
 // connections the tests left open on it.
 func dropDatabase(server, name string) error {
-	admin := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(server))), pgdialect.New())
+	admin, err := openPool(server)
+	if err != nil {
+		return err
+	}
 	defer admin.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	_, err := admin.ExecContext(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
+	_, err = admin.ExecContext(ctx, `DROP DATABASE IF EXISTS `+name+` WITH (FORCE)`)
 	return err
 }
 
@@ -201,9 +217,13 @@ func EmptyDatabase(t testing.TB, purpose string) string {
 		Unreachable(t, purpose, server, fmt.Errorf("%s is unset", dsnEnv))
 		return ""
 	}
-	probe := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(server)))
+	probe, err := openPool(server)
+	if err != nil {
+		t.Fatalf("%s: %v", purpose, err)
+		return ""
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := probe.PingContext(ctx)
+	err = probe.PingContext(ctx)
 	cancel()
 	_ = probe.Close()
 	if err != nil {

@@ -2,12 +2,6 @@ package web
 
 import "net/http"
 
-// connectionsPage is what the page at /connections shows until its script has
-// asked the node for more.
-type connectionsPage struct {
-	Instance string
-}
-
 // handleConnections answers GET /connections with the page on which a person
 // sees which assistants can act as them, and ends one.
 //
@@ -19,5 +13,5 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.originOf(w, r); !ok {
 		return
 	}
-	s.render(w, r, http.StatusOK, "connections", connectionsPage{Instance: s.instanceName()})
+	s.render(w, r, http.StatusOK, "connections", waitingPage{s.instanceName()})
 }

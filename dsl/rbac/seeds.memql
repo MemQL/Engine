@@ -319,6 +319,15 @@ seed capability cap-owner-read-app-accounts-placement { roleSlug: "owner"  verb:
 @description("owner: the accounts placement part -- listing the people who are in no account and placing each one in the primary account or a client account.")
 seed capability cap-owner-execute-app-accounts-placement { roleSlug: "owner"  verb: "execute"  resourceType: "app:accounts/placement"  predefined: true }
 
+// ---- app:cluster/master-key -- where replacing the instance's master key stands ----
+//
+// THE OWNER ROLE ALONE: the answer names every credential the instance holds.
+// The masterKeyReplacement builtin declares this resource
+// (dsl/cluster/builtins.memql), and its handler asks for the owner's role as
+// well, so a role authored and given this part is told nothing.
+@description("owner: call masterKeyReplacement.")
+seed capability cap-owner-read-app-cluster-master-key { roleSlug: "owner"  verb: "read"  resourceType: "app:cluster/master-key"  predefined: true }
+
 // ---- app:settings/language -- the MemQL line the cluster speaks, and where its DSL still spells a deprecated form ----
 //
 // The languageStatus builtin declares this resource, so these rows are the

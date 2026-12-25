@@ -151,6 +151,10 @@ func (a *App) engineAndBus() {
 	accountRequired := memql.NewAccountRequiredRunner(a.engine, a.BunDB, a.Logger)
 	a.Dependencies = append(a.Dependencies, accountRequired)
 
+	// After the engine, as those before it: started after it and stopped before
+	// it.
+	a.replaceMasterKey()
+
 	// The seed materializer starts in the background once the engine is
 	// ready: the engine's database getter is live only then. Failures are
 	// logged and do not stop the start.

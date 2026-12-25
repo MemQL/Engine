@@ -17,6 +17,8 @@
 //	POST /auth/webauthn/login/finish    -- verify the assertion and mint an OAuth auth code (unauthenticated; memql#3407)
 //	POST /authorize/approve             -- finish an assistant's approval in the account the person picked (by its ticket)
 //	POST /connections/end               -- end one of a person's assistant connections (by the ticket of the page that lists them)
+//	POST /master-key/state              -- tell an owner where replacing the master key stands (by the ticket of that page)
+//	POST /master-key/start              -- begin to replace the master key for an owner (by the same ticket, in its first minutes)
 //	POST /device/code      -- RFC 8628 device authorization request (memql#3410)
 //
 // /.well-known/jwks.json is mounted by component/identity.Service
@@ -102,6 +104,11 @@ type Server struct {
 	// The node wires its engine's.
 	Accounts identity.AccountsFunc
 
+	// MasterKey replaces the instance's master key for the owner who asks for it on
+	// the page of this node (master_key.go). A server without it cannot say where that
+	// stands, and says so.
+	MasterKey MasterKey
+
 	// Now is the clock the codes of an assistant's approval, and the tickets of
 	// this node's own pages, expire by, and by which a sign-in is fresh enough to
 	// add another passkey. Nil is time.Now.
@@ -184,6 +191,11 @@ type Server struct {
 	// to audit at exactly the moment an operator needs to.
 	registerLimiter     *abuse.IPRateLimiter
 	registerLimiterOnce sync.Once
+
+	// masterKeyLimiter is how often a person may ask where replacing the master
+	// key stands (master_key.go), lazily built per-Server like those above.
+	masterKeyLimiter     *abuse.IPRateLimiter
+	masterKeyLimiterOnce sync.Once
 
 	// webauthnCeremonyValue is the relying party + challenge store the
 	// passkey routes use, derived once from Cfg.BaseURL. Built lazily
@@ -437,6 +449,12 @@ func (s *Server) Mount(mux *http.ServeMux) {
 		mux.HandleFunc("POST /authorize/approve", wrap(s.handleAssistantApprove))
 		mux.HandleFunc("POST /connections/end", wrap(s.handleEndConnection))
 	}
+
+	// The requests of the page on which an owner replaces the instance's master key
+	// (master_key.go). That page sends them too from its own origin alone, and it is
+	// there whether or not the instance accepts an assistant.
+	mux.HandleFunc("POST /master-key/state", wrap(s.ofMasterKeyPage(s.handleMasterKeyState)))
+	mux.HandleFunc("POST /master-key/start", wrap(s.ofMasterKeyPage(s.handleMasterKeyStart)))
 
 	if s.Logger != nil {
 		s.Logger.Info("identity HTTP routes mounted",

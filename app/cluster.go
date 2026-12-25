@@ -11,6 +11,7 @@ import (
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/node"
+	"github.com/MemQL/Engine/component/secret"
 	"github.com/MemQL/Engine/component/server"
 )
 
@@ -682,10 +683,16 @@ func deployProvider() string {
 }
 
 // wireNodeSelfStatus gives every role an authoritative stored heartbeat,
-// independent of gossip.
+// independent of gossip. The heartbeat says which master keys the node holds.
 func (a *App) wireNodeSelfStatus(identity *node.Identity, lifecycle *node.NodeLifecycle) *node.SelfStatusWriter {
 	writer := node.NewSelfStatusWriter(identity, lifecycle, a.engine, a.Logger)
 	if writer != nil {
+		writer.SetKeyReporter(func() secret.Marks {
+			// An unusable key is one the node does not hold, and its mark is
+			// empty: that is what the record has to say about it.
+			held, _ := secret.HeldKeys()
+			return held
+		})
 		a.Dependencies = append(a.Dependencies, writer)
 	}
 	return writer

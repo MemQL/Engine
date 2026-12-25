@@ -143,7 +143,7 @@ func openGatePool(opener SQLOpener, driverName, dsn string, size int) (*sql.DB, 
 	if size <= 0 {
 		size = gatePoolSize()
 	}
-	db, err := opener(driverName, dsn)
+	db, err := readDSN(opener, driverName, dsn)
 	if err != nil {
 		return nil, err
 	}

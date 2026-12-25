@@ -1,6 +1,7 @@
 package dbtest
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -136,6 +137,55 @@ func TestUnreachableSkipsOrFails(t *testing.T) {
 	}
 	if !strings.Contains(rec.msg, RequireDBEnv) {
 		t.Errorf("skip message must point at the opt-in: %s", rec.msg)
+	}
+}
+
+// TestTheTestSupportTellsNoDSNItCannotRead: a DSN with a slip of the pen in it ends the
+// tests with the name of the variable, and with nothing of the DSN. The driver panics at
+// such a DSN and quotes it, and the password would be in the output of the run.
+func TestTheTestSupportTellsNoDSNItCannotRead(t *testing.T) {
+	for slip, dsn := range map[string]string{
+		"a slash in the password":    "postgres://somebody:the/password/to/it@tables.example/main",
+		"a percent sign in it":       "postgres://somebody:the%password@tables.example/main",
+		"a mode that does not exist": "postgres://somebody:the-password@tables.example/main?sslmode=disabled",
+		"a socket without its path":  "unix://somebody:the-password@tables.example",
+	} {
+		for what, use := range map[string]func(testing.TB){
+			"EnsureSchema": func(tb testing.TB) {
+				if reachable, drop, err := ensureSchema(context.Background()); err != nil && !reachable && drop == nil {
+					tb.Fatalf("%v", err)
+				}
+			},
+			"the drop at the end": func(tb testing.TB) {
+				if err := dropDatabase(DSN(), "none"); err != nil {
+					tb.Fatalf("%v", err)
+				}
+			},
+			"EmptyDatabase":     func(tb testing.TB) { EmptyDatabase(tb, "an empty database") },
+			"SeedClientAccount": func(tb testing.TB) { SeedClientAccount(tb, nil, "an-account", "An account", "an-owner") },
+		} {
+			t.Run(slip+"/"+what, func(t *testing.T) {
+				t.Setenv(dsnEnv, dsn)
+				rec := &recordingTB{}
+				func() {
+					defer func() {
+						if fault := recover(); fault != nil {
+							t.Error("it panics")
+							rec.msg = fmt.Sprint(fault)
+						}
+					}()
+					use(rec)
+				}()
+				if !rec.failed || !strings.Contains(rec.msg, dsnEnv) {
+					t.Errorf("it does not end the test with the name of the variable (failed: %v)", rec.failed)
+				}
+				for _, part := range []string{"somebody", "password", "tables.example"} {
+					if strings.Contains(rec.msg, part) {
+						t.Errorf("it quotes the DSN (%s)", part)
+					}
+				}
+			})
+		}
 	}
 }
 

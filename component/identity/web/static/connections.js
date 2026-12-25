@@ -6,7 +6,7 @@
 // what the node answers, so it shows what is left and not what should be left.
 // Other people chose the names of the accounts: whatever a name holds, it is
 // written as text.
-import { accountName, failures, named, post, take, touchPasskey } from "./page.js";
+import { accountName, failures, named, paragraph, post, shown, take, touchPasskey, when } from "./page.js";
 
 const page = document.getElementById("connections");
 const heading = page.querySelector("h1");
@@ -17,25 +17,6 @@ const start = actions.querySelector("button");
 Object.assign(failures, {
 	invalid_ticket: "That took too long. Please show your connections again.",
 });
-
-function paragraph(...parts) {
-	const made = document.createElement("p");
-	made.append(...parts);
-	return made;
-}
-
-// shown is a time as the person's own browser writes times.
-const shown = (time) => new Date(time).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-// when says what happened at a time.
-function when(what, time) {
-	const at = document.createElement("time");
-	at.dateTime = time;
-	at.textContent = shown(time);
-	const made = paragraph(`${what} `, at);
-	made.className = "when";
-	return made;
-}
 
 // show puts the person's connections in place of what the page said. news is what
 // just happened to one.

@@ -20,6 +20,7 @@ import (
 
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/secret"
 	"github.com/MemQL/Engine/integrations/groups"
 )
 
@@ -534,6 +535,9 @@ func TestWhatElseAClientCallsKeepsToTheRules(t *testing.T) {
 		return
 	}
 	r := newRecordRules(t)
+	// A node in service holds a master key, and one that holds none cannot say where
+	// replacing it stands.
+	t.Setenv(secret.EnvMasterKey, madeUpKey(t))
 	r.arrange(t)
 	r.everybody(func(p *rulePerson) { p.everyRoute(t, "query currentUser()") }) // a session gets its account when somebody first asks
 	r.writesDown(t)

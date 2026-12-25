@@ -44,6 +44,7 @@ func TestThePageScriptWritesTextOnly(t *testing.T) {
 	for name, parts := range map[string][]string{
 		"connect.js":     {"textContent", "/authorize/approve"},
 		"connections.js": {"textContent", "/connections/end"},
+		"master-key.js":  {"textContent", "/master-key/state", "/master-key/start"},
 	} {
 		for _, part := range parts {
 			if !strings.Contains(scripts[name], part) {
@@ -55,9 +56,10 @@ func TestThePageScriptWritesTextOnly(t *testing.T) {
 
 // A name that somebody chose stands in an element of its own, which keeps the
 // direction of its characters to itself. Written into a sentence as text, it
-// could turn the words around it.
+// could turn the words around it. That goes for the name of a node, a table or a kind
+// of record as well.
 func TestNoScriptWritesANameIntoASentence(t *testing.T) {
-	intoText := regexp.MustCompile(`\$\{[^}]*\b(name|assistant|person|account)\b[^}]*\}`)
+	intoText := regexp.MustCompile(`\$\{[^}]*\b(name|assistant|person|account|node|kind|type)\b[^}]*\}`)
 	scripts := scripts(t)
 	for name, script := range scripts {
 		if found := intoText.FindString(script); found != "" {
@@ -68,6 +70,7 @@ func TestNoScriptWritesANameIntoASentence(t *testing.T) {
 		"page.js":        {`createElement("bdi")`, "append(named(name))"},
 		"connect.js":     {"named(person)", "named(asked.assistant)", "accountName("},
 		"connections.js": {"named(assistant)", "accountName("},
+		"master-key.js":  {"named(name)", "named(id)"},
 	} {
 		for _, part := range parts {
 			if !strings.Contains(scripts[name], part) {
@@ -200,6 +203,91 @@ func TestTheToolsPageComesBackWhenTheBrowserStaysOnIt(t *testing.T) {
 				t.Errorf("%s does not hold %q", name, part)
 			}
 		}
+	}
+}
+
+// WHAT THE PAGE OF THE MASTER KEY SAYS decides which key an owner throws away. What a
+// person does next is the node's own sentence, and the page adds only what it was told.
+// It never says itself that a key can go.
+func TestTheMasterKeysPageSaysNoMoreThanItWasTold(t *testing.T) {
+	script := scripts(t)["master-key.js"]
+	for what, want := range map[string]string{
+		"an answer that does not say where it stands is an error": "function show({ masterKey: is, nothingBegan }) {\n\tif (!is?.state) {\n\t\tthrow ",
+		"what stood under the old key is told once there was an end, and something was sealed again": "function underTheOldKey({ finishedAt, sealedAgain, credentials = [], counted = [] }) {\n" +
+			"\tif (!finishedAt || !(sealedAgain > 0)) {\n\t\treturn [];\n\t}\n",
+		"and it stands there whatever the state is": "\trenew(toReplace, underTheOldKey(is));\n",
+		"while something needs the old key, it says what that is and no more": "\tif (is.state === \"held\") {\n" +
+			"\t\tlines.push(list((is.heldBy ?? []).map((name) => aboutHolder(name, is))));\n\t}\n",
+		"both keys stand above the button that starts it": "\tif (is.state === \"ready\") {\n" +
+			"\t\tlines.push(paragraph(\"The key \", marked(is.from), \" goes, and \", marked(is.to), \" takes its place.\"));\n\t}\n",
+		"a node with one key stands there with its mark":             `return ["holds one key, ", marked(`,
+		"nobody can look again while a node keeps it from beginning": `if (is.state === "done" && !is.heldBy?.length) {`,
+		"those nodes are named":                                      "\tif (is.state === \"done\" && is.heldBy?.length) {\n",
+		"a start that has begun nothing says so":                     "renew(news, newsOf(is, nothingBegan));",
+		"and names the nodes that are in the way": "\tif (nothingBegan?.waitsFor?.length) {\n\t\treturn [\n" +
+			"\t\t\tparagraph(\"Nothing has begun: every node has to hold both keys first, in the same order. These are in the way:\"),\n" +
+			"\t\t\tlistOfNodes(nothingBegan.waitsFor, is),\n",
+		"a sign-in node with one key is asked where it stands now": "\t\t\t\tif (code === \"no_second_key\") {\n\t\t\t\t\task().then(",
+		"the list says until when it is there": "\tif (credentials.length) {\n\t\tparts.push(\n" +
+			"\t\t\tparagraph(\"Replace each of these where it comes from. Finish the list before you add another key: it is gone after that.\"),\n",
+		"what is only counted is nothing to replace": "\tif (counted.length) {\n\t\tparts.push(\n" +
+			"\t\t\tparagraph(credentials.length ? \"Sealed with the old key as well, by number:\" : \"Sealed with the old key, by number:\"),\n",
+		"when it is quiet, it says since when":                          `when("The work last made progress", is.quietSince)`,
+		"how far it is reads the same for one value and for a thousand": "`${sealedAgain.toLocaleString()} ${sealedAgain === 1 ? \"value\" : \"values\"} sealed again ",
+		"when somebody looks again, that is of every look":              "sealed again ${finishedAt ? \"in all\" : \"so far\"}.`",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("%s: master-key.js does not hold %q", what, want)
+		}
+	}
+	if n := strings.Count(script, "underTheOldKey("); n != 2 {
+		t.Errorf("master-key.js holds underTheOldKey %d times, want what it is and one use", n)
+	}
+	if made := regexp.MustCompile(`\bstate(:|\s*=[^=]|\s*(\?\?|\|\|))`).FindString(script); made != "" {
+		t.Errorf("master-key.js makes up a state: %s", made)
+	}
+	words := regexp.MustCompile(`(?m)^\s*//.*$`).ReplaceAllString(script, "")
+	if found := regexp.MustCompile(`(?i)\bcan (\w+ )?go\b|\btak(e|en|ing) (\w+ )*away\b|\bno longer need|\bremove (it|the)\b`).FindString(words); found != "" {
+		t.Errorf("master-key.js says itself that a key can go: %q", found)
+	}
+}
+
+// NOTHING STARTS WITHOUT A PRESS. The one request that starts it is in what the button
+// does, and no script presses a button for the person. One script sends a form, once, and
+// it is on the page for a tool (TestTheToolsPageHandsTheCodeOverInAForm).
+func TestTheMasterKeyIsReplacedByAPressAlone(t *testing.T) {
+	scripts := scripts(t)
+	const press = "\tbutton.onclick = () =>\n\t\ttake(\n\t\t\tasync () => {\n\t\t\t\tconst answer = await post(\"/master-key/start\", { ticket });\n"
+	if script := scripts["master-key.js"]; !strings.Contains(script, press) || strings.Count(script, "/master-key/start") != 1 {
+		t.Errorf("master-key.js does not ask for a start in this place alone: %q", press)
+	}
+	for name, script := range scripts {
+		if given := strings.Count(script, ".onclick = () =>"); given != strings.Count(script, "onclick") {
+			t.Errorf("%s does more with what a button does than to say it", name)
+		}
+		for _, presses := range []string{".click(", "dispatchEvent", "requestSubmit", ".submit("} {
+			if strings.Contains(script, presses) && (name != "tool.js" || presses != ".submit(") {
+				t.Errorf("%s holds %s", name, presses)
+			}
+		}
+	}
+}
+
+// NO COOKIE GOES ALONG AND NONE IS KEPT: these pages sign nobody in. One request does it
+// for all of them. And what a script was given, a ticket above all, stays in the memory
+// of its page.
+func TestNoScriptKeepsWhatItWasGiven(t *testing.T) {
+	scripts, requests := scripts(t), 0
+	for name, script := range scripts {
+		requests += strings.Count(script, "fetch(")
+		for _, keeps := range []string{`"include"`, `"same-origin"`, "document.cookie", "cookieStore", "localStorage", "sessionStorage", "indexedDB", "XMLHttpRequest", "sendBeacon", "EventSource", "WebSocket"} {
+			if strings.Contains(script, keeps) {
+				t.Errorf("%s holds %s", name, keeps)
+			}
+		}
+	}
+	if want := "await fetch(path, {\n\t\tmethod: \"POST\",\n\t\tcredentials: \"omit\",\n"; requests != 1 || !strings.Contains(scripts["page.js"], want) {
+		t.Errorf("the scripts send requests in %d places; want one alone, in page.js, that holds %q", requests, want)
 	}
 }
 

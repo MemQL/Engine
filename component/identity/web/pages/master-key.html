@@ -1,0 +1,18 @@
+{{define "master-key"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/master-key.js" type="module"></script>
+</head>
+<body>
+<main id="master-key">
+<h1>{{.Instance}}</h1>
+<p class="ask">The master key of this instance</p>
+<p>The secrets your apps store here, such as a mail connection or a repository's token, are sealed with one key. If somebody else may have it, an owner can replace it here. Nobody is signed out, and nothing stops.</p>
+<p class="actions">
+<button type="button">Show where it stands</button>
+</p>
+</main>
+</body>
+</html>
+{{end}}

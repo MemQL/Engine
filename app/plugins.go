@@ -85,5 +85,6 @@ func (a *App) pluginContext() memql.PluginContext {
 			return a.engine.ResolveSystemSecret(ctx, name)
 		},
 		AdmitSourceRow: memql.AdmitSourceRow,
+		SignInOrigin:   a.signInOrigin,
 	}
 }

@@ -51,7 +51,8 @@ package http
 //
 // An ASSISTANT's touch is begun and verified here like any other, and is
 // neither a sign-in nor the same auth code: assistant_connect.go. Nor is the
-// touch that shows a person their connections: assistant_connections.go.
+// touch that shows a person their connections (assistant_connections.go), or an
+// owner where replacing the instance's master key stands (master_key.go).
 
 import (
 	"bytes"
@@ -122,7 +123,8 @@ type WebAuthnLoginBeginRequest struct {
 
 	// Purpose names what the touch is for when it is not a sign-in for a
 	// client. "connections" shows the person what their assistants hold
-	// (assistant_connections.go). Any other is refused.
+	// (assistant_connections.go), and "master-key" shows an owner where replacing
+	// the instance's master key stands (master_key.go). Any other is refused.
 	Purpose string `json:"purpose,omitempty"`
 }
 
@@ -178,6 +180,14 @@ type WebAuthnLoginFinishResponse struct {
 	// when they hold nothing, and absent from every other answer. Ticket then ends
 	// any of them (POST /connections/end).
 	Connections []ConnectionView `json:"connections,omitzero"`
+
+	// MasterKey comes instead when the touch was begun for it, and its person is an
+	// owner of the instance: where replacing the master key stands, as the node's part
+	// in that says it (Server.MasterKey). Ticket then asks again and starts it
+	// (POST /master-key/state, POST /master-key/start). NothingBegan comes beside it
+	// after a start that has begun nothing.
+	MasterKey    any           `json:"masterKey,omitempty"`
+	NothingBegan *NothingBegan `json:"nothingBegan,omitempty"`
 }
 
 // passkeyLoginLimiter returns this Server's per-IP login limiter, built
@@ -234,7 +244,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		CodeChallengeMethod: strings.TrimSpace(body.CodeChallengeMethod),
 	}
 
-	if body.Purpose != "" && (body.Purpose != forConnections || !s.Cfg.AssistantsOn()) {
+	if body.Purpose != "" && !s.beginsFor(r, body.Purpose) {
 		// Refused and not ignored: a page that asked for something else than a
 		// sign-in must not be handed one.
 		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "unknown_purpose", nil)
@@ -261,9 +271,10 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	//  3. An ASSISTANT's, for a client the settings call one. It is held to
 	//     more than arm 1 and ends in an approval, not in a sign-in:
 	//     assistant_connect.go.
-	//  4. A person's CONNECTIONS, asked for by its purpose. It is for no
-	//     client and ends in a list, with neither code nor session:
-	//     assistant_connections.go.
+	//  4. One for another of this node's OWN PAGES, asked for by its purpose: a
+	//     person's connections (assistant_connections.go), or the instance's
+	//     master key (master_key.go). It is for no client and ends in what that
+	//     page shows, with neither code nor session.
 	//
 	// ARM 2 GRANTS STRICTLY LESS THAN ARM 1, which is why it is not a new
 	// boundary. The proof it demands is identical: a user-verified assertion
@@ -369,7 +380,12 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 
 // handleWebAuthnLoginFinish verifies the assertion, mints the auth code
 // and returns the client callback target.
+//
+// No cache keeps an answer of it: some hold a code or a ticket. That is said of the
+// refusals too, before anything is known of the passkey. Otherwise it would tell the
+// ones that must not be told apart (master_key.go).
 func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.requireSecureRequest(w, r) {
 		return
 	}
@@ -430,14 +446,18 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// A touch that was begun for the person's connections shows them those, and
-	// is never the sign-in below. A node of another release may have begun one for
-	// a purpose that this node does not know. That is refused: whatever it was
-	// taken for here, the page told the person something else.
+	// A touch that was begun for the person's connections, or for the instance's
+	// master key, shows them that, and is never the sign-in below. A node of another
+	// release may have begun one for a purpose that this node does not know. That is
+	// refused: whatever it was taken for here, the page told the person something
+	// else.
 	switch asserted.OAuth.Purpose {
 	case "":
 	case forConnections:
 		s.finishConnections(w, r, store, asserted)
+		return
+	case forMasterKey:
+		s.finishMasterKey(w, r, store, asserted)
 		return
 	default:
 		s.auditPasskey(r, "passkey_login_denied", strings.TrimSpace(asserted.Row.UserId), asserted.Row.ID,

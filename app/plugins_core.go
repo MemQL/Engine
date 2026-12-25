@@ -7,6 +7,9 @@ package app
 // A MemQL app outside the engine registers its plug-in the same way, from its
 // own package, and its program blank-imports that package beside this one.
 import (
+	// Master key: where replacing the instance's master key stands, for an
+	// owner. The work itself is the node's own (app/master_key.go).
+	_ "github.com/MemQL/Engine/component/masterkey"
 	// Retention: the sweep of the version lifetimes concepts declare, and the
 	// closed-chunk compaction that gives their space back.
 	_ "github.com/MemQL/Engine/component/retention"

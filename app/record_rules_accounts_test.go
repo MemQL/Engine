@@ -375,7 +375,8 @@ func (r *recordRules) stranger(p *rulePerson, statement string) string {
 
 // toldBesides are the fields of a row that a logic or a builtin may tell somebody to whom
 // the row's kind does not show it: who a person is, what the groups of an account are and
-// to whom an invitation to it went, and the card and the owner of each row of the
+// to whom an invitation to it went, the instance's domain, for its owner, in the address of
+// the page where they replace the master key, and the card and the owner of each row of the
 // instance's own account and of none, for whoever moves rows between accounts.
 func (r *recordRules) toldBesides(p *rulePerson, row *madeRow) []string {
 	account, _ := row.at("accountId").(string)
@@ -391,6 +392,8 @@ func (r *recordRules) toldBesides(p *rulePerson, row *madeRow) []string {
 		fields = []string{"name", "allowedApps"}
 	case row.kind.Name == invitationKind && account != "" && r.manages(p, account):
 		fields = []string{"inviteeEmail"}
+	case row.kind.Name == "v1:identity:clusterSettings" && p.role == "owner":
+		fields = []string{"domain"}
 	}
 	moves := r.holds[p.role+"/execute/app:accounts/move"] && row.kind.AccountScoped() && (account == "" || account == primaryAccount)
 	if card := row.kind.DisplayCard; moves && card != nil {

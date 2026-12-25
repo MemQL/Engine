@@ -73,6 +73,12 @@ spec:
                 secretKeyRef:
                   name: instance-secrets
                   key: MEMQL_MASTER_KEY
+            - name: MEMQL_MASTER_KEY_SECOND
+              valueFrom:
+                secretKeyRef:
+                  name: instance-secrets
+                  key: MEMQL_MASTER_KEY_SECOND
+                  optional: true
             - name: MEMQL_NODE_BOOTSTRAP_TOKEN
               valueFrom:
                 secretKeyRef:

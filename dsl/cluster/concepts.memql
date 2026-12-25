@@ -126,6 +126,7 @@ concept node {
   provider      string  @description("Cloud provider / deploy target backing this node, as the deploy driver names it (e.g. 'docker-local' for local Docker). Stamped at registration from the system.startup payload.")
   region        string  @description("Cloud region (e.g. 'us-central1') or 'local'. Stamped at registration from MEMQL_REGION.")
   mesh          object  @description("What this node hears of the cluster's broadcast events: its links -- each peer it holds a stream to and which side opened it (dialed, accepted, both) -- and its counts since it started (heard, duplicates, originated, relayed, dropped, hopLimited), with since and lastHeardAt (absent until the first event). receives is false only on identity, which takes no mesh events by design. Written by the node about itself on its one-minute heartbeat; another node recording this one's health leaves it as it was. Absent on a node that has not reported.")
+  keys          object  @description("The master keys this node holds, each by its mark: twelve characters that tell two keys apart and give nothing away. seals is the key it seals and opens stored secrets with (MEMQL_MASTER_KEY), opens the second one, which only opens (MEMQL_MASTER_KEY_SECOND); an empty mark is a key it does not hold. at is the lastSeen of the heartbeat that wrote them, and falls behind it when a later write does not say them. Written like mesh, by the node about itself. Absent on a node that has not reported.")
 }
 
 /// Definition of a node type and its expected capabilities.

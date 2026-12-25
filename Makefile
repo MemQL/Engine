@@ -85,6 +85,26 @@ local-up:
 local-down:
 	@bash scripts/local-instance.sh down
 
+.PHONY: local-key-new local-key-swap local-key-drop local-key-fetch
+
+## Replace the master key of the local instance (component/masterkey/MASTER_KEY.md):
+## give every node a new key, which comes first once each of them opens with both.
+local-key-new:
+	@bash scripts/local-instance.sh key-new
+
+## The way back before the old key is gone: let the two keys change places.
+local-key-swap:
+	@bash scripts/local-instance.sh key-swap
+
+## Take the second key away once it opens nothing. KEY=<mark> names it.
+local-key-drop:
+	@bash scripts/local-instance.sh key-drop
+
+## Bring the keys that the local instance uses into its state directory, when that is
+## from another day or has lost its node.env.
+local-key-fetch:
+	@bash scripts/local-instance.sh key-fetch
+
 ## Prove the owner claim and SDK query on a fresh local installation.
 test-local:
 	@GO="$(GO)" DB_IMAGE="$(DB_IMAGE)" bash scripts/test-local.sh

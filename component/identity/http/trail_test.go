@@ -156,10 +156,10 @@ func TestARefusedSignInIsOnTheTrailThoughTheSenderHangsUp(t *testing.T) {
 	}
 }
 
-// What a person approves or ends on the two pages of their assistants is done once
+// What a person approves, ends or starts on a page of the sign-in node is done once
 // the node begins to write it, and is on the trail once and with nothing beside it.
 // Their browser may be closed by then.
-func TestAnApprovalAndAnEndingAreOnTheTrailThoughTheSenderHangsUp(t *testing.T) {
+func TestWhatAPersonDoesOnAPageIsOnTheTrailThoughTheSenderHangsUp(t *testing.T) {
 	inTheirAccount := func(e *exchanging) sending { return e.touchesFor(e.ask) }
 	inOneTheyPicked := func(e *exchanging) sending {
 		e.accounts = []identity.AccountChoice{acme, bolt}
@@ -171,6 +171,12 @@ func TestAnApprovalAndAnEndingAreOnTheTrailThoughTheSenderHangsUp(t *testing.T) 
 		e.ask = WebAuthnLoginBeginRequest{Purpose: "connections"}
 		return e.asks("/connections/end", map[string]string{"ticket": e.ticket(e.connect()), "sessionId": session})
 	}
+	ofTheMasterKey := func(e *exchanging) sending {
+		e.changePerson(`{"role":"owner"}`)
+		e.node.MasterKey = &keyService{state: "ready", start: MasterKeyStart{From: "0123456789ab", To: "ba9876543210"}}
+		e.ask = WebAuthnLoginBeginRequest{Purpose: "master-key"}
+		return e.asks("/master-key/start", map[string]string{"ticket": e.ticket(e.connect())})
+	}
 	for name, tc := range map[string]struct {
 		ready         func(*exchanging) sending
 		moment, event string
@@ -181,6 +187,7 @@ func TestAnApprovalAndAnEndingAreOnTheTrailThoughTheSenderHangsUp(t *testing.T) 
 		"an ending, as soon as it is asked for":           {ofAConnection, "before query connectTicketByHash(", "assistant_connection_ended"},
 		"an ending, before it is written":                 {ofAConnection, "before mutation revokeAuthSession(", "assistant_connection_ended"},
 		"an ending, once it is written":                   {ofAConnection, "after mutation revokeAuthSession(", "assistant_connection_ended"},
+		"a new master key, as soon as it is asked for":    {ofTheMasterKey, "before query connectTicketByHash(", "master_key_replacement_started"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newExchanging(t)

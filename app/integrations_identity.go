@@ -294,6 +294,8 @@ func (a *App) integrationsIdentity() {
 		// Where a person may let an assistant work: the accounts the engine
 		// says they are in, the list every client shows them.
 		Accounts: a.accountChoices,
+		// What an owner starts and watches on the page at /master-key.
+		MasterKey: ownersMasterKey{a.masterKey},
 	}
 	// UPSTREAM FEDERATION. Wired unconditionally: both hooks are inert unless
 	// MEMQL_IDENTITY_OIDC_ENABLED is set, and the routes answer 404 without a
@@ -327,7 +329,8 @@ func (a *App) integrationsIdentity() {
 	}
 	svc.SetHTTPMounter(httpSrv)
 	// The pages an assistant sends a person to, and a tool on the person's own
-	// computer. They mount nothing where there is no web address to sign in at.
+	// computer, and the one on which an owner replaces the master key. They mount
+	// nothing where there is no web address to sign in at.
 	svc.SetWebMounter(&web.Server{Cfg: cfg, Doors: identity.Doors(), Logger: a.Logger})
 
 	// Personal access tokens. They live under the v1:identity:identity

@@ -374,7 +374,9 @@ account. `assistant_store.go` writes three kinds of row for that:
 - **The ticket** that keeps a page's place between two requests
   (`v1:identity:connectTicket`). It lives five minutes. A `connect` ticket
   finishes one approval and works once. A `connections` ticket lets the person
-  end their connections until it expires.
+  end their connections until it expires. The page where an owner replaces the
+  master key, which has nothing to do with an assistant, keeps a ticket of the
+  same kind for its own purpose (`http/master_key.go`).
 
 Each row keeps a SHA-256 digest, never the code, the token or the ticket.
 

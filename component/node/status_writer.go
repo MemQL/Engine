@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -40,6 +41,11 @@ type NodeStatusWriter struct {
 	// self identifies this local node so the writer can also persist its
 	// own lifecycle transitions (not just peer transitions). Optional.
 	self *Identity
+
+	// own is what a node says about itself, on the writer of the node's own row
+	// (SelfStatusWriter.own): a row that writer makes then says it from its
+	// first version. Nil on a writer of other nodes' rows, which cannot say it.
+	own func(lastSeen string) map[string]any
 }
 
 // NewNodeStatusWriter constructs a writer bound to the given engine.
@@ -159,8 +165,14 @@ func (w *NodeStatusWriter) persistHealthTransition(ctx context.Context, updateQu
 	}
 
 	// Row doesn't exist yet -> insert it carrying this transition's health so
-	// the next transition's update finds a row to read-merge.
-	createQuery, cerr := buildCreateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO)
+	// the next transition's update finds a row to read-merge. A node that makes
+	// its own row says in it what the update would have said: nobody should have
+	// to wait a heartbeat to read which keys a new node holds.
+	var own map[string]any
+	if w.own != nil {
+		own = w.own(lastSeenISO)
+	}
+	createQuery, cerr := buildCreateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO, own)
 	if cerr != nil {
 		return cerr
 	}
@@ -263,10 +275,11 @@ func ParseHealthLabel(s string) nodev1.NodeHealthStatus {
 // so status_writer_test.go can assert on the generated string without
 // spinning up the engine.
 //
-// mesh is the node's own delivery report (EventBridge.MeshReport().Wire(),
-// memql#5338), written only by the node about itself; nil leaves the stored
-// report as it was.
-func buildUpdateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO string, mesh map[string]any) (string, error) {
+// own is what the node says about itself, by argument name
+// (SelfStatusWriter.own): its delivery report (EventBridge.MeshReport().Wire(),
+// memql#5338) and the keys it holds. It is written only by the node about
+// itself; nil leaves what is stored of both as it was.
+func buildUpdateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO string, own map[string]any) (string, error) {
 	if strings.TrimSpace(nodeId) == "" {
 		return "", fmt.Errorf("status_writer: nodeId is required")
 	}
@@ -284,9 +297,7 @@ func buildUpdateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO st
 		"health":   health,
 		"lastSeen": lastSeenISO,
 	}
-	if mesh != nil {
-		args["mesh"] = mesh
-	}
+	maps.Copy(args, own)
 
 	rendered, err := renderNodeMutationArgs(args)
 	if err != nil {
@@ -301,8 +312,9 @@ func buildUpdateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO st
 // parser now rejects). Each value is JSON-encoded for safe escaping -- JSON
 // string escaping is exactly langparser.QuoteString's, so a control byte
 // renders as a \u escape the lexer decodes -- and an object value (the mesh
-// report) renders as an object literal. Keys sorted for a deterministic call
-// string; status_writer_test.go parses what this renders.
+// report, the marks of the node's keys) renders as an object literal. Keys
+// sorted for a deterministic call string; status_writer_test.go parses what
+// this renders.
 func renderNodeMutationArgs(args map[string]any) (string, error) {
 	keys := make([]string, 0, len(args))
 	for k := range args {
@@ -329,8 +341,9 @@ func renderNodeMutationArgs(args map[string]any) (string, error) {
 // read-merge update reports a missing row, this inserts the v1:cluster:node row
 // under the peer's NodeId carrying this transition's health, so health tracking
 // self-heals instead of wedging. Shares the createNode mutation the peer's own
-// registerNode uses, so the row shape is identical.
-func buildCreateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO string) (string, error) {
+// registerNode uses, so the row shape is identical. own is as in
+// buildUpdateNodeHealthCall.
+func buildCreateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO string, own map[string]any) (string, error) {
 	if strings.TrimSpace(nodeId) == "" {
 		return "", fmt.Errorf("status_writer: nodeId is required")
 	}
@@ -348,6 +361,7 @@ func buildCreateNodeHealthCall(nodeId, nodeType, address, health, lastSeenISO st
 		"health":   health,
 		"lastSeen": lastSeenISO,
 	}
+	maps.Copy(args, own)
 	rendered, err := renderNodeMutationArgs(args)
 	if err != nil {
 		return "", err

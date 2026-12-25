@@ -789,8 +789,9 @@ func TestAConnectTicketLivesFiveMinutes(t *testing.T) {
 	}
 }
 
-// THE LIST OF CONNECTIONS HAS A TICKET TOO. It names a person and no client,
-// and reading it, however often, does not use it up.
+// THE LIST OF CONNECTIONS HAS A TICKET TOO, and so has replacing the master key,
+// where one lives for an hour. Neither names a client, and reading one, however
+// often, does not use it up.
 func TestAConnectTicketMayNameNoClient(t *testing.T) {
 	store, _, db := standingReplica(t)
 	if store == nil {
@@ -798,16 +799,20 @@ func TestAConnectTicketMayNameNoClient(t *testing.T) {
 	}
 	_, person := limitPeople()
 	ctx := ContextWithSystemActor(context.Background())
-	whole := helperTicket(t, db, person)
-	in := ConnectTicketRow{ID: whole.ID, TicketHash: whole.TicketHash, Purpose: "connections",
-		UserId: whole.UserId, IdentityId: whole.IdentityId, ExpiresAt: whole.ExpiresAt}
-	if err := store.CreateConnectTicket(ctx, in); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		row, err := store.LookupConnectTicket(ctx, in.TicketHash)
-		if err != nil || row == nil || row.Purpose != "connections" || row.UserId != person || row.ClientId != "" || !row.ConsumedAt.IsZero() {
-			t.Fatalf("the ticket reads as %+v, %v", row, err)
+	for purpose, works := range map[string]time.Duration{"connections": ConnectTicketTTL, "master-key": time.Hour} {
+		whole := helperTicket(t, db, person)
+		in := ConnectTicketRow{ID: whole.ID, TicketHash: whole.TicketHash, Purpose: purpose,
+			UserId: whole.UserId, IdentityId: whole.IdentityId, ExpiresAt: time.Now().Add(works).UTC().Truncate(time.Microsecond)}
+		if err := store.CreateConnectTicket(ctx, in); err != nil {
+			t.Errorf("a ticket for %s: %v", purpose, err)
+			continue
+		}
+		want := in
+		want.ID = "v1:identity:connectTicket:" + in.ID
+		for range 2 {
+			if row, err := store.LookupConnectTicket(ctx, in.TicketHash); err != nil || row == nil || *row != want {
+				t.Errorf("the ticket for %s reads as %+v, %v; want %+v", purpose, row, err, want)
+			}
 		}
 	}
 }

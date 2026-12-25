@@ -61,9 +61,9 @@ type sessionRowInput struct {
 // the step before tolerates a failure, the caller asks whether the request is over.
 //
 // Every caller of createSessionRow goes on with it. So do an assistant's exchange, its
-// approval and the ending of its connection, a sign-out, and what records the use of
-// a passkey. A sign-out over a stream goes on in the same way
-// (component/grpc/auth_session_handlers.go).
+// approval and the ending of its connection, a start of replacing the master key, a
+// sign-out, and what records the use of a passkey. A sign-out over a stream goes on in
+// the same way (component/grpc/auth_session_handlers.go).
 func toItsEnd(r *http.Request) (*http.Request, context.CancelFunc) {
 	ctx, cancel := identity.ContextToItsEnd(r.Context())
 	return r.WithContext(ctx), cancel

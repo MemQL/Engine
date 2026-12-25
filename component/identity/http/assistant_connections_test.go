@@ -595,8 +595,8 @@ func TestAFailureShowsNoListAndEndsNothing(t *testing.T) {
 	require.Equal(t, 1, c.events("assistant_connection_ended"))
 }
 
-// The one purpose there is, asked for alone: it is no sign-in, so it names no
-// client, and it is there only where the instance accepts an assistant.
+// The purpose is asked for alone: it is no sign-in, so it names no client, and it is
+// there only where the instance accepts an assistant.
 func TestATouchIsBegunForConnectionsAlone(t *testing.T) {
 	c := newConnecting(t, acme)
 	alone := WebAuthnLoginBeginRequest{Purpose: "connections"}

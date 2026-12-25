@@ -44,6 +44,12 @@ type toolPage struct {
 	Cancel          string
 }
 
+// waitingPage is a page that says whose instance it is, and nothing else that it
+// does not say to everybody, until its script has asked the node for more.
+type waitingPage struct {
+	Instance string
+}
+
 // refusedPage is the page of a request that goes nowhere. Says is what the person
 // is told of it, and Reference is the one its line on the log has.
 type refusedPage struct {

@@ -28,7 +28,7 @@ func TestLocalInstanceRefusesUnownedClusterAndUnsafeName(t *testing.T) {
 			}
 			bin := t.TempDir()
 			// Model an existing container owned by someone else. Any removal is a failure.
-			docker := "#!/bin/sh\ncase \"$1\" in inspect) echo other;; *) exit 99;; esac\n"
+			docker := "#!/bin/sh\ncase \"$1\" in ps) printf 'NAMES install\\nk3d-sample-server-0 other\\n';; *) exit 99;; esac\n"
 			if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -51,13 +51,14 @@ func TestLocalInstanceRefusesUnownedClusterAndUnsafeName(t *testing.T) {
 
 func TestRemovingSharedClusterKeepsKeysForItsSurvivingDatabase(t *testing.T) {
 	state := t.TempDir()
-	for name, value := range map[string]string{"name": "sample", "owner": "match", "profile": "shared", "node.env": "fixture-key", "identity.env": "fixture-key"} {
+	for name, value := range map[string]string{"name": "sample", "owner": "match", "profile": "shared", "node.env": "FIXTURE=key", "identity.env": "FIXTURE=key"} {
 		if err := os.WriteFile(filepath.Join(state, name), []byte(value+"\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	bin := t.TempDir()
-	for name, script := range map[string]string{"docker": "echo match", "k3d": "exit 0"} {
+	// The cluster is asked first which keys it has. This one says that it has none.
+	for name, script := range map[string]string{"docker": "[ $1 = port ] && echo 127.0.0.1:1 || printf 'NAMES install\\nk3d-sample-server-0 match\\n'", "k3d": "exit 0", "kubectl": `echo '{"items": []}'`} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +71,7 @@ func TestRemovingSharedClusterKeepsKeysForItsSurvivingDatabase(t *testing.T) {
 	}
 	for _, name := range []string{"node.env", "identity.env"} {
 		b, err := os.ReadFile(filepath.Join(state, name))
-		if err != nil || string(b) != "fixture-key\n" {
+		if err != nil || string(b) != "FIXTURE=key\n" {
 			t.Errorf("lost %s", name)
 		}
 	}

@@ -117,6 +117,11 @@ type PluginContext struct {
 	// identity. A provider that needs row authorization must require the hook
 	// and call it on each selected source row before aggregating the results.
 	AdmitSourceRow func(ctx context.Context, node memorynodes.MemoryNode) bool
+
+	// SignInOrigin returns the public origin of the sign-in node's own pages for
+	// the instance's own people, such as https://identity.example.com, or "" on
+	// a node that does not know it.
+	SignInOrigin func(ctx context.Context) string
 }
 
 // PluginFactory constructs an IntegrationProvider from a PluginContext.

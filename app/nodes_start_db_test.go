@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,6 +27,8 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
+	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
@@ -35,6 +38,7 @@ import (
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/secret"
 	"github.com/MemQL/Engine/component/server"
 	"github.com/MemQL/Engine/integrations/groups"
 	"github.com/MemQL/Engine/sdk/go/client"
@@ -347,6 +351,7 @@ type freshInstance struct {
 	// signInHTTP and apiHTTP are where their HTTP servers listen, and apiStream
 	// where the API node serves its stream.
 	signInHTTP, apiHTTP, apiStream string
+	logs                           []*lockedBuffer // both nodes'
 }
 
 // startFreshInstance starts one, each node built by the builder its program's
@@ -365,6 +370,13 @@ type freshInstance struct {
 // self account, a starter nobody has configured. The claim then configures
 // that account as the owner's organization.
 func startFreshInstance(t *testing.T, ctx context.Context, why string, built ...func(*App)) *freshInstance {
+	t.Helper()
+	return startInstanceWith(t, ctx, why, slog.LevelInfo, nil, built...)
+}
+
+// startInstanceWith is startFreshInstance with settings of the test's own, which go
+// before those that the nodes get here, and with nodes that log from a level on.
+func startInstanceWith(t *testing.T, ctx context.Context, why string, level slog.Level, settings map[string]string, built ...func(*App)) *freshInstance {
 	t.Helper()
 	keepProcessState(t)
 	seed := make([]byte, 32)
@@ -387,19 +399,24 @@ func startFreshInstance(t *testing.T, ctx context.Context, why string, built ...
 	} {
 		t.Setenv(name, value)
 	}
+	i := &freshInstance{signInHTTP: loopbackAddress(t), apiHTTP: loopbackAddress(t)}
 	start := func(name string, build func(*slog.Logger, string, Overrides) *App) *App {
-		return startNode(t, ctx, name, func(logger *slog.Logger, version string, overrides Overrides) *App {
+		for setting, value := range settings {
+			t.Setenv(setting, value)
+		}
+		a, log := startNodeAt(t, ctx, name, level, func(logger *slog.Logger, version string, overrides Overrides) *App {
 			a := build(logger, version, overrides)
 			for _, do := range built {
 				do(a)
 			}
 			return a
 		})
+		i.logs = append(i.logs, log)
+		return a
 	}
 
 	// THE SIGN-IN NODE. The node type comes from MEMQL_NODE_TYPE, because a
 	// test binary carries no build tag.
-	i := &freshInstance{signInHTTP: loopbackAddress(t), apiHTTP: loopbackAddress(t)}
 	nodeEnv(t, "identity", i.signInHTTP)
 	i.signIn = start("sign-in", buildSignInNode)
 
@@ -428,6 +445,168 @@ func startFreshInstance(t *testing.T, ctx context.Context, why string, built ...
 	waitForStartupRow(t, ctx, db, "v1:cluster:cluster", "self")
 	waitForStartupRow(t, ctx, db, "v1:accounts:account", "self")
 	return i
+}
+
+// A NODE'S RECORD SAYS WHICH MASTER KEYS THE NODE HOLDS, IN EVERY VERSION IT HAS.
+//
+// Whoever replaces the instance's key goes by these records, and one that says
+// nothing is a node that may not hold the keys. So a node under an id nobody has
+// seen, as every new pod is, says it in the version that says it is ready, not
+// in its first heartbeat a minute later, and its registration, which writes the
+// same record right after, takes nothing away. A node that holds no key says
+// that as well. An unusable FIRST key stops nothing, as it never did.
+//
+// No key gets into the record or into the log the node was given, at any level.
+func TestANodeSaysWhichKeysItHoldsOnceItIsReady(t *testing.T) {
+	keepProcessState(t)
+	db := signInNodeAlone(t, "the keys a node holds")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+
+	first, second := madeUpKey(t), madeUpKey(t)
+	t.Setenv(secret.EnvMasterKey, first)
+	t.Setenv(secret.EnvSecondMasterKey, second)
+	marks, err := secret.HeldKeys()
+	require.True(t, err == nil && marks.Seals != "" && marks.Opens != "" && marks.Seals != marks.Opens, "two made-up keys have two marks")
+
+	for _, holding := range []struct {
+		what, first, second string
+		seals, opens        string
+	}{
+		{"two-keys", first, second, marks.Seals, marks.Opens},
+		{"one-key", first, "", marks.Seals, ""},
+		{"no-key", "", "", "", ""},
+		{"an-unusable-first-key", first[2:], second, "", marks.Opens},
+	} {
+		t.Run(holding.what, func(t *testing.T) {
+			t.Setenv(secret.EnvMasterKey, holding.first)
+			t.Setenv(secret.EnvSecondMasterKey, holding.second)
+			t.Setenv("MEMQL_NODE_ID", holding.what)
+			logs := &lockedBuffer{}
+			n, err := Start(ctx, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, n.Stop(context.Background())) })
+			// The role catalog is the process's, and the next node in it would
+			// refuse to start on the part that is seeded so far.
+			require.NoError(t, n.SeedsDone(ctx))
+
+			// The registration is the last write of a start.
+			deadline := time.Now().Add(time.Minute)
+			for startupRow(t, ctx, db, "v1:cluster:node", holding.what)["deploymentId"] != "local" {
+				require.True(t, time.Now().Before(deadline), "the node did not register itself")
+				time.Sleep(20 * time.Millisecond)
+			}
+			require.NoError(t, n.Stop(ctx))
+
+			var versions []memorynodes.MemoryNode
+			require.NoError(t, db.NewSelect().Model(&versions).Where("id = ?", "v1:cluster:node:"+holding.what).OrderExpr(`"createdAt"`).Scan(ctx))
+			var said []any
+			for _, version := range versions {
+				// First, so that no failure below can print a key.
+				for _, key := range []string{first, second} {
+					require.False(t, showsPartOf(string(version.Payload), key, 12), "the record shows part of a key")
+				}
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal(version.Payload, &payload))
+				said = append(said, payload["health"])
+				keys, _ := payload["keys"].(map[string]any)
+				require.Equal(t, map[string]any{"seals": holding.seals, "opens": holding.opens, "at": keys["at"]}, keys,
+					"version %d of the record, which says %v, does not name the node's keys", len(said), payload["health"])
+				if len(said) == 1 || len(said) == len(versions) {
+					require.Equal(t, payload["lastSeen"], keys["at"], "the node's own write, which says %v, does not say when it names its keys", payload["health"])
+				}
+			}
+			require.Equal(t, "healthy", said[0], "the record's first version is the one that says the node is ready")
+			require.Equal(t, "stopped", said[len(said)-1], "and its last the one that says it stopped")
+
+			for _, key := range []string{first, second} {
+				require.False(t, showsPartOf(logs.tail(1<<20), key, 12), "the node's log shows part of a key")
+			}
+		})
+	}
+}
+
+// A NODE DOES NOT START WITH A SECOND KEY IT CANNOT USE. It would run, and fail
+// at the first secret another node has sealed. In a rolling restart the nodes
+// that serve stay up instead, and the refusal says which setting is wrong and
+// nothing of what is in it.
+func TestANodeDoesNotStartWithAnUnusableSecondKey(t *testing.T) {
+	keepProcessState(t)
+	signInNodeAlone(t, "a second key that cannot be used")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	for _, nodeType := range []string{"identity", "bff"} {
+		for what, unusable := range map[string]string{
+			"a byte short":    madeUpKey(t)[2:],
+			"not hexadecimal": "xyz" + madeUpKey(t)[3:],
+		} {
+			t.Run(nodeType+", "+what, func(t *testing.T) {
+				nodeEnv(t, nodeType, loopbackAddress(t))
+				t.Setenv(secret.EnvMasterKey, madeUpKey(t))
+				t.Setenv(secret.EnvSecondMasterKey, unusable)
+				logs := &lockedBuffer{}
+				n, err := Start(ctx, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+				if n != nil {
+					require.NoError(t, n.Stop(ctx))
+				}
+				require.True(t, n == nil && err != nil, "the node started")
+
+				// First, so that no failure below can print it.
+				refusal := err.Error()
+				require.False(t, showsPartOf(refusal, unusable, 6), "the refusal shows part of what the setting holds")
+				require.False(t, showsPartOf(logs.tail(1<<20), unusable, 12), "the node's log shows part of what the setting holds")
+				require.Contains(t, refusal, secret.EnvSecondMasterKey, "the refusal does not name the setting")
+				require.NotContains(t, strings.ReplaceAll(refusal, secret.EnvSecondMasterKey, ""), "MEMQL_", "the refusal names another setting as well")
+			})
+		}
+	}
+}
+
+// signInNodeAlone gives this process what a sign-in node needs to start by
+// itself, on a database of its own, and returns a reader of that database which
+// outlives the node.
+func signInNodeAlone(t *testing.T, purpose string) *bun.DB {
+	t.Helper()
+	dsn := dbtest.EmptyDatabase(t, purpose)
+	seed := make([]byte, 32)
+	_, err := rand.Read(seed)
+	require.NoError(t, err)
+	for name, value := range map[string]string{
+		"MEMQL_SERVICE_NAME":              "memql",
+		"MEMQL_DATABASE_DSN":              dsn,
+		"MEMQL_DEPLOY_PROVIDER":           "docker-local",
+		"MEMQL_IDENTITY_ENABLED":          "true",
+		"MEMQL_IDENTITY_BASE_URL":         nodesIdentityOrigin,
+		"MEMQL_IDENTITY_SIGNING_KEY_B64":  base64.StdEncoding.EncodeToString(seed),
+		"MEMQL_IDENTITY_BRAND_NAME":       "Example Organization",
+		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN": "test",
+	} {
+		t.Setenv(name, value)
+	}
+	nodeEnv(t, "identity", loopbackAddress(t))
+	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn))), pgdialect.New())
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// madeUpKey is a master key of the test's own.
+func madeUpKey(t *testing.T) string {
+	t.Helper()
+	key := make([]byte, 32)
+	_, err := rand.Read(key)
+	require.NoError(t, err)
+	return hex.EncodeToString(key)
+}
+
+// showsPartOf says whether text holds size characters of value in a row.
+func showsPartOf(text, value string, size int) bool {
+	for i := 0; i+size <= len(value); i++ {
+		if strings.Contains(text, value[i:i+size]) {
+			return true
+		}
+	}
+	return false
 }
 
 // claimFreshOwner exercises the public setup and passkey registration routes.
@@ -631,8 +810,14 @@ type signedInTokens struct {
 // nodeEnv points the next node at its own addresses: its HTTP server, its
 // stream server and its mesh listener. It gives the node an id of its own, as
 // each program of a deployment has, so each writes its own node row.
+//
+// It holds no master key. The settings of whoever runs the tests may hold one,
+// and a node reads both when it starts: a test that needs a key sets it after
+// this.
 func nodeEnv(t *testing.T, nodeType, httpAddress string) {
 	t.Helper()
+	t.Setenv(secret.EnvMasterKey, "")
+	t.Setenv(secret.EnvSecondMasterKey, "")
 	t.Setenv("MEMQL_NODE_TYPE", nodeType)
 	t.Setenv("MEMQL_NODE_ID", "fresh-"+nodeType)
 	t.Setenv("MEMQL_SERVER_ADDRESS", httpAddress)
@@ -652,7 +837,13 @@ func startNode(t *testing.T, ctx context.Context, name string, build func(*slog.
 // startNodeLogging is startNode, and the node's log, for a test that reads it.
 func startNodeLogging(t *testing.T, ctx context.Context, name string, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
 	t.Helper()
-	a, logs := runNode(t, ctx, name, build)
+	return startNodeAt(t, ctx, name, slog.LevelInfo, build)
+}
+
+// startNodeAt is startNodeLogging with a node that logs from a level on.
+func startNodeAt(t *testing.T, ctx context.Context, name string, level slog.Level, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
+	t.Helper()
+	a, logs := runNodeAt(t, ctx, name, level, build)
 
 	// The start-up seeding runs beside the ready node. Start is idempotent
 	// and holds its lock for the whole sweep, so this returns once the
@@ -667,8 +858,14 @@ func startNodeLogging(t *testing.T, ctx context.Context, name string, build func
 // for a test that has something to ask in the meantime.
 func runNode(t *testing.T, ctx context.Context, name string, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
 	t.Helper()
+	return runNodeAt(t, ctx, name, slog.LevelInfo, build)
+}
+
+// runNodeAt is runNode with a node that logs from a level on.
+func runNodeAt(t *testing.T, ctx context.Context, name string, level slog.Level, build func(*slog.Logger, string, Overrides) *App) (*App, *lockedBuffer) {
+	t.Helper()
 	logs := &lockedBuffer{}
-	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the %s node's log:\n%s", name, logs.tail(80))

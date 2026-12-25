@@ -1,0 +1,33 @@
+// builtins.memql
+//
+// Where replacing the instance's master key stands, backed by the plug-in of the
+// part that replaces it (component/masterkey).
+//
+// WHO MAY CALL. An owner of the instance: the answer names every credential the
+// instance holds. The declaration asks for read on app:cluster/master-key, which
+// is seeded on the owner's role alone (dsl/rbac/seeds.memql), and the handler
+// asks for that role once more. So a role that somebody has made and given the
+// part is told nothing, and neither is an owner whose session is in a client
+// account. @requiresCapability rather than @requiresRank because a builtin takes
+// only the former.
+//
+// It is not cached: every call says how things stand then. It reads only. An
+// owner starts a replacement on the instance's own page, and nothing here does.
+
+/// Where replacing this instance's master key stands, for an owner. ONE row: state (one_key,
+/// not_ready, ready, running, held or done) and next, what a person does about it; page, the address
+/// of the instance's own page where an owner starts it, empty on a node that does not know it; from
+/// and to, the marks of the key that goes and of the one that takes its place (a mark names a key and
+/// gives nothing of it away); startedAt and pass, of the last replacement between these two;
+/// finishedAt, when one between them last came to its end, and sealedAgain, how many values all of
+/// them have sealed again; quietSince, when the work last made progress, only while it goes on and
+/// that is more than ten minutes ago; heldBy[], what stands in its way: tables, and nodes that do not
+/// hold both keys, or did not while the last pass ran, and when it is done the nodes that another
+/// start would wait for; gone[], those of these nodes that are not in service any more; nodes[],
+/// every node in service with the marks of the keys it says it holds; credentials[] (kind, name) and
+/// counted[] (kind, records), what stood under the key that goes, until one between other keys starts.
+@sdk
+@description("Where replacing this instance's master key stands, and what a person does next. For an owner of the instance alone. It starts nothing.")
+@executor("integration.masterkey.status")
+@requiresCapability("read", "app:cluster/master-key")
+builtin masterKeyReplacement { }

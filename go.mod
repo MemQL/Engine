@@ -16,6 +16,7 @@ require (
 	github.com/MemQL/Engine/component/grpc/gen v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/identity v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.8
+	github.com/MemQL/Engine/component/masterkey v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/memql v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/node v1.0.0-alpha.8
@@ -107,6 +108,7 @@ replace (
 	github.com/MemQL/Engine/component/language/annotations => ./component/language/annotations
 	github.com/MemQL/Engine/component/language/ast => ./component/language/ast
 	github.com/MemQL/Engine/component/language/dslclause => ./component/language/dslclause
+	github.com/MemQL/Engine/component/masterkey => ./component/masterkey
 	github.com/MemQL/Engine/component/memql => ./component/memql
 	github.com/MemQL/Engine/component/metadata => ./component/metadata
 	github.com/MemQL/Engine/component/metrics => ./component/metrics

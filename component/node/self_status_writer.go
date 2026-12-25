@@ -8,6 +8,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/secret"
 	"github.com/MemQL/Engine/core/common"
 	"github.com/MemQL/Engine/core/component"
 )
@@ -25,6 +26,7 @@ type SelfStatusWriter struct {
 	writeMu                   sync.Mutex
 	stateMu                   sync.Mutex
 	meshReport                func() MeshReport
+	keyReport                 func() secret.Marks
 	activeCancel              context.CancelFunc
 	stopped                   bool
 	stop                      chan struct{}
@@ -48,6 +50,7 @@ func newSelfStatusWriter(self *Identity, lifecycle *NodeLifecycle, engine Engine
 		logger = slog.Default()
 	}
 	w := &SelfStatusWriter{Component: comp, writer: NewNodeStatusWriter(engine, nil, logger), lifecycle: lifecycle, nodeID: self.ID, nodeType: string(self.Type), address: self.Address, interval: time.Minute, now: time.Now, stop: make(chan struct{}), terminalDone: make(chan struct{})}
+	w.writer.own = w.own
 	_ = w.ConfigureLifecycle(component.WithRunHook(w.run))
 	return w
 }
@@ -65,6 +68,41 @@ func (w *SelfStatusWriter) SetMeshReporter(fn func() MeshReport) {
 	w.stateMu.Lock()
 	w.meshReport = fn
 	w.stateMu.Unlock()
+}
+
+// SetKeyReporter gives the writer the marks of the keys this node holds: every
+// refresh then carries them onto the node's own v1:cluster:node row as its
+// `keys` object, as it carries the mesh report. They are read again each time,
+// and carry the refresh's own time beside them.
+func (w *SelfStatusWriter) SetKeyReporter(fn func() secret.Marks) {
+	if w == nil {
+		return
+	}
+	w.stateMu.Lock()
+	w.keyReport = fn
+	w.stateMu.Unlock()
+}
+
+// own is what this node says about itself in the write that gives lastSeen, each
+// under the name of the argument that carries it. Only the node can say it, and
+// nothing it has no reporter for is in it, so that a write leaves what is stored
+// of that as it was.
+//
+// The keys carry lastSeen as `at`: a write that does not say them leaves it
+// behind, and whoever reads them can tell that they are what the node once said.
+func (w *SelfStatusWriter) own(lastSeen string) map[string]any {
+	w.stateMu.Lock()
+	mesh, keys := w.meshReport, w.keyReport
+	w.stateMu.Unlock()
+	said := map[string]any{}
+	if mesh != nil {
+		said["mesh"] = mesh().Wire()
+	}
+	if keys != nil {
+		held := keys()
+		said["keys"] = map[string]any{"seals": held.Seals, "opens": held.Opens, "at": lastSeen}
+	}
+	return said
 }
 
 func (w *SelfStatusWriter) run(ctx context.Context, markStarted func()) error {
@@ -141,18 +179,13 @@ func (w *SelfStatusWriter) persistLocked(parent context.Context, terminal bool) 
 		return nil
 	}
 	w.activeCancel = cancel
-	report := w.meshReport
 	w.stateMu.Unlock()
 	defer func() { w.stateMu.Lock(); w.activeCancel = nil; w.stateMu.Unlock() }()
 	// Observers run outside the lifecycle lock and may reach us out of order.
 	// Always sample the actual current state after entering write serialization.
 	health := HealthLabel(w.lifecycle.Health())
 	at := w.now().UTC().Format(time.RFC3339)
-	var mesh map[string]any
-	if report != nil {
-		mesh = report().Wire()
-	}
-	query, err := buildUpdateNodeHealthCall(w.nodeID, w.nodeType, w.address, health, at, mesh)
+	query, err := buildUpdateNodeHealthCall(w.nodeID, w.nodeType, w.address, health, at, w.own(at))
 	if err != nil {
 		return err
 	}

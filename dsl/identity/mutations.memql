@@ -801,14 +801,14 @@ mutation authCode createAssistantAuthCode {
 // ===================
 //
 // Persists a v1:identity:connectTicket row once a person's passkey has
-// answered a page that deals with assistants and the page needs one more
-// request of them. The concept says what each purpose holds; a `connections`
-// ticket names no client and no request.
+// answered a page and the page needs one more request of them. The concept
+// says what each purpose holds; only a `connect` ticket names a client and a
+// request.
 //
 // Arguments:
 //   ticketId            (string)            - Ticket node ID
 //   ticketHash          (string)            - SHA-256 hex of the plain ticket; primary lookup key
-//   purpose             (string)            - "connect" | "connections"
+//   purpose             (string)            - "connect" | "connections" | "master-key"
 //   clientId            (string, optional)  - connect: the registered client of the request
 //   redirectURI         (string, optional)  - connect: its callback
 //   state               (string, optional)  - connect: its state value
@@ -817,10 +817,10 @@ mutation authCode createAssistantAuthCode {
 //   resource            (string, optional)  - connect: the address it asks to work at
 //   userId              (string)            - v1:identity:user.id of the person
 //   identityId          (string)            - v1:identity:identity.id of the passkey they used
-//   expiresAt           (string)            - Absolute expiration (five minutes after creation)
+//   expiresAt           (string)            - Absolute expiration (five minutes after creation, an hour for master-key)
 //
 
-/// Issue a ticket for the next request of a page that deals with assistants.
+/// Issue a ticket for the next request of a page that a passkey has answered.
 ///
 /// Scoping it to actor.userId is not the fix, for createAssistantAuthCode's reason: the page starts
 /// no session, and the person is the one whose passkey was used.
@@ -829,7 +829,7 @@ mutation connectTicket createConnectTicket {
   args {
     ticketId             string!
     ticketHash           string!
-    purpose              enum("connect", "connections")!
+    purpose              enum("connect", "connections", "master-key")!
     clientId             string
     redirectURI          string
     state                string

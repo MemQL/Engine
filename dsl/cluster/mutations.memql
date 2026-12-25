@@ -100,6 +100,11 @@ mutation node createNode {
     deploymentId  string
     provider      string
     region        string
+    /// The node's own delivery report, when the node makes its own row: see updateNodeHealth. A
+    /// write that omits it keeps the stored one.
+    mesh          object
+    /// The marks of the keys the node holds, sent and kept like `mesh`.
+    keys          object
   }
   insert {
     // Per-part hashing, no separator. Joining the raw parts with ":" would
@@ -119,6 +124,8 @@ mutation node createNode {
     deploymentId: args.deploymentId ?? ""
     provider: args.provider ?? ""
     region: args.region ?? ""
+    args.mesh
+    args.keys
   }
 }
 
@@ -166,9 +173,11 @@ mutation node updateNodeHealth {
     health    string!
     lastSeen  string!
     mesh      object
+    /// The marks of the keys the node holds. Sent as `mesh` is: by the node about itself alone.
+    keys      object
   }
   update {
-    accept { id, health, lastSeen, mesh }
+    accept { id, health, lastSeen, mesh, keys }
   }
 }
 

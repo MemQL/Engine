@@ -208,7 +208,8 @@ func withoutAssistants() map[string]*Server {
 
 // The page of a person's connections is there while the instance accepts an
 // assistant. The route of the connect page is there for the tools as well, and so are
-// the files of the pages. It tells an assistant that it is not allowed to connect.
+// the files of the pages. It tells an assistant that it is not allowed to connect. The
+// page about the instance's own key is no assistant's, and is there all the same.
 func TestWhatIsForAssistantsIsAbsentWhenTheyAreOff(t *testing.T) {
 	for name, s := range withoutAssistants() {
 		if w := get(s, issuerHost, "/connections"); w.Code != http.StatusNotFound {
@@ -217,6 +218,9 @@ func TestWhatIsForAssistantsIsAbsentWhenTheyAreOff(t *testing.T) {
 		if w := get(s, issuerHost, authorize(t, "")); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "This app is not allowed to connect here.") {
 			t.Errorf("%s: an assistant gets a %d, want the 400 page:\n%s", name, w.Code, w.Body)
 		}
+		if w := get(s, issuerHost, "/master-key"); w.Code != http.StatusOK {
+			t.Errorf("%s: GET /master-key = %d, want 200", name, w.Code)
+		}
 	}
 }
 
@@ -224,7 +228,8 @@ func TestWhatIsForAssistantsIsAbsentWhenTheyAreOff(t *testing.T) {
 func TestThereAreNoPagesWithNowhereToSignIn(t *testing.T) {
 	s := testServer(helper)
 	s.Cfg.BaseURL = "ftp://" + issuerHost
-	for _, target := range []string{authorize(t, ""), authorizeTool(t, ""), "/connections", "/assistant/static/connect.js", "/assistant/static/tool.js", "/assistant/static/pages.css"} {
+	for _, target := range []string{authorize(t, ""), authorizeTool(t, ""), "/connections", "/master-key",
+		"/assistant/static/connect.js", "/assistant/static/tool.js", "/assistant/static/master-key.js", "/assistant/static/pages.css"} {
 		if w := get(s, issuerHost, target); w.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", target, w.Code)
 		}
@@ -457,6 +462,8 @@ func TestEveryAnswerHasTheHeadersOfAPage(t *testing.T) {
 		"a tool, on to the issuer":        {doorHost, authorizeTool(t, ""), 302, nowhere},
 		"the connections":                 {issuerHost, "/connections", 200, nowhere},
 		"the connections, else":           {"id.memql.ghost.test", "/connections", 404, nowhere},
+		"the master key":                  {issuerHost, "/master-key", 200, nowhere},
+		"the master key, else":            {doorHost, "/master-key", 404, nowhere},
 		"the script":                      {issuerHost, "/assistant/static/connect.js", 200, nowhere},
 		"no such file":                    {issuerHost, "/assistant/static/else.js", 404, nowhere},
 	} {
@@ -489,10 +496,11 @@ func TestPagesHoldNothingInline(t *testing.T) {
 	scripts := regexp.MustCompile(`(?i)<script[^>]*>([^<]*)`)
 	links := regexp.MustCompile(`(?:src|<link rel="stylesheet" href)="([^"]+)"`)
 	for name, target := range map[string]string{
-		"the connect page":     authorize(t, ""),
-		"the page for a tool":  authorizeTool(t, ""),
-		"a refusal":            authorize(t, "client_id=x"),
-		"the connections page": "/connections",
+		"the connect page":      authorize(t, ""),
+		"the page for a tool":   authorizeTool(t, ""),
+		"a refusal":             authorize(t, "client_id=x"),
+		"the connections page":  "/connections",
+		"the master key's page": "/master-key",
 	} {
 		s := testServer(helper)
 		body := get(s, issuerHost, target).Body.String()
@@ -520,6 +528,7 @@ func TestStaticFilesHaveTheirTypes(t *testing.T) {
 	for file, want := range map[string]string{
 		"connect.js":     "text/javascript; charset=utf-8",
 		"connections.js": "text/javascript; charset=utf-8",
+		"master-key.js":  "text/javascript; charset=utf-8",
 		"page.js":        "text/javascript; charset=utf-8",
 		"tool.js":        "text/javascript; charset=utf-8",
 		"pages.css":      "text/css; charset=utf-8",

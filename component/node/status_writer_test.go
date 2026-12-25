@@ -94,7 +94,7 @@ func TestBuildUpdateNodeHealthCall_MeshReportParses(t *testing.T) {
 		LastHeardAt: time.Date(2026, 9, 22, 10, 41, 2, 0, time.UTC),
 	}
 	call, err := buildUpdateNodeHealthCall("bff-1", "bff", "10.0.0.7:50062", "healthy",
-		"2026-09-22T10:41:30Z", report.Wire())
+		"2026-09-22T10:41:30Z", map[string]any{"mesh": report.Wire()})
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -118,7 +118,7 @@ func TestBuildUpdateNodeHealthCall_MeshReportParses(t *testing.T) {
 // peer-transition write leaves the stored report where it was.
 func TestBuildUpdateNodeHealthCall_MeshAbsences(t *testing.T) {
 	fresh := MeshReport{Receives: true, Since: time.Date(2026, 9, 22, 10, 0, 0, 0, time.UTC)}
-	call, err := buildUpdateNodeHealthCall("bff-2", "bff", "a:1", "healthy", "2026-09-22T10:00:30Z", fresh.Wire())
+	call, err := buildUpdateNodeHealthCall("bff-2", "bff", "a:1", "healthy", "2026-09-22T10:00:30Z", map[string]any{"mesh": fresh.Wire()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -109,7 +109,7 @@ func TestPersist_NonTransientNoRetry(t *testing.T) {
 }
 
 func TestBuildCreateNodeHealthCall(t *testing.T) {
-	got, err := buildCreateNodeHealthCall("n4", "identity", "addr:4", "offline", "2026-06-19T00:00:00Z")
+	got, err := buildCreateNodeHealthCall("n4", "identity", "addr:4", "offline", "2026-06-19T00:00:00Z", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -121,7 +121,7 @@ func TestBuildCreateNodeHealthCall(t *testing.T) {
 			t.Errorf("expected %s in %q", needle, got)
 		}
 	}
-	if _, err := buildCreateNodeHealthCall("", "identity", "a", "healthy", "t"); err == nil {
+	if _, err := buildCreateNodeHealthCall("", "identity", "a", "healthy", "t", nil); err == nil {
 		t.Error("expected error when nodeId empty")
 	}
 }

@@ -43,7 +43,7 @@ func TestAHolderKilledMidBuildIsRecoveredOnceItsStatementEnds(t *testing.T) {
 		return
 	}
 
-	db, admin, schema := migrationLockDB(t, time.Second)
+	db, admin, schema := migrationLockDB(t)
 	ctx := context.Background()
 	table, index := schema+"_nodes", "lock_"+schema[len("migration_lock_"):]+"_idx"
 	migrations := indexMigration(t, db, table, index)
@@ -56,9 +56,8 @@ func TestAHolderKilledMidBuildIsRecoveredOnceItsStatementEnds(t *testing.T) {
 
 	hooks := 0
 	hook := func(context.Context, *bun.DB, *slog.Logger) error { hooks++; return nil }
-	attempt := func(timeoutMs int) *Database {
+	attempt := func() *Database {
 		runner := lockedMigrationRunner(t, schema, migrations)
-		runner.config.migrationTimeoutMs = timeoutMs
 		runner.config.postMigrationHooks = []PostMigrationHook{hook}
 		runner.runMigrations(ctx, db)
 		return runner
@@ -104,7 +103,7 @@ func TestAHolderKilledMidBuildIsRecoveredOnceItsStatementEnds(t *testing.T) {
 
 	// Another replica, while the dead holder's statement runs: it must not start
 	// a second build beside it.
-	other := attempt(2500)
+	other := attempt()
 	if !errors.Is(other.MigrationError(), ErrMigrationLockHeld) {
 		t.Fatalf("an attempt beside the dead holder's running build was not refused as a held lock: %v", other.MigrationError())
 	}
@@ -120,7 +119,7 @@ func TestAHolderKilledMidBuildIsRecoveredOnceItsStatementEnds(t *testing.T) {
 		func() string { return "the dead holder's backend never exited" })
 
 	// The next attempt migrates on its own: no operator, no row cleared by hand.
-	last := attempt(30000)
+	last := attempt()
 	if err := last.MigrationError(); err != nil {
 		t.Fatalf("the attempt after the dead holder's statement ended did not recover: %v", err)
 	}

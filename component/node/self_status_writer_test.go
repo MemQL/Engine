@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -9,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	langparser "github.com/MemQL/Engine/component/language/parser"
 	nodev1 "github.com/MemQL/Engine/component/node/gen"
+	"github.com/MemQL/Engine/component/secret"
 )
 
 func TestSelfStatusWriterRefreshesEveryRoleWithCurrentLifecycle(t *testing.T) {
@@ -227,5 +230,83 @@ func TestSelfStatusWriterCarriesTheMeshReport(t *testing.T) {
 	require.NotContains(t, queries[0], "mesh", "no reporter, no mesh argument: the stored report stands")
 	for _, needle := range []string{`mesh: {`, `"heard":1`, `"receives":true`, `"node":"bff-a"`, `"via":"dialed"`} {
 		require.Contains(t, queries[1], needle)
+	}
+}
+
+// THE HEARTBEAT SAYS WHICH KEYS THE NODE HOLDS, AND WHEN. Every write names them
+// by their marks, as they are at that moment, with the time it gives as lastSeen
+// beside them. A node that holds none says that too: two empty marks, which is
+// not the silence of a node that cannot say.
+func TestSelfStatusWriterCarriesTheKeysItHolds(t *testing.T) {
+	engine := &stubExecutor{}
+	writer := newSelfStatusWriter(&Identity{ID: "bff-1", Type: NodeTypeBFF, Address: "bff-1:50062"}, NewNodeLifecycle(), engine, testLogger())
+	writer.now = clockOfMinutes()
+	require.NoError(t, writer.refresh(context.Background()))
+
+	var held secret.Marks
+	writer.SetKeyReporter(func() secret.Marks { return held })
+	require.NoError(t, writer.refresh(context.Background()))
+	held = secret.Marks{Seals: "0123456789ab", Opens: "ba9876543210"}
+	require.NoError(t, writer.refresh(context.Background()))
+
+	queries := engine.snapshot()
+	require.Len(t, queries, 3)
+	require.NotContains(t, queries[0], "keys", "no reporter, no keys argument: the stored marks stand")
+	require.Contains(t, queries[1], `lastSeen: "2026-09-09T06:01:00Z"`)
+	require.Contains(t, queries[1], `keys: {"at":"2026-09-09T06:01:00Z","opens":"","seals":""}`)
+	require.Contains(t, queries[2], `lastSeen: "2026-09-09T06:02:00Z"`)
+	require.Contains(t, queries[2], `keys: {"at":"2026-09-09T06:02:00Z","opens":"ba9876543210","seals":"0123456789ab"}`)
+	for _, query := range queries {
+		_, err := langparser.ParseExpression("mutation " + query)
+		require.NoError(t, err, "the rendered heartbeat does not parse: %s", query)
+	}
+}
+
+// clockOfMinutes is a clock that is a minute later each time it is read, so that
+// two readings of it cannot pass for one.
+func clockOfMinutes() func() time.Time {
+	at := time.Date(2026, 9, 9, 5, 59, 0, 0, time.UTC)
+	return func() time.Time {
+		at = at.Add(time.Minute)
+		return at
+	}
+}
+
+// A NODE SAYS WHAT IT HAS TO SAY IN THE FIRST VERSION OF ITS RECORD. A node that
+// starts under a new id finds no record, and makes one: with its report and its
+// marks in it, not a heartbeat later. A record one node makes for another has
+// neither, because nobody but the node itself knows them.
+func TestARecordANodeMakesOfItselfSaysWhatItHearsAndHolds(t *testing.T) {
+	noRecord := func(_ int, query string) error {
+		if strings.HasPrefix(query, "updateNodeHealth") {
+			return fmt.Errorf(`update(): no existing row for concept "v1:cluster:node" id "bff-1" (use insert() to create)`)
+		}
+		return nil
+	}
+
+	own := &scriptedExecutor{errAt: noRecord}
+	writer := newSelfStatusWriter(&Identity{ID: "bff-1", Type: NodeTypeBFF, Address: "bff-1:50062"}, NewNodeLifecycle(), own, testLogger())
+	writer.now = clockOfMinutes()
+	writer.SetMeshReporter(func() MeshReport { return MeshReport{Receives: true, Heard: 7} })
+	writer.SetKeyReporter(func() secret.Marks { return secret.Marks{Seals: "0123456789ab"} })
+	require.NoError(t, writer.refresh(context.Background()))
+	calls := own.snapshot()
+	require.Len(t, calls, 2, "the update that finds no record, and the insert: no third write")
+	require.True(t, strings.HasPrefix(calls[1], "createNode("), calls[1])
+	require.Contains(t, calls[1], `lastSeen: "2026-09-09T06:00:00Z"`)
+	require.Contains(t, calls[1], `keys: {"at":"2026-09-09T06:00:00Z","opens":"","seals":"0123456789ab"}`)
+	require.Contains(t, calls[1], `mesh: {`)
+	require.Contains(t, calls[1], `"heard":7`)
+
+	other := &scriptedExecutor{errAt: noRecord}
+	update, err := buildUpdateNodeHealthCall("bff-1", "bff", "bff-1:50062", "offline", "2026-09-22T10:00:30Z", nil)
+	require.NoError(t, err)
+	require.NoError(t, newTestWriter(other).persistHealthTransition(context.Background(), update, "bff-1", "bff", "bff-1:50062", "offline", "2026-09-22T10:00:30Z"))
+	calls = other.snapshot()
+	require.Len(t, calls, 2)
+	require.True(t, strings.HasPrefix(calls[1], "createNode("), calls[1])
+	for _, call := range calls {
+		require.NotContains(t, call, "keys")
+		require.NotContains(t, call, "mesh")
 	}
 }

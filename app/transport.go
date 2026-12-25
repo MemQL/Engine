@@ -14,6 +14,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/identity/webauthn"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/server"
 	"github.com/MemQL/Engine/component/server/memqlws"
@@ -331,6 +332,12 @@ func (a *App) publicIdentityBaseURL(ctx context.Context) string {
 		return ""
 	}
 	return "https://identity." + domain
+}
+
+// signInOrigin is where the sign-in node draws its own pages for the instance's own
+// people, as an address without a path, or "" where this node does not know that.
+func (a *App) signInOrigin(ctx context.Context) string {
+	return webauthn.SignInOrigin(a.publicIdentityBaseURL(ctx), "")
 }
 
 // registrationPolicy resolves the instance's registration mode and its domain

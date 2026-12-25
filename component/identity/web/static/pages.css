@@ -54,12 +54,18 @@ h1 {
 	font-weight: 600;
 }
 
-p {
+p,
+main > div {
 	margin: 0 0 1rem;
 }
 
 p:last-child {
 	margin-bottom: 0;
+}
+
+h2 {
+	margin: 1.5rem 0 0.5rem;
+	font-size: 1rem;
 }
 
 .ask {
@@ -152,6 +158,21 @@ li .failure {
 	grid-column: 1 / -1;
 }
 
+/* A list of names has one line for each, and nothing to press. */
+.names {
+	gap: 0.5rem;
+}
+
+.names li {
+	display: block;
+	padding: 0;
+	border: 0;
+}
+
+.names + p {
+	margin-top: 1rem;
+}
+
 li .failure {
 	margin-top: 0.5rem;
 	color: var(--failure);
@@ -165,8 +186,13 @@ li button {
 	color: var(--text);
 }
 
-time {
-	display: inline-block; /* so that a line breaks before a date, and not in it */
+time,
+code {
+	display: inline-block; /* so that a line breaks before a date or a key's mark, and not in it */
+}
+
+code {
+	font-family: ui-monospace, monospace;
 }
 
 small {
@@ -179,6 +205,10 @@ small {
 	display: grid;
 	gap: 0.75rem;
 	margin-top: 1.5rem;
+}
+
+.actions:empty {
+	display: none;
 }
 
 button,

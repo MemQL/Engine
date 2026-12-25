@@ -228,7 +228,7 @@ func (d *Database) openMigrationSession(ctx context.Context) (*migrationSession,
 	if d.config.migrationConnector == nil || dsn == "" {
 		return nil, errNoMigrationSession
 	}
-	connector, err := d.config.migrationConnector(dsn)
+	connector, err := readable(func() (driver.Connector, error) { return d.config.migrationConnector(dsn) })
 	if err != nil {
 		return nil, err
 	}

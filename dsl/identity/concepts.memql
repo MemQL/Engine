@@ -207,14 +207,16 @@ concept authCode {
 }
 
 /// A ticket that keeps a page's place between two of its requests, when a person deals with an
-/// assistant. The person's passkey answered the first request. The ticket carries that answer to the
-/// next, so the browser only has to name an account or a session.
+/// assistant or replaces the instance's master key. The person's passkey answered the first request.
+/// The ticket carries that answer to the next, so the browser only has to name an account or a session.
 ///
-/// Its purpose is one of two. A `connect` ticket holds an authorization request that still needs the
+/// Its purpose is one of three. A `connect` ticket holds an authorization request that still needs the
 /// person's choice of account. It holds all the request asked for, so nothing the browser sends back
 /// can change it, and it is used up (consumedAt) when the code is issued. A `connections` ticket
 /// lets the person end their connections for as long as it lives, and is never used up. Either lives
-/// five minutes. The page holds the plain ticket; only its SHA-256 hex digest lands here.
+/// five minutes. A `master-key` ticket lets an owner replace the instance's master key and watch that
+/// end. It lives an hour, starts the work in its first five minutes only, and is never used up. The
+/// page holds the plain ticket; only its SHA-256 hex digest lands here.
 //
 // @serverWritten: a ticket names the person it acts for, so making one is approving in their name.
 // The annotation refuses a bare insert as well as the mutations, whatever the caller's role.
@@ -230,7 +232,7 @@ concept authCode {
 @belongsTo(cluster)
 concept connectTicket {
   ticketHash          string!  @description("SHA-256 hex digest of the plain ticket, and the key it is looked up by. The plain ticket is in the page's memory and nowhere else.")
-  purpose             enum("connect", "connections")!  @description("What the ticket is good for. connect = finishing one authorization request, once an account is picked. connections = ending the person's own connections. A request that needs one kind refuses the other.")
+  purpose             enum("connect", "connections", "master-key")!  @description("What the ticket is good for. connect = finishing one authorization request, once an account is picked. connections = ending the person's own connections. master-key = replacing the instance's master key, for an owner. A request that needs one kind refuses the others.")
   clientId            string  @description("connect: the registered client the request came from.")
   redirectURI         string  @description("connect: the callback the code goes to, already matched against the client's own.")
   state               string  @description("connect: the client's state value, echoed back to it on the callback. Empty when it sent none.")
@@ -239,7 +241,7 @@ concept connectTicket {
   resource            string  @description("connect: the address the assistant asked to work at (RFC 8707), carried onto the code.")
   userId              string!  @description("v1:identity:user.id of the person whose passkey was used. The ticket acts for them and nobody else.")
   identityId          string!  @description("v1:identity:identity.id of that passkey.")
-  expiresAt           datetime!  @description("Absolute expiration, five minutes after creation. Past it the ticket is refused, used or not.")
+  expiresAt           datetime!  @description("Absolute expiration, five minutes after creation, or an hour for master-key. Past it the ticket is refused, used or not.")
   consumedAt          datetime  @description("Set once, when a connect ticket is used. Non-nil = the ticket is spent and any further use is refused.")
 
   @relationship(type="parent", field="userId", target=user, direction="outgoing")

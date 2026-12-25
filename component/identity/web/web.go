@@ -4,11 +4,12 @@
 //	                                and the sign-in page: a tool on the person's own computer
 //	                                asks to sign in as them
 //	GET /connections             -- the assistants that can act as a person, who may end each
+//	GET /master-key              -- an owner replaces the key that seals the instance's secrets
 //	GET /assistant/static/{file} -- the pages' scripts and styles
 //
-// The node draws them itself, so a person can answer an assistant or a tool, and end
-// what they approved, on an instance that has no other screen. A page shows the
-// instance's name and nobody's logo: who the person is, and so which company
+// The node draws them itself, so a person can answer an assistant or a tool, end what
+// they approved, and replace the key, on an instance that has no other screen. A page
+// shows the instance's name and nobody's logo: who the person is, and so which company
 // they belong to, is not known before they touch their passkey.
 package web
 
@@ -38,13 +39,15 @@ type Server struct {
 }
 
 // Mount registers the pages, and nothing when the settings give people no web
-// address to sign in at. A tool may ask on every instance that has one. The page of a
-// person's connections is there while the instance accepts an assistant.
+// address to sign in at. A tool may ask on every instance that has one, and an owner
+// may replace the key there. The page of a person's connections is there while the
+// instance accepts an assistant.
 func (s *Server) Mount(mux *http.ServeMux) {
 	if s == nil || mux == nil || webauthn.SignInOrigin(s.Cfg.BaseURL, "") == "" {
 		return
 	}
 	mux.HandleFunc("GET /authorize", withPageHeaders(s.handleAuthorize))
+	mux.HandleFunc("GET /master-key", withPageHeaders(s.handleMasterKey))
 	mux.HandleFunc("GET /assistant/static/{file}", withPageHeaders(handleStatic))
 	if s.Cfg.AssistantsOn() {
 		mux.HandleFunc("GET /connections", withPageHeaders(s.handleConnections))

@@ -119,7 +119,7 @@ func localUp(t *testing.T, repo, pins string, command ...string) (created bool, 
 	t.Helper()
 	bin, state := t.TempDir(), filepath.Join(t.TempDir(), "state")
 	steps := filepath.Join(bin, "steps")
-	writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$1\" in inspect) exit 1;; info) exit 0;; esac\necho \"docker $*\" >> \"$STEPS\"\nexit 85\n")
+	writeFile(t, filepath.Join(bin, "docker"), "#!/bin/sh\ncase \"$1\" in ps) echo NAMES install; exit 0;; esac\necho \"docker $*\" >> \"$STEPS\"\nexit 85\n")
 	writeFile(t, filepath.Join(bin, "k3d"), "#!/bin/sh\necho \"k3d $*\" >> \"$STEPS\"\nexit 86\n")
 	out, err := inSample(t, repo, []string{
 		"PATH=" + bin + ":" + os.Getenv("PATH"), "STEPS=" + steps, "LOCAL_INSTANCE=sample", "LOCAL_STATE=" + state,
@@ -511,7 +511,7 @@ func localNode(t *testing.T, repo string, env []string, forMake ...string) (node
 	built := filepath.Join(bin, "built")
 	for name, body := range map[string]string{
 		"docker": `case "$1" in
-inspect) exit 1 ;;
+ps) echo NAMES install ;;
 port) echo 127.0.0.1:1234 ;;
 exec) cat >/dev/null ;;
 build) for context in "$@"; do :; done; cp "$context/node" "$BUILT" ;;
@@ -519,6 +519,7 @@ esac`,
 		"k3d": "exit 0",
 		"kubectl": `case " $* " in
 *' get nodes '*) printf arm64 ;;
+*' get secret '*) echo '{"items": []}' ;;
 *' apply -k '*) ;;
 *' apply '*) cat >/dev/null ;;
 esac`,

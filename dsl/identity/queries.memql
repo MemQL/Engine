@@ -358,8 +358,8 @@ query authCode authCodeByCodeHash {
   shape   authCodeFull
 }
 
-// connectTicketByHash, connectTicketById - Read one ticket of an assistant page
-// ============================================================================
+// connectTicketByHash, connectTicketById - Read one ticket of a page
+// =================================================================
 //
 // The two reads of v1:identity:connectTicket, and there is no other. The page's
 // next request carries the plain ticket, which the handler hashes to find the

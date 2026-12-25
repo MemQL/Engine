@@ -249,8 +249,16 @@ func normalizeDSN(raw string) (string, string, error) {
 	default:
 		return "", "", fmt.Errorf("sql opener: unsupported dsn scheme %q", u.Scheme)
 	}
+	if misread(u) {
+		return "", "", errors.New("sql opener: nobody can connect with this dsn")
+	}
 
-	return u.String(), u.Hostname(), nil
+	server := u
+	if parameter := hostParameter(u); parameter != "" && noServer(u.Host) {
+		// The certificate would be checked for a name that is none, and the answer quote it.
+		server = &url.URL{Host: parameter}
+	}
+	return u.String(), server.Hostname(), nil
 }
 
 func defaultConfig() *config {
@@ -1247,7 +1255,7 @@ func (d *Database) openSQL() (*sql.DB, error) {
 		dsn = *d.config.dsn
 	}
 
-	db, err := d.config.sqlOpener(d.config.driverName, dsn)
+	db, err := readDSN(d.config.sqlOpener, d.config.driverName, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -1312,7 +1320,7 @@ func (d *Database) openDirectSQL() (*sql.DB, error) {
 		dsn = *d.config.directDSN
 	}
 
-	db, err := d.config.sqlOpener(d.config.driverName, dsn)
+	db, err := readDSN(d.config.sqlOpener, d.config.driverName, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -1874,40 +1882,109 @@ func (d *Database) safeDirectDSN() string {
 	return sanitizeDSN(*d.config.directDSN)
 }
 
-// sanitizeDSN masks the password in a DSN so it is safe to log: it handles both
-// the `password=...` keyword form and the `scheme://user:pass@host` URL form.
+// unshownDSN stands in the log for a DSN that is not shown there.
+const unshownDSN = "not shown: a password may stand where none belongs"
+
+// sanitizeDSN is what the log shows of a DSN: who connects to which database on which
+// server, and whether TLS is used. It is put together from what the driver takes for
+// these, and is not the DSN with the password cut out of it. So everything else stays
+// out, and with it a password in any spelling: the rest of one behind an @ that nobody
+// escaped, or one that is written as a parameter.
 func sanitizeDSN(raw string) string {
 	if raw == "" {
 		return ""
 	}
-
-	if strings.Contains(raw, "password=") {
-		return strings.ReplaceAll(raw, "password=", "password=********")
+	if _, _, err := normalizeDSN(raw); err != nil {
+		return unshownDSN
+	}
+	u, err := url.Parse(raw)
+	if err != nil || mayMisplaceAPassword(u) {
+		return unshownDSN
 	}
 
-	schemeIdx := strings.Index(raw, "://")
-
-	if schemeIdx == -1 {
-		return raw
+	shown := u.Scheme + "://"
+	if u.User != nil {
+		shown += url.User(u.User.Username()).String()
+		if _, given := u.User.Password(); given {
+			shown += ":********"
+		}
+		shown += "@"
 	}
-
-	rest := raw[schemeIdx+3:]
-	atIdx := strings.Index(rest, "@")
-
-	if atIdx == -1 {
-		return raw
+	if hostParameter(u) == "" {
+		shown += u.Host
 	}
+	shown += u.EscapedPath()
 
-	credentials := rest[:atIdx]
-	colonIdx := strings.Index(credentials, ":")
-
-	if colonIdx == -1 {
-		return raw
+	given, parameters := u.Query(), url.Values{}
+	for _, name := range []string{"host", "sslmode"} {
+		if values := given[name]; len(values) > 0 {
+			parameters.Set(name, values[len(values)-1]) // the one that the driver takes
+		}
 	}
+	if len(parameters) > 0 {
+		shown += "?" + parameters.Encode()
+	}
+	return shown
+}
 
-	sanitizedCreds := credentials[:colonIdx+1] + "********"
+// mayMisplaceAPassword reports that a password may stand in what the driver takes for
+// the user, the server or the database, because somebody wrote the DSN wrongly. Where
+// the : between the user and the password is missing, or another character stands there,
+// nobody can tell: the two are one name then. Nor can anybody tell a password that is a
+// small number from a port, when nothing stands behind it.
+func mayMisplaceAPassword(u *url.URL) bool {
+	behindTheServer := u.EscapedPath() + u.RawQuery + u.EscapedFragment()
+	return strings.Contains(behindTheServer, "@") || // a /, a ? or a # that nobody escaped cut the password in two
+		strings.Contains(u.User.Username(), ":") || // the user and the password were escaped as one
+		strings.Contains(u.User.Username()+u.Host+u.Path+hostParameter(u), "=") || // the parameters begin without a ?
+		u.Opaque != "" // no slashes in front of it, and so neither a user nor a server
+}
 
-	return raw[:schemeIdx+3] + sanitizedCreds + rest[atIdx:]
+// misread reports that what the driver takes for the user, the server or the database of
+// a DSN is none, because somebody wrote it wrongly: without the @ before the server, for
+// example. Nobody can connect with it, and the dial or the server would answer with what
+// they did not find. The password can be a part of that, so no pool is opened on it.
+func misread(u *url.URL) bool {
+	server := u.Host // in a DSN for a socket the database, and a password can stand there as well
+	if parameter := hostParameter(u); parameter != "" {
+		server = parameter
+	}
+	return hasParameters(u.User.Username()) || hasParameters(u.Path) || noServer(server)
+}
+
+// hasParameters reports that the parameters begin in a name, because no ? stands in front
+// of them.
+func hasParameters(name string) bool {
+	return strings.Contains(strings.ToLower(name), "password=")
+}
+
+// noServer reports that what stands where a server belongs is none.
+func noServer(server string) bool {
+	if hasParameters(server) {
+		return true
+	}
+	if strings.HasPrefix(server, "/") {
+		return false // a socket, which has no port
+	}
+	if _, _, err := net.SplitHostPort(server + ":5432"); err == nil {
+		return false // no port: the driver adds it, or the dial says that it is missing
+	}
+	_, port, err := net.SplitHostPort(server)
+	if err != nil || port == "" {
+		return true // there is a colon, and yet it is no server with a port
+	}
+	_, err = net.LookupPort("tcp", port)
+	return err != nil
+}
+
+// hostParameter is the server that a DSN names as a parameter. The driver takes that
+// one before the one in its place, and neither of them when the DSN is one for a socket.
+func hostParameter(u *url.URL) string {
+	hosts := u.Query()["host"]
+	if u.Scheme == "unix" || len(hosts) == 0 {
+		return ""
+	}
+	return hosts[len(hosts)-1] // the one that the driver takes
 }
 
 // envDBTLSInsecureSkipVerify is the explicit operator opt-in to skip
@@ -2043,9 +2120,7 @@ func pgConnectorWith(params func() map[string]any, extra ...pgdriver.Option) Con
 					InsecureSkipVerify: dbTLSInsecureSkipVerifyOptIn(),
 				}
 			}
-			if serverName != "" && cfg.TLSConfig != nil {
-				cfg.TLSConfig.ServerName = serverName
-			}
+			cfg.TLSConfig.ServerName = serverName
 		}
 
 		// Wrap the connector so Connect() retries transient Postgres

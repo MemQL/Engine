@@ -16,6 +16,7 @@ require (
 	github.com/MemQL/Engine/component/memql v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.8
 	github.com/MemQL/Engine/component/node/gen v1.0.0-alpha.8
+	github.com/MemQL/Engine/component/secret v1.0.0-alpha.8
 	github.com/MemQL/Engine/core v1.0.0-alpha.8
 	github.com/stretchr/testify v1.12.1
 	github.com/uptrace/bun v1.3.0
@@ -32,7 +33,6 @@ require (
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.8 // indirect
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.8 // indirect
 	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.8 // indirect
-	github.com/MemQL/Engine/component/secret v1.0.0-alpha.8 // indirect
 	github.com/MemQL/Engine/dsl v1.0.0-alpha.8 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

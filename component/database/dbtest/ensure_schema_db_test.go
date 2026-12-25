@@ -94,7 +94,7 @@ func TestEnsureSchemaGivesTheProcessABrandNewDatabase(t *testing.T) {
 		"account_notice", "account_required_list", "account_required_state", "account_row_moves",
 		"automation_execution_claims", "bun_migration_locks", "bun_migrations", "chunk_compaction_progress", "concept_retention_progress",
 		"identity_bootstrap_enrollment", "identity_email_transfers", "identity_first_owner", "identity_ownership", "identity_webauthn_challenges",
-		"instance_hostnames", "memory_node_schemas", "memql_access_request_notices", "session_account"}; !slices.Equal(got, want) {
+		"instance_hostnames", "master_key_replaced_record", "master_key_replacement", "memory_node_schemas", "memql_access_request_notices", "session_account"}; !slices.Equal(got, want) {
 		t.Errorf("the new database holds %v, want the engine's tables %v", got, want)
 	}
 	if after := publicTables(t, serverDB); !slices.Equal(after, before) {

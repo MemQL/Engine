@@ -80,7 +80,7 @@ func (s *Server) finishConnections(w http.ResponseWriter, r *http.Request, store
 		answer.Connections, refused = s.connectionsOf(r.Context(), by.UserId)
 	}
 	if refused == nil {
-		answer.Ticket, refused = s.newTicket(r, by)
+		answer.Ticket, refused = s.newTicket(r, by, identity.ConnectTicketTTL)
 	}
 	if refused != nil {
 		s.refuseConnections(w, r, by, refused)

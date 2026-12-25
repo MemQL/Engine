@@ -16,7 +16,7 @@ func TestLocalUpRefusesInvalidPinBeforeStartingCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"docker": "case \"$1\" in inspect) exit 1;; info) exit 0;; *) exit 85;; esac",
+		"docker": "case \"$1\" in ps) echo NAMES install;; *) exit 85;; esac",
 		"k3d":    "touch \"$LOCAL_STATE/created\"; exit 86",
 	} {
 		if err := os.WriteFile(filepath.Join(cli, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
@@ -48,9 +48,10 @@ func TestLocalUpRendersAndReusesPublishedPins(t *testing.T) {
 		t.Run(profile, func(t *testing.T) {
 			state, cli := t.TempDir(), t.TempDir()
 			for name, body := range map[string]string{
-				"docker": "case \"$1\" in inspect) exit 1;; info) exit 0;; port) echo 127.0.0.1:1234;; *) exit 90;; esac",
+				"docker": "case \"$1\" in ps) echo NAMES install;; port) echo 127.0.0.1:1234;; *) exit 90;; esac",
 				"k3d":    "exit 0",
 				"kubectl": `case " $* " in
+  *' get secret '*) echo '{"items": []}';;
   *' apply -k '*) for dir in "$@"; do :; done; cat "$dir/kustomization.yaml" > "$LOCAL_STATE/rendered";;
   *' apply '*) cat >/dev/null;;
 esac`,

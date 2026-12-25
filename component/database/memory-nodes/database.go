@@ -15,6 +15,11 @@ type MemoryNodesDatabase struct {
 const (
 	ComponentName                = common.ComponentName("memoryNodesDB")
 	memoryNodesDatabaseEnvPrefix = "MEMORY_NODES_DATABASE_"
+
+	// EnvDSN is the setting with the address of the instance's database, and
+	// EnvDirectDSN the one with its direct address where a pooler stands in front.
+	EnvDSN       = "MEMQL_DATABASE_DSN"
+	EnvDirectDSN = memoryNodesDatabaseEnvPrefix + "DIRECT_DSN"
 )
 
 func loadMemoryNodesEnvDatabaseOptions() (database.DatabaseEnvOptions, error) {
@@ -24,7 +29,7 @@ func loadMemoryNodesEnvDatabaseOptions() (database.DatabaseEnvOptions, error) {
 	}
 	// MEMQL_DATABASE_DSN names the instance database. When it is set it
 	// wins over the MEMORY_NODES_DATABASE_DSN the prefix reader resolves.
-	if dsn := strings.TrimSpace(os.Getenv("MEMQL_DATABASE_DSN")); dsn != "" {
+	if dsn := strings.TrimSpace(os.Getenv(EnvDSN)); dsn != "" {
 		opts.DSN = dsn
 	}
 	return opts, nil

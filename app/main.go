@@ -18,11 +18,14 @@ import (
 // calls Main. The node type comes from the build tag (-tags identity for the
 // sign-in node; -tags bff for the API node), or, untagged, from
 // MEMQL_NODE_TYPE: identity, an app's node type, or the API node otherwise.
-// Run with the arguments `owner-roles separate|undo` it is no node
-// (ownerRolesCommand).
+// Run with the arguments `owner-roles separate|undo` or `master-key
+// status|check` it is no node (ownerRolesCommand, masterKeyCommand).
 func Main() {
 	if len(os.Args) > 1 && os.Args[1] == "owner-roles" {
 		os.Exit(ownerRolesCommand(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "master-key" {
+		os.Exit(masterKeyCommand(os.Args[2:]))
 	}
 	serviceLogger := mustCreateServiceLogger()
 

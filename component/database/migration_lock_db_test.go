@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -20,7 +21,7 @@ import (
 	"github.com/uptrace/bun/migrate"
 )
 
-func migrationLockDB(t *testing.T, readTimeout time.Duration) (*bun.DB, *bun.DB, string) {
+func migrationLockDB(t *testing.T) (*bun.DB, *bun.DB, string) {
 	t.Helper()
 	dsn := os.Getenv("MEMQL_DATABASE_DSN")
 	if dsn == "" {
@@ -39,7 +40,7 @@ func migrationLockDB(t *testing.T, readTimeout time.Duration) (*bun.DB, *bun.DB,
 		admin.Exec("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE application_name = ? AND pid <> pg_backend_pid()", schema)
 		admin.Exec("DROP SCHEMA ? CASCADE", bun.Ident(schema))
 	})
-	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn), pgdriver.WithConnParams(map[string]any{"search_path": schema}), pgdriver.WithApplicationName(schema), pgdriver.WithReadTimeout(readTimeout))), pgdialect.New())
+	db := bun.NewDB(sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(dsn), pgdriver.WithConnParams(map[string]any{"search_path": schema}), pgdriver.WithApplicationName(schema))), pgdialect.New())
 	t.Cleanup(func() { db.Close() })
 	return db, admin, schema
 }
@@ -71,8 +72,30 @@ func sessionMigrationRunner(t *testing.T, schema, app string, migrations *migrat
 	return d
 }
 
+// runOutOfTime gives runner attempts that are too short, until one of them runs out of
+// time at the point the test is about, which there reports. Nobody knows how long a busy
+// machine needs to get to that point, so each attempt has twice the time of the one
+// before. An attempt that ends while it has time left fails the test.
+func runOutOfTime(t *testing.T, runner *Database, db *bun.DB, there func() bool) {
+	t.Helper()
+	whole := runner.config.migrationTimeoutMs
+	defer func() { runner.config.migrationTimeoutMs = whole }()
+	for ms := 300; ms < whole; ms *= 2 {
+		runner.config.migrationTimeoutMs = ms
+		began := time.Now()
+		runner.runMigrations(context.Background(), db)
+		if there() {
+			return
+		}
+		if took := time.Since(began); took < time.Duration(ms)*time.Millisecond {
+			t.Fatalf("an attempt of %d ms ended after %s: %v", ms, took, runner.MigrationError())
+		}
+	}
+	t.Fatalf("no attempt ran out of time where it should, and the last one said: %v", runner.MigrationError())
+}
+
 func TestMigrationLockBlocksAnotherReplicaAndAllowsRetry(t *testing.T) {
-	db, _, schema := migrationLockDB(t, time.Second)
+	db, _, schema := migrationLockDB(t)
 	ctx := context.Background()
 	calls := 0
 	migrations := migrate.NewMigrations()
@@ -104,7 +127,7 @@ func TestMigrationLockBlocksAnotherReplicaAndAllowsRetry(t *testing.T) {
 }
 
 func TestFailedMigrationDefersHooksAndAnotherReplicaCanFinish(t *testing.T) {
-	db, _, schema := migrationLockDB(t, time.Second)
+	db, _, schema := migrationLockDB(t)
 	ctx := context.Background()
 	wantErr := errors.New("schema repair is not ready")
 	migrations := migrate.NewMigrations()
@@ -151,9 +174,7 @@ func TestFailedMigrationDefersHooksAndAnotherReplicaCanFinish(t *testing.T) {
 // migration lock, so no other replica overlaps it, and once it ends the next
 // attempt migrates without anyone clearing anything.
 func TestMigrationReadTimeoutRetainsLockWhileBackendRuns(t *testing.T) {
-	// The lock and bun's bookkeeping must finish before the Up's own 100 ms
-	// timeout, so the timeout lands on the statement this test is about.
-	db, admin, schema := migrationLockDB(t, 5*time.Second)
+	db, admin, schema := migrationLockDB(t)
 	migrations := migrate.NewMigrations()
 	calls := 0
 	migrations.Add(migrate.Migration{Name: "20260925000000", Up: func(ctx context.Context, m *migrate.Migrator, _ *migrate.Migration) error {
@@ -161,9 +182,11 @@ func TestMigrationReadTimeoutRetainsLockWhileBackendRuns(t *testing.T) {
 		if calls > 1 {
 			return nil
 		}
-		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		// The client gives up after a second. The statement runs until the test
+		// cancels it.
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		_, err := m.DB().ExecContext(ctx, "SELECT pg_sleep(3)")
+		_, err := m.DB().ExecContext(ctx, "SELECT pg_sleep(60)")
 		return err
 	}})
 	runner := lockedMigrationRunner(t, schema, migrations)
@@ -174,13 +197,13 @@ func TestMigrationReadTimeoutRetainsLockWhileBackendRuns(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("did not reach the timed-out migration: calls=%d err=%v", calls, runner.MigrationError())
 	}
-	var active int
-	if err := admin.NewRaw("SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND state = 'active' AND query LIKE 'SELECT pg_sleep%'", schema).Scan(context.Background(), &active); err != nil {
-		t.Fatal(err)
-	}
-	if active != 1 {
-		t.Fatalf("expected abandoned backend still executing, got %d", active)
-	}
+	waitUntil(t, 15*time.Second, func() bool {
+		var active int
+		if err := admin.NewRaw("SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND state = 'active' AND query LIKE 'SELECT pg_sleep%'", schema).Scan(context.Background(), &active); err != nil {
+			t.Fatal(err)
+		}
+		return active == 1
+	}, func() string { return "expected the abandoned backend still executing" })
 	sibling := lockedMigrationRunner(t, schema, migrations)
 	sibling.runMigrations(context.Background(), db)
 	if calls != 1 || !errors.Is(sibling.MigrationError(), ErrMigrationLockHeld) || !strings.Contains(sibling.MigrationError().Error(), "pg_sleep") {
@@ -188,6 +211,9 @@ func TestMigrationReadTimeoutRetainsLockWhileBackendRuns(t *testing.T) {
 	}
 
 	// The statement ends, its backend with it, and the lock with the backend.
+	if _, err := admin.Exec("SELECT pg_cancel_backend(pid) FROM pg_stat_activity WHERE application_name = ? AND query LIKE 'SELECT pg_sleep%'", schema); err != nil {
+		t.Fatal(err)
+	}
 	waitUntil(t, 15*time.Second, func() bool {
 		var running int
 		if err := admin.NewRaw("SELECT count(*) FROM pg_stat_activity WHERE application_name = ? AND query LIKE 'SELECT pg_sleep%'", schema).Scan(context.Background(), &running); err != nil {
@@ -281,7 +307,7 @@ func activeIndexBuilds(t *testing.T, admin *bun.DB, schema string) int {
 // it: another replica is refused, an engine that locks by row finds the fence,
 // and this node's own next attempt waits for its build instead of failing.
 func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T) {
-	db, admin, schema := migrationLockDB(t, time.Second)
+	db, admin, schema := migrationLockDB(t)
 	ctx := context.Background()
 	table, index := schema+"_nodes", "lock_"+schema[len("migration_lock_"):]+"_idx"
 	migrations := indexMigration(t, db, table, index)
@@ -290,11 +316,6 @@ func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T)
 	replica := func() *Database {
 		runner := lockedMigrationRunner(t, schema, migrations)
 		runner.config.postMigrationHooks = []PostMigrationHook{hook}
-		return runner
-	}
-	attempt := func(runner *Database, timeoutMs int) *Database {
-		runner.config.migrationTimeoutMs = timeoutMs
-		runner.runMigrations(ctx, db)
 		return runner
 	}
 
@@ -309,13 +330,18 @@ func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T)
 		t.Fatal(err)
 	}
 
+	// The attempt gives up on the answer to its build, so the server has the build.
 	node := replica()
-	if err := attempt(node, 2500).MigrationError(); err == nil || !migrationMayStillBeRunning(err) {
+	runOutOfTime(t, node, db, func() bool {
+		err := node.MigrationError()
+		var gaveUp *net.OpError
+		return errors.As(err, &gaveUp) && gaveUp.Op == "read" && strings.Contains(err.Error(), ": up: ")
+	})
+	if err := node.MigrationError(); !migrationMayStillBeRunning(err) {
 		t.Fatalf("an index build outliving its attempt did not end it with the build possibly still running: %v", err)
 	}
-	if active := activeIndexBuilds(t, admin, schema); active != 1 {
-		t.Fatalf("expected the cut-off build still running, got %d", active)
-	}
+	waitUntil(t, 15*time.Second, func() bool { return activeIndexBuilds(t, admin, schema) == 1 },
+		func() string { return "expected the cut-off build still running" })
 
 	// The fence stays while the build runs, so an engine that locks by row
 	// keeps out: its Lock is bun's own.
@@ -330,7 +356,8 @@ func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T)
 	}
 
 	// Another replica is refused while the build runs, and is told what by.
-	other := attempt(replica(), 2500)
+	other := replica()
+	other.runMigrations(ctx, db)
 	if err := other.MigrationError(); !errors.Is(err, ErrMigrationLockHeld) || !strings.Contains(err.Error(), "CREATE INDEX") {
 		t.Fatalf("another replica beside the running build was not refused naming it: %v", err)
 	}
@@ -340,8 +367,8 @@ func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T)
 
 	// This node's next attempt waits for its own build and, when its attempt
 	// runs out first, defers rather than refusing itself.
-	err = attempt(node, 1500).MigrationError()
-	if !errors.Is(err, ErrMigrationDeferred) || !strings.Contains(err.Error(), "earlier migration statement") {
+	runOutOfTime(t, node, db, func() bool { return errors.Is(node.MigrationError(), ErrMigrationDeferred) })
+	if err := node.MigrationError(); !strings.Contains(err.Error(), "earlier migration statement") {
 		t.Fatalf("this node's attempt did not wait for its own running build: %v", err)
 	}
 	if active := activeIndexBuilds(t, admin, schema); active != 1 {
@@ -358,11 +385,11 @@ func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T)
 	if err := writer.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	last := attempt(node, 30000)
-	if err := last.MigrationError(); err != nil {
+	node.runMigrations(ctx, db)
+	if err := node.MigrationError(); err != nil {
 		t.Fatalf("the attempt once the build could finish: %v", err)
 	}
-	if last.migrationsPending() {
+	if node.migrationsPending() {
 		t.Fatal("migrations still pending once the index was built")
 	}
 	if ledger := migrationLedgerNames(t, db); ledger != "20260925000000" {
@@ -390,7 +417,7 @@ func TestAnIndexBuildThatOutlivesItsAttemptHoldsTheLockUntilItEnds(t *testing.T)
 func TestAnAttemptEndingBetweenMigrationsRecordsWhatFinishedAndReleasesTheLock(t *testing.T) {
 	for name, cancelled := range map[string]bool{"deadline": false, "cancelled": true} {
 		t.Run(name, func(t *testing.T) {
-			db, _, schema := migrationLockDB(t, 5*time.Second)
+			db, _, schema := migrationLockDB(t)
 			parent, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			first, second := 0, 0
@@ -408,11 +435,11 @@ func TestAnAttemptEndingBetweenMigrationsRecordsWhatFinishedAndReleasesTheLock(t
 				return nil
 			}})
 			runner := lockedMigrationRunner(t, schema, migrations)
-			// The deadline is to end the attempt inside its first migration.
-			// On a busy machine the statements before that one take their
-			// time, and so do the next attempt's.
-			runner.config.migrationTimeoutMs = 3000
-			runner.runMigrations(parent, db)
+			if cancelled {
+				runner.runMigrations(parent, db)
+			} else {
+				runOutOfTime(t, runner, db, func() bool { return first > 0 })
+			}
 			if !errors.Is(runner.MigrationError(), ErrMigrationDeferred) {
 				t.Fatalf("an attempt ending between migrations did not defer: %v", runner.MigrationError())
 			}
@@ -449,7 +476,7 @@ func migrationLogs() (*slog.Logger, *bytes.Buffer) {
 // evidence: an attempt is bounded, and bun inserts a new row for each one, so
 // one id seen for longer than an attempt can last is no attempt.
 func TestALockThatOutlastsAnyAttemptIsReportedAsStuck(t *testing.T) {
-	db, _, schema := migrationLockDB(t, 5*time.Second)
+	db, _, schema := migrationLockDB(t)
 	ctx := context.Background()
 	migrations := migrate.NewMigrations()
 	migrations.Add(migrate.Migration{Name: "20260925000000", Up: func(context.Context, *migrate.Migrator, *migrate.Migration) error { return nil }})
@@ -524,7 +551,7 @@ func TestALockThatOutlastsAnyAttemptIsReportedAsStuck(t *testing.T) {
 // lock itself when the statement ends, as the dead replica's build did eight
 // minutes after 2026-11-25's stranding began, so it starts the clock again.
 func TestASessionHolderIsReportedStuckOnlyWhileItRunsNothing(t *testing.T) {
-	db, admin, schema := migrationLockDB(t, 5*time.Second)
+	db, admin, schema := migrationLockDB(t)
 	ctx := context.Background()
 	migrations := migrate.NewMigrations()
 	migrations.Add(migrate.Migration{Name: "20260925000000", Up: func(context.Context, *migrate.Migrator, *migrate.Migration) error { return nil }})
@@ -563,9 +590,18 @@ func TestASessionHolderIsReportedStuckOnlyWhileItRunsNothing(t *testing.T) {
 		t.Fatalf("the node reports %s for an idle holder past its limit", heldFor)
 	}
 
-	// The holder runs a statement: it will end the lock itself.
-	slept := make(chan error, 1)
-	go func() { _, err := holder.ExecContext(ctx, `SELECT pg_sleep(2)`); slept <- err }()
+	// The holder runs a statement: it will end the lock itself. This statement runs
+	// until the test lets go of another lock, which it waits for.
+	gate, err := admin.DB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, key+1); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() { _, err := holder.ExecContext(ctx, `SELECT pg_advisory_lock($1)`, key+1); waited <- err }()
 	waitUntil(t, 5*time.Second, func() bool {
 		var state string
 		_ = admin.NewRaw("SELECT COALESCE(state, '') FROM pg_stat_activity WHERE pid = ?", holderPid).Scan(ctx, &state)
@@ -579,7 +615,10 @@ func TestASessionHolderIsReportedStuckOnlyWhileItRunsNothing(t *testing.T) {
 	if heldFor := runner.MigrationLockHeldFor(); heldFor != 0 {
 		t.Fatalf("the node reports %s for a holder running a statement", heldFor)
 	}
-	if err := <-slept; err != nil {
+	if _, err := gate.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, key+1); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waited; err != nil {
 		t.Fatal(err)
 	}
 
@@ -593,7 +632,7 @@ func TestASessionHolderIsReportedStuckOnlyWhileItRunsNothing(t *testing.T) {
 }
 
 func TestMigrationSQLFailureReleasesLockForRetry(t *testing.T) {
-	db, _, schema := migrationLockDB(t, time.Second)
+	db, _, schema := migrationLockDB(t)
 	calls := 0
 	migrations := migrate.NewMigrations()
 	migrations.Add(migrate.Migration{Name: "20260925000000", Up: func(ctx context.Context, m *migrate.Migrator, _ *migrate.Migration) error {

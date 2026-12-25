@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/webauthn"
 )
 
@@ -67,9 +69,9 @@ type approval struct {
 	frontDoor string // the reserved name of the front door it asked for; "" is the instance's own door
 }
 
-// connectRefusal is why a request of the connect page, or of the page of a
-// person's connections, goes no further. The page is given the code and the
-// audit trail the reason, which is the code unless it says more.
+// connectRefusal is why a request of the connect page, or of another of this node's
+// own pages, goes no further. The page is given the code and the audit trail the
+// reason, which is the code unless it says more.
 type connectRefusal struct {
 	status       int
 	code, reason string
@@ -345,7 +347,7 @@ func (s *Server) keepForPick(r *http.Request, a approval) (person, ticket string
 		ClientId: a.asked.ClientId, RedirectURI: a.asked.RedirectURI, State: a.asked.State,
 		CodeChallenge: a.asked.CodeChallenge, CodeChallengeMethod: a.asked.CodeChallengeMethod, Resource: a.asked.Resource,
 		UserId: a.userId, IdentityId: a.identityId,
-	})
+	}, identity.ConnectTicketTTL)
 	return personName(row), ticket, refused
 }
 
@@ -372,9 +374,7 @@ func (s *Server) admitTicketRequest(w http.ResponseWriter, r *http.Request, body
 		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return false
 	}
-	if allowed, retryAfter := passkeyLoginLimiter(s).Allow(clientIP(r)); !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey sign-in attempts from this address")
+	if !s.withinBudget(w, r, passkeyLoginLimiter(s), clientIP(r), "too many passkey sign-in attempts from this address") {
 		return false
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyLoginBody)).Decode(body); err != nil {
@@ -382,6 +382,17 @@ func (s *Server) admitTicketRequest(w http.ResponseWriter, r *http.Request, body
 		return false
 	}
 	return true
+}
+
+// withinBudget counts a request for whoever it is counted by, and answers it itself
+// when that was one too many.
+func (s *Server) withinBudget(w http.ResponseWriter, r *http.Request, budget *abuse.IPRateLimiter, who, diagnosis string) bool {
+	allowed, retryAfter := budget.Allow(who)
+	if !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", diagnosis)
+	}
+	return allowed
 }
 
 // signInPage is the origin of the sign-in node's own pages on the host a
@@ -399,13 +410,13 @@ func (s *Server) signInPage(r *http.Request) (page string, refused *connectRefus
 	return issuer, nil
 }
 
-// newTicket writes the row of a new ticket and returns the ticket, which only
-// the page gets.
+// newTicket writes the row of a new ticket, which works for a while, and returns the
+// ticket, which only the page gets.
 //
 // A TICKET WORKS ON THE SIGN-IN HOST IT WAS MADE ON. It begins with the origin
 // of that host's pages. The digest that finds its row covers those words too, so
 // nobody can put another origin there.
-func (s *Server) newTicket(r *http.Request, row identity.ConnectTicketRow) (ticket string, refused *connectRefusal) {
+func (s *Server) newTicket(r *http.Request, row identity.ConnectTicketRow, works time.Duration) (ticket string, refused *connectRefusal) {
 	page, refused := s.signInPage(r)
 	if refused != nil {
 		return "", refused
@@ -417,7 +428,7 @@ func (s *Server) newTicket(r *http.Request, row identity.ConnectTicketRow) (tick
 	}
 	if err == nil {
 		ticket = page + "#" + secret
-		row.ID, row.TicketHash, row.ExpiresAt = id, identity.HashSessionToken(ticket), s.now().Add(identity.ConnectTicketTTL)
+		row.ID, row.TicketHash, row.ExpiresAt = id, identity.HashSessionToken(ticket), s.now().Add(works)
 		err = s.Store.CreateConnectTicket(r.Context(), row)
 	}
 	if err != nil {
