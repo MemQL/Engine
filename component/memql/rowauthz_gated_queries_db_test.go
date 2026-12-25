@@ -325,7 +325,7 @@ func TestAGatedQueryOpensNoRowItLeadsTo(t *testing.T) {
 	// So the answer depends on who asks, and is cached for them alone. Two
 	// service accounts are callers whom nothing else in the key tells apart.
 	plan := mustPlan(t, e, everybodys)
-	require.NotEqual(t, e.planCacheSignature(callerCtx("system:one"), plan), e.planCacheSignature(callerCtx("system:two"), plan))
+	require.NotEqual(t, keyOf(e, callerCtx("system:one"), plan), keyOf(e, callerCtx("system:two"), plan))
 
 	// The visit another one follows is of the same kind, and was not selected.
 	require.Equal(t, []string{"visit-host"}, of(second, `withDepth(query visitsOf(visitorId: "v1:identity:user:host"), 3)`))

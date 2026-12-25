@@ -58,24 +58,18 @@ import (
 //     free way to run arbitrary reads against the database for their side
 //     effects on load. The plan refusal makes it an error before the read.
 //
-// # It must run BEFORE the result cache, and it does
+// # It runs BEFORE the result cache
 //
 // `Execute` calls this at engine.go's row-authz block, and
-// `planCacheSignature` / `cacheKey` come after it. The order matters because
-// a plan over an UNDECLARED concept references no actor, so
-// `planReferencesActor` is false and its result is cached under a key with
-// NO actor dimension -- shared across every caller by design, which is
-// correct for the authenticated callers that key was built for. If the
-// lookup ran first, an anonymous caller would be handed an authenticated
-// caller's cached rows for a concept they may not read, with the row gate
-// never consulted because no rows were fetched.
+// `planCacheSignature` / `cacheKey` come after it, so a visitor is refused
+// whatever is kept.
 //
-// The public tier itself is safe to share: `rowAuthzAdmits` admits every
-// caller to a public concept, so one cached result is the right answer for
-// anonymous and authenticated readers alike. That is the property that
-// makes public content the best-cached data in the system rather than a
-// hazard -- but it holds only for the tier, which is why the refusal above
-// is what keeps everything else out of reach.
+// What is kept for a visitor is kept for visitors alone. An answer over a
+// public concept also holds what its rows lead to, and the row gate decides
+// about each of those rows for a visitor by a rule of its own
+// (anonymousAdmission). So the visitor is in the key of every answer to one
+// (isPrincipal). They are all one actor, so public content is read once for
+// all of them.
 
 // anonymousAdmission decides a row for an ANONYMOUS actor, and reports
 // whether the caller is anonymous at all.

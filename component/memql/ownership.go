@@ -2,8 +2,10 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -17,6 +19,12 @@ import (
 // account's ownerUserId controls its business. A blank assignment is meaningful.
 func (s *accountAccessState) split() bool {
 	return BareShortId(s.account.ID) == "self" && boolFromAny(accountRowPayload(s.account)["separateOwnership"])
+}
+
+// rolesOfTheCluster is whether the roles that the account's people have are those they
+// have on the cluster: on the primary account while its ownership is not separate.
+func (s *accountAccessState) rolesOfTheCluster() bool {
+	return BareShortId(s.account.ID) == "self" && !s.split()
 }
 
 func (s *accountAccessState) instanceOwner() string {
@@ -40,6 +48,26 @@ func approvedPrimaryRole(p map[string]any, user string) auth.AccountRole {
 		return ""
 	}
 	return membershipAccountRole(p)
+}
+
+// writtenPrimaryRole is the place in the organization that somebody's own membership of it gives
+// them, whoever wrote it: the one it names, and where it names none the one that their role on the
+// instance stands for. Whoever is in it by nothing but a role has none (cameWithARole).
+//
+// It is for people who are no operators of the instance. What counts for an operator is what was
+// approved (approvedPrimaryRole), and their role stands for no place there. So of somebody who became
+// one, and whose session is still what it was, no more is left than a Viewer's place, if none is named.
+func writtenPrimaryRole(account, membership map[string]any, user string, role auth.Role) auth.AccountRole {
+	if membership["status"] != "active" || cameWithARole(account, membership, user) {
+		return ""
+	}
+	if named := auth.AccountRole(stringFromAny(membership["organizationRole"])); auth.ValidAccountRole(named) && named != auth.AccountOwner {
+		return named
+	}
+	if auth.IsClusterOperator(role) {
+		return auth.AccountViewer
+	}
+	return accountRoleForClusterRole(string(role))
 }
 
 // cameWithARole reports whether somebody is in the organization by nothing but a
@@ -95,6 +123,18 @@ const reminderInterval = 30 * 24 * time.Hour
 
 var errOwnership = errors.New("ownership unavailable or no longer authorized")
 
+// OwnershipRefused says whether an error of Ownership is its answer to whoever asks: it is not
+// theirs to do, or the invitation is over. Any other says that it could not be done. Nothing
+// is stored then, and they can ask again, unless it is ErrOwnershipUncertain.
+func OwnershipRefused(err error) bool {
+	var refusal *BuiltinRefusal
+	return errors.Is(err, errOwnership) || errors.Is(err, ErrCapabilityNotHeld) || errors.As(err, &refusal) && refusal.Status != errMarkUnread.Status
+}
+
+// ErrOwnershipUncertain is a change whose commit gave an error, while nobody could read
+// whether it is stored all the same.
+var ErrOwnershipUncertain = errors.New("whether the change of an owner role is stored could not be read")
+
 // CodeOwnershipPageRequired is what an account's transfer of the primary account is
 // refused with. A client keys its own words on it.
 const CodeOwnershipPageRequired = "ownership_page_required"
@@ -107,6 +147,17 @@ var errOwnershipPage = &BuiltinRefusal{
 	Code:   CodeOwnershipPageRequired,
 	Sentence: "the primary account is handed on at the ownership page, with the passkey of whoever gives it and of whoever gets it. " +
 		"While the two owner roles are one, the installer separates them first (component/identity/FIRST_OWNER.md)",
+}
+
+// ErrAddressNotShown is what a handover is refused with while the link of an invitation is all
+// that let its recipient in (address_shown.go): whoever had that link may be who answers. The
+// owner reads it before anything is sent, and the recipient before they accept. A client keys
+// its own words on the code.
+var ErrAddressNotShown = &BuiltinRefusal{
+	Status: 9, // FailedPrecondition
+	Code:   "address_not_shown",
+	Sentence: "whoever gets an owner role has shown that their address is theirs. This person came in by the link of an invitation " +
+		"and signs in once by email or through the directory first",
 }
 
 type ownershipPreference struct {
@@ -173,9 +224,14 @@ func (e *MemQLEngine) Ownership(ctx context.Context, r OwnershipRequest) (Owners
 func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start bool, offers *[]OwnershipOffer) (OwnershipView, error) {
 	var out OwnershipView
 	var written []memorynodes.Node
+	var revision, replaced string // what this stores, once only the commit is left, and what was there
 	r.Actor = BareShortId(r.Actor)
 	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
-	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	db := e.database()
+	if db == nil {
+		return out, errNoAccountDatabase
+	}
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
@@ -363,6 +419,9 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				business == "" && state.Client != "" && r.Email != state.Client {
 				return errOwnership
 			}
+			if addressNotShown(accountRowPayload(s.users[BareShortId(r.Subject)])) {
+				return ErrAddressNotShown
+			}
 			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Expires: now.Add(24 * time.Hour)}
 			state.LastSent = now
 		case "cancel", "deliveryFailure":
@@ -375,6 +434,9 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if !proof() || r.Actor == pending.Issuer || pending.Subject != "" && r.Actor != pending.Subject ||
 				!strings.EqualFold(pending.Email, stringFromAny(person["primaryEmail"])) || auth.RoleAccountScope(auth.Role(stringFromAny(person["role"]))) != "" {
 				return errOwnership
+			}
+			if addressNotShown(person) {
+				return ErrAddressNotShown
 			}
 			if pending.Scope == "instance" {
 				tech = r.Actor
@@ -425,9 +487,14 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 					}
 				}
 			}
+			if r.Action == "accept" {
+				if err := w.endWaysInOthersMade(ctx, r.Actor, person, now); err != nil {
+					return err
+				}
+			}
 			if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
 				"occurredAt": now.Format(time.RFC3339Nano), "category": "admin", "action": "ownership_" + r.Action, "actorUserId": conceptIdentityUser + ":" + r.Actor,
-				"actorRole": person["role"], "targetType": "account", "targetId": "self", "outcome": "success",
+				"actorRole": person["role"], "targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
 				"detail": map[string]any{"instance": tech, "organization": business, "previousInstance": previousTech, "previousOrganization": previousBusiness},
 			}); err != nil {
 				return err
@@ -462,14 +529,28 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		if !start && previousTech == tech && previousBusiness == business && json.Unmarshal(before, &old) == nil && old == state {
 			return nil
 		}
+		stored := state.Revision
 		state.Revision = id.NewShortId()
 		raw, err := json.Marshal(state)
 		if err != nil {
 			return err
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self',?::jsonb) ON CONFLICT (account_id) DO UPDATE SET state=excluded.state", string(raw))
+		if err == nil {
+			revision, replaced = state.Revision, stored
+		}
 		return err
 	})
+	if err != nil && revision != "" {
+		stored, unread := ownershipIsStored(ctx, db, revision, replaced)
+		if unread != nil {
+			return OwnershipView{}, fmt.Errorf("%w: %w: %w", ErrOwnershipUncertain, err, unread)
+		}
+		if stored {
+			e.Logger.Warn("ownership: a change is stored, and the answer of its commit was lost", "error", err.Error())
+			err = nil
+		}
+	}
 	if err != nil {
 		return OwnershipView{}, err
 	}
@@ -477,4 +558,29 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		e.announceAccountAccessWrites(ctx, r.Actor, written)
 	}
 	return out, nil
+}
+
+// ownershipIsStored says whether a change whose commit gave an error is stored all the same:
+// the connection may have broken while the database committed, or the commit took longer than
+// the driver waits. It asks for the lock that the change holds, so it waits for a commit that
+// is still under way, and it has a limit of its own, as the request may be over by now. Once
+// there is another change it cannot tell.
+func ownershipIsStored(ctx context.Context, db *bun.DB, revision, replaced string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var at string
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		err := tx.QueryRowContext(ctx, "SELECT coalesce(state->>'Revision', '') FROM identity_ownership WHERE account_id='self'").Scan(&at)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	if err == nil && at != revision && at != replaced {
+		err = errors.New("there is another change since")
+	}
+	return err == nil && at == revision, err
 }

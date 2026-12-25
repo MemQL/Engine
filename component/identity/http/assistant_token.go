@@ -56,7 +56,7 @@ func (s *Server) exchangeAssistantCode(w http.ResponseWriter, r *http.Request, b
 	made, refused := s.connectionOf(r.Context(), body, code)
 	var answer tokenResponse
 	if refused == nil {
-		rest, cancel := toItsEnd(r)
+		rest, cancel := toItsEnd(r.WithContext(identity.ContextWithPersonAsRead(r.Context(), made.person, nil)))
 		defer cancel()
 		r = rest
 		answer, refused = s.startConnection(r, made)

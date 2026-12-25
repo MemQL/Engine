@@ -26,6 +26,7 @@ type ownLinkEngine struct {
 	roledEngine
 	signedIn   time.Time
 	unreadable string // the construct whose reads fail
+	byALink    bool   // the link of an invitation let the caller in, and their address was not shown yet
 	asked      []string
 }
 
@@ -39,6 +40,8 @@ func (e *ownLinkEngine) Execute(ctx context.Context, q string) (*memqlengine.Exe
 	case strings.Contains(q, " authSessionByIdSystem("):
 		return bundleOf(map[string]any{"id": ownSession, "userId": "v1:identity:user:caller", "subject": "v1:identity:user:caller",
 			"identityId": "v1:identity:identity:phone", "firstAuthenticatedAt": e.signedIn.UTC().Format(time.RFC3339Nano)}), nil
+	case e.byALink && strings.Contains(q, " userByIdSystem("):
+		return bundleOf(map[string]any{"id": e.targetID, "primaryEmail": "target@example.test", "role": e.targetRole, "active": true, "letInBy": "an-invitation"}), nil
 	}
 	return e.roledEngine.Execute(ctx, q)
 }
@@ -124,5 +127,21 @@ func TestALinkForOneselfThatCannotBeCheckedIsNotRefused(t *testing.T) {
 			require.Equal(t, []any{identity.AuditOutcomeFailure, "session_check_unavailable"}, []any{audit.events[0].Outcome, audit.events[0].FailureReason})
 			require.Zero(t, engine.sent("mutation "))
 		})
+	}
+}
+
+// WHOEVER CAME BY A LINK IS TOLD WHAT TO DO FIRST. They get no link for themselves until
+// their address was shown (component/memql, address_not_shown.go), however they signed in. A
+// refusal that asks for a new touch would send them to one that changes nothing.
+func TestALinkForOneselfWaitsForTheAddressToBeShown(t *testing.T) {
+	for _, ago := range []time.Duration{time.Minute, time.Hour} {
+		engine := &ownLinkEngine{signedIn: time.Now().Add(-ago), byALink: true}
+		res, audit := asksForALink(t, engine, ownSession, "v1:identity:user:caller")
+		refusal := memqlengine.ErrOwnAddressNotShown
+		require.Equal(t, []any{false, refusal.Status, refusal.Code, ""}, []any{res.OK, res.Code, res.Reason, res.EnrolmentURL}, "signed in %s ago", ago)
+		require.Equal(t, "identity admin: "+refusal.Sentence, res.ErrorMessage)
+		require.Len(t, audit.events, 1)
+		require.Equal(t, []any{"enrolment_link_issued", identity.AuditOutcomeBlocked, refusal.Code}, []any{audit.events[0].Action, audit.events[0].Outcome, audit.events[0].FailureReason})
+		require.Zero(t, engine.sent("mutation "))
 	}
 }

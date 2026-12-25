@@ -37,15 +37,26 @@ func (a *App) transportBase() {
 	// Pinning them to the sign-in node would put them behind a stream that
 	// admits operator credentials only, out of the clients' reach.
 	if a.engine != nil {
-		accessRequests := &identity.Store{Engine: a.engine, Logger: a.Logger, DirectDB: func() *sql.DB {
+		store := &identity.Store{Engine: a.engine, Logger: a.Logger, DirectDB: func() *sql.DB {
 			if db := a.directDBGetter()(); db != nil {
 				return db.DB
 			}
 			return nil
 		}}
+		// Without the page that the link of an invitation opens nobody is invited, and no
+		// app offers it.
+		noPage := a.checkInvitationPage()
+		invitationPage := noPage == nil
+		if !invitationPage && a.checkApprovalPage() == nil {
+			a.Logger.Warn("assistants work here, but through this node they can invite nobody", "reason", noPage)
+		}
+		a.engine.SetInvitationPage(invitationPage)
 		identityAdmin, err := adminops.New(&adminops.Service{
 			Engine:         a.engine,
-			AccessRequests: accessRequests,
+			AccessRequests: store,
+			Approvals:      store,
+			Holders:        store,
+			InvitationPage: invitationPage,
 			// The two-sink logger the sign-in node builds for its own audit
 			// trail: the slog stream, and the engine sink so the event lands
 			// on v1:identity:auditEvent.
@@ -64,12 +75,17 @@ func (a *App) transportBase() {
 			RegistrationPolicy: a.registrationPolicy,
 			// No invitation email: the engine keeps no mail sender yet. An
 			// issued invitation records that no send was attempted, and its
-			// link is returned to the caller.
+			// link is returned to the caller, or left for the person who
+			// approved it where the caller must not have it (InvitePerson).
 		})
 		if err != nil {
 			a.fatal("identity admin: build failed", "error", err)
 		}
 		a.grpcServer.SetIdentityAdminHandler(identityAdmin)
+		// The same one for the apps that invite people (builtin personInvite).
+		if plugin, ok := a.engine.IntegrationByName("identity").(interface{ UseAdminService(*adminops.Service) }); ok {
+			plugin.UseAdminService(identityAdmin)
+		}
 	}
 
 	// Configure gRPC authentication. The interceptor chain reads outside-in:

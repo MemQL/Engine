@@ -15,6 +15,7 @@ import (
 	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/identity/oidc"
 	"github.com/MemQL/Engine/component/identity/registration"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // ErrAwaitingPlacement is provisionOidcUser's answer for a person the
@@ -111,6 +112,9 @@ func (s *Server) DefaultOIDCSignIn(
 		if userId == "" {
 			return errors.New("oidc sign-in: link decision named no user")
 		}
+		if err := s.directoryShows(ctx, r, userId, c); err != nil {
+			return err
+		}
 	case oidc.LinkRegister:
 		// ErrAwaitingPlacement returns from here unchanged, before the link
 		// below and before any session: a person who waits is linked to
@@ -155,6 +159,30 @@ func (s *Server) DefaultOIDCSignIn(
 			return s.Store.LookupUserById(ctx, userId)
 		},
 	}, "oidc_sign_in_completed")
+}
+
+// directoryShows says that the address of somebody who is here is theirs, when the
+// directory vouches for it. Before there is a session, all that was before it ends for
+// somebody whom only a link had let in (identity.Store.AddressShown).
+func (s *Server) directoryShows(ctx context.Context, r *http.Request, userId string, c oidc.Claims) error {
+	email := strings.TrimSpace(c.Email)
+	if !c.EmailVerified || email == "" {
+		return nil
+	}
+	person, err := s.Store.LookupUserById(ctx, userId)
+	if err != nil {
+		return fmt.Errorf("oidc sign-in: read the person: %w", err)
+	}
+	if !person.AddressNotShown() || !strings.EqualFold(email, strings.TrimSpace(person.PrimaryEmail)) {
+		return nil
+	}
+	from := arrivalOriginOf(r)
+	if _, err := s.Store.AddressShown(ctx, person, memqlengine.AddressShownBy{
+		Address: email, How: "directory", SourceIP: from.sourceIP, UserAgent: from.userAgent,
+	}); err != nil {
+		return fmt.Errorf("oidc sign-in: %w", err)
+	}
+	return nil
 }
 
 // provisionOidcUser creates the row for somebody the directory admitted and

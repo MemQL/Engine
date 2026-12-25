@@ -52,6 +52,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -259,6 +260,8 @@ type accountScopeMemo struct {
 	// the reason members is: a nested call under borrowed authority shares
 	// the request's context and must not inherit the outer caller's places.
 	clientRoles map[string]*clientRolesEntry
+	// primaryRow is the primary account's own row (primaryAccountRow).
+	primaryRow primaryRowEntry
 	// primaryStaff is "does this person's own row say primary staff", per
 	// user, for the question of which groups bind a subject whose role is a
 	// stand-in (graphGrantSource.GroupsBinding). It keeps that role read at
@@ -269,20 +272,12 @@ type accountScopeMemo struct {
 	// recent is this memo's CHILD, made at recentAt for a holder that outlives
 	// a request and replaced once it is older than subscriptionBoundaryMaxAge
 	// (recentAccountScopeMemo). A stream's memo lives as long as the stream,
-	// and every answer above would live as long on it: a stream the client
-	// boundary may judge therefore answers each event from the child instead
-	// (AdmitSubscriptionRow). Guarded by recentMu, apart from mu, because the
-	// child is replaced while the entries of the memo that holds it are still
-	// read.
+	// and every answer above would live as long on it: no event is therefore
+	// answered from it (AdmitSubscriptionRow), and it holds its engine and the
+	// child, nothing else. recentMu guards recent and recentAt.
 	recentMu sync.Mutex
 	recent   *accountScopeMemo
 	recentAt time.Time
-	// stream marks the memo SubscriptionRankContext installs, held for a
-	// stream's life. The account directory and the per-account states built
-	// over it are never kept on such a memo, only in its child (directoryHolder):
-	// they are every user, group, membership, invitation and grant, the
-	// largest and stalest thing a stream could hold.
-	stream bool
 }
 
 type clientRolesEntry struct {
@@ -290,6 +285,12 @@ type clientRolesEntry struct {
 	once    sync.Once
 	roles   map[string]auth.AccountRole
 	err     error
+}
+
+type primaryRowEntry struct {
+	once sync.Once
+	row  map[string]any
+	err  error
 }
 
 // markedScopeKey names one marked scope: the bare id of the person the mark is
@@ -359,6 +360,11 @@ type memberships struct {
 	groupIds      []string
 	accountIds    []string
 	groupAccounts map[string]string
+	// unread says that a read behind these failed, so that one may be missing.
+	// What somebody is not known to be in opens nothing to them. Its grants may
+	// take something from them, though, so whoever builds a subject for a
+	// capability question passes this on (auth.Subject.GroupsUnread).
+	unread bool
 }
 
 type membershipsEntry struct {
@@ -397,12 +403,24 @@ func (e *MemQLEngine) membershipsFor(ctx context.Context, userId string) members
 	return entry.m
 }
 
-// resolveMemberships is the two reads: the actor's ACTIVE memberships, then
+// resolveMemberships is what could be read of the actor's memberships, and
+// whether that is all of them. Each read behind it notes its failure, so it
+// listens to them and passes on what it hears.
+func (e *MemQLEngine) resolveMemberships(ctx context.Context, userId string) memberships {
+	reading, failures := auth.ContextHearingReadFailures(ctx)
+	held := e.readMemberships(reading, userId)
+	err := failures.Err()
+	held.unread = err != nil
+	auth.NoteReadFailure(ctx, err)
+	return held
+}
+
+// readMemberships is the two reads: the actor's ACTIVE memberships, then
 // the ACTIVE groups those name. An archived group places nobody and grants
 // nobody anything, so it is dropped from BOTH answers here rather than
 // trusted from the membership row. So is the primary account, with every group
 // of it, for somebody who was in it by nothing but a role (wasInByARoleAlone).
-func (e *MemQLEngine) resolveMemberships(ctx context.Context, userId string) memberships {
+func (e *MemQLEngine) readMemberships(ctx context.Context, userId string) memberships {
 	db := e.database()
 	if db == nil {
 		return memberships{}
@@ -426,18 +444,38 @@ func (e *MemQLEngine) resolveMemberships(ctx context.Context, userId string) mem
 	return held
 }
 
+// primaryAccountRow is the primary account's own row, which says whether the account has an owner
+// of its own. It is read once for a request, and a read that failed is noted for whoever asks.
+func (e *MemQLEngine) primaryAccountRow(ctx context.Context) (map[string]any, error) {
+	entry := &primaryRowEntry{}
+	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
+		entry = &memo.primaryRow
+	}
+	entry.once.Do(func() {
+		q := e.authorityReader(ctx)
+		if q == nil {
+			entry.err = errors.New("the primary account is not available")
+			return
+		}
+		row, _, err := authorityRow(ctx, q, conceptAccount, primaryAccountBareId())
+		entry.row, entry.err = accountRowPayload(row), err
+	})
+	auth.NoteReadFailure(ctx, entry.err)
+	return entry.row, entry.err
+}
+
 // wasInByARoleAlone reports whether somebody who is no operator of the instance is
 // in its organization by nothing but the role they had (cameWithARole). An operator
 // is answered as their rows say: what the organization approved counts for them, and
 // that is asked where they are judged (accountRolesForBoundary).
 func (e *MemQLEngine) wasInByARoleAlone(ctx context.Context, db *bun.DB, userId string) (bool, error) {
 	primary, user := primaryAccountBareId(), BareShortId(userId)
-	account, _, err := authorityRow(ctx, db, conceptAccount, primary)
-	if err != nil || !boolFromAny(accountRowPayload(account)["separateOwnership"]) {
+	account, err := e.primaryAccountRow(ctx)
+	if err != nil || !boolFromAny(account["separateOwnership"]) {
 		return false, err
 	}
 	membership, _, err := authorityRow(ctx, db, conceptIdentityGroupMembership, "acct-"+primary+"-"+user)
-	if err != nil || !cameWithARole(accountRowPayload(account), accountRowPayload(membership), user) {
+	if err != nil || !cameWithARole(account, accountRowPayload(membership), user) {
 		return false, err
 	}
 	operator, err := e.storedPrimaryStaff(ctx, userId)
@@ -642,10 +680,11 @@ func (e *MemQLEngine) resolveAccountScopeMarked(ctx context.Context, withMark bo
 // NEW version rather than deleting the old one. Without the collapse a removed
 // member's original `active` row is still there and still grants.
 //
-// A FAILED READ ANSWERS NO GROUPS, the tolerant answer every gate wants (a
-// blinking database must not take everyone's access away mid request), and
-// is noted on the context's auth.ReadFailures for a read about somebody that
-// would rather refuse than answer as if they were in no group.
+// A FAILED READ ANSWERS NO GROUPS, and is noted on the context's
+// auth.ReadFailures. Somebody in no group has nothing that a group opens, so the
+// answer alone will do for that. It will not for what a group's grants take away,
+// and not for a read about somebody, which must not show them as in no group:
+// both go by the note.
 func activeGroupIdsForUser(ctx context.Context, db *bun.DB, userId string) []string {
 	groups, err := activeGroupIdsForUserChecked(ctx, db, userId)
 	if err != nil {
@@ -928,9 +967,11 @@ func (e *MemQLEngine) lowerAccountScopeWith(ctx context.Context, expr Expression
 	}
 }
 
-// treeHasAccountScope reports whether a tree carries a symbolic account node,
-// so the plan-key term and the lowering pass are paid for only by the reads
-// that actually have one.
+// treeHasAccountScope reports whether a tree carries a symbolic account node.
+// The lowering pass is paid for only by the reads that have one. The terms of
+// the cache key that ride on it are paid for by those reads, and by every
+// answer that is kept and can hold rows of a kind whose rule has one
+// (planCacheSignature).
 //
 // A CLIENT BOUNDARY NODE IS NOT ONE (ContentConcept, treeHasClientBoundary).
 // The two heavy terms of the cache key ride on this answer
@@ -997,8 +1038,9 @@ func treeHasUnplacedRule(expr ExpressionNode) bool {
 }
 
 // treeHasAccountInRow reports whether a tree carries the account-row arm
-// (AccountScopeExpression.InAccount), so only reads of v1:accounts:account pay
-// for the caller's client accounts in their cache key.
+// (AccountScopeExpression.InAccount), which the rule of v1:accounts:account
+// has. Every answer that is kept and can hold a row of that kind has the
+// caller's client accounts in its key (planCacheSignature).
 func treeHasAccountInRow(expr ExpressionNode) bool {
 	switch n := expr.(type) {
 	case *AccountScopeExpression:

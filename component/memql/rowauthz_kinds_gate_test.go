@@ -39,6 +39,8 @@ var readByWhom = map[string]string{
 	"v1:cluster:spawnEvent":         `@rowAuthz(clusterOwner, rankFloor="admin")`,
 	"v1:common:attachment":          `@rowAuthz(owner="uploadedBy")`,
 	"v1:identity:accessRequest":     `@rowAuthz(gatedQueries)`,
+	"v1:identity:approvalLink":      `@rowAuthz(gatedQueries)`,
+	"v1:identity:approvalRequest":   `@rowAuthz(gatedQueries)`,
 	"v1:identity:account":           `@rowAuthz(owner="ownerUserId")`,
 	"v1:identity:auditEvent":        `@rowAuthz(clusterOwner)`,
 	"v1:identity:authActivity":      `@rowAuthz(owner="actorUserId", gatedQueries)`,

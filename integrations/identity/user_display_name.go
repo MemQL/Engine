@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +16,9 @@ import (
 // The ordinary integration factory supplies the engine on every node. Reuse
 // the admin service's authority and audit path instead of exposing a general
 // identity mutation or borrowing a server actor for the whole call.
+//
+// That the caller's rights could not be read leaves as a memql.BuiltinRefusal,
+// so they are told to try again. Whatever else stops the call leaves as an error.
 func (i *IdentityIntegration) handleSetUserDisplayName(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	service, err := i.adminService("setUserDisplayName")
 	if err != nil {
@@ -29,7 +33,11 @@ func (i *IdentityIntegration) handleSetUserDisplayName(ctx context.Context, args
 	displayName, _ := args["displayName"].(string)
 	result := service.SetUserDisplayName(ctx, userID, displayName)
 	if !result.OK {
-		return nil, fmt.Errorf("identity.setUserDisplayName: %s (audit %s)", result.ErrorMessage, result.AuditEventId)
+		sentence := fmt.Sprintf("identity.setUserDisplayName: %s (audit %s)", result.ErrorMessage, result.AuditEventId)
+		if result.Code == adminops.CodeUnavailable {
+			return nil, &memql.BuiltinRefusal{Status: result.Code, Code: result.Reason, Sentence: sentence}
+		}
+		return nil, errors.New(sentence)
 	}
 	return appReplyNode("setUserDisplayName", map[string]any{
 		"ok":           true,

@@ -13,6 +13,21 @@ const page = document.getElementById("tool");
 const asked = page.dataset;
 const actions = page.querySelector(".actions");
 
+// passkeyWindowGone waits for the browser's own window for the passkey to go. Safari can
+// ask the person whether to send a form to an http address, but not while that window
+// stands: then it never asks, and sends nothing. The page has the focus again once the
+// window has gone, and the form goes a moment later. The wait ends after some seconds in
+// any case: whoever went to another window meanwhile gets the form sent all the same.
+async function passkeyWindowGone() {
+	if (!document.hasFocus()) {
+		await new Promise((resolve) => {
+			window.addEventListener("focus", resolve, { once: true });
+			setTimeout(resolve, 5000);
+		});
+	}
+	await new Promise((resolve) => setTimeout(resolve, 300));
+}
+
 // handOver sends the tool what the node answered: the code, the tool's state and, where
 // the node says it, who answers. The browser leaves the page with it. The form goes from
 // the page as soon as it is sent, and the code with it.
@@ -34,6 +49,7 @@ async function handOver(redirectTo) {
 			form.append(field);
 		}
 	}
+	await passkeyWindowGone();
 	document.body.append(form);
 	form.submit();
 	form.remove();

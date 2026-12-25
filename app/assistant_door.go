@@ -75,7 +75,8 @@ type doorway struct {
 	origin, path string
 	// account is the account whose front door it is, or "" for the instance's
 	// own door, where an assistant works in the account its person chose.
-	account string
+	// reservedName is the name that door is under, with it.
+	account, reservedName string
 }
 
 // resource is the door's address, as a token issued for it names it.
@@ -111,7 +112,7 @@ func (d *assistantDoor) at(r *http.Request) (door doorway, ok bool, err error) {
 	if account == "" {
 		return doorway{}, false, err
 	}
-	return doorway{origin: "https://" + host, path: d.path, account: account}, true, nil
+	return doorway{origin: "https://" + host, path: d.path, account: account, reservedName: name}, true, nil
 }
 
 // hostName reads a Host header, or the host of an address, by the rule

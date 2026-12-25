@@ -91,7 +91,7 @@ func envOrdinaryClients(setting string, assistants []RegisteredClient) ([]Regist
 }
 
 // AssistantDoorURLFromEnv reads and checks MEMQL_ASSISTANT_DOOR_URL alone,
-// for a node that is not given the registered clients. It returns "" when the
+// for a node that need not be given the registered clients. It returns "" when the
 // variable is unset.
 func AssistantDoorURLFromEnv() (string, error) {
 	door := strings.TrimSpace(os.Getenv(assistantDoorURLEnv))
@@ -102,6 +102,20 @@ func AssistantDoorURLFromEnv() (string, error) {
 		return "", err
 	}
 	return door, nil
+}
+
+// AssistantSettingsFromEnv is a config with the two settings above alone, for a node that
+// asks AssistantsOn and signs nobody in.
+func AssistantSettingsFromEnv() (Config, error) {
+	door, err := AssistantDoorURLFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
+	clients, err := envAssistants()
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: %w", assistantClientsEnv, err)
+	}
+	return Config{AssistantDoorURL: door, RegisteredClients: clients}, nil
 }
 
 // assistantDoorPath checks a door address and returns its path. The address

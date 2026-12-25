@@ -48,8 +48,9 @@ func (clerkRole) Scope(string) string               { return "" }
 func (clerkRole) Active(slug string) bool           { return slug == "clerk" }
 
 // SOMEBODY MAY DO MORE WITH DATA THAN THEIR ROLE SAYS, by a grant of their own. While nobody
-// can read the grants, nobody can say that they may not. The same call on the same stream
-// goes by the grants as soon as they are read again, whatever they say then.
+// can read the grants, nobody can say that they may not. The first question that the gate asks
+// then ends the call, which is whether they may read here at all. The same call on the same
+// stream goes by the grants as soon as they are read again, whatever they say then.
 func TestExecuteQueryGate_ARightThatCouldNotBeReadIsNotOneThatIsMissing(t *testing.T) {
 	eng := gateTestEngine(t)
 	before := auth.InstalledCapabilityCatalog()
@@ -81,7 +82,8 @@ func TestExecuteQueryGate_ARightThatCouldNotBeReadIsNotOneThatIsMissing(t *testi
 						if now.err != nil {
 							request := fmt.Sprintf("unread-%d", step)
 							driveGateQuery(t, s, request, half.call)
-							toldToTryAgain(t, cs, log, request, strings.ReplaceAll(half.refused, `"`, `\"`))
+							asked := strings.Replace(half.refused, "no create capability", "no read capability", 1)
+							toldToTryAgain(t, cs, log, request, strings.ReplaceAll(asked, `"`, `\"`))
 							continue
 						}
 						said := gateSays(t, s, cs, log, half.call)
@@ -212,7 +214,7 @@ func TestAStreamWhoseRowIsReadLateIsThePersonsOwnFromThenOn(t *testing.T) {
 	s.service.engine, s.service.identityResolver = gateTestEngine(t), row.resolver()
 	judgedBy := func() (own bool, account string) {
 		_, actor := s.callerContext()
-		ctx := auth.ContextWithAccess(s.rankScopeContext(), actor)
+		ctx := auth.ContextWithAccess(s.rankScopeContext(actor), actor)
 		bound, _ := auth.SessionAccountFromContext(ctx)
 		return auth.RoleIsOwnSession(ctx), bound.Account
 	}

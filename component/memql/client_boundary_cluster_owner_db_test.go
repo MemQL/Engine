@@ -293,7 +293,7 @@ func TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer(t *testing.T) {
 	// Stored as a writer, flip is not judged: the arm applies, and the
 	// owner-role context reads the client's offer through it.
 	require.False(t, e.humanContentOperator(flip()), "precondition: a writer's stand-in is not judged")
-	unjudged := e.planCacheSignature(flip(), plan)
+	unjudged := keyOf(e, flip(), plan)
 	require.True(t, rootsVisibleTo(t, e, flip(), call)["offer-flip"], "not judged, the arm opens the offer")
 	e.cache.cache.Wait() // the cache takes an entry in asynchronously
 	start := hits()
@@ -305,7 +305,7 @@ func TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	seedPrincipal(t, e, "flip", auth.RoleDeveloper)
 	require.True(t, e.humanContentOperator(flip()), "precondition: an operator's stand-in is judged by the stored role")
-	judged := e.planCacheSignature(flip(), plan)
+	judged := keyOf(e, flip(), plan)
 	require.NotEqual(t, unjudged, judged, "the key moved with the judged answer")
 	start = hits()
 	require.False(t, rootsVisibleTo(t, e, flip(), call)["offer-flip"], "judged, the arm does not open the client's offer, and the entry cached before was not served")
@@ -317,7 +317,7 @@ func TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer(t *testing.T) {
 	time.Sleep(2 * time.Millisecond)
 	seedPrincipal(t, e, "flip", auth.RoleOwner)
 	require.True(t, e.humanContentOperator(flip()))
-	asOwner := e.planCacheSignature(flip(), plan)
+	asOwner := keyOf(e, flip(), plan)
 	require.NotEqual(t, judged, asOwner, "the key moved with the owner role's answer")
 	require.NotEqual(t, unjudged, asOwner)
 	start = hits()

@@ -139,9 +139,9 @@ func (p *groupPlacer) placeInAccount(ctx context.Context, userId string, row *id
 // placeInvitedUser writes one membership per group the invitation carried,
 // then applies domain join.
 //
-// The address is treated as VERIFIED: the link was delivered to it and the
-// person holding it just followed it, which is the same evidence a magic-link
-// sign-in rests on.
+// The address is treated as VERIFIED: a letter to it was just followed, which
+// is the same evidence a magic-link sign-in rests on. The page of an
+// invitation's link has none, and uses placeInvitedGroups.
 //
 // THE GROUPS ARE NOT RE-JUDGED. Each was validated at ISSUE against an active
 // group and against the rank rule, and the inviter -- whose authority the rank
@@ -166,7 +166,20 @@ func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId string, row *
 	if p == nil || p.groups == nil || row == nil {
 		return
 	}
-	email, groupIds, issuedBy := row.Email, row.GroupIds, row.InviterId
+	p.placeInvitedGroups(ctx, userId, row)
+	p.applyDomainJoin(ctx, userId, row.Email, true)
+}
+
+// placeInvitedGroups is placeInvitedUser without domain join, for the page that the link of
+// an invitation opens. Whoever has the link got it from the person who invited them, and
+// showed nobody that they read the address (component/identity/invitation, page.go). A
+// domain join would let a manager of one account use a link of their own to be placed in
+// the account of any company whose domain they write.
+func (p *groupPlacer) placeInvitedGroups(ctx context.Context, userId string, row *identity.InvitationRow) {
+	if p == nil || p.groups == nil || row == nil {
+		return
+	}
+	groupIds, issuedBy := row.GroupIds, row.InviterId
 	enginesGroup := ""
 	if strings.TrimSpace(row.AccountRole) != "" && memql.BareShortId(row.AccountId) != "" {
 		enginesGroup = "acct-" + memql.BareShortId(row.AccountId)
@@ -185,7 +198,6 @@ func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId string, row *
 				"user", userId, "group", groupId, "error", err.Error())
 		}
 	}
-	p.applyDomainJoin(ctx, userId, email, true)
 }
 
 // invitationJoinsOrganization asks again, when an invitation whose role is
@@ -197,24 +209,20 @@ func (p *groupPlacer) placeInvitedUser(ctx context.Context, userId string, row *
 // arrival where placement may not: placing somebody in a dead group is a
 // membership an admin adds in one click, while a role held outside its
 // organization is the state the question exists to prevent. An unreadable
-// group is a "no" for the same reason.
-func (p *groupPlacer) invitationJoinsOrganization(ctx context.Context, groupIds []string, accountId string) bool {
+// group fails it for the same reason, and is told as what it is: whoever opened
+// the link can try again, and is not told that the invitation is no good.
+func (p *groupPlacer) invitationJoinsOrganization(ctx context.Context, groupIds []string, accountId string) (bool, error) {
 	if p == nil || p.groups == nil {
-		return false
+		return false, nil
 	}
 	readCtx := auth.ContextWithInternalOrigin(groups.SystemActorContext(ctx))
 	for _, groupId := range groupIds {
 		joins, err := p.groups.GroupJoinsOrganization(readCtx, groupId, accountId)
-		if err != nil {
-			p.warn("could not read an invitation's group, so its scoped role was refused",
-				"group", groupId, "organization", accountId, "error", err.Error())
-			return false
-		}
-		if joins {
-			return true
+		if err != nil || joins {
+			return joins, err
 		}
 	}
-	return false
+	return false, nil
 }
 
 // placeFirstSignIn places somebody arriving without an invitation, by domain

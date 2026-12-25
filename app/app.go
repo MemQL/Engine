@@ -135,7 +135,9 @@ type App struct {
 	// doorGateway carries the calls apps run behind the door for assistants
 	// (caller_query.go); nil where there is no door.
 	doorGateway *memqlgrpc.Gateway
-	httpServer  *server.Server
+	// approvalsTaken are the approvals this node gave out (approvals.go).
+	approvalsTaken givenOut
+	httpServer     *server.Server
 
 	// Phase 6: cluster
 	nodeIdentity  *node.Identity

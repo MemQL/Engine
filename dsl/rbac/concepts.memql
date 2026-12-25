@@ -20,7 +20,8 @@
 // capability (verb,resourceType)?" locally. So `capability` and `role` carry the
 // public tier, for a caller who has signed in. Who wrote such a row is told to
 // whoever may read people. A `grant` names a person or a group, and
-// administrators read it.
+// administrators read it. Whoever manages an account reads by name what its own
+// groups are granted (accountAccess), and nothing else of a grant.
 //
 // WHO WRITES IT: THE SERVER, for whoever may. What a role holds, how high it
 // stands and what is granted beside it are what every gate in the cluster

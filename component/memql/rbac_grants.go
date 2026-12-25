@@ -21,6 +21,7 @@ package memql
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/uptrace/bun"
@@ -31,6 +32,18 @@ import (
 
 // conceptRbacGrant is the canonical concept id of the grant rows.
 const conceptRbacGrant = "v1:rbac:grant"
+
+// refuseGrantToNobody refuses a grant for an id that the server made up, for a system
+// actor, one of the cluster's own, a connector or the visitors (auth.NamesNoPerson). The
+// resolver reads no grants for one (auth.DecideFor), so the row would say what nothing goes
+// by. It is asked of every write, the server's own and a seed's too.
+func refuseGrantToNobody(payload map[string]any) error {
+	subject := stringFromAny(payload["subjectId"])
+	if stringFromAny(payload["subjectKind"]) != auth.SubjectKindUser || !auth.NamesNoPerson(BareShortId(subject)) {
+		return nil
+	}
+	return fmt.Errorf("%s: %q is no person's id, and a grant names a person or a group", conceptRbacGrant, subject)
+}
 
 // graphGrantSource implements auth.GrantSource over v1:rbac:grant rows.
 type graphGrantSource struct{ engine *MemQLEngine }
@@ -92,10 +105,10 @@ var _ auth.GroupBindingSource = graphGrantSource{}
 // the person's own is judged by the role it carries, so a client's group binds
 // it.
 //
-// A FAILED READ LEAVES THE GROUPS AS THEY WERE, and is noted for a reader that
-// would rather refuse. Leaving groups out on a failure would take their
-// group's apps from a client's own people whenever the database blinked.
-// Leaving them in is the answer without this rule.
+// A FAILED READ LEAVES THE GROUPS AS THEY WERE, and is noted. Nobody knows then
+// which of them bind, and the resolver goes by the note (auth.readGrants): a
+// deny of a group that is in the list takes the right away, and nothing is held
+// by an allow of one, or by the role under them.
 //
 // Tests: client_group_grants_db_test.go (two engines), and for the
 // resolver's half component/auth
@@ -212,7 +225,8 @@ func (e *MemQLEngine) subjectFor(ctx context.Context) (auth.Subject, bool) {
 	if s.Unranked || s.UserId == "" || ac.IsAnonymousActor() || ac.IsConnector() {
 		return s, true
 	}
-	s.GroupIds = e.membershipsFor(ctx, s.UserId).groupIds
+	in := e.membershipsFor(ctx, s.UserId)
+	s.GroupIds, s.GroupsUnread = in.groupIds, in.unread
 	return s, true
 }
 

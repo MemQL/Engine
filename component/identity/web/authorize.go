@@ -192,8 +192,14 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, code, diagnosis 
 // read. That is this node's failure. What the assistant asked for may be right, so it
 // is told nothing, and the person is asked to try again.
 func (s *Server) failOnDoors(w http.ResponseWriter, r *http.Request, err error) {
+	s.failOnReading(w, r, "the accounts' front doors cannot be read", err)
+}
+
+// failOnReading answers a request for which this node could not read what it needs. The
+// page asks the person to try again, and diagnosis is for the log.
+func (s *Server) failOnReading(w http.ResponseWriter, r *http.Request, diagnosis string, err error) {
 	const status = http.StatusInternalServerError
-	reference := identity.RecordHTTPError(r, s.Logger, status, "lookup_failed", "the accounts' front doors cannot be read", "error", err.Error())
+	reference := identity.RecordHTTPError(r, s.Logger, status, "lookup_failed", diagnosis, "error", err.Error())
 	s.render(w, r, status, "refused",
 		refusedPage{Instance: s.instanceName(), Says: "Something went wrong. Please try again.", Reference: reference})
 }

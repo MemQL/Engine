@@ -76,10 +76,9 @@ func TestAGrantThatHoldsOnlyInsideAnOrganizationMovesTheRevision(t *testing.T) {
 	require.NotEqual(t, after, counted, "a raised revocation counter left the revision where it was")
 }
 
-// A REVISION IS NEVER ANSWERED OVER A READ THAT FAILED. The resolver answers a
-// gate from what it could read, on purpose; a revision computed that way would
-// be wrong, and the next good read would move it back. So a failed read is the
-// answer: an error.
+// A REVISION IS NEVER ANSWERED OVER A READ THAT FAILED. For a gate a right that
+// could not be read is not held; a revision computed that way would be wrong, and
+// the next good read would move it back. So a failed read is the answer: an error.
 func TestARevisionIsNotAnsweredOverAFailedRead(t *testing.T) {
 	restoreGrantResolution(t)
 	e := &MemQLEngine{db: closedDatabase(t)}

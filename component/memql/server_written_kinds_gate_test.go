@@ -28,6 +28,8 @@ var writtenByTheServer = map[string]string{
 	"v1:cluster:cluster":            `@serverWritten`,
 	"v1:cluster:spawnEvent":         `@serverWritten`,
 	"v1:identity:accessRequest":     `@serverWritten`,
+	"v1:identity:approvalLink":      `@serverWritten`,
+	"v1:identity:approvalRequest":   `@serverWritten`,
 	"v1:identity:auditEvent":        `@serverWritten`,
 	"v1:identity:authActivity":      `@serverWritten`,
 	"v1:identity:authCode":          `@serverWritten`,

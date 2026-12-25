@@ -33,7 +33,7 @@ package memql
 // authority readers (authorityRow, authorityRows, readClientAccountRoles,
 // membershipsFor), never through the query path, so the engine's result cache
 // is never asked either. A stream's context carries a memo that lives as long
-// as the stream; a membership answer taken from it would let a session start,
+// as the stream; a membership answer kept on it would let a session start,
 // or a switch pass, in an account the person was removed from minutes ago.
 //
 // # "In an account" is the client boundary's answer
@@ -273,7 +273,7 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 // freshMemberships is the person's memberships read anew, with a failed read
 // told apart from "in no group". On a fresh memo, because the memo on ctx can
 // be a stream's and as old as the stream (the file header), and under a holder
-// that hears a failure the membership reader would otherwise swallow.
+// that hears the failure, of which the memberships say only that there was one.
 func (e *MemQLEngine) freshMemberships(ctx context.Context, userID string) (memberships, error) {
 	rctx, failures := e.OrganizationReadContext(ctx)
 	held := e.membershipsFor(rctx, userID)
@@ -301,10 +301,10 @@ func (e *MemQLEngine) SessionAccountFor(ctx context.Context, sessionID, userID, 
 	if sessionID == "" || userID == "" {
 		return auth.SessionAccount{}, errSessionAccountInvalid
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return auth.SessionAccount{}, errSessionAccountUnavailable
 	}
-	db := e.database()
 	for attempt := 0; attempt < sessionAccountAttempts; attempt++ {
 		row, found, err := readSessionAccount(ctx, db, sessionID)
 		if err != nil {
@@ -565,7 +565,8 @@ func (e *MemQLEngine) SwitchSessionAccount(ctx context.Context, sessionID, userI
 	if sessionID == "" || userID == "" {
 		return auth.SessionAccount{}, auth.SessionAccount{}, errSessionAccountInvalid
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return auth.SessionAccount{}, auth.SessionAccount{}, errSessionAccountUnavailable
 	}
 	accounts, _, err := e.personAccounts(ctx, userID)
@@ -575,7 +576,7 @@ func (e *MemQLEngine) SwitchSessionAccount(ctx context.Context, sessionID, userI
 	if !listedAccount(accounts, account) {
 		return auth.SessionAccount{}, auth.SessionAccount{}, ErrAccountSwitchRefused
 	}
-	err = e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var rows []sessionAccountRow
 		if err := tx.NewRaw(`SELECT session_id, user_id, account_id, set_by, set_at
 			  FROM session_account WHERE session_id = ? FOR UPDATE`, sessionID).Scan(ctx, &rows); err != nil {
@@ -626,11 +627,12 @@ func (e *MemQLEngine) LastAccount(ctx context.Context, userID string) (string, e
 	if userID == "" {
 		return "", errPersonAccountsInvalid
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return "", errSessionAccountUnavailable
 	}
 	var accounts []string
-	if err := e.database().NewRaw(`SELECT account_id FROM account_last_used WHERE user_id = ?`, userID).Scan(ctx, &accounts); err != nil {
+	if err := db.NewRaw(`SELECT account_id FROM account_last_used WHERE user_id = ?`, userID).Scan(ctx, &accounts); err != nil {
 		return "", fmt.Errorf("session_account: reading the person's last account: %w", err)
 	}
 	if len(accounts) == 0 {

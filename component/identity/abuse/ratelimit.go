@@ -3,6 +3,7 @@ package abuse
 import (
 	"log/slog"
 	"math"
+	"net/http"
 	"sync"
 	"time"
 )
@@ -51,6 +52,11 @@ func NewIPRateLimiter(perHour int, logger *slog.Logger) *IPRateLimiter {
 		buckets: make(map[string]*ipBucket, 256),
 		logger:  logger,
 	}
+}
+
+// AllowRequest is Allow for the network address that a request came from.
+func (l *IPRateLimiter) AllowRequest(r *http.Request) (bool, int) {
+	return l.Allow(clientIP(r))
 }
 
 // Allow consumes one token for the given IP. Returns (true, 0) when

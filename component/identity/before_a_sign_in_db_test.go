@@ -209,6 +209,15 @@ func TestWhatASignInPresentsIsFoundWhileNobodyIsSignedIn(t *testing.T) {
 				return err == nil, err
 			},
 		}},
+		// So does the page on which a person approves something. A request is found by
+		// whoever has its id, and by the touch that answers it.
+		{"a request that waits for an approval", func() error {
+			return store.CreateApprovalRequest(server, identity.ApprovalRequestRow{ID: of("request"), RequestHash: hash("request"), Says: "Lend the Mac",
+				Digest: hash("what is to be done"), Subject: "notices.noticeAnswer", ExpiresAt: later})
+		}, map[string]func() (bool, error){
+			"by the hash of its id": func() (bool, error) { return found(store.LookupApprovalRequest(nobody, hash("request"))) },
+			"by its row":            func() (bool, error) { return found(store.LookupApprovalRequestById(nobody, of("request"))) },
+		}},
 		{"a connection of an assistant", func() error {
 			_, err := store.CreateAssistantSession(server, 1, identity.NewAuthSession{SessionId: of("connection"), Subject: person, UserId: person,
 				TokenHash: hash("its access"), RefreshTokenHash: hash("its refresh"), ClientId: client, Assistant: "helper", Account: of("account"),

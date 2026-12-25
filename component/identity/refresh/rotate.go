@@ -126,6 +126,11 @@ const rotationAttempts = 32
 // one too, and is written also when this one is over.
 const replayLimit = time.Minute
 
+// showedItsAddress is how near to the moment when the person's address was shown a session
+// began that began with it. Between the two are the exchange of a code, and the clocks of
+// two nodes. No session from before is left to be taken for one.
+const showedItsAddress = 2 * time.Minute
+
 // Rotator handles refresh-token rotation. Constructed once at boot.
 type Rotator struct {
 	Cfg    identity.Config
@@ -214,6 +219,12 @@ type RotateResult struct {
 	UserId          string
 	AccessExpiresAt time.Time
 	Assistant       bool // the session is an assistant's: the handler sets no cookie
+
+	// EarlierAccessEndedAt is when the sign-in that this session began with ended every
+	// passkey, session and connection from before it, because it was the first to show
+	// that the person's address is theirs (identity.Store.AddressShown). Zero for every
+	// other session.
+	EarlierAccessEndedAt time.Time
 }
 
 // Rotate validates the presented refresh token and returns a fresh
@@ -475,6 +486,11 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		expiresIn = int(time.Until(accessExp) / time.Second)
 	}
 
+	var earlierAccessEnded time.Time
+	if shown := user.AddressShownAt; !shown.IsZero() && !row.IsAssistant() && firstAuth.Sub(shown).Abs() < showedItsAddress {
+		earlierAccessEnded = shown
+	}
+
 	return &RotateResult{
 		AccessToken:     access,
 		RefreshToken:    newRefreshPlain,
@@ -483,6 +499,8 @@ func (r *Rotator) Rotate(ctx context.Context, in RotateInput) (*RotateResult, er
 		UserId:          row.UserId,
 		AccessExpiresAt: accessExp,
 		Assistant:       row.IsAssistant(),
+
+		EarlierAccessEndedAt: earlierAccessEnded,
 	}, nil
 }
 

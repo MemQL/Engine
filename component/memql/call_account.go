@@ -341,8 +341,8 @@ func primaryAccountBareId() string { return BareShortId(selfAccountId) }
 // file header, In no account).
 //
 // AN ERROR MEANS THE ANSWER IS NOT KNOWN, and is never read as "in no group".
-// The membership reader itself answers no groups when its read fails, which is
-// the tolerant answer a gate wants: a row withheld for one request. Here the
+// The membership reader itself answers no groups when its read fails. That will
+// do for a row that a group opens: it is withheld for one request. Here the
 // same answer would decide where the person's rows go, which asserts something.
 // So the read runs under a holder that hears a failure, one from EARLIER in the
 // same request too: the memo keeps it with the answer (membershipsFor).

@@ -2,12 +2,18 @@ package memql
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -61,6 +67,30 @@ func annotationsAbove(source, name, marker string) bool {
 	return false
 }
 
+// emptyDatabase holds no rows, and nothing is written into it: whoever calls has no mark
+// (address_not_shown.go).
+func emptyDatabase(t *testing.T) *bun.DB {
+	t.Helper()
+	db := bun.NewDB(sql.OpenDB(emptyConn{}), pgdialect.New())
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// emptyConn is that database, a connection to it and its answer to every read.
+type emptyConn struct{}
+
+func (c emptyConn) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c emptyConn) Open(string) (driver.Conn, error)             { return c, nil }
+func (c emptyConn) Driver() driver.Driver                        { return c }
+func (emptyConn) Prepare(string) (driver.Stmt, error)            { return nil, driver.ErrSkip }
+func (emptyConn) Begin() (driver.Tx, error)                      { return nil, driver.ErrSkip }
+func (emptyConn) Close() error                                   { return nil }
+func (emptyConn) Columns() []string                              { return []string{"id"} }
+func (emptyConn) Next([]driver.Value) error                      { return io.EOF }
+func (c emptyConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return c, nil
+}
+
 // displayNameProbe builds a DB-free engine holding the embedded tree's
 // builtins, with the handler answered by a count -- so "was the gate crossed"
 // is observed rather than inferred from an error that could have come from
@@ -86,7 +116,7 @@ func displayNameProbe(t *testing.T) (*MemQLEngine, *int) {
 	return &MemQLEngine{
 		initialized: true,
 		functions:   fns,
-		db:          unusedDatabase(t),
+		db:          emptyDatabase(t),
 		builtinExecutorHandlers: map[string]builtinExecutorHandler{
 			fn.Executor: func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error) {
 				reached++
@@ -135,6 +165,21 @@ func TestABuiltinOfTheTreeAdmitsTheRolesThatHoldTheCapability(t *testing.T) {
 		if *reached != i+1 {
 			t.Fatalf("%s did not reach its handler for an admitted %s", displayNameBuiltin, role)
 		}
+	}
+}
+
+// TestABuiltinOfTheTreeWaitsForWhoCalls: whether whoever calls has shown their address is
+// read before the handler runs, and what cannot be read is no yes. It is no refusal of
+// theirs either: they are told to try again, with the code for that.
+func TestABuiltinOfTheTreeWaitsForWhoCalls(t *testing.T) {
+	e, reached := displayNameProbe(t)
+	e.db = unusedDatabase(t)
+	_, err := e.Execute(asCaller("owner"), displayNameCall("somebody"))
+	if err == nil || *reached != 0 {
+		t.Fatalf("%s ran %d times for somebody who could not be read: %v", displayNameBuiltin, *reached, err)
+	}
+	if unread := (*BuiltinRefusal)(nil); !errors.As(err, &unread) || unread.Status != 14 || unread.Code != CodeAccountAccessUnavailable {
+		t.Fatalf("a failed read is not told as one to try again: %v", err)
 	}
 }
 

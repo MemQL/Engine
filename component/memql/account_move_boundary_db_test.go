@@ -56,6 +56,7 @@ func TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk(t *testing.T) {
 	}
 	operatorClaims := map[string]any{"sub": auth.OperatorSubject, "role": string(auth.RoleOwner), auth.OperatorClaimKey: map[string]any{"source": "operator_key"}}
 
+	const unread = "a primary developer whose stored role could not be read"
 	// every is an account nobody placed the caller in: only the cluster acting
 	// for itself and an organization operator the boundary does not judge open
 	// it (unjudgedOrganizationOperator).
@@ -77,9 +78,9 @@ func TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk(t *testing.T) {
 		{"the client's own member", clientPerson("client-member"), false, false},
 		{"the client's own viewer", clientPerson("client-viewer"), false, false},
 		// The engine has no database, so this person's stored role cannot be
-		// read: judged, and given no account at all, although the memo knows
-		// they are its Developer.
-		{"a primary developer whose stored role could not be read", auth.ContextWithAccess(boundaryTestRequest(places), &auth.AccessContext{UserId: "staff-dev", Role: auth.RoleDeveloper}), false, false},
+		// read: judged, and given no account at all, the primary one included,
+		// although the memo knows they are acme's Developer.
+		{unread, auth.ContextWithAccess(boundaryTestRequest(places), &auth.AccessContext{UserId: "staff-dev", Role: auth.RoleDeveloper}), false, false},
 		{"the cluster acting for itself", auth.ContextWithSystemActor(boundaryTestRequest(places), "accounts"), true, true},
 		// The operator credential stays outside the boundary, and with it
 		// the server's other owners that are no person.
@@ -93,8 +94,8 @@ func TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk(t *testing.T) {
 		require.Equal(t, c.acme, e.AccountBulkAccess(c.ctx, "acme"), "%s, the client account acme", c.who)
 		require.Equal(t, c.acme, e.AccountBulkAccess(c.ctx, accountCanonicalPrefix+"acme"), "%s, acme spelled canonical", c.who)
 		require.Equal(t, c.every, e.AccountBulkAccess(c.ctx, "gamma"), "%s, an account nobody placed them in", c.who)
-		require.True(t, e.AccountBulkAccess(c.ctx, "self"), "%s: the primary account is the part's question", c.who)
-		require.True(t, e.AccountBulkAccess(c.ctx, selfAccountId), "%s: the primary account spelled canonical", c.who)
+		require.Equal(t, c.who != unread, e.AccountBulkAccess(c.ctx, "self"), "%s: the primary account is the part's question", c.who)
+		require.Equal(t, c.who != unread, e.AccountBulkAccess(c.ctx, selfAccountId), "%s: the primary account spelled canonical", c.who)
 		require.False(t, e.AccountBulkAccess(c.ctx, ""), "%s: no account", c.who)
 		require.False(t, e.AccountBulkAccess(c.ctx, "v1:catalog:item:acme"), "%s: an id that is not an account's", c.who)
 	}

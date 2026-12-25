@@ -63,6 +63,11 @@ type AccessTokenClaims struct {
 	Partitions      map[string]string `json:"partitions,omitempty"`
 	SessionId       string            `json:"sid,omitempty"`
 	RevocationEpoch int64             `json:"revocation_epoch,omitempty"`
+	// OverAtEpoch is the counter of the person at which the token of an app's run
+	// is over. It is there while nobody has shown that the person's address is
+	// theirs: that raises the counter and ends all from before it
+	// (component/memql, address_shown.go). Zero for everybody else.
+	OverAtEpoch int64 `json:"over_at_epoch,omitempty"`
 	// Class identifies the credential family the JWT was minted for:
 	// "user" (magic-link / OAuth interactive sessions; default when
 	// the claim is omitted, for backwards compatibility) or "node"
@@ -480,6 +485,8 @@ type ServiceAccountIssueInput struct {
 	// TTLOverride is the per-call lifetime. Zero falls back to
 	// DefaultServiceAccountTokenTTLSeconds (short by design).
 	TTLOverride time.Duration
+	// OverAtEpoch is the claim of that name, for an app's run. Zero is none.
+	OverAtEpoch int64
 }
 
 // IssueAppSessionAccessToken mints a class="app_session" JWT for a delegated
@@ -534,8 +541,9 @@ func (j *JWTIssuer) issueLabelledAccessToken(class string, in ServiceAccountIssu
 	// same); the verifier reads it without interpretation and
 	// the interceptor uses it for audit logging.
 	claims := AccessTokenClaims{
-		Class:  class,
-		NodeId: in.Label,
+		Class:       class,
+		NodeId:      in.Label,
+		OverAtEpoch: in.OverAtEpoch,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    j.issuer,
 			Subject:   in.Subject,

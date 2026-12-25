@@ -37,6 +37,13 @@ type AssistantCaller struct {
 	Label string
 	// Account is the one account the connection works in.
 	Account string
+	// Approval is the request that the person approved for this very call, as the bare
+	// id of its row, or "". The app says it with app.Approvals.With, which marks a call only with an
+	// approval that was given out to it on this node. It names the request and proves
+	// nothing about it: whoever goes by it reads the row
+	// (component/identity/approval_link.go). An answer that has the caller in it leaves
+	// it out.
+	Approval string `json:"-"`
 }
 
 // ContextWithAssistantSession marks ctx as a call that came in through an

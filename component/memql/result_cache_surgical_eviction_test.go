@@ -152,8 +152,8 @@ func TestResultCacheRefusesToStoreUnnamedDependencies(t *testing.T) {
 	}
 	// The engine's guard is the enforcement point; assert it is still spelled
 	// as a positive dependency count so a refactor cannot quietly drop it.
-	if got := dependencyConceptsForResult(nil, nil); len(got) != 0 {
-		t.Fatalf("dependencyConceptsForResult(nil, nil) = %v, want empty -- the cache-set guard keys off this being empty", got)
+	if got := dependencyConceptsForResult(nil, nil, nil); len(got) != 0 {
+		t.Fatalf("dependencyConceptsForResult(nil, nil, nil) = %v, want empty -- the cache-set guard keys off this being empty", got)
 	}
 }
 

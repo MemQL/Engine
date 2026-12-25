@@ -209,6 +209,21 @@ func TestAnAdmittedAssistantIsNotThePerson(t *testing.T) {
 	assert.True(t, auth.IsPersonSessionRequired(err), "%v", err)
 }
 
+// What the stream runs knows which request its person approved for it, from the caller
+// alone: what else it is told of the stream does not say so.
+func TestAnAssistantsCallKnowsItsApproval(t *testing.T) {
+	f := newStreamStandingFixture(t)
+	came := onTheLine("Bearer " + f.assistantToken(t, time.Now())).Context()
+	sent, _ := metadata.FromIncomingContext(came)
+	sent.Set(approvalMetadata, "asked-1")
+	ctx := f.onTheDoor(t, metadata.NewIncomingContext(came, sent))
+
+	who, _ := auth.AssistantSession(ctx)
+	assert.Equal(t, "asked-1", who.Approval)
+	left, _ := metadata.FromIncomingContext(ctx)
+	assert.Empty(t, left)
+}
+
 // NOTHING GIVES THE TOKEN TO AN APP'S CODE, which runs under this context: not
 // the context, not the stream that gRPC keeps on it, not an assertion of what
 // either of them is, and not reflection.

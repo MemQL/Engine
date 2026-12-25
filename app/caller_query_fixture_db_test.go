@@ -337,11 +337,15 @@ func (p *notesPlugin) whoAsks(ctx context.Context, _ map[string]any, _ int) ([]m
 	caller, _ := auth.AccessFromContext(ctx)
 	account, bound := auth.SessionAccountFromContext(ctx)
 	assistant, isAssistant := auth.AssistantSession(ctx)
-	return []memorynodes.MemoryNode{reply("whoAsks", map[string]any{
+	answer := map[string]any{
 		"user": caller.UserId, "role": string(caller.Role),
 		"accountIsKnown": bound, "account": account.Account, "accountSetBy": account.SetBy,
 		"isAssistant": isAssistant, "assistant": assistant,
-	})}, nil
+	}
+	if assistant.Approval != "" {
+		answer["approval"] = assistant.Approval // which the assistant's own form leaves out
+	}
+	return []memorynodes.MemoryNode{reply("whoAsks", answer)}, nil
 }
 
 func (p *notesPlugin) notesHere(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {

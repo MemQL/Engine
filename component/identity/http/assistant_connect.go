@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/webauthn"
 )
 
@@ -170,9 +172,11 @@ func (s *Server) finishAssistantConnect(w http.ResponseWriter, r *http.Request, 
 		s.refuseConnect(w, r, a, refused)
 		return
 	}
-	if _, ok := s.personOfTouch(w, r, asserted); !ok {
+	r, _, ok := s.personOfTouch(w, r, store, asserted)
+	if !ok {
 		return
 	}
+	ctx = r.Context()
 
 	// Whoever was switched off is in no account either. They are told what is so,
 	// and not that they are in none.
@@ -365,6 +369,11 @@ func personName(row *identity.UserRow) string {
 // budget for each address. It reads the request's JSON into body, and answers
 // the request itself when it does not admit it.
 func (s *Server) admitTicketRequest(w http.ResponseWriter, r *http.Request, body any) bool {
+	return s.admitPageRequest(w, r, passkeyLoginLimiter(s), body)
+}
+
+// admitPageRequest is admitTicketRequest on a budget of its own.
+func (s *Server) admitPageRequest(w http.ResponseWriter, r *http.Request, budget *abuse.IPRateLimiter, body any) bool {
 	if !s.requireSecureRequest(w, r) {
 		return false
 	}
@@ -372,9 +381,9 @@ func (s *Server) admitTicketRequest(w http.ResponseWriter, r *http.Request, body
 		s.writeCodedError(w, r, http.StatusInternalServerError, "server", "identity engine not wired")
 		return false
 	}
-	if allowed, retryAfter := passkeyLoginLimiter(s).Allow(clientIP(r)); !allowed {
+	if allowed, retryAfter := budget.Allow(clientIP(r)); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey sign-in attempts from this address")
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many requests of the sign-in pages from this address")
 		return false
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyLoginBody)).Decode(body); err != nil {
@@ -500,7 +509,12 @@ func connectRefused(a approval) identity.AuditEvent {
 // refuse answers a request with a refusal, and writes why: to the log with
 // attrs, and to the audit trail as event, which says who asked and for what.
 func (s *Server) refuse(w http.ResponseWriter, r *http.Request, refused *connectRefusal, event identity.AuditEvent, attrs ...any) {
-	event.FailureReason, event.Detail = cmp.Or(refused.reason, refused.code), refused.detail
+	event.FailureReason = cmp.Or(refused.reason, refused.code)
+	if event.Detail == nil {
+		event.Detail = refused.detail
+	} else {
+		maps.Copy(event.Detail, refused.detail)
+	}
 	attrs = append(attrs, "reason", event.FailureReason)
 	if refused.err != nil {
 		event.Outcome, attrs = identity.AuditOutcomeFailure, append(attrs, "error", refused.err.Error())

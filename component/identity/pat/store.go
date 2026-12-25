@@ -159,9 +159,15 @@ func (s *Store) LookupById(ctx context.Context, identityId string) (*PATRow, err
 	return rowFromNode(rows[0]), nil
 }
 
-// BumpLastUsed re-stamps lastUsedAt on a PAT row. Best-effort: the
-// caller must NOT fail the request when this returns an error. The
-// gRPC interceptor logs at warn and proceeds.
+// lastUsedEvery is how often a use of a token is written on its row. A token
+// is used by many requests at a time, and whoever ends it writes the same row:
+// so it says when it was last used to within a minute, and is free to be ended.
+const lastUsedEvery = time.Minute
+
+// BumpLastUsed re-stamps lastUsedAt on a PAT row, unless the row says a time
+// less than lastUsedEvery ago. Best-effort: the caller must NOT fail the
+// request when this returns an error. The gRPC interceptor logs at warn and
+// proceeds.
 //
 // Looks the row up first so the new version preserves every other
 // field (the engine's append-only model means each version row must
@@ -178,12 +184,16 @@ func (s *Store) BumpLastUsed(ctx context.Context, identityId string) error {
 	if row == nil {
 		return errors.New("pat.Store.BumpLastUsed: row not found")
 	}
+	if time.Since(row.LastUsedAt) < lastUsedEvery {
+		return nil
+	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	q := fmt.Sprintf(
 		`mutation bumpPATLastUsedAt(identityId:%s,userId:%s,label:%s,keyHash:%s,active:%t,usableByAgents:%t,lastUsedAt:%s)`,
 		langparser.QuoteString(bareSlug(row.ID)), langparser.QuoteString(row.UserId), langparser.QuoteString(row.Label), langparser.QuoteString(row.KeyHash), row.Active, row.UsableByAgents, langparser.QuoteString(now),
 	)
-	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
+	_, err = s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
+	if err != nil && !memqlengine.IsRowVersionChanged(err) { // another use was written first, or its end
 		return fmt.Errorf("pat.Store.BumpLastUsed: %w", err)
 	}
 	return nil

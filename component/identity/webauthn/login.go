@@ -79,7 +79,7 @@ var (
 // magic-link row's oauthCtx (component/identity/magiclink/issuer.go).
 // Carrying the identical set is the entire point of the design: what
 // reaches /oauth/token is an auth code, and no client can tell which
-// factor minted it. The other two are for what no magic link serves.
+// factor minted it. The others are for what no magic link serves.
 type OAuthContext struct {
 	// ClientId is the registered OAuth client the code is minted for.
 	ClientId string
@@ -107,6 +107,11 @@ type OAuthContext struct {
 	// Purpose names what the touch is for when it is no sign-in and no approval.
 	// A challenge that holds one names no client and ends in no code.
 	Purpose string `json:",omitempty"`
+
+	// Request is the one request that the touch answers, by the id of its row,
+	// when the purpose is to answer one. It is here from begin, so that nothing
+	// said at finish can have the touch answer another.
+	Request string `json:",omitempty"`
 }
 
 // ceremony is the tag of a touch's challenge. A touch has the tag of a kind when it holds
@@ -129,6 +134,8 @@ func (o OAuthContext) ceremony() string {
 		return "approval"
 	case OAuthContext{Purpose: o.Purpose}:
 		return "purpose:" + o.Purpose
+	case OAuthContext{Purpose: o.Purpose, Request: o.Request}:
+		return "request:" + o.Purpose
 	}
 	return "other"
 }

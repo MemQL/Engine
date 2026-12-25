@@ -56,8 +56,7 @@ package memql
 // pass too. A copy that is older therefore cuts FEWER rows, never more, so a
 // replica that has not read the newest progress yet answers as the cluster did
 // before the pass. That is the one reason a copy may be kept beyond a
-// request, and the one thing in the rule that is: a stream that keeps the
-// snapshot it first read (unplacedRequest) leans on it too.
+// request, and the one thing in the rule that is.
 //
 // ONE SNAPSHOT PER REQUEST. A request takes the copy once, at its first use,
 // on its account memo (unplacedStateFor). The SQL half and the row gate of one
@@ -277,12 +276,8 @@ type unplacedStateEntry struct {
 
 // unplacedRequest is the request's one snapshot (unplacedStateEntry), taken at
 // its first use on the request's account memo; with no memo, the node's copy
-// as it is now. Safe on a nil engine, which has none.
-//
-// The memo is a request's, except the subscription gate's, which a stream keeps
-// for its life. A stream therefore decides on the
-// state it first read. That copy only grows older, and an older copy cuts fewer
-// rows, never more (file header).
+// as it is now. Safe on a nil engine, which has none. The event of a stream
+// asks for none (file header).
 func (e *MemQLEngine) unplacedRequest(ctx context.Context) *unplacedRowState {
 	if e == nil {
 		return nil
@@ -671,7 +666,7 @@ func (e *MemQLEngine) unplacedImpliedByTheRead(ctx context.Context, concept stri
 // do not name, whose rows the row gate decides per reader. Two readers the
 // rule binds share an entry wherever they would without it: nothing about them
 // is in the term, and on a kind with an owner arm, the one place the lowered
-// rule names its reader, the actor is already in the key (RowAuthzInjected).
+// rule names its reader, the actor is already in the key (partsOfTheKey).
 //
 // The cut of each kind of the tree is in it so a bound read's key moves with
 // the job's progress on this node. The fold (unplacedImpliedByTheRead) is not

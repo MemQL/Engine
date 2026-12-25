@@ -158,7 +158,7 @@ for every kind, query, mutation, logic and builtin, as each role.
 |---|---|---|
 | a kind | `readByWhom` in `component/memql/rowauthz_kinds_gate_test.go` | `TestEveryKindSaysWhoReadsItAsListed` |
 | a kind that the server writes, or a name in `through=` | `writtenByTheServer` in `component/memql/server_written_kinds_gate_test.go` | `TestEveryKindTheServerWritesIsOnTheList` |
-| a kind whose rows say who may do what, which nobody changes with a badge, through a program that runs for them or with a credential that no longer stands | `authorityKinds` in `component/memql/authority_changes.go`, and any other kind `noAuthority` in `component/memql/authority_changes_gate_test.go` | `TestEveryKindSaysWhoMayDoWhatOrDoesNot` says "put it into authorityKinds" |
+| a kind whose rows say who may do what, which nobody changes with a badge, through a program that runs for them, before their address is shown or with a credential that no longer stands | `authorityKinds` in `component/memql/authority_changes.go`, and any other kind `noAuthority` in `component/memql/authority_changes_gate_test.go` | `TestEveryKindSaysWhoMayDoWhatOrDoesNot` says "put it into authorityKinds" |
 | a builtin that changes a row of one | `authorityOperations` in `component/memql/authority_changes.go` | `TestEveryOperationThatChangesWhoMayDoWhatIsListed` says "Add it to authorityOperations, so that its caller is asked about before it does anything" |
 | a query about other people | who may call it, whose rows and which fields it shows: `Reads` and `Shapes` in `component/memql/rowauthztest/reads.go` | `TestEveryQueryThatDecidesWhoReadsAKindIsListed` |
 | a query that leaves it to the kind whose rows it shows | `tierDecidesTheRead` in `component/memql/rowauthz_enforce_gate_test.go` | `TestRowAuthzEnforcementLandGate` |
@@ -170,8 +170,9 @@ for every kind, query, mutation, logic and builtin, as each role.
 
 `make check-rules` runs these tests, and `make test` those in `app` too. The lists are
 this repository's. An app outside it is held by the loader and by its own tests. Called
-with a badge, by a program that runs for a person, or with a credential that no longer
-stands, a builtin of its own stores no row that says who may do what.
+with a badge, by a program that runs for a person, for somebody whose address nobody has
+shown, or with a credential that no longer stands, a builtin of its own stores no row
+that says who may do what.
 
 ## 5. What no check sees
 

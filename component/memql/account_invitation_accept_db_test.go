@@ -417,6 +417,7 @@ func TestAcceptingTwiceWritesNothing(t *testing.T) {
 	seedPrincipal(t, e, "invited-admin", clientOwnerRole)
 	seedAcceptedInvitation(t, e, "admin-invite", "client", auth.AccountAdmin, "client-owner", "invited-admin", nil)
 	twice("admin-invite", "invited-admin")
+	require.NoError(t, e.AccountInvitationAcceptable(ctx, "admin-invite"), "its person is in the account")
 	// The account then removes the person. The invitation's place was made,
 	// and a later call does not make it again over the account's decision.
 	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"invited-admin"}, "remove": true})
@@ -425,6 +426,7 @@ func TestAcceptingTwiceWritesNothing(t *testing.T) {
 	require.NoError(t, e.AcceptAccountInvitation(ctx, "admin-invite", "invited-admin"))
 	require.Equal(t, versions, allRowVersions(t, e), "a call after the account removed the person put them back")
 	require.Equal(t, "removed", membershipRow(t, e, "acct-client", "invited-admin")["status"])
+	require.ErrorIs(t, e.AccountInvitationAcceptable(ctx, "admin-invite"), ErrAccountInvitationLapsed, "whom the account took out goes on with the link")
 
 	seedPrincipal(t, e, "invited-by-dev", clientOwnerRole)
 	seedAcceptedInvitation(t, e, "dev-invite", "client", auth.AccountViewer, "dev", "invited-by-dev", nil)
@@ -445,6 +447,7 @@ func TestAcceptingTwiceWritesNothing(t *testing.T) {
 		"accountId": conceptAccount + ":client", "ownerUserId": "", "origin": "added", "status": "removed",
 	})
 	seedAcceptedInvitation(t, e, "returning-invite", "client", auth.AccountMember, "new-owner", "returning", nil)
+	require.NoError(t, e.AccountInvitationAcceptable(ctx, "returning-invite"), "they were taken out before it")
 	require.NoError(t, e.AcceptAccountInvitation(ctx, "returning-invite", "returning"))
 	require.Equal(t, auth.AccountMember, inAccountOf(t, e, "client", "returning"))
 }
@@ -506,6 +509,85 @@ func TestAnInvitationIntoAnAccountNoLongerActiveLapses(t *testing.T) {
 	seedAcceptedInvitation(t, e, "self-owner-invite", "self", auth.AccountOwner, "primary-owner", "invitee",
 		map[string]any{"status": "pending", "inviteeId": nil, "groupIds": []string{}})
 	require.ErrorIs(t, e.AccountInvitationAcceptable(ctx, "self-owner-invite"), ErrAccountInvitationLapsed, "an owner invitation is for a client account")
+}
+
+// AN INVITATION IS GOOD WHILE ITS INVITER MAY STILL SEND IT: active, in the account, and with
+// a role there above the one that it gives. The identity node is told before it writes
+// anything. What they may still give stays good.
+func TestAnInvitationLapsesWhenItsInviterMayNoLongerSendIt(t *testing.T) {
+	e := boundaryCast(t)
+	ctx := context.Background()
+	invite := func(id, account string, role auth.AccountRole, inviter string) {
+		seedAcceptedInvitation(t, e, id, account, role, inviter, "invitee", pendingInvitation)
+		require.NoError(t, e.AccountInvitationAcceptable(ctx, id), "precondition: %s may invite", inviter)
+	}
+	lapsed := func(id string) {
+		t.Helper()
+		require.ErrorIs(t, e.AccountInvitationAcceptable(ctx, id), ErrAccountInvitationLapsed, id)
+	}
+
+	placeStaff(t, e, "client", "adm", auth.AccountDeveloper)
+	invite("an-admin", "client", auth.AccountAdmin, "adm")
+	invite("a-member", "client", auth.AccountMember, "adm")
+	placeStaff(t, e, "client", "adm", auth.AccountAdmin)
+	lapsed("an-admin")
+	require.NoError(t, e.AccountInvitationAcceptable(ctx, "a-member"), "an Admin may still invite a Member")
+	placeStaff(t, e, "client", "adm", auth.AccountMember)
+	lapsed("a-member")
+
+	placeStaff(t, e, "client", "adm", auth.AccountDeveloper)
+	require.NoError(t, e.AccountInvitationAcceptable(ctx, "an-admin"), "precondition: they are a Developer again")
+	_, err := accessChange(t, e, "client-owner", clientOwnerRole, "client", map[string]any{"operation": "members", "userIds": []string{"adm"}, "remove": true})
+	require.NoError(t, err)
+	lapsed("an-admin")
+
+	// The owner of the client, and a developer of the instance on its own account.
+	invite("by-its-owner", "client", auth.AccountDeveloper, "client-owner")
+	invite("to-the-instance", "self", auth.AccountAdmin, "dev")
+	suspended := map[string]any{"displayName": "x", "active": false, "suspendedAt": time.Now().UTC().Format(time.RFC3339Nano)}
+	for person, role := range map[string]auth.Role{"client-owner": clientOwnerRole, "dev": auth.RoleDeveloper} {
+		suspended["primaryEmail"], suspended["role"] = person+"@example.test", string(role)
+		seedAuthorityFixture(t, e, conceptIdentityUser, person, suspended)
+	}
+	lapsed("by-its-owner")
+	lapsed("to-the-instance")
+}
+
+// ONE QUESTION FOR INVITING AND FOR ACCEPTING, also where the organization's ownership is
+// separate from the instance's. Into the instance's own account whoever admits people to the
+// instance invites, and a place in the organization alone does not make them one.
+func TestAnInvitationToTheInstanceIsGoodWhileItsInviterAdmitsPeople(t *testing.T) {
+	for name, make := range map[string]func(t *testing.T) (*MemQLEngine, string){
+		"one ownership": func(t *testing.T) (*MemQLEngine, string) {
+			e, _ := claimedInstance(t)
+			seedMembership(t, e, "acct-self", "staff", "active")
+			return e, "staff"
+		},
+		"separate ownership": func(t *testing.T) (*MemQLEngine, string) {
+			e, _ := ownerFixture(t, "")
+			handOn(t, e, "organization", "operator", "recipient")
+			return e, "recipient"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, inviter := make(t)
+			seedPrincipal(t, e, inviter, auth.RoleDeveloper)
+			seedAcceptedInvitation(t, e, "theirs", "self", auth.AccountMember, inviter, "newcomer", pendingInvitation)
+			may := func() ([]string, error) {
+				t.Helper()
+				s, err := loadedState(t, e, "self")
+				require.NoError(t, err)
+				return s.invites(inviter), e.AccountInvitationAcceptable(context.Background(), "theirs")
+			}
+			invites, err := may()
+			require.Equal(t, []string{"member", "viewer"}, invites)
+			require.NoError(t, err)
+			seedPrincipal(t, e, inviter, auth.Role("viewer"))
+			invites, err = may()
+			require.Empty(t, invites)
+			require.ErrorIs(t, err, ErrAccountInvitationLapsed)
+		})
+	}
 }
 
 // An account whose row names no owner (written around the engine: the store

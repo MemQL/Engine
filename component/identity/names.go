@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -21,6 +22,24 @@ func ShownName(name string) string {
 	}
 	return shown
 }
+
+// NameInQuotes is a shown name for a sentence that puts it between quotation marks. It holds
+// nothing that looks like one, so the name ends where the sentence says it does: each is an
+// apostrophe there, and so are several in a row, because two look like one mark.
+func NameInQuotes(name string) string {
+	return apostrophes.ReplaceAllString(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Quotation_Mark, r) || strings.ContainsRune(likeQuotationMarks, r) {
+			return '\''
+		}
+		return r
+	}, ShownName(name)), "'")
+}
+
+// likeQuotationMarks are the primes and the letters that look like one, which Unicode does
+// not count among them.
+const likeQuotationMarks = "\u2032\u2033\u2034\u2035\u2036\u2037\u2057\u02b9\u02ba\u02bb\u02bc\u02bd\u02ee\u05f3\u05f4\u3003"
+
+var apostrophes = regexp.MustCompile(`'(?:\p{Cf}*')+`)
 
 // ShownAccounts is a person's accounts as a page shows them: each by its shown
 // name, and marked when another one's looks the same.

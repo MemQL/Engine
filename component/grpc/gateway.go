@@ -229,10 +229,21 @@ func (r *QueryRefusal) Error() string {
 // when the query did not run, and Unknown when the answer was lost and it may
 // have. The stream is closed before Query returns, whatever came of it.
 func (g *Gateway) Query(ctx context.Context, authorization, query, cursor string) (QueryAnswer, error) {
+	return g.QueryApproved(ctx, authorization, "", query, cursor)
+}
+
+// QueryApproved is Query for a call that a person approved: approval is the row of their
+// request, or "" for none. The door's line hands it to what the call runs, as
+// auth.AssistantCaller.Approval. At the server's address it says nothing.
+func (g *Gateway) QueryApproved(ctx context.Context, authorization, approval, query, cursor string) (QueryAnswer, error) {
 	ctx, cancel := context.WithCancel(metadata.NewOutgoingContext(ctx, nil))
 	defer cancel()
 
-	stream, err := g.client.Stream(g.attachMetadata(ctx, http.Header{"Authorization": {authorization}}))
+	with := g.attachMetadata(ctx, http.Header{"Authorization": {authorization}})
+	if approval != "" {
+		with = metadata.AppendToOutgoingContext(with, approvalMetadata, approval)
+	}
+	stream, err := g.client.Stream(with)
 	if err != nil {
 		return QueryAnswer{}, g.streamRefusal(ctx, err, false)
 	}

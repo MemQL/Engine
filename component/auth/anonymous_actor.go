@@ -70,12 +70,12 @@ const RoleAnonymous Role = "anonymous"
 //
 //   - The result cache keys on the resolved actor identity
 //     (actorCacheKeyComponent). One constant identity means every anonymous
-//     visitor shares one cache key, so a public read is computed once and
-//     served to everyone -- which is why the public tier belongs to the
-//     caching push rather than beside it. Anything per-visitor here (a
-//     session id, a request id) would silently give every visitor their own
-//     cache entry and turn the best-cached data in the system into the
-//     worst.
+//     visitor shares one cache key, so a public read is computed once for all
+//     of them, apart from the people who are signed in -- which is why the
+//     public tier belongs to the caching push rather than beside it. Anything
+//     per-visitor here (a session id, a request id) would silently give every
+//     visitor their own cache entry and turn the best-cached data in the
+//     system into the worst.
 //   - Several engine surfaces treat a blank UserId as "no identity" and
 //     refuse. An anonymous actor is not a caller who failed to
 //     authenticate; it is a caller authorized by a different rule, and a

@@ -121,6 +121,9 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	// no handler, and what the handler stores of it is asked with the context it
 	// gets.
 	ctx, err := startOperation(ctx, expr.Executor)
+	if err == nil && e.builtinOutlasts[expr.Executor] {
+		_, err = askOfCaller(ctx) // the same of what goes on after its caller's session
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +136,10 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	// the reason it passes there: an automation acting on a person's
 	// behalf is trusted Go, not a principal.
 	if err := e.refuseBuiltinBelowRequiredCapability(ctx, expr); err != nil {
+		return nil, err
+	}
+	// And by nobody whose address was never shown (address_not_shown.go).
+	if ctx, err = e.startForPerson(ctx, expr.Executor, expr.Args); err != nil {
 		return nil, err
 	}
 	handler, ok := e.builtinExecutorHandlers[expr.Executor]

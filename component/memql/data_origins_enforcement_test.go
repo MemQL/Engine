@@ -196,8 +196,8 @@ func TestARelaxedPlanStillFoldsTheCallerIntoTheCacheKey(t *testing.T) {
 	if canonicalExpression(plan.Root) != canonicalExpression(plain.Root) {
 		t.Fatal("the relaxed root is not identical to a plain one, so nothing here collides and this asks nothing: re-aim the two plans")
 	}
-	relaxed := e.planCacheSignature(ctx, plan)
-	other := e.planCacheSignature(callerCtx("u1"), plain)
+	relaxed := keyOf(e, ctx, plan)
+	other := keyOf(e, callerCtx("u1"), plain)
 	if relaxed == other {
 		t.Fatalf("a relaxed connector plan and an ordinary caller's plan share the cache signature %q -- "+
 			"the connector's tier-free result would be served to the next caller", relaxed)

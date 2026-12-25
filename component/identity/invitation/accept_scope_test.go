@@ -43,9 +43,10 @@ func (scopeCatalog) Scope(slug string) string {
 	return ""
 }
 
-// pendingInvitationEngine answers the token lookup with one live, pending user
-// invitation, and records and refuses every write -- so a case that reached
-// the user write is distinguishable from one refused before it.
+// pendingInvitationEngine answers the token lookup, and the read by id before
+// the first write, with one live, pending user invitation, and records and
+// refuses every write -- so a case that reached the user write is
+// distinguishable from one refused before it.
 type pendingInvitationEngine struct {
 	role    string
 	groups  []string
@@ -57,7 +58,7 @@ func (e *pendingInvitationEngine) Execute(_ context.Context, q string) (*memqlen
 	if strings.HasPrefix(q, "query usersByEmailIncludingInactive(") {
 		return &memqlengine.ExecuteResult{}, nil // nobody has the address yet
 	}
-	if !strings.HasPrefix(q, "query userInvitationByTokenHash") {
+	if !strings.HasPrefix(q, "query userInvitationByTokenHash") && !strings.HasPrefix(q, "query invitationByIdSystem") {
 		return nil, errors.New("test engine: no database")
 	}
 	groups := make([]any, 0, len(e.groups))
@@ -95,6 +96,23 @@ func (e *pendingInvitationEngine) wroteAnything() bool {
 	return false
 }
 
+// Groups that could not be read say nothing of the invitation: nobody is let in, and nobody
+// is told that it is no good.
+func TestGroupsThatCannotBeReadAreNoRefusal(t *testing.T) {
+	auth.SetCapabilityCatalog(scopeCatalog{})
+	t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
+	eng, unread := &pendingInvitationEngine{role: "org-moderator", groups: []string{"acct-org-a"}}, errors.New("the read failed")
+
+	_, err := invitation.Accept(context.Background(), invitation.AcceptDeps{
+		Store: &identity.Store{Engine: eng}, Enrolments: &enrolment.Store{Engine: eng}, InternalEmail: func(string) bool { return false },
+		JoinsOrganization: func(context.Context, []string, string) (bool, error) { return false, unread },
+	}, "inv_token", "203.0.113.7")
+
+	if !errors.Is(err, unread) || errors.Is(err, invitation.ErrOrganizationNotJoined) || eng.wroteAnything() {
+		t.Fatalf("err = %v, and it wrote %v; want the failed read and nothing written", err, eng.queries)
+	}
+}
+
 func TestAcceptRefusesAScopedRoleWhoseOrganizationNoGroupStillJoins(t *testing.T) {
 	auth.SetCapabilityCatalog(scopeCatalog{})
 	t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
@@ -106,32 +124,41 @@ func TestAcceptRefusesAScopedRoleWhoseOrganizationNoGroupStillJoins(t *testing.T
 	for _, tc := range []struct {
 		name    string
 		role    string
-		joins   func(*[]asked) func(context.Context, []string, string) bool
+		joins   func(*[]asked) func(context.Context, []string, string) (bool, error)
 		refused bool
 	}{
 		{
 			name: "the carried group no longer joins the organization", role: "org-moderator",
-			joins: func(log *[]asked) func(context.Context, []string, string) bool {
-				return func(_ context.Context, g []string, a string) bool { *log = append(*log, asked{g, a}); return false }
+			joins: func(log *[]asked) func(context.Context, []string, string) (bool, error) {
+				return func(_ context.Context, g []string, a string) (bool, error) {
+					*log = append(*log, asked{g, a})
+					return false, nil
+				}
 			},
 			refused: true,
 		},
 		{
 			name: "nothing can answer the question", role: "org-moderator",
-			joins:   func(*[]asked) func(context.Context, []string, string) bool { return nil },
+			joins:   func(*[]asked) func(context.Context, []string, string) (bool, error) { return nil },
 			refused: true,
 		},
 		{
 			name: "a carried group still joins the organization", role: "org-moderator",
-			joins: func(log *[]asked) func(context.Context, []string, string) bool {
-				return func(_ context.Context, g []string, a string) bool { *log = append(*log, asked{g, a}); return true }
+			joins: func(log *[]asked) func(context.Context, []string, string) (bool, error) {
+				return func(_ context.Context, g []string, a string) (bool, error) {
+					*log = append(*log, asked{g, a})
+					return true, nil
+				}
 			},
 		},
 		{
 			// The question is for a scoped role only.
 			name: "a global role is not asked", role: "reader",
-			joins: func(log *[]asked) func(context.Context, []string, string) bool {
-				return func(_ context.Context, g []string, a string) bool { *log = append(*log, asked{g, a}); return false }
+			joins: func(log *[]asked) func(context.Context, []string, string) (bool, error) {
+				return func(_ context.Context, g []string, a string) (bool, error) {
+					*log = append(*log, asked{g, a})
+					return false, nil
+				}
 			},
 		},
 	} {

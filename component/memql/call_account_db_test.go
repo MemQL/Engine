@@ -523,10 +523,10 @@ func TestCallAccountAfterAHopIsTheOriginatingNodes(t *testing.T) {
 // TestCallAccountGuessesNothingWhenAReadFails: a read that failed is not "in no
 // group".
 //
-// The membership reader answers no groups when its read fails, which is the
-// tolerant answer for a gate: a row withheld. Here the same answer would be an
-// assertion, that this person belongs to the primary account. So a failed read
-// states no account at all.
+// The membership reader answers no groups when its read fails, and a row that a
+// group opens is withheld then. Here the same answer would be an assertion,
+// that this person belongs to the primary account. So a failed read states no
+// account at all.
 func TestCallAccountGuessesNothingWhenAReadFails(t *testing.T) {
 	f := newCallAccountFixture(t, "callacct-failed")
 	engine := f.engine

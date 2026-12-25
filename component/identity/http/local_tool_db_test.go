@@ -14,6 +14,7 @@ import (
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/web"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // local_tool_db_test.go -- a tool on the person's own computer signs in as them: from
@@ -130,6 +131,36 @@ func TestAToolSignsInWithATouchInTheBrowser(t *testing.T) {
 			require.Len(t, e.held(), 1, "the code works once")
 		})
 	}
+}
+
+// WHOEVER CAME BY THE LINK OF AN INVITATION SIGNS A TOOL IN LIKE ANYBODY. What it gets is a
+// session of theirs, held to what they may do until their address was shown (component/memql,
+// address_not_shown.go), and it ends with everything else from before that: the session, and
+// a code that waits for its tool.
+func TestAToolIsSignedOutWhenTheAddressOfItsPersonIsShown(t *testing.T) {
+	e := newExchanging(t)
+	if e == nil {
+		return
+	}
+	e.settings(func(cfg *identity.Config) {
+		cfg.RegisteredClients = []identity.RegisteredClient{boardClient, toolClient}
+	})
+	cameInByALink(t, e.db, e.person)
+	e.ask = e.toolPage()
+	held := e.givenToThePerson(e.at(1).redeem(e.handedOver(e.connect()).Get("code"), passkeyLoginVerifier))
+	ofTheTool := url.Values{"client_id": {toolClient.ClientId}}
+	held = e.givenToThePerson(e.renew(held, ofTheTool))
+	waits, begun := e.handedOver(e.connect()).Get("code"), e.begin()
+
+	person := theirs(t, e.nodes[1], e.person)
+	now, err := e.nodes[1].Store.AddressShown(asNode(), person, memqlengine.AddressShownBy{Address: person.PrimaryEmail, How: "letter"})
+	require.NoError(t, err)
+	require.False(t, now.AddressNotShown())
+
+	e.denied(e.redeem(waits, passkeyLoginVerifier), "invalid_grant")
+	e.denied(e.renew(held, ofTheTool), "invalid_grant")
+	require.NotEqual(t, http.StatusOK, e.touch(begun).Code, "their passkey from before signs a tool in")
+	e.nothingIsLeft(e.db, e.nodes[0])
 }
 
 // A client that registered itself is in the store and not in the settings. The callback

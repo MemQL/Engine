@@ -139,6 +139,8 @@ func primaryAccountInTx(ctx context.Context, db bun.IDB, s *accountAccessState) 
 //  4. The new owner's stored role is not scoped to another account: that role
 //     bounds them to that account, so as this one's owner they could not reach
 //     its rows. A role scoped to this account is fine.
+//  5. The new owner has shown that their address is theirs (address_not_shown.go), as
+//     whoever gets one of the instance's owner roles has.
 func (s *accountAccessState) ownerChangeRefusal(primary, actor, target string) error {
 	primary, actor, target = BareShortId(primary), BareShortId(actor), BareShortId(target)
 	owner := s.owner()
@@ -151,9 +153,13 @@ func (s *accountAccessState) ownerChangeRefusal(primary, actor, target string) e
 	if s.operator(target) {
 		return errOwnerChangePrimaryStaff
 	}
-	role := auth.Role(stringFromAny(accountRowPayload(s.users[target])["role"]))
+	person := accountRowPayload(s.users[target])
+	role := auth.Role(stringFromAny(person["role"]))
 	if scope := BareShortId(auth.RoleAccountScope(role)); scope != "" && scope != BareShortId(s.account.ID) {
 		return errOwnerChangeScopedRole
+	}
+	if addressNotShown(person) {
+		return ErrAddressNotShown
 	}
 	return nil
 }
@@ -373,7 +379,8 @@ func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, 
 	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" {
 		return AccountOwnerChangePreview{}, errors.New("account_access_refused: sign in as an account manager")
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return AccountOwnerChangePreview{}, accountUnread(ctx, errNoAccountDatabase)
 	}
 	accountID = BareShortId(strings.TrimSpace(accountID))
@@ -387,7 +394,7 @@ func (e *MemQLEngine) PreviewAccountOwnerChange(ctx context.Context, accountID, 
 	var out AccountOwnerChangePreview
 	var rule accountRule
 	// REPEATABLE READ, so the state and the primary account are one instant.
-	err := e.database().RunInTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
 		s, err := loadAccountAccess(ctx, tx, accountID)
 		if errors.Is(err, errAccountUnavailable) {
 			return rule.refuse(err)

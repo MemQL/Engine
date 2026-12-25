@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/database"
+	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -38,8 +40,11 @@ func TestJoiningPoliciesUseSavedSettingsAcrossReplicas(t *testing.T) {
 	receiver, err := memqlengine.New(db)
 	require.NoError(t, err)
 	require.NoError(t, receiver.Init(concept.DefaultRegistry()))
-	first := &identity.Store{Engine: writer, Logger: discardLogger(), DirectDB: func() *sql.DB { return db.DB }}
-	second := &identity.Store{Engine: receiver, Logger: discardLogger(), DirectDB: func() *sql.DB { return db.DB }}
+	gates, err := database.NewGatePool(dbtest.DSN(), 0)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = gates.Close() })
+	first := &identity.Store{Engine: writer, Logger: discardLogger(), DirectDB: func() *sql.DB { return db.DB }, GateDB: func() *sql.DB { return gates }}
+	second := &identity.Store{Engine: receiver, Logger: discardLogger(), DirectDB: func() *sql.DB { return db.DB }, GateDB: func() *sql.DB { return gates }}
 	ctx := identity.ContextWithSystemCredentialActor(t.Context())
 	stamp := fmt.Sprint(time.Now().UnixNano())
 	owner := "joining-owner-" + stamp

@@ -7,9 +7,11 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 // The app's registration follows its rows through writes, lists, point reads
@@ -147,6 +149,104 @@ func TestRegisteredOrganizationRowsAcrossReplicas(t *testing.T) {
 	// peer rule; placing them as a Member above did not.
 	placeStaff(t, a, "client", "dev", auth.AccountDeveloper)
 	require.False(t, rootsVisibleTo(t, b, dev(), `query boardById(boardId: "primary")`)["primary"])
+}
+
+// WHILE NOBODY CAN SAY WHETHER SOMEBODY MAY, THEY MAY NOT: neither read the rows of an
+// account, in a list, by their id and on a stream that was open before, nor change one. That
+// holds in a client's account and in the instance's own, whichever read behind the right
+// failed, and for whoever has the right as for whoever has not. As soon as it can be read,
+// the next request and the next event go by the right again, and none is answered with what
+// was said meanwhile.
+func TestARightInAnAccountThatCouldNotBeReadOpensNothingThere(t *testing.T) {
+	mountBoundaryReads(t)
+	const resource = "app:first"
+	RegisterOrganizationOwned(catalogBoard, resource)
+	t.Cleanup(func() { UnregisterOrganizationOwned(catalogBoard) })
+	a, b, _ := boundaryFixture(t)
+	installAppsCatalog(t)
+	previousGrants, previousMemberships := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	b.InstallGrantResolution()
+	t.Cleanup(func() { auth.SetGrantSource(previousGrants); auth.SetMembershipSource(previousMemberships) })
+	seedApprovalPeople(t, a)
+	seedPrincipal(t, a, "dev3", auth.RoleDeveloper)
+
+	// Four people of the instance with one place in the client's account and a group of no
+	// account that has no grants. What is taken from each: nothing; all data, by a grant of
+	// their own; the same, by another group; and the app in the client's account alone, by a
+	// group of that account.
+	roles := map[string]auth.Role{"dev": auth.RoleDeveloper, "dev2": auth.RoleDeveloper, "adm": auth.RoleAdmin, "dev3": auth.RoleDeveloper}
+	seedGroup(t, a, "staff", "Staff", "custom", "")
+	for who := range roles {
+		placeStaff(t, a, "client", who, auth.AccountMember)
+		seedMembership(t, a, "staff", who, "active")
+	}
+	seedGroup(t, a, "restricted", "Restricted", "custom", "")
+	seedMembership(t, a, "restricted", "adm", "active")
+	seedGroup(t, a, "quiet", "Quiet", "custom", "client")
+	seedMembership(t, a, "quiet", "dev3", "active")
+	writeGrant(t, a, auth.SubjectKindUser, "dev2", auth.VerbRead, auth.ResourceData, auth.GrantDeny)
+	writeGrant(t, a, auth.SubjectKindGroup, "restricted", auth.VerbRead, auth.ResourceData, auth.GrantDeny)
+	writeGrant(t, a, auth.SubjectKindGroup, "quiet", auth.VerbRead, resource, auth.GrantDeny)
+	may := map[string]map[string]bool{"dev": {"inside": true, "ours": true}, "dev3": {"ours": true}}
+
+	rows := map[string]memorynodes.MemoryNode{}
+	for id, account := range map[string]string{"inside": "client", "ours": "self"} {
+		seedRowIn(t, a, catalogBoard, id, "ownerUserId", userRef("client-owner"), account, map[string]any{"title": id, "status": "live"})
+		stored, found, err := authorityRow(context.Background(), a.database(), catalogBoard, id)
+		require.NoError(t, err)
+		require.True(t, found)
+		rows[id] = stored
+	}
+	streams := map[string]context.Context{}
+	for who, role := range roles {
+		streams[who] = b.SubscriptionRankContext(ownSessionContext(t, context.Background(), who, role))
+	}
+	edits := 0
+	finds := func(t *testing.T, when string, theirs map[string]map[string]bool) {
+		t.Helper()
+		for who, role := range roles {
+			for id, row := range rows {
+				open, what := theirs[who][id], fmt.Sprintf("%s, %s, %s", when, who, id)
+				for _, call := range []string{"query boardsAll()", `query boardById(boardId: "` + id + `")`} {
+					assert.Equal(t, open, rootsVisibleTo(t, b, ownSession(t, b, who, role), call)[id], "%s: %s", what, call)
+				}
+				access, _ := auth.AccessFromContext(streams[who])
+				verdict := SubscriptionDeny
+				if open {
+					verdict = SubscriptionAdmit
+				}
+				assert.Equal(t, verdict, AdmitSubscriptionRow(streams[who], access, catalogBoard, row.ID, row.Payload), "%s: on the open stream", what)
+
+				edits++
+				title, before := fmt.Sprintf("edit %d", edits), storedVersionOf(t, a, catalogBoard, id)["title"]
+				if err := organizationInsert(t, b, ownSession(t, b, who, role), catalogBoard, id, map[string]any{"title": title}); open {
+					assert.NoError(t, err, what)
+				} else {
+					assert.Error(t, err, what)
+					title = stringFromAny(before)
+				}
+				assert.Equal(t, title, storedVersionOf(t, a, catalogBoard, id)["title"], "%s: what is stored", what)
+			}
+		}
+	}
+
+	finds(t, "at first", may)
+	for unread, statement := range map[string]string{
+		"their own grants":           "'subjectKind' = 'user'",
+		"the grants of their groups": "'subjectKind' = 'group'",
+		"who is in which group":      "'" + conceptIdentityGroupMembership + "'",
+		"the groups":                 "'" + conceptIdentityGroup + "'",
+	} {
+		t.Run(unread, func(t *testing.T) {
+			blind := &blindTo{names: []string{statement}}
+			b.database().AddQueryHook(blind)
+			blind.while.Store(true)
+			finds(t, "while it cannot be read", nil)
+			blind.while.Store(false)
+			assert.NotZero(t, blind.hit.Load(), "nothing that was asked for failed")
+			finds(t, "once it can be read", may)
+		})
+	}
 }
 
 // An instance with only its primary organization: three signed-in people,

@@ -31,13 +31,13 @@ func TestAnonymousActorCarriesTheAnonymousRoleAndFlag(t *testing.T) {
 }
 
 // TestEveryAnonymousActorIsTheSameActor is the cache-key property at its
-// source. actorCacheKeyComponent keys on UserId+Role+IdentityId, so a
-// per-visitor field here would give every visitor their own cache entry --
-// a read that stays CORRECT and silently stops being cached, which is the
-// kind of regression nothing notices.
+// source. actorCacheKeyComponent keys on UserId, Role, IdentityId, Unranked
+// and PrimaryEmail, so a per-visitor one would give every visitor their own
+// cache entry -- a read that stays CORRECT and silently stops being cached,
+// which is the kind of regression nothing notices.
 func TestEveryAnonymousActorIsTheSameActor(t *testing.T) {
 	a, b := AnonymousActor(), AnonymousActor()
-	if a.UserId != b.UserId || a.Role != b.Role || a.IdentityId != b.IdentityId {
+	if a.UserId != b.UserId || a.Role != b.Role || a.IdentityId != b.IdentityId || a.Unranked != b.Unranked || a.PrimaryEmail != b.PrimaryEmail {
 		t.Fatalf("two anonymous actors differ: %+v vs %+v -- public reads would no longer share one cache key", a, b)
 	}
 	if a.IdentityId != "" {

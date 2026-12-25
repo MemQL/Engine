@@ -9,21 +9,24 @@ package accounts
 // whether the caller may handle that account's rows in bulk
 // (memql.MemQLEngine.AccountBulkAccess) right after it has parsed the id and
 // before it reads anything. The engine's rule is the account's own word: its
-// Owner and its Developers, the primary account as before, the cluster acting
-// for itself, and an organization operator the boundary does not judge (the
-// operator credential among them, which stays outside the boundary). A
-// primary person's own session is judged and takes the account's word like
-// anybody else.
+// Owner and its Developers, for the primary account whoever holds the part,
+// and with an owner of its own whoever has more than a Viewer's place there,
+// the cluster acting for itself, and an organization operator the boundary
+// does not judge (the operator credential among them, which stays outside the
+// boundary). A primary person's own session is judged and takes the account's
+// word like anybody else.
 //
 // A REFUSAL AND A MISSING THING READ THE SAME. An account the caller may not
 // open answers errAccountAccess whether or not it exists. Telling them apart
-// would tell a person outside a client account which accounts exist.
+// would tell a person outside a client account which accounts exist. The
+// primary account is always there, and is refused in words of its own.
 //
-// Not changed: rows in no account (accountRows with an empty account,
-// accountUnplaced, accountConflictLeaveOut), which no account can decide. One
-// thing about those rows is narrowed: a conflict's candidates and detail name
-// accounts, and a person the boundary judges is told only the ones in their
-// allowed set (conflictView).
+// ROWS IN NO ACCOUNT COUNT AS THE PRIMARY ACCOUNT'S, so whoever lists them
+// (accountRows with an empty account) or decides that one stays so
+// (accountConflictLeaveOut) is asked about that one. accountUnplaced says how
+// many there are and which of them wait for a decision, and is the part's
+// alone. A conflict's candidates and detail name accounts, and a person the
+// boundary judges is told only the ones in their allowed set (conflictView).
 //
 // Tests: boundary_db_test.go, conflict_view_db_test.go, and
 // component/memql/account_move_boundary_db_test.go for the rule and the move's
@@ -38,8 +41,21 @@ import (
 )
 
 // errAccountAccess is the one refusal a bulk tool gives for an account the
-// caller may not open, and for one that does not exist.
-var errAccountAccess = errors.New("account_access_refused: this needs you in that account as its owner or a developer")
+// caller may not open, and for one that does not exist; errPrimaryAccess is the
+// primary account's, which a Member may open.
+var (
+	errAccountAccess = errors.New("account_access_refused: this needs you in that account as its owner or a developer")
+	errPrimaryAccess = errors.New("account_access_refused: this needs a role in the organization that is higher than a viewer's")
+)
+
+// refusedAccess is the refusal for this account, by its bare id; none is the
+// rows in no account.
+func refusedAccess(account string) error {
+	if account == "" || account == primaryAccount {
+		return errPrimaryAccess
+	}
+	return errAccountAccess
+}
 
 // allowed reports whether the caller may handle account's rows in bulk, by the
 // engine's rule (memql.MemQLEngine.AccountBulkAccess) through the hook the
@@ -48,6 +64,11 @@ var errAccountAccess = errors.New("account_access_refused: this needs you in tha
 // ask the rule must not answer as if it had been told yes.
 func (i *Integration) allowed(ctx context.Context, account string) bool {
 	return i != nil && i.accountAccess != nil && i.accountAccess(ctx, account)
+}
+
+// allowedUnplaced is allowed for the rows in no account.
+func (i *Integration) allowedUnplaced(ctx context.Context) bool {
+	return i.allowed(ctx, primaryAccount)
 }
 
 // conflictView is what the conflict rows one request reads may say about

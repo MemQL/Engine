@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -124,7 +125,7 @@ func (e *MemQLEngine) executeUpdate(ctx context.Context, mutation MutationNode) 
 		return nil, fmt.Errorf("update() mutation payload is required")
 	}
 
-	result, meta, err := e.executeWrite(ctx, mutation, true)
+	result, meta, err := e.writeHeld(ctx, mutation, true)
 	if err != nil {
 		return result, err
 	}
@@ -607,8 +608,38 @@ func deepMergeObjects(prior, partial map[string]any) map[string]any {
 // read-merges. The writeMeta is discarded -- only executeUpdate
 // needs it for the transition event.
 func (e *MemQLEngine) executeInsert(ctx context.Context, mutation MutationNode) (*ExecuteResult, error) {
-	result, _, err := e.executeWrite(ctx, mutation, false)
+	result, _, err := e.writeHeld(ctx, mutation, false)
 	return result, err
+}
+
+// keyRereadFor is how long a write of a key goes on that others keep coming before.
+const keyRereadFor = 10 * time.Second
+
+// usesOfAKey are the mutations that say when a key was last used.
+var usesOfAKey = map[string]bool{
+	"identity.bumpPATLastUsedAt":  true,
+	"identity.touchBadgeLastUsed": true,
+}
+
+// writeHeld is executeWrite for a write that may find its row changed since it was read. A key
+// (v1:identity:identity) is written by whoever uses it, all the time, and by whoever ends it or
+// names it. Each of those changes the key as it is, so when somebody came before, it is read
+// again and written then. A use of the key that somebody came before is dropped, with
+// ErrRowVersionChanged: the next one says the same. And a caller who holds the write to a
+// version they read (ContextWithRowVersionFence) decides for themselves.
+func (e *MemQLEngine) writeHeld(ctx context.Context, mutation MutationNode, requirePrior bool) (*ExecuteResult, writeMeta, error) {
+	id := strings.TrimSpace(mutation.ID)
+	if !strings.HasPrefix(id, conceptIdentityIdentity+":") {
+		id = conceptIdentityIdentity + ":" + id
+	}
+	again := !usesOfAKey[mutation.Construct] && !HasRowVersionFence(ctx, conceptIdentityIdentity, id)
+	for until := time.Now().Add(keyRereadFor); ; {
+		result, meta, err := e.executeWrite(ctx, mutation, requirePrior)
+		var lost *rowVersionLost
+		if !again || !errors.As(err, &lost) || lost.id != id || ctx.Err() != nil || time.Now().After(until) {
+			return result, meta, err
+		}
+	}
 }
 
 // executeWrite is the single mutation write path for BOTH insert() and
@@ -766,10 +797,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 
 	id := strings.TrimSpace(mutation.ID)
 	// Identity's narrow admin edits serialize with the profile writers, so a
-	// concurrent update cannot silently lose either edit. A caller that
-	// installed row-version fences (rowVersionFences) is fenced on every
-	// concept.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:identity:user") && id != "" {
+	// concurrent update cannot silently lose either edit. So does every write
+	// of a key: a use of it that had read it while it was good would make one
+	// good again that ended in between (writeHeld). A caller that installed
+	// row-version fences (rowVersionFences) is fenced on every concept.
+	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:identity:user" || conceptMeta.Name == conceptIdentityIdentity) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -963,7 +995,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		return nil, meta, err
 	}
 	// THE CLIENT BOUNDARY'S PLACEMENT: a person the boundary judges stores
-	// a row only under accounts they are in, at Member or above. Directly
+	// a row only under accounts they are in, at Member or above, and a Viewer
+	// of the primary account none there but what is theirs alone. Directly
 	// after the account stamp, because the stamp is the last step that
 	// decides which account a row records (it files a `via` child under its
 	// parent's account); judged before it, a child the stamp filed under a
@@ -1087,6 +1120,12 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 	}
+	// A grant names a person or a group (rbac_grants.go).
+	if conceptMeta.Name == conceptRbacGrant {
+		if err := refuseGrantToNobody(payload); err != nil {
+			return nil, meta, err
+		}
+	}
 	// Identity credential-row actor-scope guard: a
 	// v1:identity:identity row of a machine-credential identityType may
 	// only be written by a system actor -- its
@@ -1127,6 +1166,17 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if err := e.refuseAddressOfSomebody(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err
 		}
+	}
+
+	// Whoever came in by an invitation's link manages nobody and makes nothing that
+	// outlasts their session until they have shown their address, and is let in only
+	// so many times. After the guards above, so that each still says its own. See
+	// address_not_shown.go.
+	if err := e.refuseUntilAddressIsShown(ctx, conceptMeta.Name, id, organizationPrior, payload, meta); err != nil {
+		return nil, meta, err
+	}
+	if err := e.limitWaysIn(ctx, conceptMeta.Name, organizationPrior, payload); err != nil {
+		return nil, meta, err
 	}
 
 	// The self account is not archivable. Guards the STATUS

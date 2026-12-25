@@ -141,7 +141,7 @@ func TestNoOperationChangesWhoMayDoWhatForABadge(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, 9*20, refused)
+	require.Equal(t, 9*22, refused)
 }
 
 // aWrite is a client's own, and guarded where it changes who may do what.

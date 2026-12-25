@@ -183,6 +183,15 @@ func TestQuerySendsTheCredentialAndTheCursorItIsGiven(t *testing.T) {
 	_, err = gateway.Query(elsewhere, "", "query notes()", "")
 	require.NoError(t, err)
 	assert.Empty(t, sent.Get("authorization"), "a query with no credential went out with the one of its context")
+
+	// Which approval it runs with is said by QueryApproved alone.
+	elsewhere = metadata.AppendToOutgoingContext(elsewhere, approvalMetadata, "another's")
+	_, err = gateway.Query(elsewhere, "Bearer mine", "query notes()", "")
+	require.NoError(t, err)
+	assert.Empty(t, sent.Get(approvalMetadata), "a query went out with the approval of its context")
+	_, err = gateway.QueryApproved(elsewhere, "Bearer mine", "asked-1", "query notes()", "")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"asked-1"}, sent.Get(approvalMetadata))
 }
 
 // A FAILURE IS A CODE, A STATUS AND A REFERENCE, however the server gave it:

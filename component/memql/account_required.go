@@ -252,10 +252,10 @@ func standingAccountOfRole(groups map[string]map[string]any, role auth.Role) str
 //     here: a node can serve before the migration job has created the list's
 //     tables, and the pass must write them.
 func (e *MemQLEngine) RunAccountRequiredPass(ctx context.Context) (done bool, err error) {
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return false, errors.New("required_accounts_unavailable: no database")
 	}
-	db := e.database()
 	if recorded, err := accountRequiredListRecorded(ctx, db); err != nil || recorded {
 		return recorded, err
 	}
@@ -471,12 +471,13 @@ func (e *MemQLEngine) AccountlessPeople(ctx context.Context) ([]AccountlessPerso
 // asked first in the same read-only snapshot. A refusal from check, or from
 // the missing role catalog, is returned as it is, and nothing is read.
 func (e *MemQLEngine) accountlessPeopleAfter(ctx context.Context, check func(context.Context, bun.Tx) error) ([]AccountlessPerson, error) {
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return nil, errors.New("required_accounts_unavailable: no database")
 	}
 	people := []AccountlessPerson{}
 	var refused error
-	err := e.database().RunInTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead}, func(ctx context.Context, tx bun.Tx) error {
 		if check != nil {
 			if refused = check(ctx, tx); refused != nil {
 				return refused
@@ -575,10 +576,11 @@ func (e *MemQLEngine) dayOneListed(ctx context.Context, userID string) (listed, 
 
 // readDayOneListed is dayOneListed's read, one statement, for a bare user id.
 func (e *MemQLEngine) readDayOneListed(ctx context.Context, userID string) (listed, recorded bool, err error) {
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return false, false, errors.New("required_accounts_unavailable: no database")
 	}
-	err = e.database().QueryRowContext(ctx, `SELECT
+	err = db.QueryRowContext(ctx, `SELECT
 		COALESCE((SELECT listed_at IS NOT NULL FROM account_required_state WHERE id), false),
 		EXISTS (SELECT 1 FROM account_required_list WHERE user_id = ?)`, userID).Scan(&recorded, &listed)
 	if sqlState(err) == "42P01" {

@@ -9,8 +9,9 @@ assistants on and off". This part also holds the page on which a person answers
 an assistant (see "The connect page"), what their yes gives it (see "The
 approval"), what the assistant gets for that (see "The exchange"), the kind of
 access token it is (see "The token"), what is kept of a connection (see "The
-connection") and the page on which a person ends one (see "The page of a
-person's connections"). The authorization server metadata says
+connection"), the page on which a person ends one (see "The page of a
+person's connections") and the page on which they approve one thing that an app
+asks (see "The page of a request"). The authorization server metadata says
 `client_id_metadata_document_supported` when the door is set and an assistant's
 client id is an https address. The address is never fetched: it is matched as
 written, and so are its callbacks.
@@ -23,9 +24,12 @@ Two settings:
   `https://api.example.test/mcp`. It has a plain path outside `/memql`, and no
   user, query or fragment. It names one host, in lowercase and without the
   default port: what a client asks for is compared with it exactly. The sign-in
-  node and the API node both read it, and it has to be the same on both.
-- `MEMQL_ASSISTANT_CLIENTS` on the sign-in node, the list of the assistants. An
-  entry is a registered client with a label, `assistant`:
+  node and the API node both read it, and it has to be the same on both. So does
+  an app's own node, when its app asks people to approve something.
+- `MEMQL_ASSISTANT_CLIENTS` on the sign-in node, the list of the assistants. A node
+  through which people are invited reads it too, because without an assistant there is
+  no page for the link of an invitation. An entry is a registered client with a label,
+  `assistant`:
 
 ```json
 [{"clientId": "https://assistant.example/client.json",
@@ -219,7 +223,9 @@ Whoever has a passkey adds another one within five minutes of signing in with
 it, or with a sign-in letter (`identity.MayAddAnotherPasskey`). From any other
 session the registration routes answer `fresh_sign_in_required`, and so does
 `IssueEnrolmentLink` when a person asks for a link for themselves. A first
-passkey is added from any session. A link from an administrator needs none.
+passkey is added from any session, and so is a new one after the sign-in that
+shows an address, because the passkeys from before have ended with it. A link
+from an administrator needs none.
 
 What else is refused, by the code the page gets:
 
@@ -462,9 +468,221 @@ later. The node goes by the first address in `X-Forwarded-For`. So the count
 holds behind a front that writes the caller's address there itself, in place of
 what the caller sent.
 
+## The page of a request
+
+An app may ask a person to approve one thing with their passkey, for their
+assistant or for a device that has no credential yet (`app/ASSISTANT_DOOR.md`,
+"Asking a person to approve something"). The person does that at
+`/approve?request=<id>`, on every host that has the connect page. The page that
+opened the tab has no hold on it (`Cross-Origin-Opener-Policy`), so it cannot put
+another request there between the reading and the touch.
+
+The page says who asks, in which instance and, for an assistant, in which company, and
+what they ask with its details. It has two buttons, "Approve with your passkey" and
+"Decline". A name in the sentence that runs from right to left stands apart, so it moves
+no word or number to its other side. Once the request has an answer or its ten
+minutes are over, the page says that, and no longer what was asked.
+
+The touch is begun with the `purpose` `approve` and the request's id
+(`http/approvals.go`). Begin puts the row of that request on the challenge, and
+finish answers the request that the challenge names, whatever the browser sends. A
+touch for anything else approves nothing, and this one signs nobody in: it makes no
+code, starts no session and sets no cookie. `POST /approve/decline` takes the id and
+no passkey, because declining changes nothing.
+
+Whoever has the address can read the page and decline. The address is with the app
+that asked and with whom it was given to. Only the person whose assistant asked can
+approve. A device's request is approved by whoever touches.
+
+So a device shows six digits, and the page has a field for them. They go along as the
+`number` when the touch is begun, and Begin makes no challenge before they are right.
+Neither the page, its script nor any answer holds them, and neither does the log or the
+audit trail. This protects a person who was given the page of a stranger's device: they
+do not see that device, and cannot read its number here. It does not protect somebody
+who is talked into typing a number that the stranger tells them, which is why the page
+says to read it on the device itself.
+
+Each try is counted on the row before it is answered, a right one too, so tries in two
+tabs and on two nodes count as if they came one after the other. The fifth wrong one
+ends the request, also for a touch that was begun with the right number before. Who
+asked is told that it was declined. Whoever has the address can end a request in this
+way, as they can by declining it.
+
+A request is a row (`v1:identity:approvalRequest`, `approval_store.go`). It is
+written by the app's node, answered by the sign-in node and taken by the app's node:
+`waiting`, `approved` or `declined`, and `taken` once the approval was given out. Each
+step is written only if the row is still the version that was read, so of two that
+arrive together one counts. The row keeps the SHA-256 digest of the id: who reads the
+table can open no page and take no approval. It keeps the sentence in clear, because
+the page shows it, and the sign-in node deletes the row a day after its last change.
+It looks for such rows as it starts and every hour.
+
+### The link for the person
+
+What an assistant had approved may make a link that its person has to have and the
+assistant must not, because it lets its holder in: that of an invitation
+(`adminops/person_invitation.go`). The person gets it on this page.
+
+The answer to their touch has a `linkKey`, 130 random bits, and the row keeps its
+SHA-256 digest. The page keeps it for its own tab (`sessionStorage`), so it can be loaded
+again. It asks for the link with `POST /approve/link`, with the request and the key, every
+few seconds while the change may still run. Then it shows the link once, with a "Copy"
+button, whom to send it to and until when it works. When no link comes, the page stays
+what it was: "Approved. Go back to the page you came from, which finishes it."
+
+- Only the browser of the touch can read it. The address of the page is not enough, and
+  neither is the row. Without the right key the answer is `approval_ended`, as for a
+  request that is over, so nobody learns whether there is a link.
+- It is read once. The statement that reads it deletes it (`approval_link.go`), so of two
+  tabs one has it. An answer that gets lost on its way takes the link with it: call the
+  invitation off and invite again.
+- Until then it is a row of its own (`v1:identity:approvalLink`), sealed with the key of
+  the instance's secrets (`MEMQL_MASTER_KEY`), which the API node and the sign-in node
+  need alike. The row says nothing in clear but until when it stays.
+- That is three minutes past the ten of the request, so that a change that was approved
+  in the last second still gets its link to the person. A sign-in node deletes what nobody
+  read, as it starts and every minute.
+- One request can leave one link, only for an assistant's person, and only once its
+  approval was given out. Whose words are beside it is fixed: they are the Engine's, and
+  no app has a say in them.
+
+The audit trail says that the link was read, as `approval_link_read`. No log, audit row
+or error has the link or the key.
+
+What is refused, by the code the page gets:
+
+- `approval_ended`: the request is unknown, over, or was answered. The page is drawn
+  again then and says which.
+- `number_wrong`: the digits are not those that the device shows. The person can try
+  again, and nothing was begun.
+- `number_missing`: what came is not six digits. That is no try, and is not counted.
+- `request_of_another`: the person whose passkey was touched is not the one the
+  assistant asked. The page does not say whose request it is.
+- `address_not_shown`: a device asks, and the person came in by the link of an
+  invitation and has not shown their address yet ("The page of an invitation"). Who they
+  are is known only after the touch. The page says what helps, and the request waits on.
+- `assistant_elsewhere`, `person_inactive` and `lookup_failed` as on the page of a
+  person's connections.
+
+The audit trail has each answer once, as `approval_given` or `approval_declined`, and
+each refusal as `approval_refused` with its reason. The event names the row, the task
+that asked and, for an assistant, its name and the account. It holds neither the id
+nor the sentence. The requests of this page count as passkey sign-ins, like those of
+the other two.
+
+## The page of an invitation
+
+The link of an invitation opens `/invitation?code=<code>` on the sign-in host of the
+instance, and on no front door of an account. The page is there where the connect page is.
+A node offers inviting only where its own settings say so: the two under "What it needs",
+and a web address to sign in at where one is set. It does not ask the sign-in node. So while
+an instance is updated, invite nobody until every node has the new version. A node of an older
+version cannot call off an invitation whose link was left on the page of an approval, and the
+link lets its person in until a node of the new version has called it off.
+
+The page says who invites, into which account, as what, for which address and until when.
+Opening it changes nothing, so a mail program that opens links ahead uses nothing up.
+
+"Accept" sends the code to `POST /invitation/accept`. That lets the person in by the rules
+that every invitation goes by, once, and answers with the code of an enrolment, which is
+good for their first passkey and for fifteen minutes. The page adds the passkey with the
+routes that every enrolment uses, `/auth/webauthn/register/begin` and `/finish`. It signs
+nobody in: the person signs in with their passkey, and the page says where, if the settings
+let a screen of the instance call this node. In a browser that cannot make a passkey the page
+says so and offers no "Accept".
+
+The names on it were chosen by others, so each is in quotation marks and holds none itself. An
+account's name is cut after 60 characters.
+
+THE LINK GOES ON UNTIL ITS PERSON HAS A PASSKEY. Whoever closes the tab before that, or whose
+node stopped halfway, opens the same link and accepts again. No second person is made: "Accept"
+finishes what is missing and answers with another code (`invitation_gone_on_with` on the audit
+trail). It is so until the invitation's own end, and no longer once the person has or had a
+passkey, has shown their address by another sign-in, is suspended, was taken out of the
+account, or has got a role that nobody comes to by a link. Another code ends the one before it,
+which gets `enrolment_revoked` from then on. The codes of one invitation add one passkey,
+also where two are good at the same moment: once it is there, each of them gets
+`enrolment_already_used`.
+
+WHOEVER HAS THE LINK IS WHO IT LETS IN. Nothing shows that they read the invited address, so
+the page is stricter than the sign-in by email, which has shown it:
+
+- Nobody comes to look after the instance by a link, or to own an account. A link lets
+  somebody into the instance's own account as a member or a viewer, and into a client's
+  account at a role below its owner, with a member's or a viewer's role on the instance or
+  one that is that account's own. An invitation at any other role is not accepted here, a role
+  that the instance made for itself among them, whatever it is called. `personInvite` makes
+  none (`role_not_by_link`). They are let in as a member, and raised afterwards.
+- The domain of the address places them in no account and says nothing of them.
+- Somebody who has the address already is not signed in by it, and nothing of theirs changes.
+- Their row says that nobody has shown the address to be theirs: `letInBy` names the
+  invitation, and `addressShownAt` is empty. Whoever may see the people of an account reads it
+  in `accountAccess`, as `addressNotShown`, so that an app can say so before somebody gives them
+  more. The ownership page hands neither owner role to them ([FIRST_OWNER.md](FIRST_OWNER.md)),
+  and nobody hands them a client's account.
+- Until their address is shown they work, manage nobody and leave nothing that lasts. Each of
+  these is refused to them with `address_not_shown`, and an app says that they sign in once by
+  email or through the directory first:
+  - a personal token, badge, account token or recovery key, for themselves or for anybody, and
+    the deletion of their account;
+  - inviting somebody, or giving anybody a link for a passkey, themselves included.
+    `personInviteCheck` says so before anybody approves anything, and `accountAccess` has no
+    `invites` for them;
+  - whatever changes another person's access or place: a role, a group, an account and its
+    apps, a suspension, the end of somebody's session;
+  - the approval of what a device asks, because what it gets for that may have no end;
+  - what an app gives that goes on after their session, such as a key, or a code that a machine
+    gets one for. The app says which of its operations do (`Outlasts`,
+    [ASSISTANT_DOOR.md](../../app/ASSISTANT_DOOR.md)).
+
+  A passkey, their sessions and an assistant's connection are theirs to make, with their own
+  name and settings, and what their assistant asks they approve. They may leave a group or an
+  account, and call an invitation off, as far as their role lets them. What an administrator
+  does for them or to them stays possible. Whoever manages the people of an account finds
+  their own mark in their own row of `people`.
+- They have at most 300 ways in at a time, of all kinds together, what would still become one
+  included. One more is refused with the same code until some have ended, whoever makes it.
+
+THE FIRST SIGN-IN THAT SHOWS THE ADDRESS ENDS WHAT WAS BEFORE IT, whether it is by a letter or
+through the directory. Whoever has the address is the person from then on. So their passkeys,
+tokens, badges, sessions and connections from before end in the same write that takes the mark
+away, with the run of an app that began for them, and what they add afterwards is kept. A
+deletion of the account that was asked for before is called off. How many rows of theirs are
+over already does not matter to how long it takes. If it cannot be written, the sign-in fails.
+While nobody has shown the address, a sign-in by a letter is open to it, also when the person
+had closed it. The audit trail has `address_shown`, with the invitation and how many of each
+ended.
+The answer of `POST /auth/refresh` has `earlier_access_ended_at` in the session of that
+sign-in, for its app to say so to the person. A node of the release before keeps both fields
+and acts on neither: a letter that signs somebody in there ends nothing, and the mark stands
+until the next one on a node that knows it.
+
+An instance that sends no letters and has no directory has no such sign-in. There the mark
+stays, with all that it keeps somebody from, and there is no way yet to vouch for an address.
+
+A link that is unknown, used, withdrawn or over gets one answer, and so does one that is not
+accepted for another reason: its inviter may not send it any more, the account is closed, or
+the address is in use. The answer to "Accept" is `invitation_over`, and the page says "This
+link cannot be used." Whoever has an account reads where to sign in, and that a letter does it
+too where the node sends letters (`MEMQL_IDENTITY_BROWSER_ORIGIN`). The audit trail has the
+reason and the invitation, as `invitation_refused`, and `user_registered` with the invitation
+for whoever came in. The code is in neither, and in no log.
+
+That somebody has the address, or that its person is suspended, is asked when somebody accepts,
+and not when they open the page. So a manager who makes a link for an address and opens it does
+not learn whether it has an account here. Accepting does tell whoever holds a fresh link that
+its address cannot be let in. An address that can is a person from then on, and each refusal is
+on the trail.
+
+Several people who accept at the same time, on any node, are let in one after the other, so
+one link lets one person in, and one address is one person.
+
+An app reads in `accountAccess` whether there is such a page and at which roles somebody may
+invite (`invites`), before it asks anybody to approve an invitation.
+
 ## Names on the pages
 
-A person goes by names on both pages, and most of them were chosen by somebody
+A person goes by names on all these pages, and most of them were chosen by somebody
 else. A page writes each as text, apart from its own words, so that a name that
 runs from right to left turns none of them. The characters that turn the
 direction of text are left out, and a name that shows nothing counts as none
@@ -507,6 +725,17 @@ is one letter that is written with other characters, such as an accent apart.
   `web/static_test.go` and, on a started sign-in node,
   `app/connect_page_db_test.go`. What it asks the node for:
   `http/assistant_connections_test.go`.
+- The page of a request: `web/approve_test.go` and `web/static_test.go`. What it asks
+  the node for: `http/approvals_test.go`. Its rows, over a database:
+  `approval_store_db_test.go`. The whole way, and that a started sign-in node deletes
+  old ones: `app/approvals_flow_db_test.go`. The number of a device:
+  `http/approval_number_test.go`. The link: `http/approval_link_test.go` and
+  `approval_link_db_test.go`, and the whole way of one, from the assistant to the page:
+  `app/approvals_invite_db_test.go`.
+- The page of an invitation: `web/invitation_test.go` and `web/static_test.go`. What it
+  asks the node for: `http/invitation_test.go`. Its rules, over a database:
+  `invitation/page_db_test.go`. The whole way, until the person has signed in:
+  `app/invitation_page_db_test.go`.
 - Ending one from the list of a person's sessions:
   `component/grpc/revoke_handlers_db_test.go`. That a sign-out leaves it and
   signing out everywhere does not, on started nodes:

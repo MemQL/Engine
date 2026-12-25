@@ -70,9 +70,17 @@ func accountsStaff(ctx context.Context) bool {
 // account (empty Account) says nothing and falls through, so a person in no
 // account meets organizationDefaultAccount's rules. The binding answers only
 // for the person it was made for, so borrowed authority never inherits it.
-func organizationDefaultAccountFor(ctx context.Context, operator bool, scope *accountScope) (string, error) {
+//
+// unread is a read behind scope that failed. One of the person's accounts may be
+// missing from it then, so none is offered, and they are not told to choose
+// either: they are told to try again (unreadRefusal). The session's account and an
+// operator's default do not go by scope.
+func organizationDefaultAccountFor(ctx context.Context, operator bool, scope *accountScope, unread error) (string, error) {
 	if session, bound := auth.SessionAccountFromContext(ctx); bound && session.Account != "" {
 		return BareShortId(session.Account), nil
+	}
+	if unread != nil && !operator {
+		return "", unreadRefusal(ctx, "organization_unavailable", "which organizations you are in", unread)
 	}
 	return organizationDefaultAccount(operator, scope)
 }
@@ -121,10 +129,13 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	}
 	account, _ := payload["accountId"].(string)
 	account = strings.TrimSpace(account)
-	scope := e.accountScopeFor(ctx)
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	scope := e.accountScopeFor(asking)
 	// A person the client boundary judges, whose account scope is their
 	// allowed set.
-	judged := e.humanContentOperator(ctx)
+	judged := e.humanContentOperator(asking)
+	unread := failures.Err()
+	auth.NoteReadFailure(ctx, unread)
 	if account == "" {
 		if existed {
 			return fmt.Errorf("organization_required: attribute this existing record before changing it")
@@ -148,7 +159,7 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 			scope = nil
 		}
 		var err error
-		account, err = organizationDefaultAccountFor(ctx, organizationOperator(ctx), scope)
+		account, err = organizationDefaultAccountFor(ctx, organizationOperator(ctx), scope, unread)
 		if err != nil {
 			return err
 		}
@@ -182,11 +193,16 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 		// the write guard with ErrClientAccountViewer. One person, one reason,
 		// one sentence. Only the wording changes, and only when the account
 		// lets the person read and their place there does not change its data
-		// (contentRoleWrites, the write rules' own test): a refusal a denied
-		// read makes, the primary account, and everybody the boundary does not
-		// judge keep this sentence.
+		// (contentRoleWrites, the write rules' own test, and viewerRefusal for
+		// whoever the boundary does not judge): a refusal a denied read makes,
+		// and every other one, keep this sentence.
 		if readable && judged && !e.contentRoleWrites(ctx, account) {
 			return ErrClientAccountViewer
+		}
+		if readable {
+			if err := e.viewerRefusal(ctx, verb, account); err != nil {
+				return err
+			}
 		}
 		return fmt.Errorf("organization_forbidden: this organization does not permit the requested data change")
 	}
@@ -343,7 +359,7 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 		// cluster.
 		subject.Account = BareShortId(account)
 		memberships := e.membershipsFor(ctx, subject.UserId)
-		subject.GroupIds = nil
+		subject.GroupIds, subject.GroupsUnread = nil, memberships.unread
 		for _, group := range memberships.groupIds {
 			groupAccount := memberships.groupAccounts[BareShortId(group)]
 			if groupAccount == "" || groupAccount == BareShortId(account) {
@@ -351,7 +367,14 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 			}
 		}
 	}
-	return e.accountHierarchyDecision(ctx, account, subject, auth.DecideFor(ctx, subject, verb, resource))
+	d := auth.DecideFor(ctx, subject, verb, resource)
+	// Of the role of somebody who only looks no more counts than a viewer's role holds too.
+	// Asked last, and only where the role is what gives it: a grant stands, and a no stays one.
+	if d.Held && d.Source == auth.SourceRole && verb != auth.VerbRead && e.looksOnly(ctx, account) {
+		subject.Role = auth.RoleReader
+		d.Held = auth.CapableFor(ctx, subject, verb, resource)
+	}
+	return e.accountHierarchyDecision(ctx, account, subject, d)
 }
 
 func organizationReadAllowsRow(ctx context.Context, account, resource string) bool {
@@ -504,7 +527,8 @@ func (e *MemQLEngine) validateOrganizationTransfer(ctx context.Context, concept,
 	if !isString {
 		return nil
 	}
-	if e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return fmt.Errorf("organization_unavailable: dependent records cannot be checked")
 	}
 	for _, childConcept := range []string{conceptAccountsAccount, "v1:identity:groupMembership"} {
@@ -513,7 +537,7 @@ func (e *MemQLEngine) validateOrganizationTransfer(ctx context.Context, concept,
 				continue
 			}
 			var rows []memorynodes.MemoryNode
-			if err := e.database().NewSelect().Model(&rows).DistinctOn("id").Where("concept = ?", childConcept).OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+			if err := db.NewSelect().Model(&rows).DistinctOn("id").Where("concept = ?", childConcept).OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
 				return fmt.Errorf("organization_unavailable: %w", err)
 			}
 			for _, row := range rows {

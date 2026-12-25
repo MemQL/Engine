@@ -46,7 +46,8 @@ const (
 	// replay lands, and it is the state most worth auditing loudly.
 	StateAlreadyRedeemed State = "already-redeemed"
 	// StateDeactivated means the row was retired without being spent --
-	// rotated out by an owner (memql#3970), or superseded.
+	// rotated out by an owner (memql#3970), superseded, or ended when its
+	// person took an owner role over (endWaysInOthersMade, component/memql).
 	StateDeactivated State = "deactivated"
 )
 

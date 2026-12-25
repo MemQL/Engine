@@ -24,9 +24,10 @@ import (
 // account's row in the owner's name". For a person it judges, the boundary adds
 // the marked account to the accounts they reach, exempts it from the role test
 // on a write, and answers a capability decision about it as it did before
-// client approval (client_boundary.go, account_access_policy.go). For anybody
-// else it decides nothing, marked or not. Who marks, and who does not on
-// purpose, is ContextWithUnattendedAccount's doc comment.
+// client approval (client_boundary.go, account_access_policy.go). Of anybody
+// else only a Viewer of the instance's own account is held back, and work marked
+// for that account is not a Viewer's (primary_viewer.go). Who marks, and who does
+// not on purpose, is ContextWithUnattendedAccount's doc comment.
 //
 // # Why a context key and not an AccessContext field
 //

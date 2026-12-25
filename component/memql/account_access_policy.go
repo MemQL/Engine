@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/uptrace/bun"
 
@@ -102,31 +101,14 @@ type accountDirectoryEntry struct {
 
 // directory is the request's one accountDirectory, loaded on first use and
 // held by the memo for as long as the per-account states are: a request, or
-// one window of a stream (directoryHolder). A failed load is the request's
-// answer too, as a failed state load is.
+// one window of a stream (recentAccountScopeMemo). A failed load is the
+// request's answer too, as a failed state load is.
 func (m *accountScopeMemo) directory(ctx context.Context, db bun.IDB) (*accountDirectory, error) {
 	entry := &accountDirectoryEntry{}
 	cached, _ := m.access.LoadOrStore(accountDirectoryKey{}, entry)
 	entry = cached.(*accountDirectoryEntry)
 	entry.once.Do(func() { entry.dir, entry.err = loadAccountDirectory(ctx, db) })
 	return entry.dir, entry.err
-}
-
-// directoryHolder is the memo that keeps the directory and the per-account
-// states built over it for a context whose memo is m: m itself, except a
-// stream's own memo (stream), which keeps them only in its timed child
-// (recentAccountScopeMemo). On a stream the boundary may judge, every event
-// already answers from that child (AdmitSubscriptionRow), and this changes
-// nothing; it is what keeps the directory off the memo of a stream the
-// boundary never judges, which a client's Developer member reaches through
-// the developer-peer rule (developerPeerOwners). Asked again after a window,
-// the directory is read again, so a membership changed on another replica is
-// seen within one.
-func (m *accountScopeMemo) directoryHolder() *accountScopeMemo {
-	if m == nil || !m.stream {
-		return m
-	}
-	return recentAccountScopeMemo(m, time.Now())
 }
 
 // accountAccessFor is one account's access state for this request.
@@ -144,26 +126,26 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 	account = BareShortId(account)
 	entry := &accountAccessEntry{}
 	memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo)
-	memo = memo.directoryHolder()
 	if memo != nil {
 		cached, _ := memo.access.LoadOrStore(accountAccessStateKey(account), entry)
 		entry = cached.(*accountAccessEntry)
 	}
 	entry.once.Do(func() {
-		if e == nil || e.database() == nil {
+		db := e.database()
+		if db == nil {
 			entry.err = errors.New("account authority is unavailable")
 			return
 		}
 		if memo == nil {
-			entry.state, entry.err = loadAccountAccess(ctx, e.database(), account)
+			entry.state, entry.err = loadAccountAccess(ctx, db, account)
 			return
 		}
-		dir, err := memo.directory(ctx, e.database())
+		dir, err := memo.directory(ctx, db)
 		if err != nil {
 			entry.err = err
 			return
 		}
-		entry.state, entry.err = accountAccessFromDirectory(ctx, e.database(), dir, account)
+		entry.state, entry.err = accountAccessFromDirectory(ctx, db, dir, account)
 	})
 	if !errors.Is(entry.err, errAccountUnavailable) {
 		auth.NoteReadFailure(ctx, entry.err)
@@ -209,8 +191,10 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // stands for. A badge of a judged person that acts with a lower role than an
 // operator's is bound like a client's own person. Whoever owns the primary
 // account holds its data, its groups and the lists of its people in their own
-// session. With a badge the role on the call decides there, as for everybody else
-// who is in it.
+// session, and of those lists only the reading. While it could not be read who
+// owns it, that may be the caller, so they do not hold more of those lists. With
+// a badge the role on the call decides there, as for everybody else who is in it
+// and does more than look (organizationCapabilityDecision, looksOnly).
 //
 // THE COST for a judged operator is the account's state, built over the
 // request's one account directory (accountAccessFor): one account row per
@@ -228,8 +212,12 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 				}
 			}
 		} else if subject.UserId != "" && e != nil && e.database() != nil && !organizationOperator(ctx) && !auth.BadgeCredential(ctx) && (d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Resource == "app:accounts" || d.Resource == "app:users") {
-			if s, err := e.accountAccessFor(ctx, account); err == nil && s.split() && s.owner() == BareShortId(subject.UserId) && !d.Barred && (d.Held || d.Source != auth.SourceUser && d.Source != auth.SourceGroup) {
-				d.Held = d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Verb == auth.VerbRead
+			s, err := e.accountAccessFor(ctx, account)
+			owners := d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Verb == auth.VerbRead
+			if err != nil {
+				d.Held = d.Held && (owners || errors.Is(err, errAccountUnavailable))
+			} else if s.split() && s.owner() == BareShortId(subject.UserId) && !d.Barred && (d.Held || d.Source != auth.SourceUser && d.Source != auth.SourceGroup) {
+				d.Held = owners
 			}
 		}
 		return d
@@ -356,10 +344,11 @@ func (e *MemQLEngine) resolveDeveloperPeers(ctx context.Context, ac *auth.Access
 			}
 		}
 	}
-	if ac.Role == auth.RoleOwner || e == nil || e.database() == nil {
+	db := e.database()
+	if ac.Role == auth.RoleOwner || db == nil {
 		return peers, true
 	}
-	memberships, err := authorityRows(ctx, e.database(), conceptIdentityGroupMembership)
+	memberships, err := authorityRows(ctx, db, conceptIdentityGroupMembership)
 	if err != nil {
 		auth.NoteReadFailure(ctx, err)
 		return peers, false
@@ -418,10 +407,11 @@ func (e *MemQLEngine) ownedAccountScope(ctx context.Context) *accountScope {
 	entry.once.read(ctx, func(ctx context.Context) {
 		entry.scope = &accountScope{accounts: map[string]struct{}{}}
 		ac, _ := auth.AccessFromContext(ctx)
-		if ac == nil || e == nil || e.database() == nil {
+		db := e.database()
+		if ac == nil || db == nil {
 			return
 		}
-		rows, err := authorityRows(ctx, e.database(), conceptAccount)
+		rows, err := authorityRows(ctx, db, conceptAccount)
 		if err != nil {
 			auth.NoteReadFailure(ctx, err)
 			return

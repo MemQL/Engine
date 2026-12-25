@@ -39,12 +39,16 @@ package memql
 // no longer the primary owner is refused with nothing written, and stays
 // pending until it is withdrawn (its cost: the person must be invited again).
 //
-// The issuer's authority to place anybody is NOT asked here for the other
-// roles. The inviter's role is checked at issue; at redemption only the
-// redemption rule (issuerMayPlace) is asked again, below, and an invitation it
-// refuses is still accepted, its invitee left in no account for the owner to
-// place (the list of people waiting for a place), as an older invitation's
-// place refused by the store always left them.
+// For every other role its inviter must still be one who may invite to it, by the
+// rule of the issue (mayInvite, which an app reads as `invites` before it asks),
+// from the rows as they are now: active, in the account, with a role there above
+// the one that it gives, and in the primary account one who admits people to the
+// instance. It stays pending too, and is good again when they are.
+// The redemption rule (issuerMayPlace) is asked once more when the person is
+// placed, for a change between the two.
+//
+// An invitation that placed somebody whom the account has taken out since is over too: the
+// link of one goes on until its person can sign in (component/identity/invitation, page.go).
 //
 // # Placing
 //
@@ -115,12 +119,9 @@ package memql
 //
 // # Limits
 //
-//   - The inviter's role is not re-checked at redemption (above). A client's
-//     own person who invited somebody and was lowered, removed or deactivated
-//     since is not judged again, as the redemption rule judges only primary
-//     staff. A primary-staff issuer deactivated or deleted since is judged as
-//     a removed one and places
-//     nobody (issuerMayPlace; TestADeactivatedPrimaryStaffInviterPlacesNobody).
+//   - Between the question and the placing only the redemption rule is asked
+//     (issuerMayPlace), which judges primary staff alone. An inviter of the
+//     client's own who loses their role in that moment still places somebody.
 //   - The invitee who opens a lapsed invitation is told it can no longer be
 //     accepted (component/identity/web, identity.ErrInvitationLapsed re-exports
 //     ErrAccountInvitationLapsed so the page tells it from a failed read); the
@@ -181,10 +182,10 @@ func (r ownerInvitationRefused) Error() string { return r.refusal.Error() }
 // failed, which refuses too: the invitee can try again, while an accept made
 // on a guess cannot be taken back.
 func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitationID string) error {
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return errAccountInvitationUnavailable
 	}
-	db := e.database()
 	row, found, err := authorityRow(ctx, db, conceptIdentityInvitation, invitationID)
 	if err != nil {
 		return fmt.Errorf("account_invitation_unreadable: %w", err)
@@ -197,15 +198,21 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 	if role == "" {
 		return nil
 	}
-	accountID := BareShortId(stringFromAny(inv["accountId"]))
-	account, found, err := authorityRow(ctx, db, conceptAccount, accountID)
+	accountID, inviter := BareShortId(stringFromAny(inv["accountId"])), BareShortId(stringFromAny(inv["inviterId"]))
+	s, err := loadAccountAccess(ctx, db, accountID)
+	if errors.Is(err, errAccountUnavailable) {
+		return ErrAccountInvitationLapsed
+	}
 	if err != nil {
 		return fmt.Errorf("account_invitation_unreadable: %w", err)
 	}
-	if accountID == "" || !found || stringFromAny(accountRowPayload(account)["status"]) != "active" {
+	if place, made := invitationPlace(s, row, BareShortId(stringFromAny(inv["inviteeId"]))); made && stringFromAny(accountRowPayload(place)["status"]) != "active" {
 		return ErrAccountInvitationLapsed
 	}
 	if role != auth.AccountOwner {
+		if !s.mayInvite(inviter, role) {
+			return ErrAccountInvitationLapsed
+		}
 		return nil
 	}
 	if accountID == primaryAccountBareId() {
@@ -215,7 +222,7 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 	if err != nil {
 		return fmt.Errorf("account_invitation_unreadable: %w", err)
 	}
-	if primary == "" || BareShortId(stringFromAny(inv["inviterId"])) != primary {
+	if primary == "" || inviter != primary {
 		return ErrAccountInvitationLapsed
 	}
 	return nil
@@ -230,10 +237,11 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 // engine's to place. An invitation's account role never changes after issue,
 // so the transaction's own read cannot disagree.
 func (e *MemQLEngine) AcceptAccountInvitation(ctx context.Context, invitationID, userID string) error {
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return errAccountInvitationUnavailable
 	}
-	row, found, err := authorityRow(ctx, e.database(), conceptIdentityInvitation, invitationID)
+	row, found, err := authorityRow(ctx, db, conceptIdentityInvitation, invitationID)
 	if err != nil {
 		return err
 	}
@@ -243,10 +251,10 @@ func (e *MemQLEngine) AcceptAccountInvitation(ctx context.Context, invitationID,
 	if stringFromAny(accountRowPayload(row)["accountRole"]) == "" {
 		return nil
 	}
-	err = e.placeAcceptedInvitation(ctx, invitationID, userID, nil)
+	err = e.placeAcceptedInvitation(ctx, db, invitationID, userID, nil)
 	var refused ownerInvitationRefused
 	if errors.As(err, &refused) {
-		err = e.placeAcceptedInvitation(ctx, invitationID, userID, refused.refusal)
+		err = e.placeAcceptedInvitation(ctx, db, invitationID, userID, refused.refusal)
 	}
 	return err
 }
@@ -254,13 +262,13 @@ func (e *MemQLEngine) AcceptAccountInvitation(ctx context.Context, invitationID,
 // placeAcceptedInvitation is one transaction of AcceptAccountInvitation.
 // ownerRefusal is nil on the first attempt; when the rule refused an owner
 // change in that attempt, it is the refusal, and the owner path is closed.
-func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, invitationID, userID string, ownerRefusal error) error {
+func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, db *bun.DB, invitationID, userID string, ownerRefusal error) error {
 	invitationID, userID = BareShortId(strings.TrimSpace(invitationID)), BareShortId(strings.TrimSpace(userID))
 	txCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var written []memorynodes.Node
 	var writer string
-	err := e.database().RunInTx(txCtx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(txCtx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
@@ -373,11 +381,18 @@ func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, invitationID,
 	return nil
 }
 
+// invitationPlace is the place in the account that an accepted invitation made for its person,
+// as the account has it now, or none while there is none (the file header, Settled once).
+func invitationPlace(s *accountAccessState, invitation memorynodes.MemoryNode, userID string) (memorynodes.MemoryNode, bool) {
+	place, found := s.members["acct-"+BareShortId(s.account.ID)+"-"+userID]
+	return place, found && !place.CreatedAt.Before(invitation.CreatedAt)
+}
+
 // invitationSettled reports whether this invitation already made its place or
 // recorded its lapse (the file header, Settled once). invitation is the
 // invitation's newest row, its accepted stamp.
 func invitationSettled(ctx context.Context, tx bun.IDB, s *accountAccessState, invitation memorynodes.MemoryNode, invitationID, userID string) (bool, error) {
-	if place, ok := s.members["acct-"+BareShortId(s.account.ID)+"-"+userID]; ok && !place.CreatedAt.Before(invitation.CreatedAt) {
+	if _, made := invitationPlace(s, invitation, userID); made {
 		return true, nil
 	}
 	_, found, err := authorityRow(ctx, tx, conceptIdentityAuditEvent, invitationLapseAuditID(invitationID))

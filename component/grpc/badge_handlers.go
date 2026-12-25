@@ -17,6 +17,7 @@ import (
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/adminops"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // handleCreateBadge registers a badge for the caller, or for the person the
@@ -93,8 +94,11 @@ func badgeErrorCode(res adminops.Result) string {
 	case adminops.CodeAlreadyExists:
 		return "already_registered"
 	case adminops.CodeFailedPrecondition:
-		// What had to be read first could not be: the registered badges, or
-		// which client accounts the person is in.
+		if res.Reason == memqlengine.ErrOwnAddressNotShown.Code {
+			return res.Reason // they came in by a link, and sign in by email or through the directory first
+		}
+		// What had to be read first could not be: the registered badges, who
+		// owns the organization, or which client accounts the person is in.
 		return "lookup_failed"
 	case adminops.CodeInternal:
 		return "persist_failed"

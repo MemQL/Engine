@@ -3,11 +3,11 @@ package memql
 // unread_rights.go -- a right that could not be read is not one that is missing.
 //
 // What somebody may do is read: their role, what was granted to them or to a group of
-// theirs, the accounts they are in. Where a read fails, the gates go by what could be read,
-// and note the failure for whoever asks (auth.ReadFailures). They may refuse for it, and
-// what they refuse is not carried out. "Not allowed" would be a statement about the caller
-// that nobody checked, though. So they are told what a caller over HTTP is told while nobody
-// can check their session: to try again.
+// theirs, the accounts they are in. Where a read fails, nobody holds what it could have taken
+// from them (auth.CapableFor), and the failure is noted for whoever asks (auth.ReadFailures).
+// The gates refuse for it, and what they refuse is not carried out. "Not allowed" would be a
+// statement about the caller that nobody checked, though. So they are told what a caller over
+// HTTP is told while nobody can check their session: to try again.
 
 import (
 	"context"

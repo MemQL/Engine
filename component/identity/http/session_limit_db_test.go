@@ -20,6 +20,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
@@ -68,7 +69,12 @@ func limitReplica(t *testing.T) (*identity.Store, *bun.DB) {
 	if err := engine.Init(concept.DefaultRegistry()); err != nil {
 		t.Fatal(err)
 	}
-	return &identity.Store{Engine: engine, Logger: engine.Logger, DirectDB: func() *sql.DB { return db.DB }}, db
+	gates, err := database.NewGatePool(dbtest.DSN(), 0)
+	if err != nil {
+		t.Fatalf("the pool of the write gates: %v", err)
+	}
+	t.Cleanup(func() { _ = gates.Close() })
+	return &identity.Store{Engine: engine, Logger: engine.Logger, DirectDB: func() *sql.DB { return db.DB }, GateDB: func() *sql.DB { return gates }}, db
 }
 
 // newLimitFixture registers one client allowing limit live sessions to each

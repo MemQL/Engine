@@ -71,7 +71,9 @@ Safari can ask the person before it sends the form, because the form goes from
 `https` to `http`: `This is a non-secure form.` The page tells them to press
 "Send". Whoever says no stays on the page, and can press its button again some
 seconds later. Let the tool say the same before it opens the browser. The minute
-of the code runs while the question stands.
+of the code runs while the question stands. The page sends the form once the
+browser's window for the passkey is gone, because Safari cannot ask while it
+stands.
 
 In every browser the page gives its button back three seconds after it sent the
 form, if the browser is still on it. So the tool answers the form within that
@@ -91,6 +93,11 @@ is why the tool has to ask with `form_post`.
 The touch signs in the tool, and not the browser: that gets no session and no
 cookie. The callback decides this, so it holds too for a tool that keeps a
 passkey of its own and signs in without the page.
+
+Somebody who came by the link of an invitation may sign in a tool before their
+address is shown. It does no more than they may themselves
+([ASSISTANTS.md](ASSISTANTS.md#the-page-of-an-invitation)). The sign-in that shows
+the address ends its session with their others.
 
 ## What is refused
 

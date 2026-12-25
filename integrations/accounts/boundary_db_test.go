@@ -472,6 +472,65 @@ func TestRowsInNoAccountAreListedAndPlacedAsBefore(t *testing.T) {
 	require.Len(t, mvLedger(t, db, loose), 1)
 }
 
+// With an owner of its own the primary account is handled at once by whoever it gave more than a
+// Viewer's place, and so are the rows in no account, which count as its. Only how many there are,
+// and which of them wait for a decision, is said to whoever holds the part.
+func TestAnOrganizationWithAnOwnerOfItsOwnIsHandledByItsMembers(t *testing.T) {
+	h := newBulkTools(t)
+	c := newBulkCast(t, h.db)
+	member, approver := userPrefix+"b5member-"+c.s, bareUser(c.clientOwner)
+	seedPerson(t, h.db, member, "developer")
+	loose := c.voyageIn(t, h.db, "loose", "")
+	insertConflict(t, h.db, loose, "several_accounts", ruleDetail, "{}")
+	t.Cleanup(func() {
+		_, _ = h.db.DB.ExecContext(context.Background(), `DELETE FROM account_assignment_conflict WHERE row_id = $1`, loose)
+	})
+	tools := h.tools(primaryAccount)
+	tools["accountRows, of the rows in no account"] = func(ctx context.Context) error {
+		_, err := h.m.handleRows(ctx, map[string]any{"concept": "v1:testa:note"}, 0)
+		return err
+	}
+	leavesOut := func(ctx context.Context) error {
+		_, err := h.m.handleConflictLeaveOut(ctx, map[string]any{"concept": harborVoyage, "rowId": loose, "conflict": "several_accounts"}, 0)
+		return err
+	}
+	everybody := []string{member, c.dev, c.viewerStaff, c.owner}
+	for _, person := range everybody {
+		for name, call := range tools {
+			require.NoError(t, call(ownSessionOf(t, person, "developer")), "one person owns both: %s for %s", name, person)
+		}
+	}
+
+	seedFixtureRow(t, h.db, accountConcept, canonicalPrefix+primaryAccount, map[string]any{
+		"name": "Primary", "status": "active", "separateOwnership": true, "ownerUserId": c.clientOwner,
+	})
+	seedFixtureRow(t, h.db, "v1:identity:group", "v1:identity:group:acct-"+primaryAccount, map[string]any{
+		"name": "Primary", "kind": "account", "status": "active", "accountId": canonicalPrefix + primaryAccount,
+	})
+	seedPlace(t, h.db, primaryAccount, member, "member", approver)
+	seedPlace(t, h.db, primaryAccount, c.viewerStaff, "viewer", approver)
+	for _, person := range []string{c.dev, c.viewerStaff, c.owner} {
+		ctx := ownSessionOf(t, person, "developer")
+		for name, call := range tools {
+			before := h.reads.Load()
+			require.EqualError(t, call(ctx), errPrimaryAccess.Error(), "%s for %s", name, person)
+			require.Equal(t, before, h.reads.Load(), "%s read the database before it refused %s", name, person)
+		}
+		require.EqualError(t, leavesOut(ctx), errPrimaryAccess.Error(), person)
+	}
+	require.Empty(t, h.exec.audits(auditConflictLeftOut))
+	for _, person := range everybody {
+		_, err := h.m.handleUnplaced(ownSessionOf(t, person, "developer"), nil, 0)
+		require.NoError(t, err, person)
+	}
+	ctx := ownSessionOf(t, member, "developer")
+	for name, call := range tools {
+		require.NoError(t, call(ctx), "%s for a Member", name)
+	}
+	require.NoError(t, leavesOut(ctx))
+	require.Len(t, h.exec.audits(auditConflictLeftOut), 1)
+}
+
 // The plug-in hands its halves the engine's rule where the engine is the
 // concrete one, and a plug-in built without it refuses every account.
 func TestThePlugInAsksTheEngineForTheAccount(t *testing.T) {

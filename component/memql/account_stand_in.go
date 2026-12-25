@@ -118,13 +118,14 @@ func standInAccountOwner(ctx context.Context, db bun.IDB, accountID, written str
 // owner later removed is not put back.
 func (e *MemQLEngine) placeAccountCreator(ctx context.Context, accountID, creator string) error {
 	accountID, creator = BareShortId(strings.TrimSpace(accountID)), BareShortId(strings.TrimSpace(creator))
-	if e == nil || e.database() == nil || accountID == "" || accountID == "self" || creator == "" {
+	db := e.database()
+	if db == nil || accountID == "" || accountID == "self" || creator == "" {
 		return nil
 	}
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var written []memorynodes.Node
-	err := e.database().RunInTx(bounded, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(bounded, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}

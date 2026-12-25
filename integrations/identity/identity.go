@@ -1,7 +1,8 @@
-// Package identity provides an IntegrationProvider for three identity
-// operations: changing a user's display name, ending one of a user's sign-in
-// sessions, and handing the rows one principal owns to another (ownership
-// transfer).
+// Package identity provides an IntegrationProvider for identity operations:
+// changing a user's display name, ending one of a user's sign-in sessions,
+// calling off the deletion of an account, inviting a person and calling an
+// invitation off, and handing the rows one principal owns to another
+// (ownership transfer).
 package identity
 
 import (
@@ -9,6 +10,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/identity/adminops"
 	"github.com/MemQL/Engine/component/memql"
 )
 
@@ -27,6 +29,9 @@ type IdentityIntegration struct {
 	// audit event each writes through the engine. Nil on a node whose factory
 	// had none.
 	logger *slog.Logger
+	// admin is the node's own service, which knows what an invitation needs besides the
+	// engine (UseAdminService).
+	admin *adminops.Service
 }
 
 // NewIdentityIntegration creates an identity integration.
@@ -39,6 +44,11 @@ func NewIdentityIntegration() *IdentityIntegration {
 func NewIdentityIntegrationWithEngine(engine memql.IntegrationEngineAccess, db func() *bun.DB, logger *slog.Logger) *IdentityIntegration {
 	return &IdentityIntegration{engine: engine, db: db, logger: logger}
 }
+
+// UseAdminService hands over the service that the node built for the administrators'
+// messages, before the node serves anybody. personInvite needs it: it has the sign-in
+// address, the registration policy, the email and the approvals that an invitation goes by.
+func (i *IdentityIntegration) UseAdminService(admin *adminops.Service) { i.admin = admin }
 
 // IntegrationName returns the stable identifier.
 func (i *IdentityIntegration) IntegrationName() string {
@@ -71,6 +81,36 @@ func (i *IdentityIntegration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handleCancelUserDeletion,
 			ArgsSchema: map[string]string{
 				"userId": "string",
+			},
+		},
+		{
+			Name:        "personInvite",
+			Description: "Invite somebody by email into an account, as the caller, at a role below their own there. The answer says who has the link and never has it. An assistant's person needs the approval that they gave for it. Audited.",
+			Handler:     i.handlePersonInvite,
+			ArgsSchema: map[string]string{
+				"email":     "string",
+				"role":      "string",
+				"accountId": "string",
+				"groupId":   "string?",
+			},
+		},
+		{
+			Name:        "personInviteCheck",
+			Description: "Whether personInvite would invite somebody now, or what it would refuse it for. Writes nothing and needs no approval.",
+			Handler:     i.handlePersonInviteCheck,
+			ArgsSchema: map[string]string{
+				"email":     "string",
+				"role":      "string",
+				"accountId": "string",
+				"groupId":   "string?",
+			},
+		},
+		{
+			Name:        "personInvitationCallOff",
+			Description: "Call off an open invitation, for whoever may withdraw it. Audited.",
+			Handler:     i.handlePersonInvitationCallOff,
+			ArgsSchema: map[string]string{
+				"invitationId": "string",
 			},
 		},
 		{

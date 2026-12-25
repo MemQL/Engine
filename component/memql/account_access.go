@@ -39,18 +39,10 @@ var errAccountUnavailable = errors.New("account_unavailable: this account is not
 // account on a node that has no database. A client keys its own words on it.
 const CodeAccountAccessUnavailable = "account_access_unavailable"
 
-// accountUnread is that answer: try again. Whether the caller may be told of the account was
-// not found out, so it says nothing of that. Whoever has ended their call is told that they
-// did.
+// accountUnread is that answer (unreadRefusal). Whether the caller may be told of the account
+// was not found out, so it says nothing of that.
 func accountUnread(caller context.Context, why error) error {
-	if caller.Err() != nil {
-		return why
-	}
-	return &BuiltinRefusal{
-		Status:   14, // Unavailable
-		Code:     CodeAccountAccessUnavailable,
-		Sentence: "the account could not be read just now; try again: " + why.Error(),
-	}
+	return unreadRefusal(caller, CodeAccountAccessUnavailable, "the account", why)
 }
 
 // accountRule holds what a rule said to whoever asks about an account (refuse). Any other error
@@ -201,21 +193,11 @@ func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 		}
 		return accountRoleForClusterRole(role)
 	}
-	row, ok := s.member(userID)
-	if s.split() && (s.operator(userID) || cameWithARole(accountRowPayload(s.account), accountRowPayload(row), userID)) {
+	row, _ := s.member(userID)
+	if s.operator(userID) {
 		return approvedPrimaryRole(accountRowPayload(row), userID)
 	}
-	if ok {
-		role := auth.AccountRole(stringFromAny(accountRowPayload(row)["organizationRole"]))
-		if auth.ValidAccountRole(role) && role != auth.AccountOwner {
-			return role
-		}
-		if BareShortId(s.account.ID) == "self" {
-			return accountRoleForClusterRole(stringFromAny(accountRowPayload(user)["role"]))
-		}
-		return auth.AccountViewer
-	}
-	return ""
+	return writtenPrimaryRole(accountRowPayload(s.account), accountRowPayload(row), userID, auth.Role(stringFromAny(accountRowPayload(user)["role"])))
 }
 
 func (s *accountAccessState) clusterOwner(userID string) bool {
@@ -469,10 +451,17 @@ func normalizeAccessApps(value any) ([]string, error) {
 	return apps, nil
 }
 
+// listedApps is the list of apps on the row of an account, a group or a place in one, and
+// whether it has a list at all. An empty list is one, and so is a null: both open nothing,
+// where no list leaves it to whatever else decides.
+func listedApps(p map[string]any) ([]string, bool) {
+	list, present := p["allowedApps"]
+	return accessStrings(list), present
+}
+
 func (s *accountAccessState) ceiling() []string {
-	p := accountRowPayload(s.account)
-	if apps, present := p["allowedApps"]; present {
-		return accessStrings(apps)
+	if apps, listed := listedApps(accountRowPayload(s.account)); listed {
+		return apps
 	}
 	// An account without a ceiling keeps only its explicit canonical-group
 	// grants until the primary owner configures one. Absence grants nothing.
@@ -506,9 +495,7 @@ func (s *accountAccessState) appsInPlace(userID string, role auth.AccountRole) (
 	if !found {
 		return nil, false
 	}
-	p := accountRowPayload(member)
-	apps, explicit := p["allowedApps"]
-	out := accessStrings(apps)
+	out, explicit := listedApps(accountRowPayload(member))
 	for _, row := range s.members {
 		m := accountRowPayload(row)
 		if m["status"] != "active" || BareShortId(stringFromAny(m["userId"])) != BareShortId(userID) {
@@ -516,8 +503,8 @@ func (s *accountAccessState) appsInPlace(userID string, role auth.AccountRole) (
 		}
 		group := accountRowPayload(s.groups[BareShortId(stringFromAny(m["groupId"]))])
 		if group["status"] == "active" && BareShortId(stringFromAny(group["accountId"])) == BareShortId(s.account.ID) {
-			if list, present := group["allowedApps"]; present {
-				out = append(out, accessStrings(list)...)
+			if apps, listed := listedApps(group); listed {
+				out = append(out, apps...)
 				explicit = true
 			}
 		}
@@ -538,7 +525,8 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	if !ok || ac == nil || ac.Synthetic || ac.Unranked || ac.UserId == "" {
 		return nil, errors.New("account_access_refused: sign in as an account manager")
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return nil, accountUnread(ctx, errNoAccountDatabase)
 	}
 	accountID := BareShortId(strings.TrimSpace(stringFromAny(args["accountId"])))
@@ -551,7 +539,7 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	var answer map[string]any
 	var written []memorynodes.Node
 	var rule accountRule
-	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
@@ -628,6 +616,10 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 			}
 		}
 		answer = s.roster(who)
+		// By their own rows, so not for a badge or a program: those invite nobody.
+		if roles := s.invites(actor); e.invitationPage && len(roles) > 0 && auth.MayChangeAuthority(ctx) == nil {
+			answer["invites"] = roles
+		}
 		if leaving {
 			answer = map[string]any{"accountId": accountID, "left": true}
 		}
@@ -675,9 +667,20 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 // accountRole, "" for one that names none, and ownerInvitationPending says
 // whether a pending owner invitation is among them, so the screen offers no
 // second one, which the identity node refuses. Both are false and empty for a
-// reader who sees no people, who has no use for them. accountName is the
+// reader who sees no people, who has no use for them. deliveryState says who has the
+// invitation's link, as its row does, and is absent on an older one. accountName is the
 // account's own name, which an invitation's email repeats, read here so it
 // comes from the rows the inviter's authority was read from.
+//
+// WHAT ONLY A MANAGER IS TOLD. ownershipSeparate says whether the account has an
+// owner of its own, or the roles of the cluster count for it, as
+// accountAccessUpdate goes by it. Each group says by name what its grants give
+// and deny (gives, denies, and how many more: account_access_grants.go). Its
+// apps, the group's own list, does not say that, and decides nothing on the
+// primary account. listsApps tells a list that is empty from none (listedApps).
+// Somebody who cannot put a person into a group is not told, and the fields are
+// absent, because false and empty would say something. The engine adds whom they may
+// invite, where the instance has the page that takes an invitation (invites).
 //
 // A person listed who is primary staff carries primaryStaff and, on a client
 // account, how they came to be in it (placedBy), which the three counted
@@ -711,9 +714,10 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 				if accountRole == string(auth.AccountOwner) {
 					ownerInvitationPending = true
 				}
-				invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"], "accountRole": accountRole})
+				invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"], "accountRole": accountRole, "deliveryState": p["deliveryState"]})
 			}
 		}
+		access := s.groupsAccess()
 		for gid, row := range s.groups {
 			p := accountRowPayload(row)
 			if p["status"] == "active" && BareShortId(stringFromAny(p["accountId"])) == BareShortId(s.account.ID) {
@@ -724,7 +728,14 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 						ids = append(ids, BareShortId(stringFromAny(mp["userId"])))
 					}
 				}
-				groups = append(groups, map[string]any{"id": gid, "name": p["name"], "kind": p["kind"], "apps": accessStrings(p["allowedApps"]), "userIds": ids})
+				apps, listed := listedApps(p)
+				group := map[string]any{"id": gid, "name": p["name"], "kind": p["kind"], "apps": apps, "userIds": ids}
+				if manages {
+					group["listsApps"] = listed
+					group["gives"], group["givesMore"] = shownNames(access[gid].gives)
+					group["denies"], group["deniesMore"] = shownNames(access[gid].denies)
+				}
+				groups = append(groups, group)
 			}
 		}
 		for uid, row := range s.users {
@@ -736,6 +747,9 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 			person := map[string]any{"id": uid, "name": p["displayName"], "email": p["primaryEmail"], "role": personRole}
 			if s.operator(uid) {
 				person["primaryStaff"] = true
+			}
+			if addressNotShown(p) {
+				person["addressNotShown"] = true
 			}
 			if personRole != "" {
 				apps, _ := s.assignedApps(uid)
@@ -764,7 +778,7 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 	sort.Slice(groups, func(i, j int) bool {
 		return fmt.Sprint(groups[i]["name"], groups[i]["id"]) < fmt.Sprint(groups[j]["name"], groups[j]["id"])
 	})
-	return map[string]any{
+	answer := map[string]any{
 		"accountId": BareShortId(s.account.ID), "accountName": stringFromAny(accountRowPayload(s.account)["name"]), "ownerUserId": s.owner(), "primary": !client,
 		"actorRole": role, "inAccount": role != "", "canManageMembers": manages, "seesPeople": seesPeople,
 		"canTransfer": canTransfer, "canReplaceOwner": replacesOwner, "clusterOwner": who.in.clusterOwner(who.id), "assignsApps": who.in.assignsApps(who.id),
@@ -772,6 +786,38 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 		"people": people, "candidates": candidates, "groups": groups, "invitations": invitations,
 		"ownerInvitationPending": ownerInvitationPending,
 	}
+	if manages {
+		answer["ownershipSeparate"] = !s.rolesOfTheCluster()
+	}
+	return answer
+}
+
+// invites are the roles that somebody may let another person into the account at by the
+// link of an invitation, the highest first: those that they may invite at (mayInvite) and
+// that a link may give (auth.LinkMayGive). The operation that invites asks all of this
+// again.
+func (s *accountAccessState) invites(actor string) []string {
+	if addressNotShown(accountRowPayload(s.users[actor])) {
+		return nil // they invite nobody yet (address_not_shown.go)
+	}
+	var roles []string
+	for _, role := range []auth.AccountRole{auth.AccountDeveloper, auth.AccountAdmin, auth.AccountMember, auth.AccountViewer} {
+		if s.mayInvite(actor, role) && auth.LinkMayGive(BareShortId(s.account.ID) == primaryAccountBareId(), role) {
+			roles = append(roles, string(role))
+		}
+	}
+	return roles
+}
+
+// mayInvite says whether somebody may invite another person into the account at a role, which
+// is one below their own there. In the primary account they must also admit people to the
+// instance. An invitation is good while its inviter may (AccountInvitationAcceptable).
+func (s *accountAccessState) mayInvite(actor string, role auth.AccountRole) bool {
+	if BareShortId(s.account.ID) == primaryAccountBareId() &&
+		!auth.CanAdmitPeople(auth.UserContext{ID: actor, Role: auth.Role(stringFromAny(accountRowPayload(s.users[actor])["role"]))}) {
+		return false
+	}
+	return auth.MayManageAccountMember(s.manager(actor), "", role)
 }
 
 // placedBy says how a primary person in a client account came to be in it:
@@ -986,9 +1032,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			}
 			apps = selected
 		}
-		// While the primary account's ownership is not separate, the roles its
-		// people have are those they have on the cluster.
-		rolesOfTheCluster := accountID == "self" && !s.split()
+		rolesOfTheCluster := s.rolesOfTheCluster()
 		actorRole := stringFromAny(accountRowPayload(s.users[actor])["role"])
 		seen := map[string]bool{}
 		for _, uid := range users {

@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/accounttoken"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/core/id"
 )
 
@@ -193,6 +195,15 @@ func (s *streamSession) handleCreateAccountToken(envelope *memqlv1.MemqlClientMe
 	}
 
 	if err := store.Create(ctx, identityId, accountId, label, hash, parseOptionalRFC3339(msg.GetExpiresAt())); err != nil {
+		if refusal := memqlengine.ErrOwnAddressNotShown; errors.Is(err, refusal) {
+			eventId := auditAccountToken(ctx, auditor, caller, "account_token_create_blocked",
+				accountId, "", label, identity.AuditOutcomeBlocked, refusal.Code)
+			return send(&memqlv1.CreateAccountTokenResult{
+				ErrorCode:    refusal.Code,
+				ErrorMessage: refusal.Sentence,
+				AuditEventId: eventId,
+			})
+		}
 		// The error is returned verbatim, and it cannot contain the
 		// plaintext: Store.Create has no parameter for it.
 		return send(&memqlv1.CreateAccountTokenResult{

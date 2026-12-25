@@ -7,12 +7,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -28,7 +31,8 @@ import (
 
 // cloakroom is an instance with an app that has one call of each kind. Each asks for a right
 // over people, which a writer has by a grant of their own and not by their role. The app has
-// one more builtin, which asks for nothing and says what it is told to.
+// one more builtin, which asks for nothing and says what it is told to, and a query of what is
+// public.
 type cloakroom struct {
 	*placedPeople
 	says func(context.Context) error
@@ -42,21 +46,39 @@ var cloakroomTree = fstest.MapFS{
 concept coat {
   ownerUserId  string
 }
+
+/// What hangs on the wall.
+@serverWritten
+@rowAuthz(public, reason="Whoever comes in reads what hangs on the wall.")
+concept sign {
+  text  string!
+}
 `)},
-	"shapes.memql": {Data: []byte(`use cloakroom.concepts.{ coat }
+	"shapes.memql": {Data: []byte(`use cloakroom.concepts.{ coat, sign }
 
 @row
 shape coat coatFull {
   row.id
 }
+
+@row
+shape sign signFull {
+  row.id
+  text
+}
 `)},
-	"queries.memql": {Data: []byte(`use cloakroom.concepts.{ coat }
-use cloakroom.shapes.{ coatFull }
+	"queries.memql": {Data: []byte(`use cloakroom.concepts.{ coat, sign }
+use cloakroom.shapes.{ coatFull, signFull }
 
 /// Every coat.
 @requiresCapability("update", "principal")
 query coat coatsAll {
   shape  coatFull
+}
+
+/// Every sign.
+query sign signsAll {
+  shape  signFull
 }
 `)},
 	"mutations.memql": {Data: []byte(`use cloakroom.concepts.{ coat }
@@ -145,6 +167,9 @@ func (c *cloakroom) hangs(t *testing.T, coat string) int64 {
 // While nobody can read whether they were granted it, they are told to try again, and
 // nothing is stored either way. Then the same call goes through. Their credential stands all
 // along, and none is counted as turned away.
+//
+// For each call the gate reads the grants twice, and then the engine once, for the right that
+// the call names. So the sixth read is the engine's in the second call, and that one fails.
 func TestARightThatACallAsksForIsNotMissingWhileItCannotBeRead(t *testing.T) {
 	c := newCloakroom(t)
 	turnedAway := func() float64 {
@@ -167,7 +192,7 @@ func TestARightThatACallAsksForIsNotMissingWhileItCannotBeRead(t *testing.T) {
 				if kind.stores > 0 {
 					call = fmt.Sprintf(call, coat)
 				}
-				grants := &sameGrants{}
+				grants := &unreadOnce{nth: 6}
 				grantsAre(t, grants)
 				s, cs, log := gateSignedIn(t, c.engine, map[string]any{"sub": "v1:identity:user:a-user", "sid": "a-session", "role": role})
 				const refused = "requires the update on principal capability"
@@ -176,12 +201,11 @@ func TestARightThatACallAsksForIsNotMissingWhileItCannotBeRead(t *testing.T) {
 				ref := publicQueryError(t, awaitQueryError(t, cs, "missing"), codes.PermissionDenied, memqlengine.CodeCapabilityNotHeld)
 				loggedOnce(t, log, ref, "INFO", refused)
 
-				grants.grants, grants.err = theirs, notRead
+				grants.grants = theirs
 				driveGateQuery(t, s, "unread", call)
 				toldToTryAgain(t, cs, log, "unread", refused)
 				assert.Zero(t, c.hangs(t, coat), "it is stored")
 
-				grants.err = nil
 				driveGateQuery(t, s, "read", call)
 				waitForQueryResult(t, cs, "read", 8*time.Second)
 				assert.Equal(t, kind.stores, c.hangs(t, coat), "what is stored of it")
@@ -189,6 +213,153 @@ func TestARightThatACallAsksForIsNotMissingWhileItCannotBeRead(t *testing.T) {
 		}
 	}
 	assert.Equal(t, before, turnedAway(), "credentials counted as turned away")
+}
+
+// unreadable fails every statement that has its text in it, while it has one.
+type unreadable struct{ atomic.Pointer[string] }
+
+func (u *unreadable) BeforeQuery(ctx context.Context, q *bun.QueryEvent) context.Context {
+	if text := u.Load(); text != nil && strings.Contains(q.Query, *text) {
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		return gone
+	}
+	return ctx
+}
+
+func (*unreadable) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// WHILE NOBODY CAN SAY WHETHER A RIGHT WAS TAKEN FROM SOMEBODY, NOBODY IS SERVED BY IT. The role
+// of each of these people gives them the right that the call names, or their place in an account
+// gives them the right that an app asks for there. From some of them a grant takes it, one of
+// their own or one of a group's. Their own grants, those of their groups, who is in which group
+// and the groups themselves fail to be read in turn. Then they are all told to try again, and
+// nothing is stored. Before and after it, on the same stream, each is answered by their right.
+func TestNobodyIsServedByARightWhileItCannotBeReadWhetherTheyHaveIt(t *testing.T) {
+	c := newCloakroom(t)
+	grants, memberships := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	c.engine.InstallGrantResolution()
+	t.Cleanup(func() { auth.SetGrantSource(grants); auth.SetMembershipSource(memberships) })
+	unread := &unreadable{}
+	c.db.AddQueryHook(unread)
+
+	// The account of a client, with two of its people in it.
+	c.write(t, "v1:accounts:account", "acme", map[string]any{
+		"name": "Acme", "ownerUserId": "v1:identity:user:acme-owner", "status": "active", "domainStatus": "unverified",
+	})
+	group := func(id, kind, account string, members ...string) {
+		c.write(t, "v1:identity:group", id, map[string]any{"name": id, "kind": kind, "accountId": account, "status": "active", "ownerUserId": ""})
+		for _, member := range members {
+			c.write(t, "v1:identity:groupMembership", id+"-"+member, map[string]any{
+				"groupId": "v1:identity:group:" + id, "userId": "v1:identity:user:" + member, "accountId": account,
+				"origin": "added", "status": "active", "organizationRole": "developer",
+			})
+		}
+	}
+	for _, who := range []string{"acme-owner", "theirs", "theirs-too"} {
+		c.write(t, "v1:identity:user", who, map[string]any{"displayName": who, "primaryEmail": who + "@example.test", "role": "user", "active": true})
+	}
+	group("acct-acme", "account", "v1:accounts:account:acme", "acme-owner", "theirs", "theirs-too")
+	group("acme-quiet", "custom", "v1:accounts:account:acme", "theirs-too")
+	group("restricted", "custom", "", "another-admin")
+	for _, g := range []struct{ kind, subject, verb, resource string }{
+		{auth.SubjectKindUser, "a-admin", auth.VerbUpdate, auth.ResourcePrincipal},
+		{auth.SubjectKindGroup, "restricted", auth.VerbUpdate, auth.ResourcePrincipal},
+		{auth.SubjectKindGroup, "acme-quiet", auth.VerbUpdate, auth.ResourceData},
+	} {
+		c.write(t, "v1:rbac:grant", auth.GrantRowID(g.kind, g.subject, g.verb, g.resource), map[string]any{
+			"subjectKind": g.kind, "subjectId": g.subject, "verb": g.verb, "resourceType": g.resource, "effect": auth.GrantDeny, "active": true,
+		})
+	}
+
+	coats := 0
+	var coat string // the one that the next call is about
+	c.says = func(ctx context.Context) error {
+		if !c.engine.OrganizationCapable(ctx, "acme", auth.VerbUpdate, auth.ResourceData) {
+			return fmt.Errorf("they change nothing there: %w", memqlengine.ErrCapabilityNotHeld)
+		}
+		return c.hang(auth.ContextWithInternalOrigin(ctx), coat)
+	}
+	inTheInstance, inTheAccount := func() string { return fmt.Sprintf("mutation hangCoat(coatId: %q)", coat) }, func() string { return "builtin say()" }
+	for name, tc := range map[string]struct {
+		who, role string
+		call      func() string
+		may       bool
+	}{
+		"a right of their role":                                  {"a-developer", "developer", inTheInstance, true},
+		"one that a grant of their own takes":                    {"a-admin", "admin", inTheInstance, false},
+		"one that a group's takes":                               {"another-admin", "admin", inTheInstance, false},
+		"a right of their place in an account":                   {"theirs", "user", inTheAccount, true},
+		"one that the account takes by a group that they are in": {"theirs-too", "user", inTheAccount, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, cs, log := gateSignedIn(t, c.engine, map[string]any{"sub": "v1:identity:user:" + tc.who, "sid": "a-session", "role": tc.role})
+			asks := func() string {
+				coats++
+				coat = fmt.Sprintf("tried-%d", coats)
+				driveGateQuery(t, s, coat, tc.call())
+				return coat
+			}
+			goesByTheRight := func(when string) {
+				t.Helper()
+				request := asks()
+				if tc.may {
+					waitForQueryResult(t, cs, request, 8*time.Second)
+					assert.EqualValues(t, 1, c.hangs(t, request), "%s: how often it is stored", when)
+					return
+				}
+				publicQueryError(t, awaitQueryError(t, cs, request), codes.PermissionDenied, memqlengine.CodeCapabilityNotHeld)
+				assert.Zero(t, c.hangs(t, request), "%s: it is stored", when)
+			}
+
+			goesByTheRight("at first")
+			for what, statement := range map[string]string{
+				"their own grants":      "'subjectKind' = 'user'",
+				"their groups' grants":  "'subjectKind' = 'group'",
+				"who is in which group": "'v1:identity:groupMembership'",
+				"the groups that exist": "'v1:identity:group'",
+			} {
+				t.Run(what, func(t *testing.T) {
+					func() {
+						unread.Store(&statement)
+						defer unread.Store(nil)
+						request := asks()
+						ref := publicQueryError(t, awaitQueryError(t, cs, request), codes.Unavailable, "session_check_unavailable")
+						loggedOnce(t, log, ref, "ERROR", "the session could not be checked just now; try again")
+						assert.Zero(t, c.hangs(t, request), "it is stored")
+					}()
+					goesByTheRight("once it can be read")
+				})
+			}
+		})
+	}
+}
+
+// A VISITOR READS WHAT IS PUBLIC WHILE NOBODY CAN READ WHO MAY DO WHAT. No grant is theirs and
+// they are in no group, so nothing that is unread could take a right from them. While no grant
+// can be read, what is not for them is refused as ever: they are not told to try again.
+func TestAVisitorIsServedWhileNoGrantCanBeRead(t *testing.T) {
+	c := newCloakroom(t)
+	grants, memberships := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	c.engine.InstallGrantResolution()
+	t.Cleanup(func() { auth.SetGrantSource(grants); auth.SetMembershipSource(memberships) })
+	unread := &unreadable{}
+	c.db.AddQueryHook(unread)
+	c.write(t, "v1:cloakroom:sign", "door", map[string]any{"text": "Mind the step"})
+
+	s, cs := gateTestSessionLogging(t, c.engine, "", testLogger())
+	cs.ctx, s.access = auth.ContextWithAnonymousActor(context.Background()), auth.AnonymousActor()
+	statements := []string{"no statement", "'v1:identity:groupMembership'", "'v1:identity:group'", "'v1:rbac:grant'"}
+	for _, statement := range statements {
+		unread.Store(&statement)
+		driveGateQuery(t, s, statement, "query signsAll()")
+		signs := waitForQueryResult(t, cs, statement, 8*time.Second).GetResult().GetData()
+		if assert.Len(t, signs, 1, "unread: %s", statement) {
+			assert.Equal(t, "Mind the step", signs[0].AsInterface().(map[string]any)["text"])
+		}
+	}
+	driveGateQuery(t, s, "refused", "query coatsAll()")
+	publicQueryError(t, awaitQueryError(t, cs, "refused"), codes.PermissionDenied, memqlengine.CodeCapabilityNotHeld)
 }
 
 // unreadOnce is a source of which one read fails, the nth that asks for a person's own grants.
@@ -207,52 +378,56 @@ func (g *unreadOnce) ActiveGrantsForUser(ctx context.Context, user string) ([]au
 
 // THE GATE AND THE ENGINE EACH READ THE GRANTS FOR THEMSELVES. The gate asks whether the caller
 // of a mutation may read data here, and whether they may create it, and reads the grants for
-// each question. The engine asks whether they have the right that the call names. It remembers
-// the grants of one subject for the call (auth.ContextWithGrantMemo), and also that it could not
-// read them. Where a read fails, the role answers (auth.CapableFor): at the gate the one question
-// that the read was made for, and in the engine whatever the call asks about that subject. So the
-// engine goes by the grants though the gate could not read them. Whoever has the right is served.
-// For whoever has not, nothing is stored, and they are told to try again, like everybody who is
-// refused while some of their rights could not be read.
-func TestAReadThatFailsAnswersNoOtherQuestion(t *testing.T) {
+// each question. The engine asks whether they have the right that the call names. A right that
+// could not be read is not held (auth.CapableFor), so the call ends at the question whose read
+// failed, whatever the others would have found. Nothing is stored and nothing more is read, and
+// whoever has the right is told to try again like whoever has it not. The read that failed says
+// nothing of the next call on the same stream, which goes by the grants.
+func TestACallEndsAtTheQuestionWhoseReadFailed(t *testing.T) {
 	c := newCloakroom(t)
-	granted := auth.Grant{Verb: auth.VerbUpdate, Resource: auth.ResourcePrincipal, Effect: auth.GrantAllow}
-	taken := auth.Grant{Verb: auth.VerbUpdate, Resource: auth.ResourcePrincipal, Effect: auth.GrantDeny}
-	createsNothing := auth.Grant{Verb: auth.VerbCreate, Resource: auth.ResourceData, Effect: auth.GrantDeny}
-	const hasNoRight, mayNotCreate = "requires the update on principal capability", `role \"user\" holds no create capability`
-	for i, tc := range []struct {
-		name    string
-		role    string
-		grants  []auth.Grant
-		unread  int64  // which read fails
-		refused string // nothing where the call is carried out
+	right := func(effect string) []auth.Grant {
+		return []auth.Grant{{Verb: auth.VerbUpdate, Resource: auth.ResourcePrincipal, Effect: effect}}
+	}
+	const hasNoRight = "requires the update on principal capability"
+	for name, tc := range map[string]struct {
+		role   string
+		grants []auth.Grant
+		may    bool
 	}{
-		{"it was taken from them, and the gate's first read fails", "admin", []auth.Grant{taken}, 1, hasNoRight},
-		{"it was granted to them, and the gate's first read fails", "user", []auth.Grant{granted}, 1, ""},
-		{"it was granted to them, and the engine's read fails", "user", []auth.Grant{granted}, 3, hasNoRight},
-		{"they may create nothing, and the gate's first read fails", "user", []auth.Grant{createsNothing, granted}, 1, mayNotCreate},
-		{"they may create nothing, and the gate cannot read that", "user", []auth.Grant{createsNothing, granted}, 2, ""},
-		{"nor was it granted to them, and the gate cannot read that", "user", []auth.Grant{createsNothing}, 2, hasNoRight},
+		"their role has it":           {"admin", nil, true},
+		"it was taken from them":      {"admin", right(auth.GrantDeny), false},
+		"it was granted to them":      {"user", right(auth.GrantAllow), true},
+		"nobody ever gave it to them": {"user", nil, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			grants, reads := &unreadOnce{nth: tc.unread}, 3
-			grants.grants = tc.grants
-			grantsAre(t, grants)
-			s, cs, log := gateSignedIn(t, c.engine, map[string]any{"sub": "v1:identity:user:in-no-group", "sid": "a-session", "role": tc.role})
-			coat := fmt.Sprintf("unread-once-%d", i)
-			driveGateQuery(t, s, "q1", fmt.Sprintf("mutation hangCoat(coatId: %q)", coat))
-			if tc.refused == "" {
-				waitForQueryResult(t, cs, "q1", 8*time.Second)
-				assert.EqualValues(t, 1, c.hangs(t, coat), "how often it is stored")
-			} else {
-				toldToTryAgain(t, cs, log, "q1", tc.refused)
+		for i, refused := range []string{`holds no read capability`, `holds no create capability`, hasNoRight} {
+			nth := int64(i + 1)
+			t.Run(fmt.Sprintf("%s, read %d", name, nth), func(t *testing.T) {
+				grants := &unreadOnce{nth: nth}
+				grants.grants = tc.grants
+				grantsAre(t, grants)
+				s, cs, log := gateSignedIn(t, c.engine, map[string]any{"sub": "v1:identity:user:in-no-group", "sid": "a-session", "role": tc.role})
+				call := func(request string) (coat string) {
+					coat = strings.ReplaceAll(fmt.Sprintf("%s-%d-%s", name, nth, request), " ", "-")
+					driveGateQuery(t, s, request, fmt.Sprintf("mutation hangCoat(coatId: %q)", coat))
+					return coat
+				}
+
+				coat := call("unread")
+				toldToTryAgain(t, cs, log, "unread", refused)
 				assert.Zero(t, c.hangs(t, coat), "it is stored")
-			}
-			if tc.refused == mayNotCreate {
-				reads = 2 // the gate's, and the engine is not asked
-			}
-			assert.EqualValues(t, reads, grants.asked.Load(), "how often the grants were read")
-		})
+				assert.Equal(t, nth, grants.asked.Load(), "how often the grants were read")
+
+				coat = call("read")
+				if tc.may {
+					waitForQueryResult(t, cs, "read", 8*time.Second)
+					assert.EqualValues(t, 1, c.hangs(t, coat), "how often it is stored")
+					return
+				}
+				ref := publicQueryError(t, awaitQueryError(t, cs, "read"), codes.PermissionDenied, memqlengine.CodeCapabilityNotHeld)
+				loggedOnce(t, log, ref, "INFO", hasNoRight)
+				assert.Zero(t, c.hangs(t, coat), "it is stored")
+			})
+		}
 	}
 }
 
@@ -264,10 +439,17 @@ func TestAReadThatFailsAnswersNoOtherQuestion(t *testing.T) {
 //
 // An assistant is told the same of what the call itself was refused for. What its handler ran
 // into on the way is no refusal of the call, as ever.
+//
+// Whoever calls may read and write here by grants of their own, which are read all along. What
+// cannot be read is which groups they are in. So the gate lets each call through to its handler.
 func TestWhatABuiltinRefusesForARightWaitsUntilItCanBeRead(t *testing.T) {
 	c := newCloakroom(t)
-	grants := &sameGrants{}
-	grantsAre(t, grants)
+	grantsAre(t, &sameGrants{grants: []auth.Grant{
+		{Verb: auth.VerbRead, Resource: auth.ResourceData, Effect: auth.GrantAllow},
+		{Verb: auth.VerbCreate, Resource: auth.ResourceData, Effect: auth.GrantAllow},
+	}})
+	unread, memberships := &unreadable{}, "'v1:identity:groupMembership'"
+	c.db.AddQueryHook(unread)
 	type told struct {
 		code   codes.Code
 		reason string
@@ -317,12 +499,13 @@ func TestWhatABuiltinRefusesForARightWaitsUntilItCanBeRead(t *testing.T) {
 					s.service.sessionAccountSource = &people{in: []string{"a2"}}
 					cs.ctx = auth.ContextWithAssistantSession(cs.ctx, auth.AssistantCaller{UserID: accountStreamUser, SessionID: "sess-1", Label: "helper", Account: "a2"})
 				}
+				defer unread.Store(nil)
 				for _, now := range []struct {
 					request string
-					err     error
+					unread  *string
 					want    told
-				}{{"read", nil, want.read}, {"unread", notRead, want.unread}, {"read again", nil, want.read}} {
-					grants.err = now.err
+				}{{"read", nil, want.read}, {"unread", &memberships, want.unread}, {"read again", nil, want.read}} {
+					unread.Store(now.unread)
 					driveGateQuery(t, s, now.request, "builtin say()")
 					publicQueryError(t, awaitQueryError(t, cs, now.request), now.want.code, now.want.reason)
 				}

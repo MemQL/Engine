@@ -117,6 +117,38 @@ func subscriptionReadContext(ctx context.Context, access *auth.AccessContext) co
 	return contextWithRowAuthzBinding(ctx, "")
 }
 
+// SubscriptionRankContext returns the context of one open stream, for a fan-out
+// to reuse for every event on it: ctx with the memo that the events answer from
+// (epic memql#4832).
+//
+// THE MEMO ITSELF HOLDS NO ANSWER. A stream lives for minutes or hours, and what
+// is kept for that long says where its reader was and whom they outranked then.
+// The memo has the receiving engine and a child, at most two seconds old
+// (recentAccountScopeMemo), and AdmitSubscriptionRow says how each event uses
+// it. So a place given or taken on another replica, and a role that somebody else
+// is given, take effect without reconnecting the stream, whoever its reader is.
+//
+// WITHOUT IT AN EVENT SHOWS NO ROW BY RANK AND NONE BY ACCOUNT. Each of the two
+// branches is a disjunct that declines to widen when no memo is installed -- the
+// safe direction, and here the WRONG answer: a concept declaring `rankVisible`
+// would serve a peer's row on a read and drop the live event for the same
+// row: the "correct on load, frozen after" shape, where a list is right when
+// the page opens and silently stale afterwards.
+//
+// ctx is the stream's base context. component/grpc puts the stream's own
+// session on it when a person's own sign-in opened the stream
+// (auth.CarryOwnSession), and every event's admission inherits it.
+//
+// The name says Rank because it is the CALLER's cached per-stream context and
+// renaming it would touch every call site for no behaviour; what it carries is
+// "everything this stream's events share about what its caller may see".
+func (e *MemQLEngine) SubscriptionRankContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return contextWithAccountScopeMemo(ctx, e)
+}
+
 // AdmitSubscriptionRow decides whether one `graph.node.*` event may reach a
 // stream whose resolved access context is access.
 //
@@ -127,93 +159,40 @@ func subscriptionReadContext(ctx context.Context, access *auth.AccessContext) co
 // Non-graph topics do not come here: they carry no row to decide about, and go
 // by the role of whoever listens instead (component/grpc, handleSubscribe and
 // handleBusEvent; memql#4311).
-// SubscriptionRankContext returns a context carrying a RESOLVED-ONCE rank
-// scope, for a fan-out to reuse across every event on one stream (epic
-// memql#4832).
-//
-// WITHOUT IT THE RANK BRANCH WITHHOLDS ON EVERY SUBSCRIPTION. The branch is a
-// disjunct that declines to widen when no scope is installed -- the safe
-// direction, and here the WRONG answer: a concept declaring `rankVisible`
-// would serve a peer's row on a read and drop the live event for the same
-// row: the "correct on load, frozen after" shape, where a list is right when
-// the page opens and silently stale afterwards.
-//
-// IT IS CACHED BY THE CALLER, PER STREAM, and that is deliberate rather than
-// lazy. Resolving the scope reads the principal table, and the fan-out runs
-// once per event PER STREAM -- resolving there would put two table scans on
-// every graph event. The stream already caches WHO the caller is
-// (streamSession.currentAccess); caching what they outrank alongside it is the
-// same granularity and the same staleness, which is the honest place to put
-// it: a role change reaches both facts together, on the next stream.
-//
-// THE ACCOUNT MEMO IS NOT KEPT THE SAME WAY, and AdmitSubscriptionRow says how
-// each event uses it. It retains the receiving engine, so that an event can
-// read through a memo of its own: organization-bound events replace it per
-// admission, and a stream the client boundary may judge answers its other
-// events from the memo's child, at most two seconds old (recentAccountScopeMemo),
-// so a removal on another replica takes effect without reconnecting the
-// stream. A stream the boundary never judges keeps it for the stream's life,
-// for the original sharing contract (epic memql#5165), except the account
-// directory, which it never holds (accountScopeMemo.stream, directoryHolder).
-//
-// ctx is the stream's base context. component/grpc puts the stream's own
-// session on it when a person's own sign-in opened the stream
-// (auth.CarryOwnSession), and every event's admission inherits it.
-//
-// The name still says Rank because it is the CALLER's cached per-stream
-// context and renaming it would touch every call site for no behaviour; what
-// it carries is "everything this stream resolved about what its caller may
-// see".
-func (e *MemQLEngine) SubscriptionRankContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	ctx = contextWithRankScopeMemo(ctx, e)
-	if _, ok := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); ok || e == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: e, stream: true})
-}
-
 func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conceptName, id string, payload []byte) SubscriptionAdmission {
 	if _, err := memorynodes.Get(strings.TrimSpace(conceptName)); err != nil {
 		return SubscriptionDeny
 	}
-	// Organization membership can be revoked on a different replica while
-	// this stream remains open. Resolve it for this event, not from the
-	// stream's original membership snapshot. The memo remains shared by all
-	// checks within this admission; unrelated concepts keep their rank cache.
-	if ctx != nil && HasOrganizationBoundary(conceptName) {
+	if ctx != nil {
 		if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil {
-			ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: memo.engine})
-			ctx = auth.ContextWithGrantMemo(ctx)
-		}
-	} else if ctx != nil && boundaryMayJudge(access) {
-		// A STREAM THE CLIENT BOUNDARY MAY JUDGE answers from the stream memo's
-		// child, at most two seconds old. Every memoised answer the boundary
-		// uses lives there: whether the person is judged, the stored role and a
-		// read of it that failed, where they are placed (clientAccountRoles),
-		// the account scope, the lowered predicate and the directory. So a
-		// place given or taken on any replica reaches the stream within a
-		// window, and a failed read binds one window, never the stream's life.
-		// Per event instead would read three times on every graph event;
-		// subscriptionBoundaryMaxAge says why two seconds.
-		//
-		// Asked for every kind but the organization boundary ones, not for the
-		// boundary kinds alone: a kind outside the boundary that declares an
-		// account grant resolves the same account scope, and with it the
-		// judged answer and the allowed set, which on the stream memo would be
-		// kept for the stream's life. None ships today; a bundle may declare
-		// one. A kind that asks the memo nothing costs one small allocation per
-		// window and reads nothing.
-		//
-		// The rank memo is not replaced: what the caller outranks keeps its
-		// per-stream contract (SubscriptionRankContext). A stream this answers
-		// false for keeps its one memo for its life, as before but for the
-		// account directory (directoryHolder), and the boundary reads nothing
-		// for it (boundaryMayJudge).
-		if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil {
-			ctx = context.WithValue(ctx, accountScopeMemoKey{}, recentAccountScopeMemo(memo, time.Now()))
+			// AN EVENT ANSWERS FROM THE STREAM MEMO'S CHILD, at most two
+			// seconds old, whoever the stream's reader is. Every memoised answer
+			// about a person lives there: whom they outrank, where they are placed
+			// (clientAccountRoles), the account scope, the lowered predicate and
+			// the directory, and, for the client boundary, whether they are judged,
+			// their stored role and a read of it that failed. So a place given or
+			// taken on any replica reaches the stream within a window, and so does a
+			// role that somebody else is given. A failed read binds one window,
+			// never the stream's life. Per event instead would read all of it on
+			// every graph event; subscriptionBoundaryMaxAge says why two seconds.
+			//
+			// Asked for every kind, not for the boundary kinds alone: a kind
+			// outside the boundary that declares an account grant resolves the same
+			// account scope. None ships today; a bundle may declare one. A kind that
+			// asks the memo nothing costs a few small allocations and reads nothing.
+			recent := recentAccountScopeMemo(memo, time.Now())
+			ranks, _ := recent.access.LoadOrStore(rankScopeMemoKey{}, &rankScopeMemo{engine: memo.engine})
+			ctx = context.WithValue(ctx, rankScopeMemoKey{}, ranks)
+			if HasOrganizationBoundary(conceptName) {
+				// Organization membership can be revoked on a different replica
+				// while this stream remains open. Resolve it for this event, on a
+				// memo that all checks of this admission share, and not from what
+				// the stream's other events share. Whom the reader outranks is no
+				// part of it and stays the child's.
+				recent = &accountScopeMemo{engine: memo.engine}
+				ctx = auth.ContextWithGrantMemo(ctx)
+			}
+			ctx = context.WithValue(ctx, accountScopeMemoKey{}, recent)
 		}
 	}
 	switch rowAuthzAdmits(subscriptionReadContext(ctx, access), conceptName, id, payload) {

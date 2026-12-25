@@ -2,7 +2,6 @@ package memql
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -636,19 +635,31 @@ func grantsAre(t *testing.T, grants auth.GrantSource) {
 	t.Cleanup(func() { auth.SetGrantSource(before) })
 }
 
-// NOBODY IS TOLD THAT THEY MAY NOT ASK BECAUSE SOMETHING COULD NOT BE READ. What lets the
-// two calls through is the request and the session it came with, and neither is a row.
-func TestExecuteQueryGate_AReadThatFailsRefusesNoCallAboutOnesOwnDeletion(t *testing.T) {
-	eng, grants := gateTestEngine(t), &sameGrants{err: errors.New("statement timeout")}
-	grantsAre(t, grants)
-	s, cs, log := gateSignedIn(t, eng, map[string]any{"sub": "v1:identity:user:gate-reader", "sid": "a-session", "role": "reader"})
+// NOBODY IS TOLD THAT THEY MAY NOT ASK BECAUSE SOMETHING COULD NOT BE READ. The two calls are
+// for whoever may read here, which is the gate's first question. While nobody can read whether
+// they may, they are told to try again. Whether they may write is its second, and the two do
+// not wait for that: what lets them through is the request and the session it came with, and
+// neither is a row.
+func TestExecuteQueryGate_ACallAboutOnesOwnDeletionWaitsForTheRightToReadAlone(t *testing.T) {
+	eng := gateTestEngine(t)
 	for _, call := range ownDeletionCalls {
-		if said := gateSays(t, s, cs, log, call); said != "" {
-			t.Errorf("%q was refused: %s", call, said)
+		for question, refused := range []string{`role \"reader\" holds no read capability`, ""} {
+			nth := int64(question + 1)
+			t.Run(fmt.Sprintf("%s, read %d", call, nth), func(t *testing.T) {
+				grants := &unreadOnce{nth: nth}
+				grantsAre(t, grants)
+				s, cs, log := gateSignedIn(t, eng, map[string]any{"sub": "v1:identity:user:gate-reader", "sid": "a-session", "role": "reader"})
+				if refused != "" {
+					driveGateQuery(t, s, "unread", call)
+					toldToTryAgain(t, cs, log, "unread", refused)
+				} else if said := gateSays(t, s, cs, log, call); said != "" {
+					t.Errorf("%q was refused: %s", call, said)
+				}
+				if asked := grants.asked.Load(); asked < nth {
+					t.Fatalf("the grants were read %d times, so none of the reads failed", asked)
+				}
+			})
 		}
-	}
-	if grants.asked.Load() == 0 {
-		t.Fatal("no grant was asked for, so none failed")
 	}
 }
 

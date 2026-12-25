@@ -237,7 +237,7 @@ func (r *QueryRefusal) Error() string {
 // or the Cursor of the page before.
 //
 // r is the request as the door gave it to the app, or a copy of it with a
-// context made from its own. For any other, and for one with an Authorization
+// context made from its own, such as the one Approvals.With gives. For any other, and for one with an Authorization
 // header, which the door took out, Run fails and sends nothing.
 //
 // It does the same when the app gets the call wrong: the operation is not one
@@ -310,7 +310,8 @@ func (q *CallerQuery) run(r *http.Request, call, cursor string) (QueryResult, er
 	if err != nil {
 		return QueryResult{}, err
 	}
-	answer, err := q.app.doorGateway.Query(r.Context(), credential, call, cursor)
+	approval, _ := r.Context().Value(approvedChangeKey{}).(string)
+	answer, err := q.app.doorGateway.QueryApproved(r.Context(), credential, approval, call, cursor)
 	var refusal *memqlgrpc.QueryRefusal
 	if errors.As(err, &refusal) {
 		return QueryResult{}, (*QueryRefusal)(refusal)

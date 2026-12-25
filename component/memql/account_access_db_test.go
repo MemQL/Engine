@@ -417,12 +417,14 @@ func TestAccountHierarchyInvitationProjectionAndRevocation(t *testing.T) {
 			"active": true, "kind": "user", "status": "pending", "inviteeRole": "viewer",
 			"expiresAt":    time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 			"inviteeEmail": "invitee@example.test", "inviterId": "client-owner", "groupIds": []string{fixture.group}, "tokenHash": "never-return-this",
+			"deliveryState": "page",
 		})
 	}
 	state, err := hierarchyCall(t, e, "client-owner", auth.Role("viewer"), account, nil)
 	require.NoError(t, err)
 	invites := state["invitations"].([]any)
 	require.Len(t, invites, 1)
+	require.Equal(t, "page", invites[0].(map[string]any)["deliveryState"], "who has its link")
 	encoded, err := json.Marshal(invites)
 	require.NoError(t, err)
 	require.NotContains(t, string(encoded), "never-return-this")

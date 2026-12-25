@@ -71,7 +71,7 @@ func (s *Server) finishConnections(w http.ResponseWriter, r *http.Request, store
 		return
 	}
 	var ok bool
-	if by.UserId, ok = s.personOfTouch(w, r, asserted); !ok {
+	if r, by.UserId, ok = s.personOfTouch(w, r, store, asserted); !ok {
 		return
 	}
 	answer := WebAuthnLoginFinishResponse{Success: true}

@@ -68,19 +68,21 @@ package memql
 // The builtin that calls this holds `execute app:accounts/move` and, for a move
 // that is not a preview, a person's own session. WHICH ACCOUNTS is decided
 // here: the caller must be allowed to handle both ends in bulk
-// (AccountBulkAccess: the primary account, an account they are in as its Owner
-// or a Developer, or anything for the cluster acting for itself and for an
-// organization operator the boundary does not judge, such as the operator
+// (AccountBulkAccess: the primary account, and with an owner of its own only
+// for whoever has more than a Viewer's place there; an account they are in as
+// its Owner or a Developer; anything for the cluster acting for itself and for
+// an organization operator the boundary does not judge, such as the operator
 // credential). The destination is asked before anything is read, and asked
 // again under accountAuthorityLock on a request memo of its own, reading
 // through the move's transaction (moveAccountRows says why); each row's own
-// account is asked in judgeMoveRoot under the same lock. A row in no account
-// has no account to ask.
+// account is asked in judgeMoveRoot under the same lock, and for a row in no
+// account the primary one.
 //
 // Tests: account_move_db_test.go, and account_move_boundary_db_test.go for who
 // may.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -332,9 +334,9 @@ func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref A
 	}
 	// A row of an account the caller may not handle in bulk is, to them, a row
 	// that does not exist: refused not_found, before any reason that would say
-	// something about it. A row in no account is judged as before; the primary
-	// account always passes (AccountBulkAccess).
-	if from != "" && !e.AccountBulkAccess(ctx, from) {
+	// something about it. A row in no account counts as one of the primary
+	// account's.
+	if !e.AccountBulkAccess(ctx, cmp.Or(from, primaryAccountBareId())) {
 		return moveRoot{}, moveRefusedNotFound, nil
 	}
 	if from == to {

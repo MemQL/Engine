@@ -58,7 +58,8 @@ package memql
 // caller sits behind a capability, and a read of one account's rows also
 // behind that account's word that the caller may handle them in bulk
 // (AccountBulkAccess, client_boundary.go), asked before anything is read.
-// Those two are the wall; the rows in no account have only the first.
+// Those two are the wall, and the second is the primary account's for the rows
+// in no account.
 // AccountQuerier is the only handle taken, so a read runs on the request pool,
 // on a snapshot session, or in a test's transaction alike.
 

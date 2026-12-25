@@ -186,7 +186,15 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r, cancel := toItsEnd(r)
+	// The person first, and the code after them: one that their own sign-in ended
+	// meanwhile is used by now (identity.ContextWithPersonAsRead).
+	person, err := s.Store.LookupUserById(r.Context(), row.UserId)
+	if err != nil {
+		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "the person cannot be read",
+			"event", "token_user_lookup_failed", "error", err.Error())
+		return
+	}
+	r, cancel := toItsEnd(r.WithContext(identity.ContextWithPersonAsRead(r.Context(), person, nil)))
 	defer cancel()
 
 	// Consume the code BEFORE minting tokens so a concurrent replay

@@ -151,10 +151,14 @@ func TestAnUnreadableAccountMintsNothing(t *testing.T) {
 // any group is read (account_invitation_role_refused;
 // TestAnInvitationCannotGiveARoleAtOrAboveTheInvitersOwn). The roster here
 // answers the caller's cluster role, an owner's, so these cases reach the group
-// check with the engine's account answer saying the opposite: the state a read
-// that fails between the roster and this check produces, or an engine that
+// check with the engine's account answer saying the opposite: the state a change
+// of the account between the roster and this check produces, or an engine that
 // cannot answer. They pin that the second question still refuses then, rather
 // than a refusal a person outside the account meets first.
+//
+// WHERE THAT ANSWER COULD NOT BE READ nobody is refused as no manager. They are
+// told to try again, and nobody is invited. An answer that says they manage the
+// account stands, whatever else could not be read.
 func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 	groups := []map[string]any{
 		group("acct-client", "client", "account", "active"),
@@ -170,6 +174,7 @@ func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 		answers clientAnswers
 		hooked  bool
 		refused bool
+		waits   bool
 		asked   []string
 	}{
 		{name: "the client's own group, not its manager", carries: []string{"acct-client"}, answers: refusesClient, hooked: true, refused: true, asked: []string{"client"}},
@@ -178,6 +183,12 @@ func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 		{name: "the client's own group, its manager", carries: []string{"acct-client", "client-reviewers"}, hooked: true, asked: []string{"client", "client"}},
 		{name: "a group of no account", account: "self", carries: []string{"loose"}, answers: refusesClient, hooked: true},
 		{name: "the primary account's group", carries: []string{"acct-self"}, answers: refusesClient, hooked: true},
+		{name: "the client's own group, who manages it unread", carries: []string{"acct-client"}, hooked: true, waits: true, asked: []string{"client"},
+			answers: clientAnswers{accountsNotManaged: refusesClient.accountsNotManaged, accountsUnread: errRightsUnread}},
+		{name: "a custom group of the client, who manages it unread", account: "client", carries: []string{"client-reviewers"}, hooked: true, waits: true, asked: []string{"client"},
+			answers: clientAnswers{accountsNotManaged: refusesClient.accountsNotManaged, accountsUnread: errRightsUnread}},
+		{name: "the client's own group, its manager, something else unread", carries: []string{"acct-client"}, hooked: true, asked: []string{"client"},
+			answers: clientAnswers{accountsUnread: errRightsUnread}},
 		{name: "the client's group, an engine that cannot say", carries: []string{"acct-client"}, refused: true},
 		{name: "a group of no account, an engine that cannot say", account: "self", carries: []string{"loose"}},
 	} {
@@ -188,11 +199,24 @@ func TestAnInvitationIntoAClientsGroupNeedsItsManager(t *testing.T) {
 				svc.Engine = noClientAnswers{inner: eng}
 			}
 
-			res := svc.IssueUserInvitation(ctxAs(auth.RoleOwner), UserInvitation{
+			asking, failures := auth.ContextHearingReadFailures(ctxAs(auth.RoleOwner))
+
+			res := svc.IssueUserInvitation(asking, UserInvitation{
 				Email: "invitee@example.test", Role: "reader", GroupIds: tc.carries, AccountId: tc.account,
 			})
 
 			require.Equal(t, tc.asked, eng.askedAccount, "the engine is asked about a client account's groups only")
+			if tc.answers.accountsUnread != nil {
+				require.ErrorIs(t, failures.Err(), errRightsUnread, "whoever listens to the call")
+			}
+			if tc.waits {
+				require.Equal(t, "identity admin: who manages that client account could not be read just now, so nobody was invited; try again", res.ErrorMessage)
+				require.Equal(t, int32(CodeUnavailable), res.Code)
+				require.Len(t, audit.events, 1)
+				require.Equal(t, []any{identity.AuditOutcomeFailure, "group_read_failed"}, []any{audit.events[0].Outcome, audit.events[0].FailureReason})
+				require.False(t, eng.wrote("mutation"), "written: %v", eng.queries)
+				return
+			}
 			if tc.refused {
 				require.Equal(t, int32(CodePermissionDenied), res.Code, res.ErrorMessage)
 				require.Equal(t, "identity admin: only a manager of that client account can invite into its groups", res.ErrorMessage)

@@ -93,14 +93,12 @@ package memql
 // child, at most two seconds old (recentAccountScopeMemo), so a place given or
 // taken reaches them on every replica within seconds and a read that failed
 // binds one window only. One is the subscription gate's:
-// SubscriptionRankContext installs one per stream. A stream the boundary may
-// judge (boundaryMayJudge) answers every event, other than an organization
-// boundary kind's, from that memo's child; an organization boundary kind gets
-// a fresh memo per event. A stream the boundary never judges keeps its memo
-// for the stream's life, except the account directory, which only the child
-// holds (directoryHolder), and the boundary reads nothing for it. The other is
-// the trigger gate's, one per owner of an authored automation, forgotten once
-// its window has passed.
+// SubscriptionRankContext installs one per stream. Every event, other than an
+// organization boundary kind's, is answered from that memo's child, whoever
+// the stream's reader is; an organization boundary kind gets a fresh memo per
+// event, and asks the child for one thing only, whom the reader outranks
+// (AdmitSubscriptionRow). The other is the trigger gate's, one per owner of an
+// authored automation, forgotten once its window has passed.
 //
 // Tests: client_boundary_test.go (no database) and
 // client_boundary_stream_db_test.go (what an open stream receives).
@@ -154,15 +152,15 @@ func accountContentConcept(concept string) bool {
 }
 
 // subscriptionBoundaryMaxAge is how old the answers a stream's live events are
-// judged by may be: who the stream's person is, where they are placed, their
-// account scope and the predicate lowered from it (recentAccountScopeMemo).
+// judged by may be: who the stream's person is, whom they outrank, where they
+// are placed, their account scope and the predicate lowered from it
+// (recentAccountScopeMemo).
 //
-// WHY A WINDOW, AND WHY THIS ONE. A stream lives for minutes or hours, and its
-// memo would keep those answers for that long, so a primary person removed
-// from a client account would keep receiving its rows until they reconnected.
-// Reading them for every event instead costs three small reads on every graph
-// event of every boundary kind. An epoch bumped from events would not do
-// either: it is memory one node holds, and a removal made on another replica
+// WHY A WINDOW, AND WHY THIS ONE. A stream lives for minutes or hours, and an
+// answer kept for that long says where its person was, not where they are.
+// Reading them for every event instead costs a few small reads on every graph
+// event of every kind that asks for them. An epoch bumped from events would not
+// do either: it is memory one node holds, and a removal made on another replica
 // would not reach it. So the answers are read from rows, as every request
 // reads them, and kept for two seconds while events arrive: a removal reaches
 // every open stream on every replica within that, and a busy stream pays one
@@ -209,10 +207,6 @@ const subscriptionBoundaryMaxAge = 2 * time.Second
 // write reached from the wire, an automation run, a replay, a pinned session).
 // Those must stay judged by the person's stored role, or a primary person's
 // own automation would read a client's records they may not.
-//
-// The subscription gate asks it per event to decide whether a stream needs a
-// timed memo at all (AdmitSubscriptionRow): a stream this answers false for
-// keeps one memo for its life, holding no answer the boundary read.
 func boundaryMayJudge(ac *auth.AccessContext) bool {
 	if !actorIsAPerson(ac) {
 		return false
@@ -237,8 +231,8 @@ func boundaryMayJudge(ac *auth.AccessContext) bool {
 // The child is made at the first ask of a window and filled lazily, so a
 // stream that receives nothing reads nothing. A time before the child's own
 // is no age the child can vouch for, and it is replaced too. The child carries
-// memo's engine and is never a stream's own memo, so it keeps everything it
-// reads, the account directory included (directoryHolder). Safe for
+// memo's engine and keeps everything it reads, the account directory included,
+// and whom a stream's reader outranks (AdmitSubscriptionRow). Safe for
 // concurrent callers, who share one child per window. Nil for a nil memo.
 // Regression: TestTheStreamMemosChildLastsOneWindow.
 func recentAccountScopeMemo(memo *accountScopeMemo, now time.Time) *accountScopeMemo {
@@ -581,10 +575,9 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 //     carries that session there (auth.CarryOwnSession), so its events are
 //     judged here too, as the person's
 //     requests on it are. The role is the stream's until RotateAuth or the
-//     stream's end, as everything else the stream resolved is: a person
-//     demoted meanwhile is still judged by the operator's role their stream
-//     holds, and one promoted is not judged until a sign-in resolves them
-//     again (boundaryMayJudge).
+//     stream's end: a person demoted meanwhile is still judged by the
+//     operator's role their stream holds, and one promoted is not judged until
+//     a sign-in resolves them again (boundaryMayJudge).
 //
 // The answer is memoised for the request per actor (judgedActorKey) and
 // computed each time without a memo. Safe on a nil engine.
@@ -592,7 +585,7 @@ func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
 	ac, _ := auth.AccessFromContext(ctx)
 	// Steps 1 and 2, and the person step 3 is never asked for, from the actor
 	// alone and before the memo: an actor the boundary never judges must not
-	// cost a read, nor leave an answer on a memo a stream keeps for its life.
+	// cost a read, nor leave an answer on the memo.
 	if !boundaryMayJudge(ac) {
 		return false
 	}
@@ -674,7 +667,10 @@ func (e *MemQLEngine) resolveAllowedSet(ctx context.Context, ac *auth.AccessCont
 		// primary account, and their client accounts, on a failed read.
 		identified = !e.storedRoleReadFailed(ctx, ac.UserId)
 	}
-	var set allowedSet
+	// Of somebody whose stored role could not be read nobody knows that the
+	// primary account is theirs either, so it counts as one with an owner of its
+	// own who is somebody else, as accountRolesForBoundary answers a failed read.
+	set := allowedSet{primary: primaryAccess{split: true}}
 	if identified {
 		set.roles, set.primary, _ = e.callerAccountRoles(ctx)
 		if !set.primary.split || set.primary.role != "" {
@@ -999,17 +995,24 @@ func contentRowAllowed(ctx context.Context, concept, id string, payload []byte) 
 // THE WRITE HALF. A cut read is half a boundary: a person who may not read a
 // client's row must not change it, file a row in the client's account or move
 // one in. Every rule below holds for a person the boundary judges, on a
-// boundary kind, and for nobody else, and a row that records no account is
-// decided by none of them.
+// boundary kind. Of everybody else they hold back only a Viewer of the primary
+// account, from what is recorded there (primary_viewer.go). A row that records
+// no account is decided by none of them.
 
 // ErrClientAccountNotJoined refuses a judged person putting a row in a client
 // account that has not added them (validateContentPlacement).
 var ErrClientAccountNotJoined = errors.New("organization_forbidden: this client account has not added you, so you cannot put data in it")
 
-// ErrClientAccountViewer refuses a judged person who is a Viewer of the client
-// account a row records, changing that row or putting one there. Reading is
-// what the account gave a Viewer; a change to its data is not.
-var ErrClientAccountViewer = errors.New("organization_forbidden: you are a Viewer of this client account, and a Viewer does not change its data")
+// ErrClientAccountViewer refuses whoever is a Viewer of the account a row
+// records changing that row or putting one there: a judged person, and in the
+// primary account everybody whose place there is a Viewer's (looksOnly).
+// Reading is what the account gave a Viewer; a change to its data is not. It is
+// typed, so that a page tells them so and not that something went wrong.
+var ErrClientAccountViewer error = &BuiltinRefusal{
+	Status:   7, // PermissionDenied
+	Code:     "organization_forbidden",
+	Sentence: "you are a Viewer of this organization, and a Viewer does not change its data",
+}
 
 // recordedAccounts is the accounts a row records, as bare ids, in the
 // predicate's own order (contentPredicate): its accountId when that names one;
@@ -1128,8 +1131,9 @@ func (e *MemQLEngine) contentRoleWrites(ctx context.Context, account string) boo
 // tier would refuse them anyway, the cluster-owner escape not applying inside
 // a client account (client_boundary_cluster_owner.go).
 //
-// Nobody the boundary does not judge is asked anything, and a kind it does not
-// cover returns before anything is read.
+// Of whoever the boundary does not judge only a Viewer of the primary account is
+// refused, and only a row that is not their own (viewerChangeRefusal). A kind it
+// does not cover returns before anything is read.
 //
 // NEITHER RULE BINDS THE OWNER ROLE ON AN OPERATOR RECORD
 // (ownerKeepsOperatorRecord): a kind of the pure cluster-owner tier stays with
@@ -1144,7 +1148,10 @@ func (e *MemQLEngine) contentWriteAllowed(ctx context.Context, concept, id strin
 	// the predicate reaches the engine through it (contentEngine), and the
 	// judged answer and the allowed set are memoised on it.
 	ctx = contextWithAccountScopeMemo(ctx, e)
-	if !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
+	if !e.humanContentOperator(ctx) {
+		return e.viewerChangeRefusal(ctx, concept, prior)
+	}
+	if e.ownerKeepsOperatorRecord(ctx, concept) {
 		return nil
 	}
 	payload, err := json.Marshal(prior)
@@ -1200,6 +1207,10 @@ func (e *MemQLEngine) ClientBoundaryWriteRefusal(ctx context.Context, concept, i
 // otherwise do exactly that: the stamp files a `via` child under its parent's
 // account, and a new row is its writer's own.
 //
+// Whoever the boundary does not judge may file it where the account stamp does.
+// A Viewer of the primary account files there only what nobody else reads
+// (viewerPlacementRefusal).
+//
 // Internal origin lifts nothing here either, for contentWriteAllowed's reason.
 // The owner role's operator records are not placed by it, for the same
 // function's reason (ownerKeepsOperatorRecord): the owner files an operator
@@ -1208,12 +1219,15 @@ func (e *MemQLEngine) validateContentPlacement(ctx context.Context, concept stri
 	if !accountContentConcept(concept) {
 		return nil
 	}
-	ctx = contextWithAccountScopeMemo(ctx, e)
-	if !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
-		return nil
-	}
 	next := recordedAccounts(concept, row)
 	if len(next) == 0 || (prior != nil && sameRecordedAccounts(next, recordedAccounts(concept, prior))) {
+		return nil
+	}
+	ctx = contextWithAccountScopeMemo(ctx, e)
+	if !e.humanContentOperator(ctx) {
+		return e.viewerPlacementRefusal(ctx, concept, next)
+	}
+	if e.ownerKeepsOperatorRecord(ctx, concept) {
 		return nil
 	}
 	allowed := map[string]bool{}
@@ -1255,11 +1269,12 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 	if bare == "" || !accountContentConcept(concept) {
 		return "", false, nil
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return "", false, errors.New("client boundary: the row store is not available, so the account a row records cannot be read")
 	}
 	var newest time.Time
-	err = e.database().RunInTx(ctx, &sql.TxOptions{ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
+	err = db.RunInTx(ctx, &sql.TxOptions{ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
 		return AccountRowHeads(ctx, tx.Tx, concept, distinctIds([]string{concept + ":" + bare, bare}), func(head memorynodes.MemoryNode, _ time.Time) error {
 			if found && !head.CreatedAt.After(newest) {
 				return nil
@@ -1459,6 +1474,11 @@ func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
 // and no account, which are not a client's. A judged person needs the role
 // the account gave them, as it counts on the call (callerAccountRoles), to be
 // Admin or above.
+//
+// FALSE AFTER A FAILED READ says nothing of who manages the account, and the
+// failure is noted (auth.NoteReadFailure). So a caller that refuses on false
+// listens for it (auth.ContextHearingReadFailures) and says that it could not
+// be read.
 func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID string) bool {
 	account := BareShortId(strings.TrimSpace(accountID))
 	if account == "" || account == primaryAccountBareId() || !e.humanContentOperator(ctx) {
@@ -1483,7 +1503,11 @@ func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID stri
 // is its Owner's and its Developers':
 //
 //   - "" and anything that is not an account id: false.
-//   - The primary account: true. Who may handle it is the part's question.
+//   - The primary account while it has no owner of its own: true. Who may
+//     handle it is the part's question then. With one, whoever holds the part
+//     also needs a place there that the organization gave them, and a higher
+//     one than a Viewer's: these tools change what a Viewer only reads, and
+//     show an operator whom nobody there took in what they are not to read.
 //   - The cluster acting for itself (AccessContext.Synthetic): true. Work the
 //     cluster does through these tools is its own and is not refused.
 //   - An organization operator the boundary does not judge
@@ -1519,28 +1543,30 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 	if err != nil {
 		return false
 	}
-	if bare == primaryAccountBareId() {
-		return true
-	}
+	primary := bare == primaryAccountBareId()
 	ac, _ := auth.AccessFromContext(ctx)
 	if ac == nil {
-		return false
+		return primary
 	}
 	if ac.Synthetic {
 		return true
 	}
 	if e == nil || !actorIsAPerson(ac) {
-		return false
+		return primary
 	}
 	if e.unjudgedOrganizationOperator(ctx) {
 		return true
 	}
 	set, judged := e.allowedSetFor(ctx)
-	places := set.roles
+	place := set.primary.role
 	if !judged {
-		places, _, _ = e.callerAccountRoles(ctx)
+		set.roles, set.primary, _ = e.callerAccountRoles(ctx)
+		place = set.primary.written
 	}
-	role := places[bare]
+	if primary {
+		return !set.primary.split || auth.AccountRoleRank(place) >= auth.AccountRoleRank(auth.AccountMember)
+	}
+	role := set.roles[bare]
 	return role == auth.AccountOwner || role == auth.AccountDeveloper
 }
 

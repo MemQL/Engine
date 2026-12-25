@@ -511,7 +511,7 @@ func CreateNodeBuild(args CreateNodeArgs) string {
 	return b.String()
 }
 
-// CreatePATIdentity -- Create a Personal Access Token identity (api_key). Stores only the SHA-256 hex hash; plaintext lives at the caller for one-time display. A token acts as the person it names, so `userId` is the caller's own, and the call has to come from their own signed-in session. Whoever may create data may make one: a token does no more than its person does.
+// CreatePATIdentity -- Create a Personal Access Token identity (api_key). Stores only the SHA-256 hex hash; plaintext lives at the caller for one-time display. A token acts as the person it names, so `userId` is the caller's own, and the call has to come from their own signed-in session. Whoever may create data may make one: a token does no more than its person does. Somebody who came in by the link of an invitation is refused with address_not_shown until they have signed in once by email or through the directory.
 //
 // Bound concept: v1:identity:identity (machine-readable: BoundConcepts["createPATIdentity"] in generated_concepts.go).
 type CreatePATIdentityArgs struct {
@@ -624,7 +624,7 @@ func RevokePATIdentityBuild(args RevokePATIdentityArgs) string {
 	return b.String()
 }
 
-// ScheduleMyAccountDeletion -- Ask for the CALLER's own account to be deleted. accountDeletionSweep does it once the cooldown has passed (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, 30 days by default). Until then it can be called off, and asking again starts the cooldown anew. The row is stamped from actor.userId: there is no target argument, so nobody asks for somebody else's. Whoever is signed in as themselves and may read the cluster's data may ask. Where the role only reads, the request is this call and nothing else. The cluster's only owner is refused with the code last_owner, and whoever owns a client account that is active with account_owner_required: they hand it on to somebody else first.
+// ScheduleMyAccountDeletion -- Ask for the CALLER's own account to be deleted. accountDeletionSweep does it once the cooldown has passed (MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS, 30 days by default). Until then it can be called off, and asking again starts the cooldown anew. The row is stamped from actor.userId: there is no target argument, so nobody asks for somebody else's. Whoever is signed in as themselves and may read the cluster's data may ask. Where the role only reads, the request is this call and nothing else. The cluster's only owner is refused with the code last_owner, and whoever owns a client account that is active with account_owner_required: they hand it on to somebody else first. Somebody who came in by the link of an invitation is refused with address_not_shown until they have signed in once by email or through the directory.
 //
 // Bound concept: v1:identity:user (machine-readable: BoundConcepts["scheduleMyAccountDeletion"] in generated_concepts.go).
 type ScheduleMyAccountDeletionArgs struct {

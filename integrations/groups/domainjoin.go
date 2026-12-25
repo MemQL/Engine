@@ -174,6 +174,9 @@ func emailDomain(email string) string {
 // executed it. It is also what the store judges when the row is written: a
 // primary person's invitation into a client account they no longer manage
 // places nobody (validateAccountAuthorityAppend in component/memql).
+//
+// WHOEVER HAS BEEN IN THE GROUP STAYS AS THEY ARE THERE. An acceptance that broke off is
+// finished later, and may place somebody a second time whom a manager took out since.
 func (i *Integration) PlaceInvitedMember(ctx context.Context, groupID, userID, issuedBy string) error {
 	if i == nil || i.store == nil {
 		return nil
@@ -193,6 +196,9 @@ func (i *Integration) PlaceInvitedMember(ctx context.Context, groupID, userID, i
 	if group == nil || group.Status != StatusActive {
 		return refusal(CodeGroupNotActive,
 			groupID+" is not an active group, so the invitation's placement was not made")
+	}
+	if been, err := i.store.HasBeenIn(ctx, groupID, userID); err != nil || been {
+		return err
 	}
 	return i.store.WriteMembership(ctx, Membership{
 		ID:      MembershipID(groupID, userID),

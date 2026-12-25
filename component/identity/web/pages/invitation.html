@@ -1,0 +1,44 @@
+{{define "sign-in"}}<p id="sign-in" hidden>{{if .SignIn}}Sign in with it at <a href="{{.SignIn}}">{{.SignInHost}}</a>.{{else}}Sign in with it from now on. Whoever invited you can say where.{{end}}</p>{{end}}
+
+{{define "over"}}<p class="ask">This link cannot be used.</p>
+<p>Whoever sent it to you can say more. If you have an account here already, sign in{{if .SignIn}} at <a href="{{.SignIn}}">{{.SignInHost}}</a>{{if .ByEmail}}, with a passkey or by email{{end}}{{end}}.</p>{{end}}
+
+{{define "invitation"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/invitation.js" type="module"></script>
+</head>
+<body>
+<main id="invitation" data-code="{{.Code}}">
+<h1>{{.Instance}}</h1>
+<p class="ask">"<bdi>{{.InvitedBy}}</bdi>" invites you to "<bdi>{{.Account}}</bdi>" as {{.As}}.</p>
+<p>This is for "<bdi>{{.Email}}</bdi>". It lets one person in, until <span class="date"><time datetime="{{.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Until.Format "2 January 2006, 15:04 MST"}}</time>.</span></p>
+<p class="hint">Accept it only if this is your address and you expected this. If not, close this page.</p>
+<p class="actions">
+<button type="button">Accept</button>
+</p>
+{{template "sign-in" .}}
+<div id="over" hidden>
+{{template "over" .}}
+</div>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "invitation-over"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/invitation.js" type="module"></script>
+</head>
+<body>
+<main id="invitation">
+<h1>{{.Instance}}</h1>
+{{template "over" .}}
+{{template "sign-in" .}}
+</main>
+</body>
+</html>
+{{end}}

@@ -218,8 +218,10 @@ var errConnectionLost = errors.New("the connection was lost")
 // unreadRights answers who is in which group and what was granted to whom, or cannot read it.
 // A reader of memberships says that by what it notes, as the engine's does.
 type unreadRights struct {
-	groups              []string
-	memberships, grants bool // the read fails
+	groups []string
+	given  []auth.Grant // to whoever asks, themselves
+	// The read of the memberships fails, of every grant, or of those of the groups.
+	memberships, grants, groupsGrants bool
 }
 
 func (r unreadRights) ActiveGroupIdsForUser(ctx context.Context, _ string) []string {
@@ -234,11 +236,14 @@ func (r unreadRights) ActiveGrantsForUser(context.Context, string) ([]auth.Grant
 	if r.grants {
 		return nil, errConnectionLost
 	}
-	return nil, nil
+	return r.given, nil
 }
 
-func (r unreadRights) ActiveGrantsForGroups(ctx context.Context, _ []string) ([]auth.Grant, error) {
-	return r.ActiveGrantsForUser(ctx, "")
+func (r unreadRights) ActiveGrantsForGroups(context.Context, []string) ([]auth.Grant, error) {
+	if r.grants || r.groupsGrants {
+		return nil, errConnectionLost
+	}
+	return nil, nil
 }
 
 // unreadJudge cannot read whom the client boundary judges, and judges then, as the engine does.
@@ -250,10 +255,11 @@ func (unreadJudge) ClientBoundaryJudges(ctx context.Context) bool {
 }
 
 // WHAT CANNOT BE READ IS NO REFUSAL. Whoever asks for a group's people while a read behind
-// the answer fails hears that it could not be checked just now, and never that they may not.
-// What was read and says no is a refusal in its own words. A person's own session whom the
-// roles let through stands by them when only the grants cannot be read, as at every gate
-// (auth.grantsFor); a badge is held to everything that could take it away.
+// the answer fails hears that it could not be checked just now, and never that they may not,
+// also where their role would let them through (auth.CapableFor). What was read and says no is
+// a refusal in its own words. In their own session somebody is listed the people all the same
+// where nothing that was not read could take that from them, as with a right that was given to
+// them themselves. With a badge nothing is listed while any of it cannot be read.
 func TestGroupPeopleThatCannotBeReadSaysToTryAgain(t *testing.T) {
 	person := adminCtx()
 	badge := badgeCtx("u-owner", auth.RoleOwner, auth.RoleAdmin)
@@ -293,6 +299,7 @@ func TestGroupPeopleThatCannotBeReadSaysToTryAgain(t *testing.T) {
 		}
 	}
 	seen := func(engine Engine) Engine { return rosterAnswer{Engine: engine, seesPeople: true} }
+	given := []auth.Grant{{Verb: auth.VerbUpdate, Resource: auth.ResourceGroup, Effect: auth.GrantAllow}}
 
 	for _, query := range []string{"groupById", "groupsForAccount", "membersOfGroup", "userByIdSystem"} {
 		t.Run("a row: "+query, func(t *testing.T) {
@@ -306,15 +313,19 @@ func TestGroupPeopleThatCannotBeReadSaysToTryAgain(t *testing.T) {
 	t.Run("which groups they are in", func(t *testing.T) {
 		refused(t, memberCtx(), seen(fixture(t, unreadRights{})))
 		tryAgain(t, memberCtx(), seen(fixture(t, unreadRights{memberships: true})))
-		listed(t, person, seen(fixture(t, unreadRights{memberships: true})))
-		tryAgain(t, badge, seen(fixture(t, unreadRights{memberships: true})))
+		tryAgain(t, person, seen(fixture(t, unreadRights{memberships: true})))
+		listed(t, person, seen(fixture(t, unreadRights{memberships: true, given: given})))
+		tryAgain(t, badge, seen(fixture(t, unreadRights{memberships: true, given: given})))
 	})
 	t.Run("what was granted to them", func(t *testing.T) {
 		in := []string{"acct-alpha"}
 		refused(t, memberCtx(), seen(fixture(t, unreadRights{groups: in})))
 		tryAgain(t, memberCtx(), seen(fixture(t, unreadRights{groups: in, grants: true})))
-		listed(t, person, seen(fixture(t, unreadRights{grants: true})))
+		tryAgain(t, person, seen(fixture(t, unreadRights{grants: true})))
 		tryAgain(t, badge, seen(fixture(t, unreadRights{grants: true})))
+		tryAgain(t, person, seen(fixture(t, unreadRights{groups: in, groupsGrants: true})))
+		listed(t, person, seen(fixture(t, unreadRights{groups: in, groupsGrants: true, given: given})))
+		tryAgain(t, badge, seen(fixture(t, unreadRights{groups: in, groupsGrants: true, given: given})))
 	})
 	t.Run("whom the boundary judges", func(t *testing.T) {
 		stub := fixture(t, unreadRights{})

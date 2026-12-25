@@ -2,6 +2,7 @@ package adminops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -100,8 +101,10 @@ type clientAnswers struct {
 	personNotManaged   bool
 	personErr          error
 	accountsNotManaged map[string]bool
-	ownsOrganization   bool
-	ownerErr           error
+	// accountsUnread is a read behind the answer about an account that failed.
+	accountsUnread   error
+	ownsOrganization bool
+	ownerErr         error
 
 	askedPerson  []string
 	askedAccount []string
@@ -123,8 +126,9 @@ func (a *clientAnswers) IsSeparateOrganizationOwner(_ context.Context, userID st
 	return a.ownsOrganization && a.ownerErr == nil, a.ownerErr
 }
 
-func (a *clientAnswers) MayManageClientAccount(_ context.Context, accountID string) bool {
+func (a *clientAnswers) MayManageClientAccount(ctx context.Context, accountID string) bool {
 	a.askedAccount = append(a.askedAccount, accountID)
+	auth.NoteReadFailure(ctx, a.accountsUnread)
 	return !a.accountsNotManaged[memqlengine.BareShortId(accountID)]
 }
 
@@ -480,6 +484,95 @@ func TestAChangeOfAPersonAsksForTheRightThatItIsDeclaredFor(t *testing.T) {
 				}
 				if isAChange && (!strings.Contains(res.ErrorMessage, "`update` on `principal`") || strings.Contains(res.ErrorMessage, "role")) {
 					t.Errorf("the refusal says %q, and is to name the right and no role", res.ErrorMessage)
+				}
+			})
+		}
+	}
+}
+
+var errRightsUnread = errors.New("statement timeout")
+
+// rightsUnread is who is in one group whose grants cannot be read. What was granted to them
+// themselves can be, or cannot either.
+type rightsUnread struct {
+	given    []auth.Grant
+	ownToo   bool
+	readings *int
+}
+
+func (rightsUnread) ActiveGroupIdsForUser(context.Context, string) []string {
+	return []string{"a-group"}
+}
+
+func (r rightsUnread) ActiveGrantsForUser(context.Context, string) ([]auth.Grant, error) {
+	*r.readings++
+	if r.ownToo {
+		return nil, errRightsUnread
+	}
+	return r.given, nil
+}
+
+func (r rightsUnread) ActiveGrantsForGroups(context.Context, []string) ([]auth.Grant, error) {
+	*r.readings++
+	return nil, errRightsUnread
+}
+
+// TestAChangeOfAPersonWaitsWhileNobodyCanReadWhetherTheCallerMay: they are told to try again,
+// whether or not their role has the right, and not that they do not hold it. Nothing is
+// changed, and the event records a failure and no refusal. Somebody who was given the right
+// themselves is let in, whatever else cannot be read. Whoever listens for failed reads hears
+// of it each time. An operation that goes by the role alone reads no grant.
+func TestAChangeOfAPersonWaitsWhileNobodyCanReadWhetherTheCallerMay(t *testing.T) {
+	grants, memberships := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
+	t.Cleanup(func() { auth.SetGrantSource(grants); auth.SetMembershipSource(memberships) })
+	given := []auth.Grant{{Verb: auth.VerbUpdate, Resource: auth.ResourcePrincipal, Effect: auth.GrantAllow}}
+	for name, who := range map[string]struct {
+		role   auth.Role
+		unread rightsUnread
+		may    bool
+	}{
+		"their role has it, and what they were granted is unread":     {auth.RoleAdmin, rightsUnread{ownToo: true}, false},
+		"their role has it, and what their group was granted is":      {auth.RoleAdmin, rightsUnread{}, false},
+		"their role has it not, and what they were granted is unread": {auth.RoleWriter, rightsUnread{ownToo: true}, false},
+		"it was given to them, and what their group was granted is":   {auth.RoleWriter, rightsUnread{given: given}, true},
+	} {
+		for _, op := range slices.Concat(changeOperations, ownerAdminOperations) {
+			t.Run(name+"/"+op.name, func(t *testing.T) {
+				who.unread.readings = new(int)
+				auth.SetGrantSource(who.unread)
+				auth.SetMembershipSource(who.unread)
+				svc, eng, audit := newTestService(t)
+				ctx, heard := auth.ContextWithReadFailures(ctxAs(who.role))
+
+				res := op.call(svc, ctx)
+
+				if recordedAs(op) != memqlengine.CodeCapabilityNotHeld {
+					if *who.unread.readings != 0 || res.Code == CodeUnavailable {
+						t.Fatalf("the grants were read %d times, and the answer is %d: %s", *who.unread.readings, res.Code, res.ErrorMessage)
+					}
+					return
+				}
+				if !errors.Is(heard.Err(), errRightsUnread) {
+					t.Errorf("whoever listens heard %v, want the read that failed", heard.Err())
+				}
+				if len(audit.events) != 1 {
+					t.Fatalf("want exactly 1 audit event, got %+v", audit.events)
+				}
+				ev := audit.events[0]
+				if who.may {
+					if ev.Action == "admin_auth_forbidden" || eng.calls == 0 {
+						t.Fatalf("refused at the gate with %q, recorded as %q", res.ErrorMessage, ev.FailureReason)
+					}
+					return
+				}
+				if eng.calls != 0 || res.OK || res.Code != CodeUnavailable || res.Reason != "access_unavailable" {
+					t.Fatalf("ok=%v code=%d reason=%q after %d calls of the engine, want to be told to try again before the first", res.OK, res.Code, res.Reason, eng.calls)
+				}
+				if ev.Action != "admin_auth_forbidden" || ev.Outcome != identity.AuditOutcomeFailure || ev.FailureReason != res.Reason {
+					t.Errorf("recorded as %s, %s: %q; want a failure for the reason in the answer", ev.Action, ev.Outcome, ev.FailureReason)
+				}
+				if !strings.Contains(res.ErrorMessage, "whether you hold `update` on `principal` could not be read just now; try again") || strings.Contains(res.ErrorMessage, errRightsUnread.Error()) {
+					t.Errorf("the answer says %q, and is to name the right and no cause", res.ErrorMessage)
 				}
 			})
 		}

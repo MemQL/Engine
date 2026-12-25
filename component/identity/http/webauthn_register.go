@@ -33,6 +33,7 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -52,6 +53,7 @@ import (
 	"github.com/MemQL/Engine/component/identity/recoverykey"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/component/identity/webauthn"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // AuthSchemeEnrolment is the Authorization scheme a single-use enrolment
@@ -149,18 +151,20 @@ type WebAuthnRegisterFinishResponse struct {
 	ErrorId        string   `json:"errorId,omitempty"` // the reference of the failure's log line
 }
 
+// passkeyRegisterPerHour is the per-IP registration-attempt limit in force.
+func passkeyRegisterPerHour() int {
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv(envPasskeyRegisterPerHour))); err == nil && n > 0 {
+		return n
+	}
+	return defaultPasskeyRegisterPerHour
+}
+
 // passkeyLimiter returns this Server's per-IP registration limiter,
 // built once on first use. Server-scoped for the same reason
 // grantLimiter is: each Server (and each test) gets its own buckets.
 func passkeyLimiter(s *Server) *abuse.IPRateLimiter {
 	s.passkeyLimiterOnce.Do(func() {
-		perHour := defaultPasskeyRegisterPerHour
-		if v := strings.TrimSpace(os.Getenv(envPasskeyRegisterPerHour)); v != "" {
-			if n, err := strconv.Atoi(v); err == nil && n > 0 {
-				perHour = n
-			}
-		}
-		s.passkeyLimiter = abuse.NewIPRateLimiter(perHour, s.Logger)
+		s.passkeyLimiter = abuse.NewIPRateLimiter(passkeyRegisterPerHour(), s.Logger)
 	})
 	return s.passkeyLimiter
 }
@@ -396,14 +400,12 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 		return
 	}
 	userId := enroller.UserId
-
-	ceremony, err := s.webauthnCeremonyFor(r)
+	person, err := s.Store.LookupUserById(memqlengine.ContextWithFreshRead(ctx), userId)
 	if err != nil {
-		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "relying_party_unavailable", nil)
-		s.writeCodedError(w, r, http.StatusInternalServerError, "webauthn_unconfigured", err.Error())
+		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "person_lookup_failed", nil)
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "the person cannot be read", "error", err.Error())
 		return
 	}
-
 	var body WebAuthnRegisterFinishRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasskeyRegisterBody)).Decode(&body); err != nil {
 		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "invalid JSON body: "+err.Error())
@@ -413,6 +415,41 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "challengeId and credential are both required")
 		return
 	}
+	if person == nil || person.LetInBy == "" {
+		s.finishPasskey(w, r, body, enroller, person)
+		return
+	}
+	// ONE AT A TIME FOR SOMEBODY WHOM A LINK LET IN, and what authorizes it is asked again
+	// when it is this one's turn, now that the person was read. Two codes of one link may be
+	// used at the same moment, and the first of them adds the one passkey that it is good
+	// for (identity.Store.AwaitsFirstPasskey). And their own first sign-in by a letter ends
+	// every session and link from before it (identity.Store.AddressShown), and may have done
+	// so since this one was found.
+	if err := s.Store.WithInvitedAddress(ctx, person.PrimaryEmail, func(context.Context) error {
+		fresh := r.WithContext(memqlengine.ContextWithFreshRead(ctx))
+		if enroller, ok := s.requirePasskeyEnroller(w, fresh, "passkey_registration_denied", webauthn.DefaultChallengeTTL); ok {
+			s.finishPasskey(w, r, body, enroller, person)
+		}
+		return nil
+	}); err != nil {
+		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "turn_not_taken", nil)
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "whose turn it is cannot be established", "error", err.Error())
+	}
+}
+
+// finishPasskey is the finish step once its authority was found good, for the person as they
+// were read before that.
+func (s *Server) finishPasskey(w http.ResponseWriter, r *http.Request, body WebAuthnRegisterFinishRequest, enroller passkeyEnroller, person *identity.UserRow) {
+	userId, sourceIP := enroller.UserId, clientIP(r)
+	ctx := identity.ContextWithPersonAsRead(r.Context(), person, nil)
+
+	ceremony, err := s.webauthnCeremonyFor(r)
+	if err != nil {
+		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "relying_party_unavailable", nil)
+		s.writeCodedError(w, r, http.StatusInternalServerError, "webauthn_unconfigured", err.Error())
+		return
+	}
+
 	if s.refusesAssistant(r, body.ClientId) {
 		s.writeCodedError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
 		return
@@ -497,7 +534,9 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 	// attestation above is the authorization and the system credential
 	// actor is how it reaches the write. memql#2549.
 	writeCtx := identity.ContextWithSystemCredentialActor(ctx)
-	if err := store.Create(writeCtx, identityId, userId, label, cred, userId); err != nil {
+	if err := s.Store.AsRead(writeCtx, func(ctx context.Context) error {
+		return store.Create(ctx, identityId, userId, label, cred, userId)
+	}); err != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "persist_failed", nil)
 		s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", err.Error())
 		return
@@ -696,6 +735,9 @@ func (s *Server) requireEnrolmentToken(w http.ResponseWriter, r *http.Request, d
 	if row != nil {
 		actorUserId = row.UserId
 	}
+	if state == enrolment.StateRevoked && row.InvitationId != "" && s.invitationHasItsPasskey(r, row) {
+		state = enrolment.StateAlreadyUsed
+	}
 	if state != enrolment.StateValid {
 		status, code := enrolmentRejectionCode(state)
 		s.auditPasskey(r, deniedAction, actorUserId, enrolmentTargetId(row), identity.AuditOutcomeBlocked,
@@ -713,7 +755,46 @@ func (s *Server) requireEnrolmentToken(w http.ResponseWriter, r *http.Request, d
 	if !s.requireActivePerson(w, r, deniedAction, row.UserId, enrolmentTargetId(row)) {
 		return passkeyEnroller{}, false
 	}
+	if row.InvitationId != "" && !s.requireFirstPasskey(w, r, deniedAction, row) {
+		return passkeyEnroller{}, false
+	}
 	return passkeyEnroller{UserId: row.UserId, Enrolment: row}, true
+}
+
+// requireFirstPasskey refuses the code of an invitation once its person has a way to sign in,
+// and returns ok=false. The link gives them such a code each time it lets them in, and it is
+// good for their first passkey alone.
+func (s *Server) requireFirstPasskey(w http.ResponseWriter, r *http.Request, deniedAction string, row *enrolment.Row) bool {
+	person, err := s.Store.LookupUserById(memqlengine.ContextWithFreshRead(r.Context()), row.UserId)
+	awaits := false
+	if err == nil {
+		awaits, err = s.Store.AwaitsFirstPasskey(r.Context(), person, row.InvitationId)
+	}
+	if err != nil {
+		s.auditPasskey(r, deniedAction, row.UserId, enrolmentTargetId(row), identity.AuditOutcomeFailure, "person_lookup_failed", nil)
+		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "whether the person has a passkey cannot be read", "error", err.Error())
+		return false
+	}
+	if !awaits {
+		status, code := enrolmentRejectionCode(enrolment.StateAlreadyUsed)
+		s.auditPasskey(r, deniedAction, row.UserId, enrolmentTargetId(row), identity.AuditOutcomeBlocked, "invitation_has_its_passkey", nil)
+		s.writeCodedError(w, r, status, code, enrolmentRejectionMessage(enrolment.StateAlreadyUsed))
+		return false
+	}
+	return true
+}
+
+// invitationHasItsPasskey says of a code that another one of its invitation ended whether the
+// passkey was added with that one. Whoever has this code is told so, because it may not have
+// been them. A person who has shown their address since came in by another way, and one who
+// was suspended has another reason.
+func (s *Server) invitationHasItsPasskey(r *http.Request, row *enrolment.Row) bool {
+	person, err := s.Store.LookupUserById(memqlengine.ContextWithFreshRead(r.Context()), row.UserId)
+	if err != nil || !person.AddressNotShown() || !person.Active {
+		return false
+	}
+	awaits, err := s.Store.AwaitsFirstPasskey(r.Context(), person, row.InvitationId)
+	return err == nil && !awaits
 }
 
 // requireActivePerson refuses the ceremony of a link or a key while the person

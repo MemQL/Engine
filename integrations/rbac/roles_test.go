@@ -243,6 +243,10 @@ func (e *recordingEngine) Execute(_ context.Context, q string) (*memql.ExecuteRe
 	return &memql.ExecuteResult{}, nil
 }
 
+// MayGiveByName is true for everybody: nobody here only looks in an organization
+// with an owner of its own. client_grants_test.go narrows the answer.
+func (e *recordingEngine) MayGiveByName(context.Context, string, string) bool { return true }
+
 func (e *recordingEngine) wrote(prefix string) bool {
 	for _, s := range e.statements {
 		if strings.HasPrefix(s, prefix) {

@@ -85,3 +85,35 @@ func TestALinkOfASuspendedPersonWaitsForTheSuspensionToBeLifted(t *testing.T) {
 	}
 	require.Equal(t, "developer", c.user(t, address).Role)
 }
+
+// A LETTER SHOWS WHOSE THE ADDRESS IS, also when it is followed for a client of the instance.
+// For somebody whom the link of an invitation had let in, all that was before it ends before
+// there is a code, and the code is good.
+func TestALetterForAClientEndsTheAccessFromBeforeIt(t *testing.T) {
+	c := newStepUpCast(t)
+	person := "fm10-by-link-" + c.stamp
+	address := person + "@example.test"
+	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", address, "viewer", false, identity.UserProfileSeed{LetInBy: "v1:identity:invitation:i1"}))
+	t.Cleanup(func() {
+		_, err := c.db.ExecContext(c.system, `DELETE FROM "MemoryNodes" WHERE (concept = 'v1:identity:authSession' AND payload->>'userId' = ?)
+			OR (concept = 'v1:identity:auditEvent' AND payload->>'targetId' = ?)`, person, person)
+		require.NoError(t, err)
+	})
+	require.NoError(t, c.store.CreateAuthSession(c.system, person, person, identity.HashSessionToken("t"), "bff_exchange", person, "", "Before", "2099-01-01T00:00:00Z"))
+	link, err := c.issuer.Issue(c.system, IssueInput{Email: address, AdminSession: true, ExistingUser: true})
+	require.NoError(t, err)
+
+	signedIn, err := c.verifier.Finish(c.system, FinishInput{RequestId: link.RequestId, SourceIP: "203.0.113.7", UserAgent: "a browser"})
+	require.NoError(t, err)
+	require.Equal(t, person, memqlengine.BareShortId(signedIn.UserId))
+	now := c.user(t, address)
+	require.Equal(t, "i1", now.LetInBy)
+	require.False(t, now.AddressNotShown())
+	session, err := c.store.LookupAuthSessionById(c.system, person)
+	require.NoError(t, err)
+	require.False(t, session.RevokedAt.IsZero(), "a session from before goes on")
+	var by, ip, agent string
+	require.NoError(t, c.db.QueryRowContext(c.system, `SELECT payload->'detail'->>'by', payload->>'sourceIP', payload->>'userAgent' FROM "MemoryNodes"
+		WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = 'address_shown' AND payload->>'targetId' = ?`, person).Scan(&by, &ip, &agent))
+	require.Equal(t, []string{"letter", "203.0.113.7", "a browser"}, []string{by, ip, agent})
+}

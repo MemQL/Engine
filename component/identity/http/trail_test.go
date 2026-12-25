@@ -14,6 +14,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/devicecode"
 	"github.com/MemQL/Engine/component/identity/webauthn"
+	"github.com/MemQL/Engine/core/id"
 )
 
 // trail_test.go -- what the node has decided to put on a trail is there, whether or
@@ -171,6 +172,10 @@ func TestAnApprovalAndAnEndingAreOnTheTrailThoughTheSenderHangsUp(t *testing.T) 
 		e.ask = WebAuthnLoginBeginRequest{Purpose: "connections"}
 		return e.asks("/connections/end", map[string]string{"ticket": e.ticket(e.connect()), "sessionId": session})
 	}
+	ofARequest := func(e *exchanging) sending {
+		plain, _ := e.askedOfAnyone()
+		return e.touchesFor(WebAuthnLoginBeginRequest{Purpose: "approve", Request: plain})
+	}
 	for name, tc := range map[string]struct {
 		ready         func(*exchanging) sending
 		moment, event string
@@ -178,6 +183,8 @@ func TestAnApprovalAndAnEndingAreOnTheTrailThoughTheSenderHangsUp(t *testing.T) 
 		"an approval, before there is a code":             {inTheirAccount, "before mutation createAssistantAuthCode(", "assistant_connect_approved"},
 		"an approval, once there is a code":               {inTheirAccount, "after mutation createAssistantAuthCode(", "assistant_connect_approved"},
 		"one in a picked account, before there is a code": {inOneTheyPicked, "before mutation createAssistantAuthCode(", "assistant_connect_approved"},
+		"a request approved, before it is written":        {ofARequest, "before mutation approveApprovalRequest(", "approval_given"},
+		"a request approved, once it is written":          {ofARequest, "after mutation approveApprovalRequest(", "approval_given"},
 		"an ending, as soon as it is asked for":           {ofAConnection, "before query connectTicketByHash(", "assistant_connection_ended"},
 		"an ending, before it is written":                 {ofAConnection, "before mutation revokeAuthSession(", "assistant_connection_ended"},
 		"an ending, once it is written":                   {ofAConnection, "after mutation revokeAuthSession(", "assistant_connection_ended"},
@@ -194,6 +201,40 @@ func TestAnApprovalAndAnEndingAreOnTheTrailThoughTheSenderHangsUp(t *testing.T) 
 			require.Len(t, trail, 1, "%q", trail)
 			require.Equal(t, tc.event, strings.Fields(trail[0])[0])
 			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+// askedOfAnyone is a request that a device makes, which waits for whoever touches: its plain id and
+// the id of its row.
+func (e *exchanging) askedOfAnyone() (plain, row string) {
+	e.t.Helper()
+	plain, row = "request-"+id.NewShortId(), id.NewShortId()
+	require.NoError(e.t, e.node.Store.CreateApprovalRequest(asNode(), identity.ApprovalRequestRow{
+		ID: row, RequestHash: identity.HashSessionToken(plain), Says: "Lend the Mac", Digest: identity.HashSessionToken("what is to be done"),
+		Subject: "notices.noticeAnswer", ExpiresAt: e.clock.Add(identity.ApprovalRequestTTL)}))
+	return plain, row
+}
+
+// So is a request that they declined, for which they touch nothing. It names nobody, and
+// is found by the request.
+func TestADeclinedRequestIsOnTheTrailThoughTheSenderHangsUp(t *testing.T) {
+	for _, moment := range []string{"before query approvalRequestByHash(", "before mutation declineApprovalRequest(", "after mutation declineApprovalRequest("} {
+		t.Run(moment, func(t *testing.T) {
+			e := newExchanging(t)
+			if e == nil {
+				return
+			}
+			plain, row := e.askedOfAnyone()
+			rec := e.hangsUp(e.asks("/approve/decline", map[string]string{"request": plain}), moment)
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			var trail []string
+			require.NoError(t, e.db.NewRaw(`SELECT payload->>'action' FROM "MemoryNodes" WHERE concept='v1:identity:auditEvent' AND payload->>'targetId' LIKE '%' || ?`, row).
+				Scan(context.Background(), &trail))
+			require.Equal(t, []string{"approval_declined"}, trail)
+			declined, err := e.nodes[1].Store.LookupApprovalRequestById(asNode(), row)
+			require.NoError(t, err)
+			require.Equal(t, identity.ApprovalRefused, declined.State)
 		})
 	}
 }

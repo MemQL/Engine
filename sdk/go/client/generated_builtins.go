@@ -29,7 +29,7 @@ func AccountAssignmentStatusBuild(args AccountAssignmentStatusArgs) string {
 	return "builtin accountAssignmentStatus()"
 }
 
-// AccountConflictLeaveOut -- Record that a row awaiting a decision stays in no account for good. Answers {kind: "conflict", concept, rowId, conflict, detail, candidates, foundAt, leftOutAt}. A conflict that is no longer open is refused.
+// AccountConflictLeaveOut -- Record that a row awaiting a decision stays in no account for good, for whoever may handle the primary account's rows. Answers {kind: "conflict", concept, rowId, conflict, detail, candidates, foundAt, leftOutAt}. A conflict that is no longer open is refused.
 type AccountConflictLeaveOutArgs struct {
 	// The kind of the row.
 	Concept string
@@ -129,7 +129,7 @@ func AccountMovesBuild(args AccountMovesArgs) string {
 
 // AccountRows -- One page of a kind's rows in an account, or, when accountId is empty, in no account: {kind: "row", id, concept, primary, secondary, tertiary, status, ownerUserId, createdAt, updatedAt, followsParent, parentConcept} per row, then {kind: "page", nextCursor}, empty on the last page. primary..status are the values of the fields the kind's @displayCard names (primary is the id when it names none). followsParent is true for a row whose parent is in the same account: it moves with its parent and cannot be moved by itself; parentConcept is the kind it follows. A canonical row id or bare UUID in search reads that exact row, only if its newest head belongs to the requested account (or none); the stored id is returned unchanged and there is no next cursor. Other search text filters the page that was read by its display values, so a page may hold fewer rows than asked while nextCursor still moves on.
 type AccountRowsArgs struct {
-	// The account, bare or v1:accounts:account:<bare>; empty for rows in no account.
+	// The account, bare or v1:accounts:account:<bare>; empty for rows in no account, for whoever may handle the primary account's rows.
 	AccountId string
 	// The kind, as its concept id.
 	Concept string
@@ -448,7 +448,7 @@ func GrantRevokeBuild(args GrantRevokeArgs) string {
 	return b.String()
 }
 
-// GrantSet -- Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group, or whose client account's managers could not be read, is grant_unknown_subject. Audited as grant_set. Returns {ok, grantId, code, message}.
+// GrantSet -- Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group is grant_unknown_subject. Where it could not be read whether the caller holds a capability or manages an account, nothing is written and the call fails with access_unavailable: try again. Audited as grant_set. Returns {ok, grantId, code, message}.
 type GrantSetArgs struct {
 	// `user` or `group`. A role is never a subject: a role's abilities are edited on the role.
 	SubjectKind string

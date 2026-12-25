@@ -244,8 +244,11 @@ func (s *Service) decideAccountInvitation(ctx context.Context, in UserInvitation
 		return s.refuseAccountInvitation(ctx, out.act, email, detail, CodeUnavailable, identity.AuditOutcomeFailure, reasonAccountUnread,
 			"identity admin: "+err.Error()+", so nobody was invited; try again")
 	}
-	if err != nil {
+	if refusedAccount(err) {
 		return s.refuseAccountInvitation(ctx, out.act, email, detail, CodePermissionDenied, identity.AuditOutcomeBlocked, reasonAccountRoleRefused, "identity admin: "+err.Error())
+	}
+	if err != nil {
+		return accountInvitation{}, s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", out.act, "", email, detail, "", err), false
 	}
 	detail["inviterAccountRole"] = string(roster.actorRole)
 	out.accountName, out.actorRole = roster.accountName, roster.actorRole
@@ -334,8 +337,8 @@ func (s *Service) decideAccountInvitation(ctx context.Context, in UserInvitation
 // resolves each outcome through its call sites, every one a constant.
 func (s *Service) refuseAccountInvitation(ctx context.Context, act actor, email string, detail map[string]any,
 	code int32, outcome identity.AuditOutcome, reason, message string) (accountInvitation, Result, bool) {
-	return accountInvitation{}, fail(code, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-		act, "", email, detail, outcome, reason), message), false
+	return accountInvitation{}, s.refuse(ctx, code, "user_invitation_issued",
+		act, "", email, detail, outcome, reason, message), false
 }
 
 // admitPeople asks the cluster's say on admitting a person (authorizeAdmission)
@@ -415,8 +418,8 @@ func (s *Service) refuseExistingOwnerInvitee(ctx context.Context, act actor, ema
 	if len(memql.MaterializeRows(res)) == 0 {
 		return Result{}, false
 	}
-	return fail(CodeFailedPrecondition, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-		act, "", email, detail, identity.AuditOutcomeBlocked, reasonOwnerInvitationExistingPerson),
+	return s.refuse(ctx, CodeFailedPrecondition, "user_invitation_issued",
+		act, "", email, detail, identity.AuditOutcomeBlocked, reasonOwnerInvitationExistingPerson,
 		"identity admin: "+email+" is already here; add them to the account, then make them its owner"), true
 }
 
@@ -492,14 +495,17 @@ func (s *Service) ownerInvitationWithdrawal(ctx context.Context, act actor, invi
 	detail["accountId"], detail["accountRole"] = account, string(auth.AccountOwner)
 	roster, err := s.accountRoster(ctx, account)
 	if errors.Is(err, errAccountUnread) {
-		return nil, fail(CodeUnavailable, s.emit(ctx, identity.AuditCategoryAdmin, action,
-			act, "", "", detail, identity.AuditOutcomeFailure, reasonAccountUnread),
+		return nil, s.refuse(ctx, CodeUnavailable, action,
+			act, "", "", detail, identity.AuditOutcomeFailure, reasonAccountUnread,
 			"identity admin: "+err.Error()+", so the invitation was not withdrawn; try again"), true
+	}
+	if err != nil && !refusedAccount(err) {
+		return nil, s.finish(ctx, identity.AuditCategoryAdmin, action, act, "", "", detail, "", err), true
 	}
 	if err == nil && roster.canReplaceOwner {
 		return ownerInvitationContext(ctx), Result{}, false
 	}
-	return nil, fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, action,
-		act, "", "", detail, identity.AuditOutcomeBlocked, reasonOwnerInvitationRefused),
+	return nil, s.refuse(ctx, CodePermissionDenied, action,
+		act, "", "", detail, identity.AuditOutcomeBlocked, reasonOwnerInvitationRefused,
 		"identity admin: only the cluster's owner can withdraw an owner invitation"), true
 }

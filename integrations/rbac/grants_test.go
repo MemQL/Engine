@@ -1141,18 +1141,16 @@ func (s unreadableGrants) ActiveGrantsForGroups(ctx context.Context, groupIds []
 	return s.GrantSource.ActiveGrantsForGroups(ctx, groupIds)
 }
 
-// TestEffectiveAccessRefusesWhenAReadBehindTheAnswerFails (review item 1). The
-// action guards answer from what they could read when a grant read fails -- a
-// database that blinks must not take everybody's access away mid request --
-// and they still do. An operator's read of somebody is different: it draws a
-// picture, and one drawn from part of the rows is a wrong picture stated with
-// confidence. So when any read behind the person's answer fails, the read
-// refuses, access_unavailable, and answers no rows.
+// TestEffectiveAccessRefusesWhenAReadBehindTheAnswerFails (review item 1). A
+// pair that could not be read is not held, and whoever an action guard refuses
+// for that is told to try again. An operator's read of somebody is different:
+// it draws a picture, and one drawn from part of the rows is a wrong picture
+// stated with confidence. So when any read behind the person's answer fails,
+// the read refuses, access_unavailable, and answers no rows.
 //
 // The last case is the memo's. The request read the same person earlier, with
-// nobody listening for a failure: the failure was swallowed and the request's
-// grant memo kept what was left. The person's answer must not be served from
-// it.
+// nobody listening for a failure, and its grant memo keeps what that found.
+// The person's answer must not be served from it.
 func TestEffectiveAccessRefusesWhenAReadBehindTheAnswerFails(t *testing.T) {
 	w := newAccessWorld(t)
 	account := w.id("org")
@@ -1200,8 +1198,8 @@ func TestEffectiveAccessRefusesWhenAReadBehindTheAnswerFails(t *testing.T) {
 		unreadable(t, unreadableGrants{user: loner})
 		request := componentAuth.ContextWithGrantMemo(caller)
 		// The entry the person's resolution looks up -- their bare id, in no
-		// group -- filled the way an action guard fills it: the failure
-		// swallowed, the role's answer standing.
+		// group -- filled the way an action guard fills it: nobody listens for
+		// the failure, and nothing is held.
 		componentAuth.CapableFor(request, componentAuth.Subject{Role: componentAuth.RoleWriter, UserId: loner}, "read", "app:third")
 		refused(t, request, loner)
 	})
@@ -1257,4 +1255,350 @@ func TestEffectiveAccessIsUnavailableWhenTheSubjectCannotBeRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// callersRights is what whoever calls was granted, themselves and through a group of theirs,
+// as the resolver reads it. The read that unread names fails, the way one does whose
+// connection to the database is lost.
+type callersRights struct {
+	own, group []componentAuth.Grant
+	unread     string
+}
+
+const (
+	ownGrants    = "their own grants"
+	groupsGrants = "the grants of their groups"
+	memberships  = "which groups they are in"
+)
+
+var errRightsUnreadable = errors.New("the connection to the database was lost")
+
+func isTheCaller(userId string) bool { return memql.BareShortId(userId) == "caller" }
+
+func (r callersRights) ActiveGroupIdsForUser(ctx context.Context, userId string) []string {
+	if !isTheCaller(userId) {
+		return nil
+	}
+	if r.unread == memberships {
+		componentAuth.NoteReadFailure(ctx, errRightsUnreadable)
+		return nil
+	}
+	return []string{"theirs"}
+}
+
+func (r callersRights) ActiveGrantsForUser(_ context.Context, userId string) ([]componentAuth.Grant, error) {
+	if !isTheCaller(userId) {
+		return nil, nil
+	}
+	if r.unread == ownGrants {
+		return nil, errRightsUnreadable
+	}
+	return r.own, nil
+}
+
+func (r callersRights) ActiveGrantsForGroups(context.Context, []string) ([]componentAuth.Grant, error) {
+	if r.unread == groupsGrants {
+		return nil, errRightsUnreadable
+	}
+	return r.group, nil
+}
+
+// decide lets every right of this test be decided from them.
+func (r callersRights) decide(t *testing.T) {
+	t.Helper()
+	grants, groups := componentAuth.InstalledGrantSource(), componentAuth.InstalledMembershipSource()
+	t.Cleanup(func() {
+		componentAuth.SetGrantSource(grants)
+		componentAuth.SetMembershipSource(groups)
+	})
+	componentAuth.SetGrantSource(r)
+	componentAuth.SetMembershipSource(r)
+}
+
+// toldToTryAgain holds an answer to the one there is while a right could not be read: an
+// error, with the code and the status that say so, and no node that reads as a decision.
+func toldToTryAgain(t *testing.T, nodes []memorynodes.MemoryNode, err error) {
+	t.Helper()
+	var unread *memql.BuiltinRefusal
+	if len(nodes) != 0 || !errors.As(err, &unread) || unread.Status != 14 || unread.Code != codeAccessUnavailable ||
+		!strings.Contains(unread.Sentence, "could not be read just now; try again: "+errRightsUnreadable.Error()) {
+		t.Fatalf("%d nodes, %v; want to be told to try again", len(nodes), err)
+	}
+}
+
+// WHO MAY NOT IS TOLD SO WHERE THAT WAS READ, and only there. Each of these builtins asks its
+// caller for a right, and answers whoever does not hold it with a decision that says so. While
+// a read behind that right fails nobody has found out whether they hold it: they are told to
+// try again, and nothing is written. A right of theirs that was read and that nothing unread
+// can take away goes on as ever.
+func TestWhoeverChangesRightsIsToldToTryAgainWhileTheirOwnCannotBeRead(t *testing.T) {
+	const app = "app:first"
+	type nodes = []memorynodes.MemoryNode
+	right := func(verb, resource string) componentAuth.VerbResource {
+		return componentAuth.VerbResource{Verb: verb, Resource: resource}
+	}
+	decidesGrants, opensTheApp := right(componentAuth.VerbUpdate, componentAuth.ResourcePrincipal), right(componentAuth.VerbRead, app)
+	written := func(t *testing.T, eng *recordingEngine, answer nodes, err error) {
+		t.Helper()
+		if ok, code := readDecision(t, answer, err); !ok || !eng.wrote("mutation") {
+			t.Fatalf("ok=%v code=%q, written %v; want it done", ok, code, eng.statementsWith("mutation"))
+		}
+	}
+	set := func(i *Integration, ctx context.Context) (nodes, error) {
+		return i.handleGrantSet(ctx, setArgs("user", "member", "read", app, "deny"), 0)
+	}
+	revoke := func(i *Integration, ctx context.Context) (nodes, error) {
+		return i.handleGrantRevoke(ctx, map[string]any{"grantId": "of-the-member"}, 0)
+	}
+	for name, call := range map[string]struct {
+		asks    componentAuth.VerbResource // the right that is asked of the caller
+		besides componentAuth.VerbResource // what else it asks for, which they were given themselves
+		refusal string
+		run     func(i *Integration, ctx context.Context) (nodes, error)
+		done    func(t *testing.T, eng *recordingEngine, answer nodes, err error)
+	}{
+		"grantSet":                  {asks: decidesGrants, besides: opensTheApp, refusal: codeGrantCallerNotPermitted, run: set, done: written},
+		"grantSet, for its pair":    {asks: opensTheApp, besides: decidesGrants, refusal: codeGrantCapabilityNotHeld, run: set, done: written},
+		"grantRevoke":               {asks: decidesGrants, besides: opensTheApp, refusal: codeGrantCallerNotPermitted, run: revoke, done: written},
+		"grantRevoke, for its pair": {asks: opensTheApp, besides: decidesGrants, refusal: codeGrantCapabilityNotHeld, run: revoke, done: written},
+		"roleCreate": {asks: right(componentAuth.VerbCreate, componentAuth.ResourceRole), refusal: codeNotAuthorized, done: written,
+			run: func(i *Integration, ctx context.Context) (nodes, error) {
+				return i.handleRoleCreate(ctx, map[string]any{"slug": "helper", "name": "Helper", "rank": 120,
+					"grants": []any{map[string]any{"verb": "read", "resource": "principal"}}}, 0)
+			}},
+		"roleUpdate": {asks: right(componentAuth.VerbUpdate, componentAuth.ResourceRole), refusal: codeNotAuthorized, done: written,
+			run: func(i *Integration, ctx context.Context) (nodes, error) {
+				return i.handleRoleUpdate(ctx, map[string]any{"slug": "lead", "name": "Other"}, 0)
+			}},
+		"roleDeactivate": {asks: right(componentAuth.VerbUpdate, componentAuth.ResourceRole), refusal: codeNotAuthorized,
+			run: func(i *Integration, ctx context.Context) (nodes, error) {
+				return i.handleRoleDeactivate(ctx, map[string]any{"slug": "lead"}, 0)
+			},
+			// Who holds the role is counted next, and with no database nobody can be.
+			done: func(t *testing.T, _ *recordingEngine, _ nodes, err error) {
+				t.Helper()
+				if !errors.Is(err, errNoDatabase) {
+					t.Fatalf("%v; want it to come as far as the count", err)
+				}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			says := func(effect string, pair componentAuth.VerbResource) []componentAuth.Grant {
+				return []componentAuth.Grant{{Verb: pair.Verb, Resource: pair.Resource, Effect: effect}}
+			}
+			deny := says(componentAuth.GrantDeny, call.asks)
+			ask := func(t *testing.T, ctx context.Context, rights callersRights) (*recordingEngine, nodes, error) {
+				t.Helper()
+				i, eng := grantsEngine(t)
+				eng.role = &roleRow{slug: "lead", name: "Lead", rank: 150}
+				eng.grant = &testGrant{id: "of-the-member", kind: "user", subject: "member", verb: "read", resource: app, effect: "deny", active: true}
+				rights.own = append(rights.own, says(componentAuth.GrantAllow, call.besides)...)
+				rights.decide(t)
+				answer, err := call.run(i, ctx)
+				return eng, answer, err
+			}
+			nothingWritten := func(t *testing.T, eng *recordingEngine) {
+				t.Helper()
+				if eng.wrote("mutation") {
+					t.Fatalf("written: %v", eng.statementsWith("mutation"))
+				}
+			}
+			for who, rights := range map[string]callersRights{
+				"whose role holds it":       {},
+				"who is denied it":          {own: deny},
+				"whose group takes it away": {group: deny},
+			} {
+				t.Run("somebody "+who, func(t *testing.T) {
+					eng, answer, err := ask(t, asRole("admin"), rights)
+					if len(rights.own)+len(rights.group) == 0 {
+						call.done(t, eng, answer, err)
+					} else {
+						if ok, code := readDecision(t, answer, err); ok || code != call.refusal {
+							t.Fatalf("ok=%v code=%q, want %s", ok, code, call.refusal)
+						}
+						nothingWritten(t, eng)
+					}
+					for _, unread := range []string{ownGrants, groupsGrants, memberships} {
+						t.Run("without "+unread, func(t *testing.T) {
+							rights.unread = unread
+							asking, failures := componentAuth.ContextHearingReadFailures(asRole("admin"))
+							eng, answer, err := ask(t, asking, rights)
+							toldToTryAgain(t, answer, err)
+							nothingWritten(t, eng)
+							if !errors.Is(failures.Err(), errRightsUnreadable) {
+								t.Errorf("whoever listens to the call heard %v, want the read that failed", failures.Err())
+							}
+						})
+					}
+				})
+			}
+			for _, unread := range []string{groupsGrants, memberships} {
+				t.Run("somebody who was given it themselves, without "+unread, func(t *testing.T) {
+					eng, answer, err := ask(t, asRole("admin"), callersRights{own: says(componentAuth.GrantAllow, call.asks), unread: unread})
+					call.done(t, eng, answer, err)
+				})
+			}
+			t.Run("a read of the same request that failed before", func(t *testing.T) {
+				request := componentAuth.ContextWithGrantMemo(asRole("admin"))
+				callersRights{unread: ownGrants}.decide(t)
+				caller, _ := componentAuth.SubjectFromContext(request)
+				componentAuth.CapableFor(request, caller, componentAuth.VerbRead, app)
+				eng, answer, err := ask(t, request, callersRights{})
+				toldToTryAgain(t, answer, err)
+				nothingWritten(t, eng)
+			})
+			t.Run("whoever has left asks for nothing any more", func(t *testing.T) {
+				gone, leave := context.WithCancel(asRole("admin"))
+				leave()
+				eng, answer, err := ask(t, gone, callersRights{unread: ownGrants})
+				var unread *memql.BuiltinRefusal
+				if len(answer) != 0 || !errors.Is(err, errRightsUnreadable) || errors.As(err, &unread) {
+					t.Fatalf("%d nodes, %v; want the failure itself", len(answer), err)
+				}
+				nothingWritten(t, eng)
+			})
+		})
+	}
+}
+
+// unreadOrganizations cannot read what the caller may do in an account of theirs.
+type unreadOrganizations struct{ roleEngine }
+
+func (unreadOrganizations) ResolveOrganizationCapabilities(ctx context.Context, _ []componentAuth.Decision) []memql.OrganizationCapability {
+	componentAuth.NoteReadFailure(ctx, errRightsUnreadable)
+	return nil
+}
+
+// A PERSON'S OWN LIST IS WHOLE, OR THERE IS NONE. A client goes by it for all that it offers
+// them, and what the list says they may not do is not there for them. So it is not drawn from
+// what could be read: a read behind it that fails is an error, and they are told to try again.
+func TestAPersonsOwnListIsWholeOrThereIsNone(t *testing.T) {
+	door := componentAuth.Grant{Verb: "read", Resource: "app:first", Effect: componentAuth.GrantDeny}
+	rights := callersRights{group: []componentAuth.Grant{door}}
+	ask := func(t *testing.T, ctx context.Context, rights callersRights, engine func(roleEngine) roleEngine) ([]memorynodes.MemoryNode, error) {
+		t.Helper()
+		i, _ := grantsEngine(t)
+		rights.decide(t)
+		if engine != nil {
+			i.engine = engine(i.engine)
+		}
+		return i.handleEffectiveCapabilities(ctx, nil, 0)
+	}
+	whole := func(t *testing.T, nodes []memorynodes.MemoryNode, err error) {
+		t.Helper()
+		if err != nil || len(nodes) != 1 {
+			t.Fatalf("%d nodes, %v; want their list", len(nodes), err)
+		}
+		var list struct {
+			Ok      bool
+			Entries []struct{ Verb, Resource, Effect, Source string }
+		}
+		if err := json.Unmarshal(nodes[0].Payload, &list); err != nil || !list.Ok {
+			t.Fatalf("%s, %v; want their list", nodes[0].Payload, err)
+		}
+		for _, entry := range list.Entries {
+			if entry.Verb == door.Verb && entry.Resource == door.Resource {
+				if entry.Effect != door.Effect || entry.Source != componentAuth.SourceGroup {
+					t.Fatalf("%+v; want what their group says", entry)
+				}
+				return
+			}
+		}
+		t.Fatalf("%+v says nothing of %s %s", list.Entries, door.Verb, door.Resource)
+	}
+
+	t.Run("everything can be read", func(t *testing.T) {
+		nodes, err := ask(t, asRole("admin"), rights, nil)
+		whole(t, nodes, err)
+	})
+	unreadable := func(name string, rights callersRights, engine func(roleEngine) roleEngine) {
+		t.Run("without "+name, func(t *testing.T) {
+			asking, failures := componentAuth.ContextHearingReadFailures(asRole("admin"))
+			nodes, err := ask(t, asking, rights, engine)
+			toldToTryAgain(t, nodes, err)
+			if !errors.Is(failures.Err(), errRightsUnreadable) {
+				t.Errorf("whoever listens to the call heard %v, want the read that failed", failures.Err())
+			}
+		})
+	}
+	for _, unread := range []string{ownGrants, groupsGrants, memberships} {
+		unreadable(unread, callersRights{group: rights.group, unread: unread}, nil)
+	}
+	unreadable("what they may do in an account", rights, func(engine roleEngine) roleEngine { return unreadOrganizations{engine} })
+	t.Run("a read of the same request that failed before is made again", func(t *testing.T) {
+		request := componentAuth.ContextWithGrantMemo(asRole("admin"))
+		callersRights{unread: ownGrants}.decide(t)
+		caller, _ := componentAuth.SubjectFromContext(request)
+		componentAuth.CapableFor(request, caller, door.Verb, door.Resource)
+		nodes, err := ask(t, request, rights, nil)
+		whole(t, nodes, err)
+	})
+	t.Run("whoever has left asks for nothing any more", func(t *testing.T) {
+		gone, leave := context.WithCancel(asRole("admin"))
+		leave()
+		nodes, err := ask(t, gone, callersRights{unread: ownGrants}, nil)
+		var unread *memql.BuiltinRefusal
+		if len(nodes) != 0 || !errors.Is(err, errRightsUnreadable) || errors.As(err, &unread) {
+			t.Fatalf("%d nodes, %v; want the failure itself", len(nodes), err)
+		}
+	})
+}
+
+// The same through the engine, as a client calls it, of somebody in a client's account: the
+// call fails under a code a client knows, and there is nothing to take for a list.
+func TestAClientReadsTheirOwnListWholeOrNotAtAll(t *testing.T) {
+	w := newAccessWorld(t)
+	account := w.id("org")
+	w.installCatalog(account)
+	group := w.organization(account)
+	member := w.person("member", "writer")
+	w.join(group, account, member)
+	w.grant(group, "read", "app:first", "deny")
+	rowsSource := componentAuth.InstalledGrantSource()
+	list := func(t *testing.T) (map[string]any, error) {
+		t.Helper()
+		res, err := w.eng.Execute(accessCaller(member, componentAuth.RoleWriter), `builtin effectiveCapabilitiesForActor()`)
+		rows := memql.MaterializeRows(res)
+		if err != nil {
+			if len(rows) != 0 {
+				t.Errorf("an error with %d rows: %v", len(rows), rows)
+			}
+			return nil, err
+		}
+		if len(rows) != 1 {
+			t.Fatalf("%d rows, want the one list", len(rows))
+		}
+		return rows[0], nil
+	}
+	whole := func(t *testing.T) {
+		t.Helper()
+		answer, err := list(t)
+		if err != nil {
+			t.Fatalf("their own list: %v", err)
+		}
+		entries, _ := json.Marshal([]any{answer["entries"], answer["organizationEntries"]})
+		for _, want := range []string{`"effect":"deny","resource":"app:first","source":"group","verb":"read"`, `"accountId":"` + account + `"`} {
+			if !strings.Contains(string(entries), want) {
+				t.Errorf("the list has no %s: %s", want, entries)
+			}
+		}
+	}
+
+	whole(t)
+	for name, unread := range map[string]unreadableGrants{
+		"their own grants":           {user: member},
+		"the grants of their groups": {group: group},
+	} {
+		t.Run(name, func(t *testing.T) {
+			unread.GrantSource = rowsSource
+			componentAuth.SetGrantSource(unread)
+			defer componentAuth.SetGrantSource(rowsSource)
+			answer, err := list(t)
+			var refusal *memql.BuiltinRefusal
+			if !errors.As(err, &refusal) || refusal.Status != 14 || refusal.Code != codeAccessUnavailable {
+				t.Fatalf("%v, %v; want %s", answer, err, codeAccessUnavailable)
+			}
+		})
+	}
+	whole(t)
 }

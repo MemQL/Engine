@@ -926,12 +926,15 @@ type streamSession struct {
 	// dropped delivery.
 	//
 	// eventGapped is set by the bus forwarder when it cannot enqueue and must
-	// drop, and CONSUMED (swapped back to false) by the next notification that
-	// actually reaches the wire -- which is why it is consumed at the send
-	// site and not at the top of handleBusEvent: that function returns early
-	// for a denied row, an unencodable payload, or a topic no subscription
-	// matched, and consuming the flag on any of those paths would swallow the
-	// only signal the client gets.
+	// drop, for an event over the message limit, for one that was being decided
+	// when the badge ended or the reader changed (handleBusEvent), and when the
+	// stream goes on for somebody else, with other rights or after a badge that
+	// had ended (handleRotateAuth). It is CONSUMED (swapped back to false) by
+	// the next notification that actually reaches the wire -- which is why it is
+	// consumed at the send site and not at the top of handleBusEvent: that
+	// function returns early for a denied row, an unencodable payload, or a
+	// topic no subscription matched, and consuming the flag on any of those
+	// paths would swallow the only signal the client gets.
 	eventSeq    atomic.Uint64
 	eventGapped atomic.Bool
 
@@ -957,27 +960,23 @@ type streamSession struct {
 	// registers nowhere (session_account_close.go). Guarded by accessMu.
 	sessionAcctClosed bool
 
-	// rankCtx carries this stream's RESOLVED-ONCE rank scope for the
-	// subscription row gate (epic memql#4832). Guarded by accessMu because it
-	// is the same fact at the same granularity as `access` above -- the stream
-	// caches who the caller is, this caches what they outrank -- and both go
-	// stale together when a role changes, which clients pick up by
-	// reconnecting exactly as the comment above says.
-	//
-	// It also carries the stream's account memo, whose client boundary
-	// answers a judged stream re-reads every two seconds rather than keeping
-	// (memqlengine.AdmitSubscriptionRow), and the stream's own session when a
-	// person's own sign-in opened it (rankScopeContext). Built for the `access`
-	// it was resolved with, and cleared when that one is replaced: by
-	// RotateAuth, or by ensureAccess once it reads a row that could not be
-	// read before.
+	// rankCtx is the context that this stream's events are admitted on (epic
+	// memql#4832). It carries the memo they share, whose answers (whom the
+	// stream's person outranks, and where that person is) are read again every
+	// two seconds rather than kept (memqlengine.AdmitSubscriptionRow), and the
+	// stream's own session when a person's own sign-in opened it
+	// (rankScopeContext). Built for the `access` it was resolved with, and
+	// cleared when that one is replaced: by RotateAuth, or by ensureAccess once
+	// it reads a row that could not be read before. Guarded by accessMu, with
+	// `access`.
 	rankCtx context.Context
 
 	// Badge expiry gate (memql#2513). For class="badge" shared-
 	// terminal operator grants, badgeExpiresAt carries the current
-	// credential's exp; the per-envelope gate in handleMessage rejects
-	// work after that instant so an expired grant cannot keep acting
-	// as the operator mid-stream. Nothing else would stop it: rotation is
+	// credential's exp. After that instant the per-envelope gate in
+	// handleMessage rejects work and handleBusEvent sends no event, so an
+	// expired grant can neither act nor listen as the operator mid-stream
+	// (badgeEnded). Nothing else would stop it: rotation is
 	// durable, and a grant has no session and no counter that an open
 	// stream could be asked about again (stream_standing.go). The stream
 	// itself goes on, for the terminal to rotate back to its own bearer. A
@@ -1076,6 +1075,13 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 	if s.checkSessionAccount() {
 		return
 	}
+	// NO EVENT GOES OUT ONCE THE STREAM'S BADGE OR ROLE TEST HAS ENDED, as no
+	// request is taken from then on (badgeGate). The stream goes on, for the
+	// terminal to rotate back to its own bearer. That a client missed something
+	// meanwhile is said then (handleRotateAuth).
+	if s.badgeEnded() {
+		return
+	}
 	if s.logger != nil {
 		s.logger.Debug("handleBusEvent received", "topic", event.Topic, "kind", event.Kind.String())
 	}
@@ -1119,12 +1125,15 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 	// that.) Forwarded mesh events are re-published on the receiving node's
 	// bus, so this runs where the SUBSCRIBER is, with the subscriber's
 	// context, and needs no forwarding change.
+	//
+	// Decided for ONE reader, whoever the stream has now, and sent to no other.
+	reader := s.currentAccess()
 	admission := memqlengine.SubscriptionAdmit
 	rowOf := "" // the kind of the row this event tells of
 	if concept, rowId, rowPayload, isGraphRow := graphRowFromEvent(event); isGraphRow {
 		rowOf = concept
 		admission = memqlengine.AdmitSubscriptionRow(
-			s.rankScopeContext(), s.currentAccess(), concept, rowId, rowPayload)
+			s.rankScopeContext(reader), reader, concept, rowId, rowPayload)
 		switch admission {
 		case memqlengine.SubscriptionDeny:
 			// Dropped silently for the subscriber: being told that a row
@@ -1143,7 +1152,7 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 			// through the authorized read path.
 			payload = idOnlyEventPayload(payload)
 		}
-	} else if !isOwnerOrAdmin(s.currentAccess()) {
+	} else if !isOwnerOrAdmin(reader) {
 		// AN EVENT THAT IS NO ROW has no concept to say who is told of it: who
 		// signed in, what an automation did. It goes to whoever is the owner or
 		// an administrator NOW. handleSubscribe takes a subscription to one from
@@ -1206,7 +1215,7 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 			fields := payload
 			if omitted {
 				fields = idOnlyEventPayload(payload)
-			} else if rowOf != "" && !memqlengine.SubscriptionTellsWhoMade(s.rankScopeContext(), s.currentAccess(), rowOf) {
+			} else if rowOf != "" && !memqlengine.SubscriptionTellsWhoMade(s.rankScopeContext(reader), reader, rowOf) {
 				delete(fields, "createdBy")
 				delete(fields, "actor")
 			}
@@ -1227,6 +1236,15 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 			PayloadOmitted: omitted,
 		}
 
+		// ASKED AGAIN, because the decision above reads the database and can
+		// take a while: the badge may have ended meanwhile, or the stream gone
+		// on for somebody else. accessMu is not held for the send. A client that
+		// does not read would hold up everybody who takes it, the check that
+		// ends its stream among them (stream_standing.go).
+		if s.badgeEnded() || s.currentAccess() != reader {
+			s.eventGapped.Store(true)
+			return false
+		}
 		_ = s.sendServerMessage("", &memqlv1.MemqlServerMessage{
 			Payload: &memqlv1.MemqlServerMessage_Event{
 				Event: notification,
@@ -1250,14 +1268,15 @@ func (s *streamSession) currentAccess() *auth.AccessContext {
 }
 
 // rankScopeContext returns the base context the row gate runs under at
-// fan-out, carrying a rank scope resolved ONCE for this stream (epic
-// memql#4832).
+// fan-out for reader, the stream's actor (currentAccess): one for all of their
+// events, so that those of a window share what one of them read of whom the
+// reader outranks and where they are (epic memql#4832). Resolving that per
+// EVENT would put two principal-table scans on every graph event. It is read
+// again for the next window (memqlengine.AdmitSubscriptionRow).
 //
-// It sits beside currentAccess because it is the same fact at the same
-// granularity: the stream caches who the caller is, and this caches what they
-// outrank. Resolving it per EVENT would put two principal-table scans on every
-// graph event; resolving it per stream costs the same staleness the cached
-// identity already has, and a role change reaches both on the next stream.
+// WHAT WAS READ FOR ONE ACTOR ANSWERS NO OTHER. A reader who is not the stream's
+// actor, because it has none yet or a rotation has replaced them, gets a context
+// that nobody shares.
 //
 // Falls back to a bare Background context when no engine is wired -- the rank
 // branch then declines to widen, which is the pre-rank behaviour and drops no
@@ -1281,24 +1300,24 @@ func (s *streamSession) currentAccess() *auth.AccessContext {
 // last. It goes stale exactly as `access` does: a person demoted meanwhile is
 // judged by the operator's role their stream still holds, and RotateAuth (which
 // clears rankCtx) or a new stream ends it.
-func (s *streamSession) rankScopeContext() context.Context {
+func (s *streamSession) rankScopeContext(reader *auth.AccessContext) context.Context {
 	if s.service == nil || s.service.engine == nil {
 		return context.Background()
 	}
 	s.accessMu.Lock()
 	access, loaded, cached := s.access, s.accessLoaded, s.rankCtx
 	s.accessMu.Unlock()
-	if access == nil {
-		// NOT CACHED YET. The scope resolves under a sync.Once against
-		// whatever actor is current at the FIRST graph event, and an event can
-		// reach the fan-out before ensureAccess has run. Caching there would
-		// freeze a no-actor scope -- which admits nothing -- for the life of
-		// the stream: correct on load and frozen after, the failure this
-		// whole seam is written against.
+	if access == nil || access != reader {
+		// NOT CACHED. A scope resolves under a sync.Once against whatever
+		// actor asks FIRST. An event can reach the fan-out before ensureAccess
+		// has run, and a no-actor scope -- which admits nothing -- would then
+		// answer the first events of whoever the reader turns out to be. And a
+		// rotation can overtake an event, whose reader's scope would then answer
+		// the next reader's.
 		//
-		// A fresh holder each time costs one resolution per event during that
-		// window, and the window is the handful of events between connect and
-		// the first message that needs an identity.
+		// A fresh holder each time costs one resolution per event: for the
+		// handful between connect and the first message that needs an identity,
+		// and for the one that was being decided when the reader changed.
 		return s.service.engine.SubscriptionRankContext(context.Background())
 	}
 	if cached != nil {
@@ -1464,24 +1483,36 @@ func isOwnerOrAdmin(ac *auth.AccessContext) bool {
 	return ac.Role == auth.RoleOwner || ac.Role == auth.RoleAdmin
 }
 
+// badgeEnded reports whether the stream runs on a badge or a role test that has
+// ended. No other credential has such an end.
+func (s *streamSession) badgeEnded() bool {
+	s.accessMu.Lock()
+	defer s.accessMu.Unlock()
+	return s.badgeEndedLocked()
+}
+
+// badgeEndedLocked is badgeEnded for a caller that holds accessMu.
+func (s *streamSession) badgeEndedLocked() bool {
+	s.ensureAuthorityStampedLocked()
+	return !s.badgeExpiresAt.IsZero() && !time.Now().Before(s.badgeExpiresAt)
+}
+
 func (s *streamSession) badgeGate(envelope *memqlv1.MemqlClientMessage) badgeGateVerdict {
 	kind := messageKindOf(envelope)
 	if kind == messageControl {
 		return badgeGateAllow
 	}
+	if s.badgeEnded() {
+		return badgeGateExpired
+	}
 
 	s.accessMu.Lock()
-	s.ensureAuthorityStampedLocked()
 	active := !s.badgeExpiresAt.IsZero()
-	expiresAt := s.badgeExpiresAt
 	class := s.credentialClass
 	s.accessMu.Unlock()
 
 	if !active {
 		return badgeGateAllow
-	}
-	if !time.Now().Before(expiresAt) {
-		return badgeGateExpired
 	}
 	if class == auth.RoleTestClass && kind == messageRestricted {
 		return roleTestPayloadGate(envelope)
@@ -1640,8 +1671,9 @@ func (s *streamSession) ensureAuthorityStampedLocked() {
 // stampAuthorityLocked records the credential's (class, ceiling, exp).
 // Caller holds accessMu.
 //
-// The expiry is kept for a badge and for a role test, whose requests badgeGate
-// refuses from then on, and every other class zeroes it so the gate stays inert.
+// The expiry is kept for a badge and for a role test, which are good for no
+// request and no event from then on (badgeEnded), and every other class zeroes
+// it so the gate stays inert.
 // The class and ceiling are recorded for ALL classes, because the mesh assertion
 // has to state a class for every session -- "not a badge session" is the value
 // "user", not an absent field (memql#3205).
@@ -1788,6 +1820,7 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	// failing the rotate. The client can retry.
 	s.accessMu.Lock()
 	defer s.accessMu.Unlock()
+	before := s.access
 
 	if resolver := s.service.identityResolver; resolver != nil {
 		newAccess, err := resolver.LoadFromClaims(s.stream.Context(), vc.ClaimsMap)
@@ -1823,14 +1856,15 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 		s.resetSessionAccountLocked(nil, "")
 	}
 
-	// THE RANK SCOPE GOES WITH THE CREDENTIAL (epic memql#4832).
+	// THE RANK SCOPE GOES WITH THE CREDENTIAL (epic memql#4832), and so does
+	// everything else that the stream's events share.
 	//
-	// rankScopeContext resolves once and caches, so without this the stream
-	// keeps answering subscription row admission from the SUPERSEDED
-	// credential's owner set and rank -- for the life of the stream. A caller
-	// demoted mid-session, or rotating in a lower-privileged token, would keep
-	// receiving events for rows their new credential cannot read, including
-	// cluster-owned rows under an `unowned` floor they no longer clear.
+	// rankScopeContext keeps one context for the stream's actor, so without this
+	// the next events would be answered from the SUPERSEDED credential's owner
+	// set and rank, its places and its accounts. A caller rotating in a
+	// lower-privileged token would receive events for rows their new credential
+	// cannot read, including cluster-owned rows under an `unowned` floor that it
+	// does not clear.
 	//
 	// Cleared here rather than refreshed: the next event resolves it against
 	// the access this same critical section just installed, which is the only
@@ -1847,7 +1881,25 @@ func (s *streamSession) handleRotateAuth(envelope *memqlv1.MemqlClientMessage, m
 	// would read it again for that one.
 	s.accessUnread = nil
 
+	// EVENTS MAY BE MISSING. Up to this moment each was decided for whoever read
+	// the stream, by the rights that they had on it, and since the end of a badge
+	// none went out at all. So when it goes on for somebody else, with other
+	// rights or after a badge that had ended, the next notification says so
+	// (gap_before). The answer to a rotation does not.
+	//
+	// THE SAME PERSON HAS OTHER RIGHTS with a token of another class, with another
+	// role, and with a badge at a terminal that lends another one: their place in
+	// an account counts for no more than what the terminal lends
+	// (auth.BadgeTerminalRole). The badge's end is asked first, because that notes
+	// the class and the terminal's role of the token that the stream was opened
+	// with. before is nil until the stream needs to know who its person is. It has
+	// no subscription until then, and misses nothing.
 	prevSubject := s.identity.Subject
+	if s.badgeEndedLocked() || prevSubject != newIdentity.Subject ||
+		s.credentialClass != vc.Class || s.credentialCeiling != claimString(vc.ClaimsMap, "role_ceiling") ||
+		before != nil && before.Role != s.access.Role {
+		s.eventGapped.Store(true)
+	}
 	s.identity = newIdentity
 
 	// Re-stamp the credential's authorization envelope for the rotated-in

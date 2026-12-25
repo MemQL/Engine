@@ -603,6 +603,39 @@ func TestTheRosterSaysWhoMayChangeTheOwner(t *testing.T) {
 	require.Equal(t, false, state["canReplaceOwner"])
 }
 
+// NOBODY WHOM ONLY A LINK LET IN BECOMES THE OWNER OF AN ACCOUNT, as with the two owner roles
+// of the instance: whoever had the link may be who gets it. The owner and the primary owner
+// are told why, in the preview too, and nothing is written. Somebody who may not make the
+// change learns nothing of it. Once the address is shown the account is handed on.
+func TestNobodyWhoseAddressIsNotShownBecomesAnAccountsOwner(t *testing.T) {
+	e := boundaryCast(t)
+	marked := func(row string) {
+		_, err := e.database().ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload = payload || ?::jsonb WHERE id = ?`, row, conceptIdentityUser+":member")
+		require.NoError(t, err)
+	}
+	marked(`{"letInBy": "an-invitation"}`)
+	versions := allRowVersions(t, e)
+	for actor, role := range map[string]auth.Role{"client-owner": clientOwnerRole, "primary-owner": auth.RoleOwner} {
+		_, err := transferClient(t, e, actor, role, "client", "member")
+		require.ErrorIs(t, err, ErrAddressNotShown, actor)
+		preview, err := e.PreviewAccountOwnerChange(rankActorCtx(actor, role), "client", "member")
+		require.NoError(t, err, actor)
+		require.False(t, preview.Allowed, actor)
+		require.Equal(t, ErrAddressNotShown.Error(), preview.Refusal, actor)
+		require.Empty(t, preview.Notices, actor)
+	}
+	_, err := transferClient(t, e, "developer-a", clientOwnerRole, "client", "member")
+	require.ErrorContains(t, err, "account_access_refused: ")
+	_, err = e.PreviewAccountOwnerChange(rankActorCtx("developer-a", clientOwnerRole), "client", "member")
+	require.ErrorIs(t, err, errOwnerChangeOwnerOnly)
+	require.Equal(t, versions, allRowVersions(t, e), "something was written")
+
+	marked(`{"addressShownAt": "2026-12-24T10:00:00Z"}`)
+	_, err = transferClient(t, e, "client-owner", clientOwnerRole, "client", "member")
+	require.NoError(t, err)
+	require.Equal(t, "member", storedAccountOwner(t, e, "client"))
+}
+
 // The preview reads the same state through the same rule and writes nothing;
 // what it shows is what the change then writes.
 func TestThePreviewWritesNothingAndShowsWhatTheChangeWrites(t *testing.T) {

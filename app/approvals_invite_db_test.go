@@ -1,0 +1,277 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/identity"
+	identityhttp "github.com/MemQL/Engine/component/identity/http"
+	"github.com/MemQL/Engine/component/identity/invitation"
+	"github.com/MemQL/Engine/component/node"
+	"github.com/MemQL/Engine/component/secret"
+	"github.com/MemQL/Engine/sdk/go/client"
+)
+
+// approvals_invite_db_test.go -- a person invites somebody through their assistant, over
+// both nodes of an instance: the app asks, they approve on the sign-in node's page, the
+// Engine makes the invitation, and the page shows them its link.
+
+const invitingDesk = "invitingdesk"
+
+// inviterIsAsked is what the app takes: to ask for an invitation, to make the one of an
+// approval, or to run something without one. inviterSays is what it answers.
+type inviterIsAsked struct {
+	Says, Approval string
+	Run            string
+	Args           map[string]any
+}
+
+type inviterSays struct {
+	Asked   PendingApproval
+	State   ApprovalState
+	Rows    []map[string]any
+	Refused string
+	Error   string
+}
+
+func serveInvitingDesk(t *testing.T) {
+	t.Helper()
+	RegisterWiring(invitingDesk, func(w *Wiring) error {
+		approvals, err := w.Approvals()
+		if err != nil {
+			return err
+		}
+		path, atTheDoor := w.DoorPath()
+		if !atTheDoor {
+			return nil
+		}
+		calls, err := w.CallerQuery("personInvite", "personInviteCheck", "personInvitationCallOff", "accountAccess")
+		if err != nil {
+			return err
+		}
+		return w.Handle(Route{Pattern: "POST " + path, Surface: AssistantDoor, Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			var asked inviterIsAsked
+			err := json.NewDecoder(r.Body).Decode(&asked)
+			var says inviterSays
+			if err == nil && asked.Says != "" {
+				says.Asked, err = approvals.Ask(r, ApprovalAsk{Says: asked.Says, Digest: aDigest, Subject: "people.invite"})
+			}
+			if err == nil && asked.Approval != "" {
+				says.State, err = approvals.Take(r, asked.Approval, aDigest)
+				r = approvals.With(r, asked.Approval)
+			}
+			if err == nil && asked.Run != "" {
+				var answer QueryResult
+				answer, err = calls.Run(r, asked.Run, asked.Args, "")
+				says.Rows = answer.Rows
+			}
+			var refused *QueryRefusal
+			if errors.As(err, &refused) {
+				says.Refused = refused.Code
+			} else if err != nil {
+				says.Error = err.Error()
+			}
+			_ = json.NewEncoder(rw).Encode(says)
+		})})
+	})
+	t.Cleanup(func() { unregisterWiring(invitingDesk) })
+}
+
+// asksInviter is what the app answers the assistant.
+func (h *helper) asksInviter(t *testing.T, ask inviterIsAsked) inviterSays {
+	t.Helper()
+	says := read[inviterSays](t, h.post(t, h.door, "Bearer "+h.AccessToken, ask))
+	require.Empty(t, says.Error)
+	return says
+}
+
+// A PERSON INVITES SOMEBODY FROM A PAGE IN THEIR ASSISTANT AND GETS THE LINK THEMSELVES.
+//
+// The assistant is told that the invitation is made and where the link is. The link is on
+// the page where the person touched their passkey, in that browser, once, and nowhere else:
+// in no answer of the door, no row, no line of the trail and no line of a node's log. The
+// invitation is one like any other, and is called off through the assistant too.
+func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
+	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))
+	serveInvitingDesk(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	unread := &unreadable{}
+	instance := startFreshInstance(t, ctx, "a person's invitation over both nodes", func(a *App) {
+		if a.nodeType == node.NodeTypeBFF {
+			a.BunDB().AddQueryHook(unread)
+		}
+	})
+	ownersKey, ownersHandle := claimFreshOwner(t, ctx, instance.signInHTTP)
+	owner, err := client.Connect(ctx, client.ConnectConfig{
+		Endpoint: instance.apiStream,
+		Token:    passkeySignIn(t, ctx, instance.signInHTTP, ownersKey, string(ownersHandle), "owner").AccessToken,
+		Logger:   instance.api.Logger,
+	})
+	require.NoError(t, err)
+	t.Cleanup(owner.Close)
+	passkey, handle := bringIn(t, ctx, owner, instance.signInHTTP, client.CreateUserArgs{
+		UserId: "grace", DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "admin",
+	})
+	world := outside{"identity.test": instance.signInHTTP, "api.test": instance.apiHTTP}
+	grace := &person{handle: handle, passkeys: map[string]*nodesPasskey{nodesIdentityOrigin: passkey}, outside: world}
+	assistant := grace.connects(t, helperDoor)
+
+	kit := map[string]any{"email": "kit@example.test", "role": "member", "accountId": "self"}
+	invites := func(approval string, args map[string]any) inviterSays {
+		t.Helper()
+		return assistant.asksInviter(t, inviterIsAsked{Approval: approval, Run: "personInvite", Args: args})
+	}
+	// approves is their touch for a request, and what their browser reads a link with.
+	approves := func(asked PendingApproval) string {
+		t.Helper()
+		page := grace.get(t, asked.URL)
+		require.Equal(t, http.StatusOK, page.status, "%s", page.body)
+		touched := read[identityhttp.WebAuthnLoginFinishResponse](t, grace.touches(t, page.at, map[string]string{"purpose": "approve", "request": asked.ID}))
+		require.True(t, touched.Approved)
+		require.NotEmpty(t, touched.LinkKey)
+		return touched.LinkKey
+	}
+	reads := func(asked PendingApproval, key string) *identity.ApprovalLink {
+		t.Helper()
+		return read[identityhttp.LinkResponse](t, grace.post(t, nodesIdentityOrigin+"/approve/link", "", identityhttp.LinkRequest{Request: asked.ID, Key: key})).Link
+	}
+	pending := func() (ids []string) {
+		t.Helper()
+		require.NoError(t, instance.api.BunDB().NewRaw(`SELECT DISTINCT ON (id) id FROM "MemoryNodes" WHERE concept = 'v1:identity:invitation' ORDER BY id`).Scan(ctx, &ids))
+		return ids
+	}
+
+	// Before anybody is asked to touch anything, the app asks whether it can be done at all.
+	trail := func() (entries int) {
+		t.Helper()
+		require.NoError(t, instance.api.BunDB().NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = 'user_invitation_issued'`).Scan(ctx, &entries))
+		return entries
+	}
+	checks := func(args map[string]any) inviterSays {
+		t.Helper()
+		return assistant.asksInviter(t, inviterIsAsked{Run: "personInviteCheck", Args: args})
+	}
+	graces := map[string]any{"email": "Grace@example.test", "role": "member", "accountId": "self"}
+	require.Equal(t, []map[string]any{{"ok": true}}, checks(kit).Rows)
+	require.Equal(t, "address_in_use", checks(graces).Refused)
+	require.Equal(t, "role_not_by_link", checks(map[string]any{"email": "kit@example.test", "role": "admin", "accountId": "self"}).Refused)
+	require.Zero(t, trail(), "a question is on the audit trail")
+	require.Empty(t, pending())
+
+	require.Equal(t, "approval_required", invites("", kit).Refused)
+	asked := assistant.asksInviter(t, inviterIsAsked{Says: `Invite kit@example.test to "Example Organization" as a member.`}).Asked
+	early := invites(asked.ID, kit)
+	require.Equal(t, ApprovalWaiting, early.State)
+	require.Equal(t, "approval_required", early.Refused)
+
+	key := approves(asked)
+	require.Nil(t, reads(asked, key), "the link of what did not run yet")
+
+	// WHILE NOBODY CAN READ WHAT THEY MAY DO the assistant is told to try again: the question,
+	// the invitation and the calling off. Their touch is not used up, nothing is made and the
+	// trail has no refusal of theirs. The same request invites once it can be read.
+	grants, before := "'v1:rbac:grant'", trail()
+	const tryAgain = "session_check_unavailable"
+	unread.Store(&grants)
+	require.Equal(t, tryAgain, checks(kit).Refused)
+	for range 2 {
+		unmade := read[inviterSays](t, assistant.post(t, assistant.door, "Bearer "+assistant.AccessToken, inviterIsAsked{Approval: asked.ID, Run: "personInvite", Args: kit}))
+		require.Contains(t, unmade.Error, tryAgain)
+		require.Empty(t, unmade.Rows)
+		require.Empty(t, unmade.State)
+	}
+	require.Equal(t, tryAgain, invites("", kit).Refused, "whatever an approval would say")
+	unread.Store(nil)
+	require.Empty(t, pending())
+	require.Equal(t, before, trail())
+	require.Nil(t, reads(asked, key), "the link of what was not made")
+
+	made := invites(asked.ID, kit)
+	require.Equal(t, ApprovalApproved, made.State)
+	require.Empty(t, made.Refused)
+	require.Len(t, made.Rows, 1)
+	require.Equal(t, "page", made.Rows[0]["given"])
+	require.Len(t, made.Rows[0], 3, "%v", made.Rows)
+	require.Len(t, pending(), 1)
+
+	require.Equal(t, "approval_ended", invites(asked.ID, kit).Refused, "one approval let two in")
+	require.Len(t, pending(), 1)
+
+	require.Equal(t, http.StatusConflict, grace.post(t, nodesIdentityOrigin+"/approve/link", "", identityhttp.LinkRequest{Request: asked.ID, Key: "another"}).status)
+	link := reads(asked, key)
+	require.NotNil(t, link)
+	require.Equal(t, "kit@example.test", link.For)
+	require.Equal(t, made.Rows[0]["expires"], link.Until.UTC().Format(time.RFC3339))
+	require.Nil(t, reads(asked, key), "it is read once")
+
+	// Its code is the one of the invitation, as the sign-in node finds it.
+	at, err := url.Parse(link.URL)
+	require.NoError(t, err)
+	require.Equal(t, nodesIdentityOrigin+"/invitation", at.Scheme+"://"+at.Host+at.Path)
+	code := at.Query().Get("code")
+	require.NotEmpty(t, code)
+	invited := func() *identity.InvitationRow {
+		t.Helper()
+		row, err := (&identity.Store{Engine: instance.signIn.engine}).LookupInvitationByTokenHash(ctx, invitation.Hash(code))
+		require.NoError(t, err)
+		require.NotNil(t, row)
+		return row
+	}
+	row := invited()
+	require.Equal(t, "kit@example.test", row.Email)
+	require.Equal(t, "user", row.Role)
+	require.True(t, row.Active)
+
+	// An approval of something else lets nobody in, whatever runs with it.
+	other := assistant.asksInviter(t, inviterIsAsked{Says: `Archive the group "Kitchen".`}).Asked
+	otherKey := approves(other)
+	require.Equal(t, "approval_for_another", invites(other.ID, kit).Refused)
+	require.Nil(t, reads(other, otherKey))
+	// Nor does one to look after the instance, which no link gives.
+	third := assistant.asksInviter(t, inviterIsAsked{Says: "Invite kit@example.test as an admin."}).Asked
+	approves(third)
+	require.Equal(t, "role_not_by_link", invites(third.ID, map[string]any{"email": "kit@example.test", "role": "admin", "accountId": "self"}).Refused)
+	// Nor does one of somebody who is here already.
+	fourth := assistant.asksInviter(t, inviterIsAsked{Says: "Invite grace@example.test as a member."}).Asked
+	approves(fourth)
+	require.Equal(t, "address_in_use", invites(fourth.ID, graces).Refused)
+	require.Len(t, pending(), 1)
+
+	// Nothing has the code, nor what the browser read the link with.
+	var rows string
+	require.NoError(t, instance.api.BunDB().NewRaw(`SELECT string_agg(payload::text || coalesce(metadata::text, ''), ' ') FROM "MemoryNodes"`).Scan(ctx, &rows))
+	told, err := json.Marshal([]inviterSays{early, made})
+	require.NoError(t, err)
+	for _, hidden := range []string{code, key} {
+		require.NotContains(t, rows, hidden)
+		require.NotContains(t, string(told), hidden)
+		for _, log := range instance.logs {
+			require.Empty(t, log.linesWith(hidden))
+		}
+	}
+	var links int
+	require.NoError(t, instance.api.BunDB().NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE concept = 'v1:identity:approvalLink'`).Scan(ctx, &links))
+	require.Zero(t, links)
+
+	// It is called off without a touch, and then the link lets nobody in.
+	id, _ := made.Rows[0]["invitationId"].(string)
+	require.NotEmpty(t, id)
+	unread.Store(&grants)
+	require.Equal(t, tryAgain, assistant.asksInviter(t, inviterIsAsked{Run: "personInvitationCallOff", Args: map[string]any{"invitationId": id}}).Refused)
+	unread.Store(nil)
+	require.True(t, invited().Active, "an invitation that could not be called off just now")
+	off := assistant.asksInviter(t, inviterIsAsked{Run: "personInvitationCallOff", Args: map[string]any{"invitationId": id}})
+	require.Empty(t, off.Refused)
+	require.Equal(t, []map[string]any{{"ok": true, "invitationId": id}}, off.Rows)
+	require.Equal(t, "invitation_not_found", assistant.asksInviter(t, inviterIsAsked{Run: "personInvitationCallOff", Args: map[string]any{"invitationId": id}}).Refused)
+	require.False(t, invited().Active)
+}

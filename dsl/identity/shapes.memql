@@ -123,6 +123,32 @@ shape connectTicket connectTicketFull {
   row.createdAt
 }
 
+/// Full projection of v1:identity:approvalRequest. Only the SHA-256 hash of the plain id exists to
+/// project, as on v1:identity:connectTicket.
+@row
+shape approvalRequest approvalRequestFull {
+  row.id
+  requestHash
+  says
+  details
+  digest
+  subject
+  number
+  assistant
+  userId
+  sessionId
+  account
+  accountName
+  state
+  approvedBy
+  identityId
+  readerHash
+  usedAt
+  wrongNumbers
+  expiresAt
+  row.createdAt
+}
+
 /// Full projection of v1:identity:oauthClient -- a dynamically-registered (RFC 7591) public OAuth
 /// client. No secret field; public clients only.
 @row
@@ -474,6 +500,8 @@ shape user userFull {
   sharedMailbox
   signInPolicy
   deletionScheduledAt
+  letInBy
+  addressShownAt
   row.createdAt
 }
 

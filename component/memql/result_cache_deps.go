@@ -6,7 +6,7 @@ import (
 
 // dependencyConceptsForResult resolves the set of concept ids a cached
 // query result depends on, so a graph write to any of them can evict
-// the cached key (5.4 invalidation primitive). It draws from two
+// the cached key (5.4 invalidation primitive). It draws from three
 // sources and unions them:
 //
 //  1. The plan's filter expression -- every `concept == "v1:..."` /
@@ -18,11 +18,14 @@ import (
 //  2. The returned bundle's node concepts -- captures concepts reached
 //     via relationship traversal / depth expansion that the top-level
 //     filter does not name.
+//  3. goesBy, the concepts whose rows a relationship in the filter goes
+//     by (kindsOfAnswer). The result need not hold one of those rows,
+//     and a write to one can change which rows it holds.
 //
 // The result is deduped. An empty result means the engine could not
 // name a dependency concept; the caller declines to cache rather than
 // cache an un-invalidatable result.
-func dependencyConceptsForResult(plan *QueryPlan, bundle *memqlv1.GraphBundle) []string {
+func dependencyConceptsForResult(plan *QueryPlan, bundle *memqlv1.GraphBundle, goesBy []string) []string {
 	seen := make(map[string]struct{})
 	var out []string
 	add := func(concept string) {
@@ -47,6 +50,10 @@ func dependencyConceptsForResult(plan *QueryPlan, bundle *memqlv1.GraphBundle) [
 			}
 			add(n.GetConcept())
 		}
+	}
+
+	for _, concept := range goesBy {
+		add(concept)
 	}
 
 	return out

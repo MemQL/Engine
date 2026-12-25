@@ -13,9 +13,10 @@ package memql
 // in two places, and no handler asks it for itself:
 //
 //   - Where an operation is dispatched. One of authorityOperations is asked before its
-//     handler runs. The handler of any other, an app's among them, runs on a context
-//     that has the question about whoever called, as they stood then. A logic runs on
-//     its caller's context, so an operation called from one is asked the same way.
+//     handler runs, and so is an app's that says that what it gives goes on after its
+//     caller's session (IntegrationCapability.Outlasts). The handler of any other runs on
+//     a context that has the question about whoever called, as they stood then. A logic
+//     runs on its caller's context, so an operation called from one is asked the same way.
 //   - Where a row is stored: what a client writes itself, and whatever the handler of
 //     an operation stores, in the server's name and in the system's too, by a statement
 //     (executeWrite) or by the engine's own writer of account access (appendRow).
@@ -43,6 +44,8 @@ import (
 var authorityKinds = map[string]bool{
 	"v1:accounts:account":          true,
 	"v1:identity:accessRequest":    true,
+	"v1:identity:approvalLink":     true,
+	"v1:identity:approvalRequest":  true,
 	"v1:identity:authCode":         true,
 	"v1:identity:authSession":      true,
 	"v1:identity:clusterSettings":  true,
@@ -76,6 +79,8 @@ var authorityOperations = map[string]bool{
 	"integration.groups.groupMemberRemove":             true,
 	"integration.groups.groupUpdate":                   true,
 	"integration.identity.cancelUserDeletion":          true,
+	"integration.identity.personInvitationCallOff":     true,
+	"integration.identity.personInvite":                true,
 	"integration.identity.revokeUserSession":           true,
 	"integration.identity.setUserDisplayName":          true,
 	"integration.identity.transferRowOwnership":        true,

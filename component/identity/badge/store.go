@@ -12,6 +12,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -133,7 +134,8 @@ func (s *Store) TouchLastUsed(ctx context.Context, row *Row, at time.Time) error
 	creds := fmt.Sprintf(`{keyHash:%q,registeredBy:%q,lastUsedAt:%q}`,
 		row.KeyHash, row.RegisteredBy, at.UTC().Format(time.RFC3339Nano))
 	q := fmt.Sprintf(`mutation touchBadgeLastUsed(identityId:%s,credentials:%s)`, langparser.QuoteString(bareSlug(row.ID)), creds)
-	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q); err != nil {
+	_, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
+	if err != nil && !memqlengine.IsRowVersionChanged(err) { // another use was written first, or its end
 		return fmt.Errorf("badge.Store.TouchLastUsed: %w", err)
 	}
 	return nil

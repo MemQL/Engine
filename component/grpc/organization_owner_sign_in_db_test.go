@@ -43,16 +43,40 @@ var waysToLetSomebodyIn = map[string]wayIn{
 	}},
 }
 
+// as is somebody of the role on the instance, signed in to the people page.
+func as(person, role string) context.Context {
+	return auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
+		UserId: "v1:identity:user:" + person, PrimaryEmail: person + "@example.test", Role: auth.Role(role),
+	}), &auth.TokenInfo{Subject: "v1:identity:user:" + person})
+}
+
+// invite has the owner of a role, "instance" or "organization", offer it to somebody.
+func (p *placedPeople) invite(t *testing.T, role, from, to string) {
+	t.Helper()
+	_, err := p.engine.Ownership(context.Background(), memqlengine.OwnershipRequest{
+		Actor: from, Action: "invite", Scope: role, Email: to + "@example.test", Subject: to, Digest: "for-" + to})
+	require.NoError(t, err, to)
+}
+
+// accept has them take it over.
+func (p *placedPeople) accept(to string) error {
+	_, err := p.engine.Ownership(context.Background(), memqlengine.OwnershipRequest{Actor: to, Action: "accept", Digest: "for-" + to})
+	return err
+}
+
+// handOn hands an owner role on, as the ownership page does once both people have shown
+// their passkeys.
+func (p *placedPeople) handOn(t *testing.T, role, from, to string) {
+	t.Helper()
+	p.invite(t, role, from, to)
+	require.NoError(t, p.accept(to), to)
+}
+
 func TestOnlyTheInstanceOwnerMakesAWayInAsTheOrganizationsOwner(t *testing.T) {
 	p := newPlacedPeople(t)
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
 
-	as := func(person, role string) context.Context {
-		return auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
-			UserId: "v1:identity:user:" + person, PrimaryEmail: person + "@example.test", Role: auth.Role(role),
-		}), &auth.TokenInfo{Subject: "v1:identity:user:" + person})
-	}
 	// asked has everybody who may let people in ask for each way in as the person.
 	asked := func(t *testing.T, person string, ownsTheOrganization bool) {
 		t.Helper()
@@ -72,35 +96,24 @@ func TestOnlyTheInstanceOwnerMakesAWayInAsTheOrganizationsOwner(t *testing.T) {
 			assert.True(t, res.OK, "%s for %s, asked for by the Instance Owner: %s", name, person, res.ErrorMessage)
 		}
 	}
-	// handOn hands the organization on.
-	handOn := func(t *testing.T, from, to string) {
-		t.Helper()
-		for _, step := range []memqlengine.OwnershipRequest{
-			{Actor: from, Action: "invite", Scope: "organization", Email: to + "@example.test", Subject: to, Digest: "for-" + to},
-			{Actor: to, Action: "accept", Digest: "for-" + to},
-		} {
-			_, err := p.engine.Ownership(context.Background(), step)
-			require.NoError(t, err, "%s: %s", to, step.Action)
-		}
-	}
 
 	t.Run("while the two owner roles are one", func(t *testing.T) { asked(t, "a-viewer", false) })
 
 	require.NoError(t, p.engine.StartOwnership(context.Background(), "a-owner", ""))
 	t.Run("while the organization has no owner yet", func(t *testing.T) { asked(t, "a-viewer", false) })
 
-	handOn(t, "a-owner", "a-viewer")
+	p.handOn(t, "organization", "a-owner", "a-viewer")
 	require.Equal(t, "viewer", p.stored(t, "v1:identity:user:a-viewer", "role"), "the handover leaves their role on the instance as it is")
 	t.Run("a Viewer who owns the organization", func(t *testing.T) { asked(t, "a-viewer", true) })
 	t.Run("somebody else", func(t *testing.T) { asked(t, "another-viewer", false) })
 
-	handOn(t, "a-viewer", "a-user")
+	p.handOn(t, "organization", "a-viewer", "a-user")
 	t.Run("a User who owns the organization", func(t *testing.T) { asked(t, "a-user", true) })
 	t.Run("whoever handed it on", func(t *testing.T) { asked(t, "a-viewer", false) })
 
 	// An Admin of the instance who owns the organization makes their own, as ever. A
 	// Developer ranks above them, and it does not help.
-	handOn(t, "a-user", "a-admin")
+	p.handOn(t, "organization", "a-user", "a-admin")
 	for name, way := range waysToLetSomebodyIn {
 		own := way.make(p.page, as("a-admin", "admin"), "v1:identity:user:a-admin")
 		assert.True(t, own.OK, "%s for themselves: %s", name, own.ErrorMessage)

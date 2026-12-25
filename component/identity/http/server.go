@@ -17,6 +17,8 @@
 //	POST /auth/webauthn/login/finish    -- verify the assertion and mint an OAuth auth code (unauthenticated; memql#3407)
 //	POST /authorize/approve             -- finish an assistant's approval in the account the person picked (by its ticket)
 //	POST /connections/end               -- end one of a person's assistant connections (by the ticket of the page that lists them)
+//	POST /approve/decline               -- decline what an app asks a person to approve (by the id in its page's address)
+//	POST /invitation/accept             -- let the person in whom an invitation is for (by the code in its link)
 //	POST /device/code      -- RFC 8628 device authorization request (memql#3410)
 //
 // /.well-known/jwks.json is mounted by component/identity.Service
@@ -88,7 +90,9 @@ type Server struct {
 	// break-glass key, and `memql recovery-key claim` answered "restart the
 	// identity node", until the next restart. Idempotent, called on every
 	// completed finish; nil on a harness with nothing to mint, and it must
-	// never fail a claim that has succeeded.
+	// never fail a claim that has succeeded. A handover of an owner role that was
+	// accepted calls it too, on the same terms: it ends the key that the program
+	// had made for whoever took the role over.
 	OnOwnerClaimed func(ctx context.Context)
 
 	// Access resolves the revision of a person's access that the standing
@@ -101,6 +105,10 @@ type Server struct {
 	// one of them (assistant_connect.go), so a server without it connects none.
 	// The node wires its engine's.
 	Accounts identity.AccountsFunc
+
+	// Invitations accepts an invitation on the page of its link (invitation.go).
+	// Nil accepts none, and there is no route for it.
+	Invitations Invitations
 
 	// Now is the clock the codes of an assistant's approval, and the tickets of
 	// this node's own pages, expire by, and by which a sign-in is fresh enough to
@@ -169,6 +177,12 @@ type Server struct {
 	// script and an unbounded stream of challenges.
 	passkeyLoginLimiter     *abuse.IPRateLimiter
 	passkeyLoginLimiterOnce sync.Once
+
+	// approvalLinkLimiter is the per-IP token bucket for reading the link that an
+	// approved change left (approvals.go). The page asks again and again while it waits,
+	// which would use up the bucket above for whoever signs in from the same address.
+	approvalLinkLimiter     *abuse.IPRateLimiter
+	approvalLinkLimiterOnce sync.Once
 
 	// registerLimiter is the per-IP token bucket for RFC 7591 dynamic
 	// client registration (memql#3793), lazily built per-Server for the
@@ -428,14 +442,21 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("OPTIONS /auth/webauthn/login/finish", wrap(s.cors(s.handleOptions)))
 
 	// The connect page's last request, from a person in several accounts
-	// (assistant_connect.go), and the one that ends a connection
-	// (assistant_connections.go). Only this node's own pages send them, from its
-	// own origin, so they have no CORS. Both are about an assistant, so they are
-	// there only when the instance accepts one. The sign-in page for a tool, which
-	// is there without one too, sends neither.
+	// (assistant_connect.go), the one that ends a connection
+	// (assistant_connections.go), the one that declines a request, the one
+	// that reads the link an approved one left (approvals.go) and the one that
+	// accepts an invitation (invitation.go). Only this node's
+	// own pages send them, from its own origin, so they have no CORS. Like those
+	// pages, they are there only when the instance accepts an assistant. The
+	// sign-in page for a tool, which is there without one too, sends none of them.
 	if s.Cfg.AssistantsOn() {
 		mux.HandleFunc("POST /authorize/approve", wrap(s.handleAssistantApprove))
 		mux.HandleFunc("POST /connections/end", wrap(s.handleEndConnection))
+		mux.HandleFunc("POST /approve/decline", wrap(s.handleDecline))
+		mux.HandleFunc("POST /approve/link", wrap(s.handleApprovalLink))
+		if s.Invitations != nil {
+			mux.HandleFunc("POST /invitation/accept", wrap(s.invitationHandler()))
+		}
 	}
 
 	if s.Logger != nil {

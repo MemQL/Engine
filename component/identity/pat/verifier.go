@@ -113,7 +113,8 @@ func (v *Verifier) VerifyToken(ctx context.Context, token string) (*Claims, erro
 }
 
 // verifyPAT hashes the token, looks up the matching PAT row, materializes
-// the owning user's claims, and triggers a best-effort lastUsedAt bump.
+// the owning user's claims, and triggers a best-effort lastUsedAt bump, which
+// writes at most once a minute.
 func (v *Verifier) verifyPAT(ctx context.Context, token string) (*Claims, error) {
 	if v == nil || v.Store == nil {
 		return nil, errors.New("pat.Verifier: Store not wired")

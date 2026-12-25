@@ -48,6 +48,12 @@ type Store struct {
 	// session-scoped lock, so the pooled handle is not interchangeable.
 	// See magic_link_gate.go.
 	DirectDB func() *sql.DB
+
+	// GateDB resolves the pool of the locks that are held while their holder works on
+	// the request pool (component/database, gate_pool.go): the lock of an invited
+	// address (invitation_gate.go). DirectDB is no such pool: without a DSN of its own it
+	// is the request pool.
+	GateDB func() *sql.DB
 }
 
 // warn logs at WARN when a logger is wired, and does nothing otherwise.
@@ -164,6 +170,14 @@ type UserRow struct {
 	// treating absence as passkey_only would lock out every account that
 	// predates the field.
 	SignInPolicy string
+
+	// LetInBy is the invitation by whose link the person came in, "" for everybody
+	// else, and AddressShownAt when they showed that the address is theirs
+	// (AddressNotShown).
+	LetInBy        string
+	AddressShownAt time.Time
+
+	version time.Time // the version that was read, for AsRead to fence on
 }
 
 // The two sign-in policies, and the two sentences a person is shown when the
@@ -208,9 +222,11 @@ func SignInPolicyMessage(policy string) string {
 	return "Sign-in links are on for this account."
 }
 
-// PasskeyOnly reports whether sign-in links are disabled for this account.
+// PasskeyOnly reports whether sign-in links are disabled for this account. They
+// are not while nobody has shown that the address is theirs: whoever came in with
+// somebody else's could keep them out with it.
 func (u *UserRow) PasskeyOnly() bool {
-	return u != nil && strings.TrimSpace(u.SignInPolicy) == SignInPolicyPasskeyOnly
+	return u != nil && !u.AddressNotShown() && strings.TrimSpace(u.SignInPolicy) == SignInPolicyPasskeyOnly
 }
 
 // AuthSessionRow projects a v1:identity:authSession row.
@@ -512,7 +528,7 @@ func (s *Store) CreateAuthCode(
 	writeKVString(&b, "magicLinkRequestId", magicLinkRequestId, false)
 	writeKVString(&b, "expiresAt", expiresAt, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
+	if err := s.letIn(ctx, b.String()); err != nil {
 		return fmt.Errorf("identity.store: create auth code: %w", err)
 	}
 	return nil
@@ -954,6 +970,9 @@ func userRowFromNode(node *memqlv1.MemoryNode) *UserRow {
 		SignInPolicy:    g.str("signInPolicy"),
 		CreatedAt:       g.time("createdAt"),
 		SuspendedAt:     g.str("suspendedAt"),
+		LetInBy:         g.str("letInBy"),
+		AddressShownAt:  g.time("addressShownAt"),
+		version:         rowVersion(node),
 	}
 }
 
@@ -1091,6 +1110,11 @@ type UserProfileSeed struct {
 	// the first sign-in rather than appearing later; the user or an admin
 	// can change it afterwards, and the heuristic never runs again.
 	SharedMailbox bool
+
+	// LetInBy is the invitation by whose link the person comes in
+	// (UserRow.LetInBy). Whoever comes in by a letter or through the directory
+	// has shown that the address is theirs, and has none.
+	LetInBy string
 }
 
 // CreateUserOnFirstLogin creates a v1:identity:user row at first
@@ -1140,6 +1164,9 @@ func (s *Store) CreateUserOnFirstLogin(
 		b.WriteString(`,sharedMailbox: true`)
 	} else {
 		b.WriteString(`,sharedMailbox: false`)
+	}
+	if seed.LetInBy != "" {
+		writeKVString(&b, "letInBy", memqlengine.BareShortId(seed.LetInBy), false)
 	}
 	b.WriteString(`)`)
 	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {

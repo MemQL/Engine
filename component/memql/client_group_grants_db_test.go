@@ -474,8 +474,9 @@ func TestOnlyASubjectWhoseRoleIsNotItsOwnCostsTheRoleRead(t *testing.T) {
 }
 
 // A failed read must not turn the rule into "no groups for anybody": every
-// group the subject is in binds (the answer with the rule left out), and the
-// failure is noted for a reader that would rather refuse.
+// group the subject is in stays in the answer (the one with the rule left out),
+// so that a deny of any of them decides, and the failure is noted. The resolver
+// goes by the note, and nothing is held by an allow of one (auth.CapableFor).
 func TestAFailedReadLeavesEveryGroupBinding(t *testing.T) {
 	a, b := clientGroupWorld(t)
 	admit(t, a, "primary-owner")

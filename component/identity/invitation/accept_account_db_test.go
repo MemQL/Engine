@@ -49,6 +49,13 @@ type ownerInvitationCast struct {
 
 func issueOwnerInvitation(t *testing.T, tag string) ownerInvitationCast {
 	t.Helper()
+	return issueInvitation(t, tag, auth.AccountOwner)
+}
+
+// issueInvitation is issueOwnerInvitation at any role of the account. The account's own
+// owner issues the ones to a role below theirs.
+func issueInvitation(t *testing.T, tag string, role auth.AccountRole) ownerInvitationCast {
+	t.Helper()
 	eng, db := realEngine(t)
 	c := ownerInvitationCast{
 		eng: eng, db: db,
@@ -79,10 +86,14 @@ func issueOwnerInvitation(t *testing.T, tag string) ownerInvitationCast {
 		IdentityBaseURL: func(context.Context) string { return "https://identity.example.test" },
 	})
 	require.NoError(t, err)
-	asHim := auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
-		UserId: "v1:identity:user:" + c.primary, PrimaryEmail: c.primary + "@example.test", Role: auth.RoleOwner,
-	}), &auth.TokenInfo{Subject: "v1:identity:user:" + c.primary})
-	issued := svc.IssueUserInvitation(asHim, adminops.UserInvitation{Email: c.invitee, AccountId: c.account, AccountRole: "owner"})
+	inviter, theirRole := c.primary, auth.RoleOwner
+	if role != auth.AccountOwner {
+		inviter, theirRole = c.clientOwner, auth.Role("viewer")
+	}
+	asThem := auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
+		UserId: "v1:identity:user:" + inviter, PrimaryEmail: inviter + "@example.test", Role: theirRole,
+	}), &auth.TokenInfo{Subject: "v1:identity:user:" + inviter})
+	issued := svc.IssueUserInvitation(asThem, adminops.UserInvitation{Email: c.invitee, AccountId: c.account, AccountRole: string(role)})
 	require.True(t, issued.OK, "code=%d %s", issued.Code, issued.ErrorMessage)
 	c.token = tokenFromInvitationURL(t, issued.InvitationURL)
 	row, err := c.store.LookupInvitationByTokenHash(c.system, invitation.Hash(c.token))
@@ -201,11 +212,18 @@ func TestAnInvitationToASuspendedPersonsAddressIsRefusedWithNothingWritten(t *te
 
 // The order the accept seam promises: the account is asked about before the
 // user row exists, the person is placed in it after the user row and the
-// accepted stamp, and the groups placer runs after that. Wired to the real
-// engine, the accepted owner invitation makes the invitee the account's
-// owner, so the seam hands the engine what it needs to find the invitation
-// and its invitee.
+// accepted stamp, and the groups placer runs after that. Both ways of spending
+// an invitation keep it. Wired to the real engine, the owner invitation of
+// somebody who came by a letter makes them the account's owner, so the seam
+// hands the engine what it needs to find the invitation and its invitee.
+// Somebody whom the link alone let in has not shown that the address is
+// theirs, so the account keeps its owner.
 func TestAcceptCallsThePlacementAfterTheUserRow(t *testing.T) {
+	t.Run("by a letter", func(t *testing.T) { acceptsInOrder(t, true) })
+	t.Run("by the link", func(t *testing.T) { acceptsInOrder(t, false) })
+}
+
+func acceptsInOrder(t *testing.T, byLetter bool) {
 	c := issueOwnerInvitation(t, "order")
 	userExists := func(ctx context.Context) bool {
 		t.Helper()
@@ -233,14 +251,27 @@ func TestAcceptCallsThePlacementAfterTheUserRow(t *testing.T) {
 		},
 		PlaceInGroups: func(context.Context, string, *identity.InvitationRow) { calls = append(calls, "groups") },
 	}
-	out, err := invitation.Accept(c.system, deps, c.token, "203.0.113.7")
-	require.NoError(t, err)
+	person := "c4-order-new-owner-" + c.account
+	if byLetter {
+		row, err := c.store.LookupInvitationByTokenHash(c.system, invitation.Hash(c.token))
+		require.NoError(t, err)
+		confirmed, err := invitation.PrepareConfirmed(c.system, deps, row.ID, c.invitee)
+		require.NoError(t, err)
+		require.NoError(t, confirmed.Spend(c.system, person, "Somebody"))
+	} else {
+		_, err := invitation.Accept(c.system, deps, c.token, "203.0.113.7")
+		require.NoError(t, err)
+	}
 	require.Equal(t, []string{"acceptable", "account", "groups"}, calls)
 
 	var owner string
 	require.NoError(t, c.db.QueryRowContext(context.Background(),
 		`SELECT payload->>'ownerUserId' FROM "MemoryNodes" WHERE id = ? ORDER BY "createdAt" DESC LIMIT 1`, "v1:accounts:account:"+c.account).Scan(&owner))
-	require.Equal(t, memqlengine.BareShortId(out.UserId), memqlengine.BareShortId(owner), "the accepted owner invitation did not make the invitee the owner")
+	if !byLetter {
+		require.Equal(t, c.clientOwner, memqlengine.BareShortId(owner), "a link handed the account on")
+		return
+	}
+	require.Equal(t, person, memqlengine.BareShortId(owner), "the accepted owner invitation did not make the invitee the owner")
 	var kept, origin string
 	require.NoError(t, c.db.QueryRowContext(context.Background(),
 		`SELECT payload->>'organizationRole', payload->>'origin' FROM "MemoryNodes" WHERE id = ? ORDER BY "createdAt" DESC LIMIT 1`,

@@ -79,7 +79,13 @@ hours, then explicitly accepts using an existing or newly registered
 passkey. Only the acceptance changes the assignment. A canceled or expired
 link grants nothing. There can be one pending handoff at a time. An
 invitation whose email cannot be sent is withdrawn: the owner is told, the
-audit log keeps it, and the mail sender logs the reason. Account access hands
+audit log keeps it, and the mail sender logs the reason. Nobody gets either
+role while the link of an invitation is all that let them in
+([The page of an invitation](ASSISTANTS.md)): whoever had that link may be who
+answers. Inviting them and accepting are both refused with `address_not_shown`
+until they have signed in once by email or through the directory. That ends
+their passkeys from before, so they add one before they accept. An invitation
+that was sent already stays good meanwhile. Account access hands
 on client accounts only: its `transfer` answers `ownership_page_required` for
 the primary account, whoever asks.
 
@@ -93,8 +99,13 @@ operator and existing account ID. A role given in the organization leaves
 the person's instance role as it is, so its Organization Owner can give one
 to anybody on the instance, the Instance Owner included. An instance role gives
 nobody a place in the organization: not while they hold it, and not afterwards.
-Whoever loses one is there what the organization itself made them. Explicit
-business permissions and any additional application policy still apply.
+Whoever loses one is there what the organization itself made them. A Viewer of
+the organization reads its records and does not change them, whatever their
+instance role is, and the tools that count, list and move its records at once
+need a higher role there than a Viewer's. Explicit business permissions, given
+to a person or to their group, and any additional application policy still apply.
+A Viewer gives others only the permissions they hold in the organization
+themselves, unless their instance role is Admin or higher.
 
 While two people hold the two roles, only the Instance Owner makes a way to
 sign in as the Organization Owner, whatever that person's instance role is: a
@@ -104,6 +115,23 @@ and with `organization_owner_unreadable` when who the owner is could not be
 read. The Organization Owner's own are theirs to make as before. Suspending
 them, ending their sign-ins and changing their profile or instance role go by
 rank, as for everybody.
+
+A handover of either role ends what somebody else made earlier for whoever
+takes it over, together with the change of owner or not at all: each open link
+that adds a passkey, each badge and each recovery key. The audit log has an
+entry for each, with who made it. What they made for themselves stays, and so
+do their passkeys, also one that somebody else's link added. Whoever came by the
+link of an invitation has none of either from before they showed their address
+(above). A sign-in already made with a badge ends by itself, after an hour at the
+latest. An Instance Owner who is left without a recovery key gets one right after
+the handover, and when that fails, when Identity starts next.
+
+Whoever accepts reads 403 when the invitation is not good or not theirs, and 503
+with `ownership_not_changed` when something could not be read or stored: the role
+is where it was, and they can try again. When the commit gives an error, Identity
+looks what is stored before it answers. If it cannot tell, the answer is 503 with
+`ownership_uncertain`: look who holds the role before anybody tries again. The log
+of the node has the cause of both.
 
 The migration creates storage and changes no assignment. Do not replay the
 first-owner setup on a claimed installation. Run `make test` with a local
@@ -134,7 +162,9 @@ connection, run it again: it says when the roles are already separate. No
 request reaches it. Other nodes follow within a minute.
 
 Whoever opened the organization by their instance role keeps that role in it,
-recorded as the owner's approval. From then on the
+recorded as the owner's approval. Everybody else in it has the role there that
+their instance role names, and a Viewer's if theirs is one that was made on the
+instance, until the Organization Owner gives them another. From then on the
 [rules above](#independent-ownership) hold: a new operator needs a role in
 the organization to open its content. Work nobody is signed in for keeps
 running for the organization.

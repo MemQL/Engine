@@ -94,9 +94,16 @@ func (e *MemQLEngine) clientAccountRoles(ctx context.Context, userID string) map
 
 // Resolve the primary restriction in the same snapshot as client roles.
 // Keep self out of the client map and avoid another per-row account lookup.
+// The zero value is an account without an owner of its own, whose rows stay with
+// their tier. So whoever could not read which it is answers split, with no role.
+//
+// role is the place that the organization approved, which is what counts for somebody the boundary
+// judges. written is the one that is written down for them, however they came to it
+// (writtenPrimaryRole), and counts for everybody else. Whoever is suspended has neither, but that
+// they are a Viewer: their session may still be open, and they only look in it as before.
 type primaryAccess struct {
-	split bool
-	role  auth.AccountRole
+	split         bool
+	role, written auth.AccountRole
 }
 
 func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string) (map[string]auth.AccountRole, primaryAccess, error) {
@@ -150,7 +157,7 @@ func (e *MemQLEngine) callerAccountRoles(ctx context.Context) (map[string]auth.A
 	}
 	roles, primary, err := e.accountRolesForBoundary(ctx, ac.UserId)
 	most := highestPlaceOnCall(ctx)
-	primary.role = placeAtMost(primary.role, most)
+	primary.role, primary.written = placeAtMost(primary.role, most), placeAtMost(primary.written, most)
 	return placesAtMost(roles, most), primary, err
 }
 
@@ -246,7 +253,8 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 	if !found && primary == nil {
 		return out, nil
 	}
-	operator := auth.IsClusterOperator(auth.Role(stringFromAny(userPayload["role"])))
+	stored := auth.Role(stringFromAny(userPayload["role"]))
+	operator := auth.IsClusterOperator(stored)
 
 	// Authorization evidence: an account's status decides whether it places
 	// anybody, and its owner reference is the Owner's place.
@@ -255,13 +263,14 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		return nil, err
 	}
 	active := map[string]bool{}
+	var organization map[string]any
 	for _, row := range accounts {
 		id := BareShortId(row.ID)
 		p := accountRowPayload(row)
 		if id == "self" && primary != nil && boolFromAny(p["separateOwnership"]) {
-			primary.split = true
+			primary.split, organization = true, p
 			if found && p["status"] == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), userID) {
-				primary.role = auth.AccountOwner
+				primary.role, primary.written = auth.AccountOwner, auth.AccountOwner
 			}
 		}
 		if id == "" || id == "self" || stringFromAny(p["status"]) != "active" {
@@ -273,7 +282,7 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		}
 	}
 
-	if !found {
+	if !found && !primary.split {
 		return map[string]auth.AccountRole{}, nil
 	}
 	members, err := authorityMembershipsForUser(ctx, db, userID)
@@ -281,15 +290,25 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		return nil, err
 	}
 	if primary != nil && primary.split && primary.role == "" {
-		if role := approvedPrimaryRole(newestMembership(members, "acct-self", userID), userID); role != "" {
+		membership := newestMembership(members, "acct-self", userID)
+		role, written := approvedPrimaryRole(membership, userID), writtenPrimaryRole(organization, membership, userID, stored)
+		if !found {
+			if role = ""; written != auth.AccountViewer {
+				written = ""
+			}
+		}
+		if role != "" || written != "" {
 			group, ok, err := authorityRow(ctx, db, conceptIdentityGroup, "acct-self")
 			if err != nil {
 				return nil, err
 			}
 			if ok && accountOwnGroup(accountRowPayload(group), "self") {
-				primary.role = role
+				primary.role, primary.written = role, written
 			}
 		}
+	}
+	if !found {
+		return map[string]auth.AccountRole{}, nil
 	}
 	placed := map[string]auth.AccountRole{}
 	asked := map[string]bool{}

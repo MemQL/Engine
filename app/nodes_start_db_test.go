@@ -347,6 +347,8 @@ type freshInstance struct {
 	// signInHTTP and apiHTTP are where their HTTP servers listen, and apiStream
 	// where the API node serves its stream.
 	signInHTTP, apiHTTP, apiStream string
+	// logs is what each of the nodes wrote.
+	logs []*lockedBuffer
 }
 
 // startFreshInstance starts one, each node built by the builder its program's
@@ -387,19 +389,21 @@ func startFreshInstance(t *testing.T, ctx context.Context, why string, built ...
 	} {
 		t.Setenv(name, value)
 	}
+	i := &freshInstance{signInHTTP: loopbackAddress(t), apiHTTP: loopbackAddress(t)}
 	start := func(name string, build func(*slog.Logger, string, Overrides) *App) *App {
-		return startNode(t, ctx, name, func(logger *slog.Logger, version string, overrides Overrides) *App {
+		a, log := startNodeLogging(t, ctx, name, func(logger *slog.Logger, version string, overrides Overrides) *App {
 			a := build(logger, version, overrides)
 			for _, do := range built {
 				do(a)
 			}
 			return a
 		})
+		i.logs = append(i.logs, log)
+		return a
 	}
 
 	// THE SIGN-IN NODE. The node type comes from MEMQL_NODE_TYPE, because a
 	// test binary carries no build tag.
-	i := &freshInstance{signInHTTP: loopbackAddress(t), apiHTTP: loopbackAddress(t)}
 	nodeEnv(t, "identity", i.signInHTTP)
 	i.signIn = start("sign-in", buildSignInNode)
 
@@ -527,6 +531,13 @@ func enrolByLink(t *testing.T, ctx context.Context, owner *client.Connection, si
 	enrolmentCode := parameters.Get("code")
 	require.NotEmpty(t, enrolmentCode, "the link carries no code")
 
+	return addsAPasskey(t, signInHTTP, enrolmentCode)
+}
+
+// addsAPasskey has the person whom an enrolment's code is for make a passkey, and answers it
+// with their handle.
+func addsAPasskey(t *testing.T, signInHTTP, enrolmentCode string) (*nodesPasskey, string) {
+	t.Helper()
 	passkey := newNodesPasskey(t)
 	status, body := postToNode(t, signInHTTP, "/auth/webauthn/register/begin", "Enrolment "+enrolmentCode, map[string]string{})
 	require.Equal(t, http.StatusOK, status, string(body))

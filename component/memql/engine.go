@@ -94,6 +94,8 @@ type MemQLEngine struct {
 	cache                   *resultCache
 	eventBus                *events.Bus
 	serviceVersion          string
+	invitationPage          bool            // SetInvitationPage
+	builtinOutlasts         map[string]bool // by executor: IntegrationCapability.Outlasts
 	builtinExecutorHandlers map[string]builtinExecutorHandler
 	// builtinPreserveOrder lists the FQNs (integration.X.Y) whose
 	// handlers return pre-ordered slices. Populated alongside
@@ -1000,8 +1002,17 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	// a read-modify-write under a cross-replica lock must see what the
 	// previous holder committed, and this node's cache hears about that only
 	// through an asynchronous broadcast. Neither consulted nor filled.
+	//
+	// NOR when a part of the condition does not tell what it goes by
+	// (kindsOfAnswer): no write would drop the answer, and of a function the key
+	// says neither what it is asked nor all that its answer goes by.
 	useCache := e.cache != nil && len(plan.Mutations) == 0 && plan.Refine == nil && !FreshReadFromContext(ctx)
-	signature := e.planCacheSignature(ctx, plan)
+	// What the key is made with is what the answer is compared with before it is kept.
+	var kinds, goesBy kindReach
+	if useCache {
+		kinds, goesBy = e.kindsOfAnswer(ctx, plan)
+		useCache = !goesBy.every
+	}
 	fieldSignature := projectionSignature(plan.Fields, plan.ConceptFields, plan.Metadata)
 	// Resolve named shape reference to a compiled template.
 	if plan.ShapeTemplateName != "" && plan.ShapeTemplate == nil {
@@ -1028,7 +1039,7 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		if plan.After != nil {
 			cursorKey = strings.TrimSpace(*plan.After)
 		}
-		cacheKey = e.cacheKey(signature, effectiveTimestamp, limit, depth, sorter.signatureValue(), fieldSignature, shapeSignature, cursorKey)
+		cacheKey = e.cacheKey(e.planCacheSignature(ctx, plan, kinds), effectiveTimestamp, limit, depth, sorter.signatureValue(), fieldSignature, shapeSignature, cursorKey)
 		// Per-query hit/miss. Recorded HERE, on both
 		// branches of the same lookup, so the two series can never
 		// disagree about what counted as a cacheable read -- the
@@ -1106,14 +1117,14 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		result.setIncludeBundle(plan.IncludeBundle)
 	}
 
-	if useCache && result.Bundle != nil && !holdsWhatItsKeyDoesNotSay(plan, result.Bundle) {
+	if useCache && result.Bundle != nil && !holdsWhatItsKeyDoesNotSay(kinds, result.Bundle) {
 		if ttl := e.cacheTTLForBundle(result.Bundle, plan.CacheHints); ttl > 0 {
 			// Record the concept(s) this result depends on so a write to
 			// any of them evicts the key (via the cache.invalidate.*
 			// channel). Only cache when we can name at least one dependency
 			// concept -- an un-invalidatable cached result would go stale on
 			// the next write with no way to drop it.
-			deps := dependencyConceptsForResult(plan, result.Bundle)
+			deps := dependencyConceptsForResult(plan, result.Bundle, goesBy.names)
 			// Default-on: never default-cache a result that
 			// depends on a denylisted concept (auth/identity must read live).
 			// An EXPLICIT positive @cache(ttl=N) still wins -- the author
@@ -1139,29 +1150,30 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	return result, nil
 }
 
-// planCacheSignature renders the query half of the result-cache key.
+// planCacheSignature renders the query half of the result-cache key: the text of the
+// plan's condition, and before it what the answer goes by beyond that text.
 //
-// CORRECTNESS for default-on caching:
-// the canonical signature renders an actor reference identically for
-// every caller (the userId/role resolves later and never reaches the
-// signature). An owned query (`payload.ownerUserId == actor.userId`)
-// would otherwise collide across users and serve caller B caller A's
-// rows. When the plan depends on the actor, the resolved actor identity
-// is folded into the signature so each caller keys independently.
-// Actor-independent reads keep one shared key across callers.
+// An answer holds the rows of the plan and the rows those lead to, and the row gate
+// decides about each by the rule of its own kind. kinds is every kind with a part in
+// the answer (kindsOfAnswer), and a term is in the key when the condition or the rule of
+// one of those kinds asks for it (partsOfTheKey). Callers for whom all of them say the
+// same share one entry.
 //
-// ROW-AUTHZ: an enforced plan is actor-dependent BY CONSTRUCTION, so the
-// flag folds the caller in on its own rather than relying on the injected
-// node landing somewhere planReferencesActor happens to walk. That reliance
-// would be a cross-user leak: caching is default-on with a 60s TTL and a
-// `v1:identity:`-only denylist, and it is enforcement that creates the
-// divergence a shared key would then serve.
-func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) string {
+// THE ACTOR. The canonical text renders an actor reference identically for
+// every caller (the userId/role resolves later and never reaches the text), so
+// a plan that depends on the actor folds the resolved actor identity in. An
+// enforced plan says so by its flag, wherever the injected node landed in it. So
+// does every plan with a kind whose tier is not public: its rows are each caller's
+// own. For a connector and an anonymous visitor the row gate goes by a rule of its own,
+// which no term says, and a request with no actor is nobody's. So the keys of these
+// always say who asks (isPrincipal). All visitors are one actor and share their entries.
+func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan, kinds kindReach) string {
 	if plan == nil || plan.Root == nil {
 		return ""
 	}
 	signature := canonicalExpression(plan.Root)
-	if plan.RowAuthzInjected || plan.RowAuthzGated || plan.RowAuthzRelaxedForConnector || e.planReferencesActor(plan.Root) || planIsUnbound(plan) {
+	parts := e.partsOfTheKey(ctx, plan, kinds)
+	if parts.actor {
 		signature = "actor:" + actorCacheKeyComponent(ctx) + "\x1f" + signature
 	}
 	// A RANK TERM NEEDS MORE THAN THE ACTOR IN THE KEY.
@@ -1174,35 +1186,50 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// for the rest of the TTL -- stale in the direction of showing too
 	// much, which is the one direction this must never be stale in.
 	//
-	// Appended when the plan carries a rank term, and for a statement of no
-	// kind, whose rows ranks can decide about without a word of it in the
-	// plan. Every other read's key is byte-identical to one built without it.
-	if treeHasRankScope(plan.Root) || planIsUnbound(plan) {
+	// Appended when the plan carries a rank term, and when a rank decides for
+	// this caller about the rows of a kind that the answer leads to
+	// (aRankDecides). The roles of everybody are read for it, so no other read
+	// pays for it.
+	if parts.rank {
 		signature = "rank:" + e.rankScopeFor(ctx).fingerprint + "\x1f" + signature
 	}
 	// The account grant's fingerprint, on the same terms: adding somebody to
 	// a group changes what they may see without changing who they are, so a
 	// key built from the actor alone would serve them the plan resolved
 	// before they were a member -- for the rest of the TTL, and stale in the
-	// direction of showing too little. Appended only when the plan carries
-	// an account term, so every other read's key is byte-identical.
-	if treeHasAccountScope(plan.Root) {
+	// direction of showing too little. Appended when the plan or the rule of a
+	// kind in the answer carries an account term, whatever that term comes to
+	// for this caller today: it comes to something else with their next place.
+	if parts.account {
 		signature = "account:" + e.accountScopeFor(ctx).fingerprint + ":" + e.accountAccessFingerprint(ctx) + "\x1f" + signature
 		// The account-row arm (InAccount) lowers to the caller's own client
 		// accounts. A place given or removed changes that answer without
 		// changing who the caller is or writing the account concept, so the
-		// key carries a digest of the caller's account=role pairs. Only on a
-		// tree carrying that arm (reads of v1:accounts:account), so every other
-		// read's key stays byte-identical and pays no extra read; and absent
-		// for a caller the arm lowers to false for (clientAccountRolesFingerprint).
-		if treeHasAccountInRow(plan.Root) {
+		// key carries a digest of the caller's account=role pairs. Only for an
+		// answer that can hold a row of v1:accounts:account, whose rule alone
+		// has that arm; and absent for a caller the arm lowers to false for
+		// (clientAccountRolesFingerprint).
+		if parts.clientAccounts {
 			if digest := e.clientAccountRolesFingerprint(ctx); digest != "" {
 				signature = "clientAccounts:" + digest + "\x1f" + signature
 			}
 		}
 	}
-	if treeHasAccountScope(plan.Root) || planIsUnbound(plan) {
+	if parts.account {
 		signature = "organization:" + e.organizationAuthorizationFingerprint(ctx) + "\x1f" + signature
+	}
+	// WHO MADE A ROW is told to some callers and not to others, in a kind that is
+	// open to everybody (rowauthz_maker.go), and who is told changes with a right
+	// that is given or taken.
+	if parts.told {
+		signature = fmt.Sprintf("told:%t\x1f", mayReadPeople(ctx)) + signature
+	}
+	// A PLAN THAT DOES NOT TELL ITS KINDS, or that is over none, carries every
+	// term above. Rows with personal fields go by two facts more: whether the
+	// read is over a kind, and whether it is the server's own
+	// (rowAuthzPIIUnboundDenies).
+	if parts.everything {
+		signature = fmt.Sprintf("unbound:%t internal:%t\x1f", planIsUnbound(plan), auth.OriginFromContext(ctx).IsInternal()) + signature
 	}
 	// THE CLIENT BOUNDARY'S ANSWER (clientBoundaryFingerprint). Last, and on
 	// EVERY plan of a caller the boundary judges, bound or not and whatever it
@@ -1224,7 +1251,7 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// (client_boundary_cluster_owner.go), which needs no term of its own: its
 	// node lowers by whether the boundary judges the caller, which this term
 	// states by being there, by the role on the context, which the actor
-	// term carries on every read of a kind with a tier, and, on the owner
+	// term carries for every answer with a kind that has a tier, and, on the owner
 	// role's operator records, by whether the caller acts in the owner role by
 	// their stored role, which this term names: a demoted owner whose session
 	// still says owner keeps their id, their places and the actor term, and
@@ -1245,9 +1272,6 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan) s
 	// while it is in force for no kind, gets no term, so their keys carry
 	// nothing of the rule; two readers it binds share an entry wherever they
 	// would without it.
-	if keyedByWhoIsTold(plan) {
-		signature = fmt.Sprintf("told:%t\x1f", mayReadPeople(ctx)) + signature
-	}
 	if fp := e.unplacedFingerprint(ctx, plan.Root); fp != "" {
 		signature = "unplaced:" + fp + "\x1f" + signature
 	}
@@ -1279,23 +1303,15 @@ func badgeFingerprint(ctx context.Context) string {
 // planIsUnbound reports whether the plan resolved no declared concept
 // binding -- a raw client-supplied query string.
 //
-// It is a CACHE-KEY input because such a read is actor-dependent.
-// Neither other condition catches it: filter injection
-// resolves from plan.BoundConcept, so an unbound plan never sets
-// RowAuthzInjected, and the raw browse string
-// (`sort(paginate(concept==v1:identity:user, 200), ...)`) references no
-// actor for planReferencesActor to find. The row gate nonetheless drops
-// rows from it per caller, so without this term one caller's result is
-// cached and served to the next -- an admin's full user list handed to a
-// reader, which is the exact hole the gate exists to close, reopened one
-// layer up.
+// It is a CACHE-KEY input because such a read is actor-dependent beyond what
+// its condition and the rules of its kinds say. The row gate withholds a row
+// with personal fields from it, for everybody but the person themselves, an
+// owner or admin and the server's own reads (rowAuthzPIIUnboundDenies), and a
+// kind can have such fields and declare nothing. So the key of an unbound read
+// carries every term (partsOfTheKey).
 //
 // Keyed on boundness rather than on "does this query touch a PII concept",
-// deliberately. Answering the narrower question needs
-// extractConceptFromExpression, which is unreliable by construction -- it
-// answers "" for a top-level `||`, a negated concept, or a row named by id, so
-// a cache key resting on it would fail OPEN on precisely the spellings that
-// motivated the row gate. Boundness is a single field the planner already
+// deliberately. Boundness is a single field the planner already
 // computed. The cost is cache-key granularity on the raw-query surface, which
 // is the operator inspector path, not a hot path.
 func planIsUnbound(plan *QueryPlan) bool {
@@ -1993,6 +2009,11 @@ func (e *MemQLEngine) SetServiceVersion(version string) {
 	e.serviceVersion = strings.TrimSpace(version)
 }
 
+// SetInvitationPage says, before the node serves anybody, whether the sign-in node has the
+// page that the link of an invitation opens. Without it an account's managers read that
+// they can invite nobody (accountAccess).
+func (e *MemQLEngine) SetInvitationPage(there bool) { e.invitationPage = there }
+
 func (e *MemQLEngine) currentServiceVersion() string {
 	if e == nil {
 		return "dev"
@@ -2004,6 +2025,9 @@ func (e *MemQLEngine) currentServiceVersion() string {
 }
 
 func (e *MemQLEngine) database() *bun.DB {
+	if e == nil {
+		return nil
+	}
 	e.dbMu.RLock()
 	defer e.dbMu.RUnlock()
 

@@ -192,7 +192,7 @@ func (s *Store) createAuthSessionRow(ctx context.Context, in NewAuthSession) err
 	writeKVString(&b, "expiresAt", in.ExpiresAt, false)
 	writeKVString(&b, "clientId", in.ClientId, false)
 	b.WriteString(`)`)
-	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
+	if err := s.letIn(ctx, b.String()); err != nil {
 		return fmt.Errorf("identity.store: create auth session: %w", err)
 	}
 	return nil

@@ -24,15 +24,22 @@ func (e *MemQLEngine) RegisterIntegration(provider IntegrationProvider) error {
 
 	// Inject each capability handler into the dispatch map and record
 	// its PreserveOrder flag so the dispatch path can stamp monotonic
-	// timestamps when the handler returns a pre-ordered slice.
+	// timestamps when the handler returns a pre-ordered slice, and its
+	// Outlasts flag so that the dispatch path asks about its caller.
 	if e.builtinPreserveOrder == nil {
 		e.builtinPreserveOrder = make(map[string]bool)
+	}
+	if e.builtinOutlasts == nil {
+		e.builtinOutlasts = make(map[string]bool)
 	}
 	for _, cap := range provider.Capabilities() {
 		fqn := qualifiedCapabilityName(provider.IntegrationName(), cap.Name)
 		e.builtinExecutorHandlers[fqn] = cap.Handler
 		if cap.PreserveOrder {
 			e.builtinPreserveOrder[fqn] = true
+		}
+		if cap.Outlasts {
+			e.builtinOutlasts[fqn] = true
 		}
 	}
 

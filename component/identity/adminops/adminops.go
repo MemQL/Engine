@@ -126,6 +126,14 @@ type Result struct {
 	// refusal, and a surface showing it must show it ONCE.
 	InvitationURL string
 
+	// InvitationID and InvitationExpiresAt are of the invitation that was issued.
+	// InvitationGiven is who has its link when InvitationURL is empty because the answer
+	// must not have it: "email" for whom it is for, or "page" for the person who approved
+	// it (person_invitation.go).
+	InvitationID        string
+	InvitationExpiresAt time.Time
+	InvitationGiven     string
+
 	// InvitationEmailSent reports whether the invitation email actually left
 	// the process, set by IssueUserInvitation (memql#4584).
 	//
@@ -217,6 +225,15 @@ type Service struct {
 	// *identity.Store; the interface is the seam a unit test fills without a
 	// database (access_request_account_test.go).
 	AccessRequests AccessRequestStore
+	// Approvals is what people approved for their assistants, for InvitePerson. Without it no
+	// assistant invites anybody.
+	Approvals ApprovalStore
+	// Holders says who has an address on the instance already, for InvitePerson. Without it
+	// nobody is invited: they might not be able to accept.
+	Holders AddressHolders
+	// InvitationPage is whether the sign-in node has the page that the link of an invitation
+	// opens. Without it InvitePerson invites nobody: the link would lead nowhere.
+	InvitationPage bool
 	// Engine executes the DSL. Required.
 	Engine identity.EngineExecutor
 	// Audit receives one event per call, refusals included. Required in
@@ -401,19 +418,34 @@ func (s *Service) authorizeAdmission(ctx context.Context, verb string, detail ma
 // or kept from them beside it, so the two never answer one caller differently. A call with
 // the server's origin is asked here alone.
 //
-// The refusal names the right, and has the code that a declaration's has.
+// The refusal names the right, and has the code that a declaration's has. Where it could not
+// be read whether they hold it, nobody says that they do not: they are told to try again, and
+// the event records a failure.
 func (s *Service) authorizeChange(ctx context.Context, verb string, detail map[string]any) (actor, Result, bool) {
 	act, refusal, resolved := s.resolvedCaller(ctx, detail)
 	if !resolved {
 		return actor{}, refusal, false
 	}
-	subject, _ := auth.SubjectFromContext(ctx)
-	if !auth.CapableFor(ctx, subject, auth.VerbUpdate, auth.ResourcePrincipal) {
-		return actor{}, s.refuse(ctx, CodePermissionDenied, "admin_auth_forbidden", act, "", "", detail,
-			identity.AuditOutcomeBlocked, memqlengine.CodeCapabilityNotHeld, fmt.Sprintf(
-				"identity admin: %s requires `%s` on `%s`, which you do not hold", verb, auth.VerbUpdate, auth.ResourcePrincipal)), false
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	subject, _ := auth.SubjectFromContext(asking)
+	held := auth.CapableFor(asking, subject, auth.VerbUpdate, auth.ResourcePrincipal)
+	unread := failures.Err()
+	auth.NoteReadFailure(ctx, unread)
+	if held {
+		return act, Result{}, true
 	}
-	return act, Result{}, true
+	if unread != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("identity admin: the caller's rights could not be read; nothing was changed",
+				slog.String("operation", verb), slog.String("error", unread.Error()))
+		}
+		return actor{}, s.refuse(ctx, CodeUnavailable, "admin_auth_forbidden", act, "", "", detail,
+			identity.AuditOutcomeFailure, "access_unavailable", fmt.Sprintf(
+				"identity admin: whether you hold `%s` on `%s` could not be read just now; try again", auth.VerbUpdate, auth.ResourcePrincipal)), false
+	}
+	return actor{}, s.refuse(ctx, CodePermissionDenied, "admin_auth_forbidden", act, "", "", detail,
+		identity.AuditOutcomeBlocked, memqlengine.CodeCapabilityNotHeld, fmt.Sprintf(
+			"identity admin: %s requires `%s` on `%s`, which you do not hold", verb, auth.VerbUpdate, auth.ResourcePrincipal)), false
 }
 
 // resolvedCaller is who calls, or the refusal of a call that nobody is behind.
@@ -640,6 +672,13 @@ func (s *Service) emit(
 	targetType := ""
 	if targetID != "" {
 		targetType = "user"
+	} else if invitationID, _ := detail["invitationId"].(string); invitationID != "" {
+		// Nobody is behind an invitation yet, so the event is about the invitation.
+		targetType, targetID = "invitation", invitationID
+	}
+	if targetID == "" && targetEmail == "" {
+		// Whoever may not invite at all is refused before the address is looked at.
+		targetEmail, _ = detail["email"].(string)
 	}
 	s.Audit.Log(ctx, identity.AuditEvent{
 		OccurredAt:    s.Now(),
@@ -673,6 +712,14 @@ func (s *Service) finish(
 	message string,
 	runErr error,
 ) Result {
+	if errors.Is(runErr, memqlengine.ErrOwnAddressNotShown) {
+		// The engine's answer to whoever asks, and no failure of the write.
+		refusal := memqlengine.ErrOwnAddressNotShown
+		result := fail(refusal.Status, s.emit(ctx, category, action, act, targetID, targetEmail, detail,
+			identity.AuditOutcomeBlocked, refusal.Code), "identity admin: "+refusal.Sentence)
+		result.Reason = refusal.Code
+		return result
+	}
 	if runErr != nil {
 		if s.Logger != nil {
 			s.Logger.Warn("identity admin write failed",
@@ -792,15 +839,29 @@ func (s *Service) SetUserRole(ctx context.Context, userId, role string) Result {
 	// MayAssignRole is the same function invitation issue calls, which is the
 	// point: two seams assign a role, and two implementations of a rule this
 	// shape do not stay in step.
-	if refusal := auth.MayAssignRole(
+	var unread error
+	refused := auth.MayAssignRole(
 		auth.UserContext{ID: act.userID, Role: act.role},
 		auth.AssignOnReRole,
 		userID, user.Role, newRole,
-		func(accountId string) bool { return s.targetIsAccountMember(ctx, userID, accountId) },
-	); refusal != auth.AssignAllowed {
+		func(accountId string) (member bool) {
+			member, unread = s.targetIsAccountMember(ctx, userID, accountId)
+			return member
+		},
+	)
+	if unread != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("identity admin: whether a person is a member of the role's account could not be read; nothing was changed",
+				slog.String("userId", userID), slog.String("error", unread.Error()))
+		}
+		return s.refuse(ctx, CodeUnavailable, "user_role_changed",
+			act, userID, user.PrimaryEmail, detail, identity.AuditOutcomeFailure, "membership_read_failed",
+			"identity admin: whether that person is a member of the role's account could not be read just now, so nothing was changed; try again")
+	}
+	if refused != auth.AssignAllowed {
 		return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_role_changed",
-			act, userID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, string(refusal)),
-			"identity admin: "+auth.AssignRefusalSentence(refusal, act.role, newRole))
+			act, userID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, string(refused)),
+			"identity admin: "+auth.AssignRefusalSentence(refused, act.role, newRole))
 	}
 
 	user.Role = newRole
@@ -1204,6 +1265,10 @@ type userRow struct {
 	// carry is a field the next admin edit silently resets.
 	SharedMailbox bool
 	SignInPolicy  string
+
+	// AddressNotShown is whether the link of an invitation is all that let them in. It is
+	// read, and never written back with the row either.
+	AddressNotShown bool
 }
 
 // userById reads one active person by id.
@@ -1284,7 +1349,8 @@ func (s *Service) readUser(ctx context.Context, query string) (*userRow, error) 
 		// the field existed carries nothing, and the safe reading of a missing
 		// policy is the permissive one -- treating absence as passkey_only
 		// would lock out every account that predates the field.
-		SignInPolicy: str("signInPolicy"),
+		SignInPolicy:    str("signInPolicy"),
+		AddressNotShown: str("letInBy") != "" && str("addressShownAt") == "",
 	}, nil
 }
 
@@ -1486,24 +1552,30 @@ func signInPolicyOrDefault(policy string) string {
 // account groups of memql#5165, and the constant made every one of them a role
 // nobody could hold.
 //
-// EVERY UNREADABLE ANSWER IS "NO". A scoped role granted to somebody outside
-// its organization is the exact failure the scoped-role rule exists to
-// prevent, and "we could
-// not check" is not a reason to skip the check: the refusal names
-// `target_not_a_member_of_the_scope`, which an operator can act on.
-func (s *Service) targetIsAccountMember(ctx context.Context, userID string, accountID string) bool {
+// NOBODY GETS THE ROLE ON AN UNCHECKED MEMBERSHIP. A scoped role granted to
+// somebody outside its organization is the exact failure the scoped-role rule
+// exists to prevent, and "we could not check" is not a reason to skip the
+// check. It is no "no" either: `target_not_a_member_of_the_scope` is a refusal
+// an operator can act on, and it is for somebody who was read to be no member.
+// So a read that failed is returned, and whoever changes the role is told to
+// try again. The engine leaves out a group or a membership of which it could
+// not read whether it may be shown, and notes why, so this listens for that. A
+// membership that was read stands.
+func (s *Service) targetIsAccountMember(ctx context.Context, userID string, accountID string) (bool, error) {
 	userID = memqlengine.BareShortId(strings.TrimSpace(userID))
 	accountID = memqlengine.BareShortId(strings.TrimSpace(accountID))
 	if userID == "" || accountID == "" {
-		return false
+		return false, nil
 	}
+	reading, failures := auth.ContextHearingReadFailures(ctx)
+	defer func() { auth.NoteReadFailure(ctx, failures.Err()) }()
 	// groupsForAccount and membersOfGroup are read under internal origin, as
 	// groupByID reads a group: the caller already passed `authorize`.
-	internal := auth.ContextWithInternalOrigin(ctx)
+	internal := auth.ContextWithInternalOrigin(reading)
 	res, err := s.Engine.Execute(internal,
 		fmt.Sprintf(`query groupsForAccount(accountId: %s)`, langparser.QuoteString(accountID)))
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, g := range memqlengine.MaterializeRows(res) {
 		groupID := memqlengine.BareShortId(rowString(g, "id"))
@@ -1514,14 +1586,14 @@ func (s *Service) targetIsAccountMember(ctx context.Context, userID string, acco
 		members, err := s.Engine.Execute(internal,
 			fmt.Sprintf(`query membersOfGroup(groupId: %s)`, langparser.QuoteString(groupID)))
 		if err != nil {
-			return false
+			return false, err
 		}
 		for _, m := range memqlengine.MaterializeRows(members) {
 			if rowString(m, "status") == "active" &&
 				memqlengine.BareShortId(rowString(m, "userId")) == userID {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, failures.Err()
 }

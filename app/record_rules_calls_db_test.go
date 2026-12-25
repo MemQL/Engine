@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/integrations/groups"
 )
@@ -103,6 +107,7 @@ var answersOnly = []aLine{
 	{managers, "a client's people are for the managers of its account", updates("a client's account", "archiveGroup", "createGroup", "groupApps", "groupMembers", "members", "revokeInvitation", "updateGroup")},
 	{staff + ", " + managers, "whoever manages the account that it is about", []string{
 		"accounts.accountAccess", "identity.groupArchive", "identity.groupCreate", "identity.groupMemberAdd", "identity.groupUpdate",
+		"identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck",
 	}},
 	{staff + ", " + managers + ", user, client's member", "whoever is in the account that it is about", []string{"accounts.accountSwitch", "identity.groupMemberRemove"}},
 	{"user", "whoever is in the account and does not own it, and whoever looks after the instance is there by their role", updates("the instance's own account", "leave")},
@@ -134,7 +139,7 @@ var notWithABadge = []aLine{
 			"accounts.accountlessPlace", "identity.cancelUserDeletion", "identity.configureSelfAccount", "identity.groupArchive",
 			"identity.groupArchiveForAccount", "identity.groupCreate", "identity.groupEnsureForAccount", "identity.groupEnsureOperatorMembership",
 			"identity.groupMemberAdd", "identity.groupMemberRemove", "identity.groupUpdate", "identity.revokeUserSession",
-			"identity.setUserDisplayName", "identity.transferRowOwnership", "rbac.grantRevoke", "rbac.grantSet", "rbac.roleCreate",
+			"identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck", "identity.setUserDisplayName", "identity.transferRowOwnership", "rbac.grantRevoke", "rbac.grantSet", "rbac.roleCreate",
 			"rbac.roleDeactivate", "rbac.roleUpdate",
 		})},
 	{why: "it is about the session that somebody has signed in to", calls: []string{"accounts.accountSwitch", "accounts.myAccounts"}},
@@ -201,6 +206,7 @@ var refusesItself = regexp.MustCompile(`this client account has not added you|th
 	`you can manage only roles below your own|only an owner can transfer ownership|only the primary owner or a primary developer assigns client apps|` +
 	`only the cluster's owner can withdraw an owner invitation|only the cluster's owner places people|this needs you in that account as its owner or a developer|` +
 	`ownership_page_required|transfer ownership before leaving the account|this person does not belong to the group|you are not in that account|add people through an account invitation first|group_capability_missing|group_member_rank_not_below_caller|group_self_add_refused|` +
+	`role_cannot_admit|role_not_by_link|invitation_not_found|` +
 	`access_caller_not_permitted|requires internal origin|requires a cluster owner|is a cluster-owner action|is owner-only|only the engine's own|target_outranks_caller|` +
 	`role_not_authorized|role_rank_not_below_caller|role_grant_not_held|role_held_above_caller|person_session_required|` +
 	`grant_caller_not_permitted|grant_capability_not_held|grant_subject_outranks_caller|grant_self|grant_client_not_managed`)
@@ -534,6 +540,7 @@ func TestWhatElseAClientCallsKeepsToTheRules(t *testing.T) {
 		return
 	}
 	r := newRecordRules(t)
+	r.emailsInvitations(t)
 	r.arrange(t)
 	r.everybody(func(p *rulePerson) { p.everyRoute(t, "query currentUser()") }) // a session gets its account when somebody first asks
 	r.writesDown(t)
@@ -566,6 +573,22 @@ func TestWhatElseAClientCallsKeepsToTheRules(t *testing.T) {
 		}
 	}
 	assert.Equal(t, part.Of, there, "a node has other calls than the engine that they were counted on")
+}
+
+// emailsInvitations gives the node what personInvite needs to invite anybody from their
+// own session, and what no instance has yet: something that sends the email. So the rules
+// are asked, and not only whether there is a way to hand the link over.
+func (r *recordRules) emailsInvitations(t *testing.T) {
+	t.Helper()
+	engine := r.app.engine
+	admin, err := adminops.New(&adminops.Service{
+		Engine: engine, Logger: r.app.Logger, InvitationPage: true, Holders: &identity.Store{Engine: engine}, RegistrationPolicy: r.app.registrationPolicy,
+		Audit:               &identity.SlogAuditLogger{Logger: r.app.Logger, DB: &identity.EngineAuditSink{Engine: engine, Logger: r.app.Logger}},
+		IdentityBaseURL:     func(context.Context) string { return "https://identity.example.test" },
+		SendInvitationEmail: func(context.Context, adminops.InvitationEmail) error { return nil },
+	})
+	require.NoError(t, err)
+	engine.IntegrationByName("identity").(interface{ UseAdminService(*adminops.Service) }).UseAdminService(admin)
 }
 
 // calling is one logic or builtin that everybody calls, for one of the things it does.
@@ -831,9 +854,10 @@ func (c *calling) holdsTo(t *testing.T, p *rulePerson, statement string, one cha
 
 // isAbout says whether an entry in the trail is about what the statement names, the person
 // whose session that is, or a row that the call has written. An address in it is that
-// person's, or where it is not about a person, somebody's whom the statement names. An entry
-// that names nothing is about nothing, and the one about a conflict that somebody left out
-// names the row in its detail.
+// person's, or where it is not about a person, somebody's whom the statement names, or one
+// that is written in it, as whom somebody invites has no row yet. An entry that names
+// nothing is about nothing, and the one about a conflict that somebody left out names the
+// row in its detail.
 func (c *calling) isAbout(statement string, entry change, all []change) bool {
 	named := func(id string) bool {
 		id = memqlengine.BareShortId(id)
@@ -848,6 +872,9 @@ func (c *calling) isAbout(statement string, entry change, all []change) bool {
 	email, _ := entry.is["targetEmail"].(string)
 	who := personKind + ":" + memqlengine.BareShortId(target)
 	about, theirs := named(target), email == "" || c.held[who] != nil && c.held[who].at("primaryEmail") == email
+	if written := email != "" && strings.Contains(statement, strconv.Quote(email)); written && c.held[who] == nil {
+		about, theirs = about || target == "", true
+	}
 	for id, row := range c.held {
 		switch row.kind.Name {
 		case sessionKind:

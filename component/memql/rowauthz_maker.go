@@ -27,7 +27,6 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
-	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
@@ -109,23 +108,6 @@ func (c compiledExpression) goesByWhoMade() bool {
 // goesByWhoMade reports whether the order compares who made a row.
 func (c *compiledSort) goesByWhoMade() bool {
 	return c != nil && slices.ContainsFunc(c.fields, func(field compiledSortField) bool { return field.kind == sortFieldCreatedBy })
-}
-
-// AN ANSWER THAT IS KEPT for the next reader (planCacheSignature) is one for those
-// who are told and another for those who are not, and who is told changes with a
-// right that is given or taken. So the key says which it is, for a plan that names
-// a kind that is open to everybody and for one that names no kind and can reach
-// any. A relationship can lead any other plan to such a row, and that answer is
-// not kept.
-
-func keyedByWhoIsTold(plan *QueryPlan) bool {
-	keyed := planIsUnbound(plan) || openToEverybody(plan.BoundConcept)
-	collectConceptLiterals(plan.Root, func(concept string) { keyed = keyed || openToEverybody(concept) })
-	return keyed
-}
-
-func holdsWhatItsKeyDoesNotSay(plan *QueryPlan, bundle *memqlv1.GraphBundle) bool {
-	return !keyedByWhoIsTold(plan) && slices.ContainsFunc(bundle.GetNodes(), func(node *memqlv1.MemoryNode) bool { return openToEverybody(node.GetConcept()) })
 }
 
 // SubscriptionTellsWhoMade reports whether the event of a change to a row of this

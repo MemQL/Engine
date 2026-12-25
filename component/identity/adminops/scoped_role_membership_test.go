@@ -3,13 +3,16 @@ package adminops
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/component/identity"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
@@ -84,7 +87,13 @@ func installScopedCatalog(t *testing.T) {
 type membershipEngine struct {
 	groups  []map[string]any
 	members []map[string]any
+	// readErr is what the reads of groups and of their members answer. Where failing says how
+	// a query begins, it is the answer to that one alone.
 	readErr error
+	failing string
+	// unread is how the query begins whose rows are left out, since it could not be read
+	// whether they may be shown. The engine notes that, and answers without them.
+	unread  string
 	queries []string
 	clientAnswers
 }
@@ -101,9 +110,13 @@ func (e *membershipEngine) Execute(ctx context.Context, q string) (*memqlengine.
 			"displayName": "Target Person", "active": true,
 		}), nil
 	case strings.HasPrefix(q, "query groupById"), strings.HasPrefix(q, "query groupsForAccount"), strings.HasPrefix(q, "query membersOfGroup"):
-		if e.readErr != nil {
+		if e.readErr != nil && strings.HasPrefix(q, e.failing) {
 			return nil, e.readErr
 		}
+	}
+	if e.unread != "" && strings.HasPrefix(q, e.unread) {
+		auth.NoteReadFailure(ctx, errRightsUnread)
+		return shapedRows(), nil
 	}
 	switch {
 	case strings.HasPrefix(q, "query groupById"):
@@ -215,8 +228,9 @@ func refusedForMembership(audit *capturingAudit) bool {
 // cases that once reached the membership rule are refused before it: one that
 // names no organization at all (it carried no group), and one into another
 // organization (a role scoped to org-a is not a role of org-b). The rule is
-// still the one that refuses an organization's group that is archived or
-// cannot be read.
+// still the one that refuses an organization's group that is archived. Of a
+// group that cannot be read nobody knows whether it is one of the
+// organization's: the invitation ends there, and says so.
 func TestAnInvitationNamesAScopedRoleOnlyWithAGroupOfItsOrganization(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -255,12 +269,18 @@ func TestAnInvitationNamesAScopedRoleOnlyWithAGroupOfItsOrganization(t *testing.
 		{
 			name: "the group cannot be read", role: "org-moderator",
 			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "active")},
-			carries: []string{"acct-org-a"}, readErr: errors.New("database unavailable"), refused: string(auth.AssignNotAMember),
+			carries: []string{"acct-org-a"}, readErr: errors.New("database unavailable"), refused: "group_read_failed",
 		},
 		{
 			// The clause runs for a scoped role only: a global role is
 			// unaffected and still needs no group.
 			name: "a global role needs no group", role: "reader", account: "self",
+		},
+		{
+			// The groups that it carries are read all the same.
+			name: "a global role, and the group cannot be read", role: "reader",
+			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "active")},
+			carries: []string{"acct-org-a"}, readErr: errors.New("database unavailable"), refused: "group_read_failed",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -295,12 +315,15 @@ func TestAnInvitationNamesAScopedRoleOnlyWithAGroupOfItsOrganization(t *testing.
 // requireRefusedFor: the invitation was refused for reason, with the code that
 // reason carries, and nothing was written. The membership rule's refusal is
 // PERMISSION_DENIED; naming no organization, or another one, is a request the
-// caller can correct.
+// caller can correct; a read that failed is no fault of theirs.
 func requireRefusedFor(t *testing.T, name string, res Result, eng *membershipEngine, audit *capturingAudit, reason string) {
 	t.Helper()
 	code := int32(CodeInvalidArgument)
-	if reason == string(auth.AssignNotAMember) {
+	switch reason {
+	case string(auth.AssignNotAMember):
 		code = CodePermissionDenied
+	case "group_read_failed":
+		code = CodeUnavailable
 	}
 	if res.OK || res.Code != code {
 		t.Fatalf("%s: got ok=%v code=%d %q, want code %d", name, res.OK, res.Code, res.ErrorMessage, code)
@@ -314,6 +337,55 @@ func requireRefusedFor(t *testing.T, name string, res Result, eng *membershipEng
 	}
 	if eng.wrote("mutation") {
 		t.Fatalf("%s: refused and still wrote: %v", name, eng.queries)
+	}
+}
+
+// NOBODY HAS FOUND OUT THAT THEY ARE NO MEMBER while the group cannot be read, or whether the
+// inviter may be shown it. Each of these asks whether the group is one of the role's
+// organization before anything else reads it, and each says that it could not be read, and to
+// try again: nobody is invited, a request stays as it is, and the event records a failure. Why
+// it could not be read stands in the log, and not in the answer.
+func TestAnInvitationWithAScopedRoleSaysThatItsGroupCouldNotBeRead(t *testing.T) {
+	for name, ask := range map[string]func(*Service, context.Context) Result{
+		"into the role's organization": func(s *Service, ctx context.Context) Result {
+			return s.IssueUserInvitation(ctx, UserInvitation{Email: "invitee@example.test", Role: "org-moderator", AccountId: "org-a"})
+		},
+		"into the primary account": func(s *Service, ctx context.Context) Result {
+			return s.IssueUserInvitation(ctx, UserInvitation{Email: "invitee@example.test", Role: "org-moderator", AccountId: "self", GroupIds: []string{"acct-org-a"}})
+		},
+		"by approving an access request": func(s *Service, ctx context.Context) Result {
+			return s.ReviewAccessRequest(ctx, AccessRequestReview{RequestID: "req-1", Decision: "approve", Role: "org-moderator", AccountId: "org-a"})
+		},
+	} {
+		for what, eng := range map[string]*membershipEngine{
+			"the group":                           {readErr: errRightsUnread},
+			"whether the inviter may be shown it": {unread: "query groupById("},
+		} {
+			t.Run(name+", unread is "+what, func(t *testing.T) {
+				installScopedCatalog(t)
+				eng.groups = []map[string]any{group("acct-org-a", "org-a", "account", "active")}
+				svc, audit := newMembershipService(t, eng)
+				var logged strings.Builder
+				svc.Logger = slog.New(slog.NewTextHandler(&logged, nil))
+				svc.AccessRequests = &pendingRequests{row: identity.AccessRequestRow{ID: "req-1", Email: "kit@example.test", Name: "Kit", Status: "pending"}}
+				asking, failures := auth.ContextHearingReadFailures(ctxAs(auth.RoleOwner))
+
+				res := ask(svc, asking)
+
+				require.False(t, res.OK)
+				require.Equal(t, "identity admin: the group could not be read just now, so nobody was invited; try again", res.ErrorMessage)
+				require.Equal(t, int32(CodeUnavailable), res.Code)
+				require.Equal(t, "group_read_failed", res.Reason, "what an app goes by")
+				require.Len(t, audit.events, 1)
+				require.Equal(t, []any{"user_invitation_issued", identity.AuditOutcomeFailure, "group_read_failed"},
+					[]any{audit.events[0].Action, audit.events[0].Outcome, audit.events[0].FailureReason})
+				require.False(t, eng.wrote("mutation"), "written: %v", eng.queries)
+				require.Contains(t, logged.String(), errRightsUnread.Error())
+				if eng.unread != "" {
+					require.ErrorIs(t, failures.Err(), errRightsUnread, "whoever listens to the call")
+				}
+			})
+		}
 	}
 }
 
@@ -360,13 +432,21 @@ func TestADeveloperInvitesAClientIntoTheirOrganization(t *testing.T) {
 // membership in an ACTIVE group of the role's organization, the same answer
 // the groups integration gives before a delegated administrator may manage a
 // person (requireOrganizationTarget).
+//
+// NOBODY GETS THE ROLE WHILE THAT CANNOT BE READ, and nobody is told that they
+// are no member: whoever changes the role is told to try again. A membership
+// that was read stands, whatever else could not be.
 func TestARoleChangeGivesAScopedRoleOnlyToAMemberOfItsOrganization(t *testing.T) {
+	both := []map[string]any{group("moderators", "org-a", "custom", "active"), group("acct-org-a", "org-a", "account", "active")}
 	for _, tc := range []struct {
 		name    string
 		groups  []map[string]any
 		members []map[string]any
 		readErr error
+		failing string
+		unread  string
 		refused bool
+		waits   bool
 	}{
 		{
 			name:    "they are an active member of the organization's group",
@@ -407,17 +487,60 @@ func TestARoleChangeGivesAScopedRoleOnlyToAMemberOfItsOrganization(t *testing.T)
 			name:    "membership cannot be read",
 			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "active")},
 			members: []map[string]any{membership("acct-org-a", "target", "active")},
-			readErr: errors.New("database unavailable"),
-			refused: true,
+			readErr: errRightsUnread,
+			waits:   true,
+		},
+		{
+			name:    "the organization's group can be read, and who is in it cannot",
+			groups:  []map[string]any{group("acct-org-a", "org-a", "account", "active")},
+			members: []map[string]any{membership("acct-org-a", "target", "active")},
+			readErr: errRightsUnread,
+			failing: "query membersOfGroup(",
+			waits:   true,
+		},
+		{
+			name:    "it cannot be read which groups the organization has",
+			groups:  both,
+			members: []map[string]any{membership("acct-org-a", "target", "active")},
+			unread:  "query groupsForAccount(",
+			waits:   true,
+		},
+		{
+			name:    "it cannot be read who is in a group of the organization",
+			groups:  both,
+			members: []map[string]any{membership("moderators", "target", "active")},
+			unread:  `query membersOfGroup(groupId: "moderators")`,
+			waits:   true,
+		},
+		{
+			name:    "they are in one of its groups, and it cannot be read who is in another",
+			groups:  both,
+			members: []map[string]any{membership("acct-org-a", "target", "active")},
+			unread:  `query membersOfGroup(groupId: "moderators")`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			installScopedCatalog(t)
-			eng := &membershipEngine{groups: tc.groups, members: tc.members, readErr: tc.readErr}
+			eng := &membershipEngine{groups: tc.groups, members: tc.members, readErr: tc.readErr, failing: tc.failing, unread: tc.unread}
 			svc, audit := newMembershipService(t, eng)
+			asking, failures := auth.ContextHearingReadFailures(ctxAs(auth.RoleOwner))
 
-			res := svc.SetUserRole(ctxAs(auth.RoleOwner), "v1:identity:user:target", "org-moderator")
+			res := svc.SetUserRole(asking, "v1:identity:user:target", "org-moderator")
 
+			if tc.unread != "" {
+				require.ErrorIs(t, failures.Err(), errRightsUnread, "whoever listens to the call")
+			}
+			if tc.waits {
+				require.False(t, res.OK)
+				require.Equal(t, "identity admin: whether that person is a member of the role's account could not be read just now, so nothing was changed; try again", res.ErrorMessage)
+				require.Equal(t, int32(CodeUnavailable), res.Code)
+				require.Equal(t, "membership_read_failed", res.Reason, "what an app goes by")
+				require.Len(t, audit.events, 1)
+				require.Equal(t, []any{"user_role_changed", identity.AuditOutcomeFailure, "membership_read_failed"},
+					[]any{audit.events[0].Action, audit.events[0].Outcome, audit.events[0].FailureReason})
+				require.False(t, eng.wrote("mutation"), "written: %v", eng.queries)
+				return
+			}
 			if tc.refused {
 				if res.OK || res.Code != CodePermissionDenied {
 					t.Fatalf("%s: got ok=%v code=%d %q, want PERMISSION_DENIED", tc.name, res.OK, res.Code, res.ErrorMessage)

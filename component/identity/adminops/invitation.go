@@ -43,8 +43,10 @@ package adminops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"strings"
 	"time"
@@ -53,12 +55,15 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/invitation"
 	"github.com/MemQL/Engine/component/identity/registration"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // UserInvitation is the issue request.
 type UserInvitation struct {
 	// A review records its decision before the credential leaves the process.
 	beforeDelivery func(invitationID string) error
+	// handover is set when the answer must not have the link (person_invitation.go).
+	handover *handover
 	// Email is the address the invitation authorizes to register.
 	Email string
 	// Role is the cluster role the recipient lands with. Empty means the
@@ -103,6 +108,9 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	role := strings.ToLower(strings.TrimSpace(in.Role))
 	detail := map[string]any{"email": email, "role": role}
+	if in.handover != nil {
+		maps.Copy(detail, in.handover.noted)
+	}
 
 	// THE SHARED-MAILBOX SIGNAL IS RECORDED HERE AND STAMPED ELSEWHERE
 	// (memql#4304). An invitation creates no user row -- the row is minted
@@ -132,14 +140,31 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	act, role, groupIDs := named.act, named.role, named.groupIDs
 	scoped, scopedRole := named.byAccountRole, named.actorRole
 	detail["role"] = role
+	// Whoever came by the link of an invitation themselves invites nobody until they have
+	// shown their address (component/memql, address_not_shown.go). The engine stores no
+	// invitation of theirs. Asked here, it uses no approval up and says nothing of the
+	// address, and whoever only asks (CheckInvitation) is told it too. Where it cannot be
+	// read they are not refused: they try again, as with an account that cannot be read.
+	inviter, err := s.userById(ctx, act.userID)
+	if err != nil {
+		if s.Logger != nil {
+			s.Logger.Warn("identity admin: whether whoever invites has shown their address could not be read; nobody was invited",
+				slog.String("inviter", act.userID), slog.String("error", err.Error()))
+		}
+		return s.refuse(ctx, CodeUnavailable, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeFailure, reasonAccountUnread,
+			"identity admin: whether you have shown your address could not be read just now, so nobody was invited; try again")
+	}
+	if inviter != nil && inviter.AddressNotShown {
+		return s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email, detail, "", memql.ErrOwnAddressNotShown)
+	}
 	if email == "" {
-		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-			act, "", "", detail, identity.AuditOutcomeFailure, "missing_email"),
+		return s.refuse(ctx, CodeInvalidArgument, "user_invitation_issued",
+			act, "", "", detail, identity.AuditOutcomeFailure, "missing_email",
 			"identity admin: an email address is required")
 	}
 	if !strings.Contains(email, "@") {
-		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-			act, "", email, detail, identity.AuditOutcomeFailure, "malformed_email"),
+		return s.refuse(ctx, CodeInvalidArgument, "user_invitation_issued",
+			act, "", email, detail, identity.AuditOutcomeFailure, "malformed_email",
 			"identity admin: "+email+" is not an email address")
 	}
 	// A NEW OWNER IS SOMEBODY NEW, asked once the address is known to be one.
@@ -165,8 +190,8 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	}
 	detail["registrationMode"] = mode
 	if mode == string(identity.RegistrationModeDomainRestricted) && !domainAllowed(email, domains) {
-		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-			act, "", email, detail, identity.AuditOutcomeBlocked, "domain_not_allowed"),
+		return s.refuse(ctx, CodeInvalidArgument, "user_invitation_issued",
+			act, "", email, detail, identity.AuditOutcomeBlocked, "domain_not_allowed",
 			"identity admin: this cluster only admits addresses at "+strings.Join(domains, ", ")+
 				", so an invitation for "+email+" could not be redeemed")
 	}
@@ -179,20 +204,15 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	}
 	groups, refusalReason, groupErr := s.validateInvitationGroups(ctx, groupIDs, inviterRank, role, named.accountID, named.ownerOf)
 	if groupErr != nil {
-		outcome := identity.AuditOutcomeBlocked
+		if refusalReason == "" {
+			return s.groupReadFailed(ctx, act, email, detail, groupErr)
+		}
 		code := int32(CodeInvalidArgument)
 		if refusalReason == "invitee_rank_not_below_inviter" || refusalReason == "client_invitation_refused" {
 			code = CodePermissionDenied
 		}
-		if refusalReason == "" {
-			// An engine failure rather than a refusal: nothing the caller
-			// did is wrong, so it is reported as a failure and not a block.
-			outcome = identity.AuditOutcomeFailure
-			refusalReason = "group_read_failed"
-			code = CodeInternal
-		}
-		return fail(code, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-			act, "", email, detail, outcome, refusalReason), groupErr.Error())
+		return s.refuse(ctx, code, "user_invitation_issued",
+			act, "", email, detail, identity.AuditOutcomeBlocked, refusalReason, groupErr.Error())
 	}
 	if len(groups.ids) > 0 {
 		detail["groupIds"] = groups.ids
@@ -208,14 +228,36 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		// Refused BEFORE the row is written, for the reason IssueEnrolmentLink
 		// gives: minting a token whose link cannot be composed leaves a live
 		// credential in the database that nobody can use and nobody knows about.
-		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-			act, "", email, detail, identity.AuditOutcomeFailure, "identity_base_url_unusable"), baseErr)
+		return s.refuse(ctx, CodeInvalidArgument, "user_invitation_issued",
+			act, "", email, detail, identity.AuditOutcomeFailure, "identity_base_url_unusable", baseErr)
 	}
 
 	ttl := invitation.ClampTTL(time.Duration(in.TTLSeconds) * time.Second)
 	expiresAt := s.Now().Add(ttl)
 	detail["expiresAt"] = expiresAt.Format(time.RFC3339Nano)
 	detail["ttlSeconds"] = int(ttl / time.Second)
+
+	// The last things before the invitation is made, so that no refusal uses an approval up.
+	// One does: whoever may not see everybody on the instance learns that an address is
+	// somebody's at the price of the approval (refuseHolder), so one touch asks about one.
+	if in.handover != nil {
+		first := func() (Result, bool) {
+			return s.refuseHolder(ctx, act, email, rowAccount, detail, in.handover.checks)
+		}
+		then := func() (Result, bool) { return s.useApproval(ctx, act, email, detail, in.handover.approval) }
+		if rowAccount != primaryAccountID {
+			first, then = then, first
+		}
+		if refusal, refused := first(); refused {
+			return refusal
+		}
+		if refusal, refused := then(); refused {
+			return refusal
+		}
+		if in.handover.checks {
+			return Result{OK: true}
+		}
+	}
 
 	plain, hash, err := invitation.Mint()
 	if err != nil {
@@ -333,7 +375,12 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		}
 		sendErr := s.SendInvitationEmail(ctx, mail)
 		if sendErr != nil {
-			emailErr = sendErr.Error()
+			// The sender's text may have the message in it, and with that the link.
+			emailErr = strings.ReplaceAll(sendErr.Error(), plain, "...")
+			if in.handover != nil {
+				// Here nobody may have the link, and the message may be in there encoded.
+				emailErr = "the email could not be sent"
+			}
 			detail["emailDelivered"] = false
 			// The provider's own text, not a fixed token: an operator
 			// diagnosing this needs to know whether Graph refused the
@@ -372,6 +419,22 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	case emailSent:
 		deliveryState = "sent"
 	}
+	given := givenByEmail
+	if in.handover != nil && !emailSent {
+		// The answer does not have the link, so somebody else has to. When nobody does, the
+		// invitation is one that nobody can accept.
+		leaveErr := errors.New("it was not emailed")
+		if in.handover.approval != nil {
+			leaveErr = s.Approvals.LeaveApprovalLink(ctx, in.handover.approval, identity.ApprovalLink{URL: link, For: email, Until: expiresAt})
+		}
+		if leaveErr != nil {
+			_, revokeErr := s.Engine.Execute(writeCtx, fmt.Sprintf(`mutation revokeUserInvitation(invitationId: %s)`, quote(invitationID)))
+			detail["calledOff"] = revokeErr == nil
+			return s.refuse(ctx, CodeFailedPrecondition, "user_invitation_issued", act, "", email, detail,
+				identity.AuditOutcomeFailure, reasonNotDelivered, "identity admin: nobody got the link of the invitation, so it was called off: "+leaveErr.Error())
+		}
+		given, deliveryState = givenOnPage, givenOnPage
+	}
 	deliveryQ := fmt.Sprintf(
 		`mutation recordUserInvitationDelivery(invitationId: %s, deliveryState: %s, deliveryError: %s)`,
 		quote(invitationID), quote(deliveryState), quote(emailErr),
@@ -399,10 +462,18 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		message = "Invitation issued and emailed to " + email +
 			". The link is also shown here once, in case you need to send it yourself."
 	}
+	if in.handover != nil {
+		message, detail["given"] = "Invitation issued.", given
+	}
 
 	res := s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email,
 		detail, message, nil)
-	res.InvitationURL = link
+	if in.handover != nil {
+		res.InvitationGiven = given
+	} else {
+		res.InvitationURL = link
+	}
+	res.InvitationID, res.InvitationExpiresAt = invitationID, expiresAt
 	res.RegistrationMode = mode
 	res.InvitationEmailSent = emailSent
 	res.InvitationEmailError = emailErr
@@ -431,24 +502,33 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 // THE MEMBERSHIP A SCOPED ROLE NEEDS is the invitation's own: there is
 // no principal to look up, and accepting makes the recipient a member of every
 // group the invitation carries. So a scoped role is issuable exactly when one
-// of those groups is an active group of its organization.
+// of those groups is an active group of its organization. While one of them
+// cannot be read, that is what the inviter is told (groupReadFailed), and not
+// that the recipient is no member.
 //
 // Two callers, one rule: IssueUserInvitation for a client account's
 // scoped role, and decideAccountInvitation for the primary account, which asks
 // it before the roster (account_role_invitation.go says why).
 func (s *Service) refuseClusterRole(ctx context.Context, act actor, email, role string, groupIDs []string, detail map[string]any) (Result, bool) {
 	if !auth.IsValidRole(auth.Role(role)) {
-		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-			act, "", email, detail, identity.AuditOutcomeFailure, "unknown_role"),
+		return s.refuse(ctx, CodeInvalidArgument, "user_invitation_issued",
+			act, "", email, detail, identity.AuditOutcomeFailure, "unknown_role",
 			"identity admin: "+role+" is not a cluster role"), true
 	}
 	inviterSlug := auth.Role(strings.ToLower(strings.TrimSpace(string(act.role))))
+	var unread error
 	refusal := auth.MayAssignRole(
 		auth.UserContext{ID: act.userID, Role: inviterSlug},
 		auth.AssignOnInvitation,
 		"", "", role,
-		func(accountID string) bool { return s.invitationJoinsAccount(ctx, groupIDs, accountID) },
+		func(accountID string) (joins bool) {
+			joins, unread = s.invitationJoinsAccount(ctx, groupIDs, accountID)
+			return joins
+		},
 	)
+	if unread != nil {
+		return s.groupReadFailed(ctx, act, email, detail, unread), true
+	}
 	if refusal == auth.AssignAllowed {
 		return Result{}, false
 	}
@@ -460,9 +540,19 @@ func (s *Service) refuseClusterRole(ctx context.Context, act actor, email, role 
 	if refusal == auth.AssignAboveCaller || refusal == auth.AssignAuthorityBeyond {
 		reason = "role_above_inviter"
 	}
-	return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_issued",
-		act, "", email, detail, identity.AuditOutcomeBlocked, reason),
+	return s.refuse(ctx, CodePermissionDenied, "user_invitation_issued",
+		act, "", email, detail, identity.AuditOutcomeBlocked, reason,
 		"identity admin: "+auth.AssignRefusalSentence(refusal, inviterSlug, role)), true
+}
+
+// groupReadFailed answers an invitation for which a group could not be read, or
+// who manages a group's account (errGroupUnread, errManagersUnread). An engine
+// failure rather than a refusal: nothing the caller did is wrong, so it is
+// reported as a failure and not a block, and they are told to try again.
+func (s *Service) groupReadFailed(ctx context.Context, act actor, email string, detail map[string]any, unread error) Result {
+	return s.refuse(ctx, CodeUnavailable, "user_invitation_issued",
+		act, "", email, detail, identity.AuditOutcomeFailure, "group_read_failed",
+		"identity admin: "+unread.Error()+", so nobody was invited; try again")
 }
 
 // RevokeUserInvitation kills an unaccepted invitation before its TTL runs out.
@@ -479,8 +569,8 @@ func (s *Service) RevokeUserInvitation(ctx context.Context, invitationID string)
 		return refusal
 	}
 	if invitationID == "" {
-		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryAdmin, "user_invitation_revoked",
-			act, "", "", detail, identity.AuditOutcomeFailure, "missing_invitation_id"),
+		return s.refuse(ctx, CodeInvalidArgument, "user_invitation_revoked",
+			act, "", "", detail, identity.AuditOutcomeFailure, "missing_invitation_id",
 			"identity admin: invitationId is required")
 	}
 	// AN OWNER INVITATION IS THE PRIMARY OWNER'S TO WITHDRAW: anybody else
@@ -551,12 +641,16 @@ func (s *Service) invitationBaseURL(ctx context.Context) (string, string) {
 // The parameter is `code`, as it is in the link that adds a passkey
 // (enrolmentURL).
 //
-// Nothing in this repository serves /invitation. The token in the link is what
-// a sign-in letter for the invited address is asked for with (`invitationId` at
-// POST /auth/magic-link). Completing such a letter spends the invitation
-// (magiclink.Verifier.Finish), and nothing here completes one either: Finish is
-// called for the owner's claim alone (magiclink.OwnerClaim), which takes no
-// letter of an invitation.
+// /invitation is a page of the sign-in node, wherever an assistant may connect
+// to the instance (web.On). There the person who has the link accepts it, and it
+// goes on until they have a passkey (component/identity/invitation/page.go).
+//
+// An invitation to look after the instance, or to own an account, is not accepted
+// there. The token in its link is what a sign-in letter for the invited address is
+// asked for with (`invitationId` at POST /auth/magic-link). Completing such a
+// letter spends the invitation (magiclink.Verifier.Finish), and nothing here
+// completes one: Finish is called for the owner's claim alone
+// (magiclink.OwnerClaim), which takes no letter of an invitation.
 func invitationURL(base, plainToken string) string {
 	return base + "/invitation?code=" + url.QueryEscape(plainToken)
 }

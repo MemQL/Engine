@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -444,6 +447,95 @@ func TestGrantEnforcementNegativeControlRoleOnlyResolver(t *testing.T) {
 	if got := gateOutcomes(t, eng, rankActorCtx(member, auth.RoleWriter)); got != (grantOutcome{}) {
 		t.Fatalf("with no grant source the gates still admitted a member by grant: %+v -- "+
 			"something other than CapableFor is answering", got)
+	}
+}
+
+// NO GRANT NAMES AN ID THAT THE SERVER MADE UP, which is why none is read for one
+// (auth.DecideFor). Nobody can be stored under such an id, and a grant for one is refused to
+// whoever writes it: the server's own code, with its mutation or without, and the seed of an
+// app. One for a person and one for a group are written in each of these ways.
+func TestNoGrantNamesAnIdThatTheServerMadeUp(t *testing.T) {
+	type subject struct {
+		kind, id string
+		may      bool
+	}
+	subjects := []subject{
+		{auth.SubjectKindUser, "ana", true},
+		{auth.SubjectKindUser, conceptIdentityUser + ":ben", true},
+		{auth.SubjectKindGroup, "ops", true},
+	}
+	madeUp := []string{auth.SystemActor("sweep").UserId, auth.OperatorSubject, auth.ConnectorActor("mirror").UserId, auth.AnonymousUserId}
+	for _, id := range madeUp {
+		subjects = append(subjects, subject{auth.SubjectKindUser, id, false}, subject{auth.SubjectKindUser, conceptIdentityUser + ":" + id, false})
+	}
+	var seeds strings.Builder
+	for i, s := range subjects {
+		fmt.Fprintf(&seeds, "seed grant seeded%d { id: \"seed-%d\" subjectKind: %q subjectId: %q verb: \"read\" resourceType: \"app:first\" effect: \"deny\" }\n", i, i, s.kind, s.id)
+	}
+	before := concept.All()
+	t.Cleanup(func() { concept.ReplaceAll(before) })
+	registerPack(t, "grantseeds", map[string]string{
+		"seeds.memql": seeds.String(),
+		"mutations.memql": `use rbac.concepts.{ grant }
+
+/// Write a grant as a seed of this app says it.
+@serverOnly
+mutation grant createGrant {
+  args {
+    grantId       string!
+    subjectKind   enum("user", "group")!
+    subjectId     string!
+    verb          string!
+    resourceType  string!
+    effect        enum("allow", "deny")!
+  }
+  insert {
+    accept { subjectKind, subjectId, verb, resourceType, effect }
+    stamp {
+      id:     args.grantId
+      active: true
+    }
+  }
+}
+`,
+	})
+	eng, db, _ := readMergeTestEngine(t)
+	stored := func(kind, id string) bool {
+		t.Helper()
+		there, err := db.NewSelect().Table("MemoryNodes").Where("concept = ? AND id = ?", kind, kind+":"+id).Exists(context.Background())
+		require.NoError(t, err)
+		return there
+	}
+
+	for _, id := range madeUp {
+		_, err := eng.Execute(groupSeedCtx(), fmt.Sprintf(`insert("%[1]s", id="%[1]s:%[2]s", payload={"displayName":"Nobody","primaryEmail":"nobody@example.test","role":"reader","active":true})`, conceptIdentityUser, id))
+		assert.Error(t, err, "a person under the id %s", id)
+		assert.False(t, stored(conceptIdentityUser, id), "there is a person whose id is %s", id)
+	}
+	for way, write := range map[string]func(i int, s subject) (string, error){
+		"the mutation": func(i int, s subject) (string, error) {
+			_, err := eng.Execute(groupSeedCtx(), fmt.Sprintf(`mutation writeGrant(grantId: "mutation-%d", subjectKind: %q, subjectId: %q, verb: "read", resourceType: "app:first", effect: "deny")`, i, s.kind, s.id))
+			return fmt.Sprintf("mutation-%d", i), err
+		},
+		"a bare insert": func(i int, s subject) (string, error) {
+			_, err := eng.Execute(groupSeedCtx(), fmt.Sprintf(`insert("%s", id="insert-%d", payload={"subjectKind":%q,"subjectId":%q,"verb":"read","resourceType":"app:first","effect":"deny","active":true})`, conceptRbacGrant, i, s.kind, s.id))
+			return fmt.Sprintf("insert-%d", i), err
+		},
+		"a seed": func(i int, _ subject) (string, error) {
+			def, found := eng.Seeds().Get(fmt.Sprintf("seeded%d", i))
+			require.True(t, found, "the seed of an app")
+			return fmt.Sprintf("seed-%d", i), eng.SeedMaterializer().materializeGlobal(context.Background(), def)
+		},
+	} {
+		for i, s := range subjects {
+			id, err := write(i, s)
+			if s.may {
+				assert.NoError(t, err, "%s, for the %s %s", way, s.kind, s.id)
+			} else {
+				assert.ErrorContains(t, err, "a grant names a person or a group", "%s, for %s", way, s.id)
+			}
+			assert.Equal(t, s.may, stored(conceptRbacGrant, id), "%s, for %s: whether it is stored", way, s.id)
+		}
 	}
 }
 

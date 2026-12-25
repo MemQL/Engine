@@ -38,10 +38,10 @@ const (
 var mayChange = map[string][]string{
 	personKind:     {"displayName", "role", "revocationEpoch", "deletionScheduledAt"},
 	sessionKind:    {"revokedAt", "revokedReason"},
-	invitationKind: {"active", "status", "respondedAt"},
+	invitationKind: {"accountId", "active", "status", "respondedAt"},
 	clientAccount:  {"accessRevision", "ownerUserId", "allowedApps"},
 	groupKind:      {"name", "description", "status", "archivedAt", "allowedApps"},
-	membershipKind: {"accountId", "status", "organizationRole", "allowedApps", "addedBy", "clientApprovedBy", "removedAt", "removedBy"},
+	membershipKind: {"accountId", "status", "origin", "organizationRole", "allowedApps", "addedBy", "clientApprovedBy", "removedAt", "removedBy"},
 	roleKind:       {"name", "description", "rank", "accountId", "active"},
 	rightKind:      {"active"},
 	grantKind:      {"active", "effect", "grantedBy"},
@@ -173,6 +173,11 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 			return ""
 		}
 		user, before, after := person(is, "userId"), placeIn(was), placeIn(is)
+		if was != nil && text(was, "origin") != text(is, "origin") && !(text(is, "origin") == "transfer" && slices.ContainsFunc(all, func(one change) bool {
+			return one.kind == clientAccount && memqlengine.BareShortId(one.id) == account && person(one.was, "ownerUserId") == user && person(one.is, "ownerUserId") != user
+		})) {
+			return "how somebody came to a place is said anew only of an owner whose account goes to somebody else"
+		}
 		mine := r.place(p.user, account)
 		comes := text(is, "status") == "active" && text(was, "status") != "active" && r.place(user, account) == 0
 		switch {
@@ -190,9 +195,29 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 		return ""
 
 	case invitationKind:
+		if was == nil {
+			account, as := memqlengine.BareShortId(text(is, "accountId")), auth.AccountRoleRank(auth.AccountRole(text(is, "accountRole")))
+			switch {
+			case name != "identity.personInvite":
+				return "nobody is invited this way"
+			case person(is, "inviterId") != p.user:
+				return "it says that somebody else invites them"
+			case as == 0 || as == auth.AccountRoleRank(auth.AccountOwner):
+				return "nobody becomes the owner of an account this way"
+			case !r.manages(p, account):
+				return "they do not manage that account"
+			case p.role != "owner" && as >= r.place(p.user, account) && account != primaryAccount:
+				return "that place is not below theirs"
+			case account != primaryAccount && text(is, "inviteeRole") != "viewer":
+				return "a client's person only looks here"
+			case account == primaryAccount && (r.ranks[text(is, "inviteeRole")] == 0 || r.ranks[text(is, "inviteeRole")] >= r.ranks[p.role]):
+				return "that role is not below theirs"
+			}
+			return ""
+		}
 		switch {
-		case was == nil:
-			return "nobody is invited this way"
+		case memqlengine.BareShortId(text(was, "accountId")) != memqlengine.BareShortId(text(is, "accountId")): // it is stored in the long form
+			return "it goes to another account"
 		case text(was, "accountRole") == string(auth.AccountOwner) && p.role != "owner":
 			return "the invitation of an owner is the instance's owner's to withdraw"
 		case !r.manages(p, memqlengine.BareShortId(text(was, "accountId"))):

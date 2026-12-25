@@ -470,5 +470,5 @@ func connectedTo(t *testing.T, app *App) *replica {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 	return &replica{conn: conn, standingNode: &standingNode{app: app, db: app.BunDB(),
-		store: &identity.Store{Engine: app.engine, Logger: app.Logger, DirectDB: func() *sql.DB { return app.BunDB().DB }}}}
+		store: &identity.Store{Engine: app.engine, Logger: app.Logger, DirectDB: func() *sql.DB { return app.BunDB().DB }, GateDB: app.gateDBGetter()}}}
 }

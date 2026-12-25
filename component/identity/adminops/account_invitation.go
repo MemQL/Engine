@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -39,6 +40,10 @@ type accountRoster struct {
 	// ownerInvitationPending says the account already has an owner invitation
 	// waiting for its invitee.
 	ownerInvitationPending bool
+	// revision is what a change of the account has to name.
+	revision string
+	// invitations are the open ones that the account's managers may withdraw.
+	invitations map[string]bool
 	// groups are the account's own groups, for a reader the roster shows them
 	// to (its managers and the primary owner); empty for anybody else.
 	groups map[string]bool
@@ -79,19 +84,33 @@ func (s *Service) accountRoster(ctx context.Context, accountID string) (accountR
 		actorRole:              auth.AccountRole(rowString(state, "actorRole")),
 		canReplaceOwner:        state["canReplaceOwner"] == true,
 		ownerInvitationPending: state["ownerInvitationPending"] == true,
-		groups:                 map[string]bool{},
+		groups:                 idsOf(state["groups"]),
+		revision:               rowString(state, "revision"),
+		invitations:            idsOf(state["invitations"]),
 	}
 	if roster.accountID != memql.BareShortId(accountID) {
 		return accountRoster{}, s.accountUnread(accountID, errors.New("the engine answered about another account"))
 	}
-	if groups, ok := state["groups"].([]any); ok {
-		for _, raw := range groups {
-			if g, ok := raw.(map[string]any); ok {
-				roster.groups[memql.BareShortId(rowString(g, "id"))] = true
-			}
+	return roster, nil
+}
+
+// refusedAccount is whether an account's roster was refused: the caller is not of the account,
+// or it is closed. Any other error is that it could not be read, which says nothing of the
+// caller and nothing of what the account has.
+func refusedAccount(err error) bool {
+	return err != nil && (strings.HasPrefix(err.Error(), "account_access_refused") || strings.HasPrefix(err.Error(), "account_unavailable"))
+}
+
+// idsOf is the ids of a list of a roster's.
+func idsOf(list any) map[string]bool {
+	ids := map[string]bool{}
+	rows, _ := list.([]any)
+	for _, raw := range rows {
+		if row, ok := raw.(map[string]any); ok {
+			ids[memql.BareShortId(rowString(row, "id"))] = true
 		}
 	}
-	return roster, nil
+	return ids
 }
 
 // accountUnread is errAccountUnread, with why in the log.

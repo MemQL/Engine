@@ -24,11 +24,12 @@ import (
 // id and role, and memos nothing else has filled, so their memberships and
 // grants are read now, for them.
 //
-// A READ THAT FAILED IS AN ERROR, never a revision. The resolver answers a
-// gate from what it could read when a read fails, on purpose; a revision
-// computed that way would be a wrong one, and the next good read would move it
-// back. So the reads run under a holder (auth.ContextWithReadFailures), and
-// anything the holder heard is returned instead.
+// A READ THAT FAILED IS AN ERROR, never a revision. For a gate a right that
+// could not be read is not held (auth.CapableFor), which says nothing about the
+// person; a revision computed that way would be a wrong one, and the next good
+// read would move it back. So the reads run under a holder
+// (auth.ContextWithReadFailures), and anything the holder heard is returned
+// instead.
 //
 // NO GRANT RESOLUTION IS AN ERROR TOO. Without a grant source the resolver
 // answers from roles alone, and a revision blind to grants would not move when

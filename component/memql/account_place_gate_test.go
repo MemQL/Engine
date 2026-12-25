@@ -27,7 +27,7 @@ import (
 var (
 	placeReaders = []string{"role", "inAccount", "rowRole", "manager", "assignedApps", "appsInPlace", "clientAccountRoles",
 		"accountRolesForBoundary", "readClientAccountRoles", "readAccountRoles", "InClientAccount",
-		"membershipPlace", "membershipAccountRole", "approvedPrimaryRole"}
+		"membershipPlace", "membershipAccountRole", "approvedPrimaryRole", "writtenPrimaryRole"}
 	callersPlaceReaders = []string{"callerAccountRoles", "readCallerAccountRoles", "placeOnCall", "asker"}
 )
 
@@ -60,6 +60,7 @@ var whosePlace = map[string]string{
 	"accountAccessState.planOwnerChange":            "whoever is to own the account, and whoever does",
 	"MemQLEngine.writePlacement":                    "whom the primary owner places, in a session of their own",
 	"issuerMayPlace":                                "whoever wrote an invitation",
+	"accountAccessState.mayInvite":                  "whoever wrote an invitation, and whoever asks in a session of their own",
 	"MemQLEngine.installOwnership":                  "each of the primary account's people",
 	"accountAccessWriter.keepRoles":                 "each of the primary account's people",
 	"accountAccessState.managesWithoutInstanceRole": "each of the primary account's people",
@@ -72,6 +73,7 @@ var callersRows = map[string]string{
 	"MemQLEngine.readCallerAccountRoles":   "it takes what counts of it",
 	"MemQLEngine.accountHierarchyDecision": "it asks for the apps of the place that counts",
 	"MemQLEngine.resolveDeveloperPeers":    "whoever the rows make a Developer is one there at every terminal, which only ever shows them less",
+	"MemQLEngine.looksOnly":                "whom the rows make a Viewer, and the role on the call says what a badge may do besides",
 }
 
 // answersByTheCallers is each function that goes by what counts of the caller's own place, and the

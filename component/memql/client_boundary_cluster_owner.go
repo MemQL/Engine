@@ -188,6 +188,8 @@ func treeHasClusterOwnerArm(expr ExpressionNode) bool {
 // context, whose arm is false whatever this answers, for a caller the
 // boundary does not judge, and on an operator record for a caller who acts in
 // the owner role by their stored role (ownerKeepsOperatorRecord);
+// the constant false for a caller to whom the primary account is somebody
+// else's (allowedSet.primary), or for whom that could not be read;
 // otherwise "the row records no client account". It reads nothing the
 // boundary has not read for the request, and nothing at all for a caller who
 // is not a cluster owner, but the owner role's stored role on an operator

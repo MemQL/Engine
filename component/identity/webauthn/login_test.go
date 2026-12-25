@@ -144,7 +144,7 @@ func TestATouchIsKeptUnderWhatItIsFor(t *testing.T) {
 	}
 	touches := []OAuthContext{anApproval}
 	for _, purpose := range []string{"connections", "later", "approval", CeremonyLogin, CeremonyRegister, "ownership"} {
-		touches = append(touches, OAuthContext{Purpose: purpose})
+		touches = append(touches, OAuthContext{Purpose: purpose}, OAuthContext{Purpose: purpose, Request: "r1"})
 	}
 	for _, touch := range touches {
 		c, kept := keepingCeremony(t)
@@ -203,8 +203,10 @@ func TestATouchWithAnyFurtherFieldIsOfNoKind(t *testing.T) {
 			require.Equal(t, "approval", name, "an approval with %q", holds)
 		case slices.Equal(holds, []string{"Purpose"}):
 			require.Equal(t, "purpose:something", name)
+		case slices.Equal(holds, []string{"Purpose", "Request"}):
+			require.Equal(t, "request:something", name)
 		default:
-			require.NotContains(t, []string{CeremonyLogin, "approval", "purpose:something"}, name,
+			require.NotContains(t, []string{CeremonyLogin, "approval", "purpose:something", "request:something"}, name,
 				"a touch with %q: a node that does not know one of them would finish the rest", holds)
 		}
 	}
@@ -221,6 +223,8 @@ func TestATouchUnderAnotherNameIsRefused(t *testing.T) {
 		"a sign-in, as an approval":                   {Ceremony: anApproval.ceremony(), OAuth: aSignIn},
 		"a sign-in for no client, as a purpose":       {Ceremony: connections.ceremony()},
 		"one purpose, as another":                     {Ceremony: OAuthContext{Purpose: "later"}.ceremony(), OAuth: connections},
+		"an answer to a request, without the request": {Ceremony: OAuthContext{Purpose: "approve", Request: "r1"}.ceremony(), OAuth: OAuthContext{Purpose: "approve"}},
+		"a purpose, as an answer to a request":        {Ceremony: OAuthContext{Purpose: "approve"}.ceremony(), OAuth: OAuthContext{Purpose: "approve", Request: "r1"}},
 		"what is left of an approval that held more":  {Ceremony: "other", OAuth: anApproval},
 		"a name that this node does not know":         {Ceremony: "later", OAuth: aSignIn},
 		"the same, with nothing that this node knows": {Ceremony: "later"},

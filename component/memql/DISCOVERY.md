@@ -37,7 +37,9 @@ What writes, a mutation or a logic, is told to a role that may create data. Two
 mutations are told to a role that only reads as well. With
 `scheduleMyAccountDeletion` whoever is signed in as themselves and may read the
 cluster's data asks for the deletion of their own account, and with
-`cancelMyScheduledDeletion` they call it off.
+`cancelMyScheduledDeletion` they call it off. Somebody who came by the link of an
+invitation and has not shown their address yet is told of both as well, and is
+refused the first one with `address_not_shown`.
 
 A mutation over a kind that the cluster's owner alone writes
 (`@rowAuthz(clusterOwner)`) is told to the owner alone, because no row decides

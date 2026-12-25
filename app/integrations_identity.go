@@ -13,6 +13,7 @@ import (
 	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/authactivity"
 	"github.com/MemQL/Engine/component/identity/devicecode"
+	"github.com/MemQL/Engine/component/identity/enrolment"
 	httpidentity "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/component/identity/invitation"
 	"github.com/MemQL/Engine/component/identity/magiclink"
@@ -37,6 +38,7 @@ func (a *App) identityStore() *identity.Store {
 			}
 			return bdb.DB
 		},
+		GateDB: a.gateDBGetter(),
 	}
 }
 
@@ -217,6 +219,11 @@ func (a *App) integrationsIdentity() {
 		AccountAcceptable: placer.accountInvitationAcceptable,
 		PlaceInAccount:    placer.placeInAccount,
 	}
+	// The page that an invitation's link opens accepts it by the same rules. Whoever has
+	// the link has not shown that the address is theirs, so nothing places them by it.
+	invitationPage := &invitation.Page{AcceptDeps: invitationSeams, Cfg: cfg, AccountName: a.engine.AccountInvitationAccountName}
+	invitationPage.Store, invitationPage.Enrolments = store, &enrolment.Store{Engine: a.engine, Logger: a.Logger}
+	invitationPage.PlaceInGroups = placer.placeInvitedGroups
 	mlVerifier := &magiclink.Verifier{
 		// A magic-link first sign-in is VERIFIED by the flow: the link was
 		// sent to the address and the person holding it just followed it.
@@ -291,6 +298,8 @@ func (a *App) integrationsIdentity() {
 		// The standing read's access revision, resolved by this node's engine,
 		// which puts grant resolution in place when it starts.
 		Access: a.engine,
+		// What accepts an invitation on the page of its link.
+		Invitations: invitationPage,
 		// Where a person may let an assistant work: the accounts the engine
 		// says they are in, the list every client shows them.
 		Accounts: a.accountChoices,
@@ -326,9 +335,10 @@ func (a *App) integrationsIdentity() {
 		a.Dependencies = append(a.Dependencies, life)
 	}
 	svc.SetHTTPMounter(httpSrv)
-	// The pages an assistant sends a person to, and a tool on the person's own
-	// computer. They mount nothing where there is no web address to sign in at.
-	svc.SetWebMounter(&web.Server{Cfg: cfg, Doors: identity.Doors(), Logger: a.Logger})
+	// The pages an assistant or a device sends a person to, and a tool on the
+	// person's own computer. They mount nothing where there is no web address to
+	// sign in at.
+	svc.SetWebMounter(&web.Server{Cfg: cfg, Doors: identity.Doors(), Store: store, Invitations: invitationPage, EmailSignInAt: browserOrigin, Logger: a.Logger})
 
 	// Personal access tokens. They live under the v1:identity:identity
 	// concept (the api_key variant); the pat package wraps the engine with
@@ -375,6 +385,8 @@ func (a *App) integrationsIdentity() {
 	a.ensureOwnerRecoveryKey(context.Background(), store)
 
 	a.startAuthActivityRetention(cfg)
+	go a.sweepApprovalRequests(context.Background(), store)
+	go a.sweepApprovalLinks(context.Background(), store)
 }
 
 // accountChoices is the engine's list of a person's accounts, as an assistant's
@@ -423,6 +435,24 @@ func (a *App) startAuthActivityRetention(cfg identity.Config) {
 	a.Logger.Info("identity: authActivity retention armed",
 		"retention_days", int(cfg.AuthActivityRetention.Hours()/24),
 		"component", identity.ComponentName)
+}
+
+// sweepApprovalRequests deletes what people were asked to approve a day after it
+// ended, once now and then every hour. What a request says has names in it, and
+// nobody has a use for it by then: the audit trail keeps who answered.
+//
+// A job of the node's for startAuthActivityRetention's reasons. Every replica runs
+// it, and two at once delete the same rows.
+func (a *App) sweepApprovalRequests(ctx context.Context, store *identity.Store) {
+	for next := time.Tick(time.Hour); ; <-next {
+		if deleted, err := store.SweepApprovalRequests(ctx, time.Now().Add(-identity.ApprovalRequestKept)); err != nil {
+			a.Logger.Warn("identity: approval request sweep failed", "error", err, "component", identity.ComponentName)
+		} else {
+			// Also when there was nothing to delete, so that a sweep that runs can be told
+			// from one that does not.
+			a.Logger.Info("identity: approval request sweep", "deleted", deleted, "component", identity.ComponentName)
+		}
+	}
 }
 
 // ensureOwnerRecoveryKey evaluates the recovery-key invariant.

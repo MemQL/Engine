@@ -153,11 +153,12 @@ func (r *recordRules) about(s *aSubject, kind string) string {
 // not, and a client's has an owner, a manager and a member who ask and one more person.
 // What goes with somebody is a place in a group, an invitation to it, two grants and a
 // file, and one file is in no account yet. Three people go with an account that they are
-// not in as well. Two are to be deleted, sign in with a passkey alone and have been signed
-// out everywhere before. A role that nobody holds stands below everybody who asks, so that
-// only the right to change it is between them and it, and another above a developer. And
-// whoever asks is denied something. The owner asks once more with their badge, at the
-// terminal of a viewer and at an administrator's.
+// not in as well, and so does one who is in no account yet. Two of the others are to be
+// deleted, sign in with a passkey alone and have been signed out everywhere before. A role
+// that nobody holds stands below everybody who asks, so that only the right to change it
+// is between them and it, and another above a developer. And whoever asks is denied
+// something. The owner asks once more with their badge, at the terminal of a viewer and at
+// an administrator's.
 func (r *recordRules) arrange(t *testing.T) {
 	t.Helper()
 	r.filesNothing(t)
@@ -186,6 +187,9 @@ func (r *recordRules) arrange(t *testing.T) {
 	}{{owner, auth.AccountOwner}, {r.person(t, "viewer"), auth.AccountAdmin}, {r.person(t, "viewer"), auth.AccountMember}} {
 		if one.is != auth.AccountOwner {
 			r.places(t, client, one.user, one.is, theirs)
+		} else { // with the account comes a developer's place in it, to fall back to when it goes to somebody else
+			r.places(t, client, one.user, auth.AccountDeveloper)
+			r.in[client][one.user] = one.is
 		}
 		p := r.connect(t, "viewer", one.user)
 		p.as = "client's " + string(one.is)
@@ -215,7 +219,7 @@ func (r *recordRules) arrange(t *testing.T) {
 		who     *rulePerson
 		account string
 		group   *madeRow
-	}{{colleague, client, theirs}, {r.others[0], client, theirs}, {person, primaryAccount, ours}} {
+	}{{colleague, client, theirs}, {r.others[0], client, theirs}, {person, primaryAccount, ours}, {r.someone(t, "viewer"), primaryAccount, ours}} {
 		r.elsewhere = append(r.elsewhere, &aSubject{rulePerson: one.who, rows: map[string]string{
 			clientAccount: clientAccount + ":" + one.account, groupKind: one.group.id,
 		}})

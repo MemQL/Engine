@@ -23,10 +23,10 @@ import (
 // page then says "an account", and whether the invitation can still be
 // accepted is AccountInvitationAcceptable's question, asked when it is.
 func (e *MemQLEngine) AccountInvitationAccountName(ctx context.Context, invitationID string) (string, error) {
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return "", errAccountInvitationUnavailable
 	}
-	db := e.database()
 	row, found, err := authorityRow(ctx, db, conceptIdentityInvitation, invitationID)
 	if err != nil {
 		return "", fmt.Errorf("account_invitation_unreadable: %w", err)

@@ -17,6 +17,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/invitation"
 	"github.com/MemQL/Engine/component/identity/registration"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // Sentinel errors the HTTP layer translates to user-facing messages.
@@ -387,6 +388,13 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 	var userId string
 	if user != nil && user.ID != "" {
 		userId = user.ID
+		// Whoever followed the letter has shown the address. Before there is a code, all
+		// that was before it ends for somebody whom only a link had let in.
+		if _, err := v.Store.AddressShown(ctx, user, memqlengine.AddressShownBy{
+			Address: row.Email, How: "letter", SourceIP: in.SourceIP, UserAgent: in.UserAgent,
+		}); err != nil {
+			return nil, fmt.Errorf("magiclink: %w", err)
+		}
 	} else {
 		// First login: create the user.
 		newUser = true

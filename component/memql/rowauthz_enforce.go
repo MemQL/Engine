@@ -274,6 +274,10 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 // rows with no account alone, each a term of its own, for a kind that states
 // no tier and for a read that the kind leaves to the gate of its query
 // (gated). The public tier has no term.
+//
+// THE KEY OF A KEPT ANSWER GOES BY THE SAME TERMS (partsOfTheKey), those of
+// every kind whose rows can be in the answer. A symbolic node that goes by a
+// fact about its caller needs that fact in the key.
 func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, tier bool, err error) {
 	decl := rowAuthzDeclFor(conceptName)
 	// THE CLIENT BOUNDARY (client_boundary.go) is one more AND on every bound
@@ -289,10 +293,10 @@ func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, 
 	// asked before the early return below: a boundary kind may declare nothing.
 	// For such a kind the node is ANDed onto the root and nothing else is
 	// injected, so RowAuthzInjected stays false. That flag folds the caller into
-	// the cache key, and these kinds are read by everybody: turning it on would
-	// split every shared entry by caller for a node that lowers to true for
-	// almost all of them. A judged caller is kept apart by the `boundary:` term
-	// of planCacheSignature instead.
+	// the cache key, and the rows of these kinds are read by everybody: turning
+	// it on would split by caller every answer that holds no other rows, for a
+	// node that lowers to true for almost all callers. A judged caller is kept
+	// apart by the `boundary:` term of planCacheSignature instead.
 	//
 	// THE RULE FOR ROWS WITH NO ACCOUNT (unplaced_rows.go) is one more AND
 	// beside the boundary's, on every bound read of a kind the rule covers, for

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/MemQL/Engine/component/identity/refresh"
 )
@@ -24,6 +25,10 @@ type refreshResponse struct {
 	TokenType    string `json:"token_type"`
 	ExpiresIn    int    `json:"expires_in"`
 	RefreshToken string `json:"refresh_token,omitempty"`
+	// EarlierAccessEndedAt is there in the session of the sign-in that ended all the
+	// person's access from before it (refresh.RotateResult). It is for the app to say so to
+	// them, once.
+	EarlierAccessEndedAt string `json:"earlier_access_ended_at,omitempty"`
 }
 
 const (
@@ -111,12 +116,16 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	live := s.effectiveTokenSettings(r.Context())
 	setRefreshCookie(w, res.RefreshToken, s.Cfg.BaseURL, live.RefreshCookieSameSite)
 
-	writeJSON(w, http.StatusOK, refreshResponse{
+	answer := refreshResponse{
 		AccessToken:  res.AccessToken,
 		TokenType:    "Bearer",
 		ExpiresIn:    res.ExpiresIn,
 		RefreshToken: res.RefreshToken,
-	})
+	}
+	if !res.EarlierAccessEndedAt.IsZero() {
+		answer.EarlierAccessEndedAt = res.EarlierAccessEndedAt.UTC().Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, answer)
 }
 
 // extractRefreshToken pulls the refresh token from (in priority order)

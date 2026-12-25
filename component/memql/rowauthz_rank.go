@@ -145,7 +145,8 @@ func (s *rankScope) admits(set map[string]struct{}, stored string) bool {
 
 // rankScopeMemo is the per-request holder. Placed on the context by the
 // read and write entry points so one request resolves the ladder once;
-// absent, rankScopeFor still answers correctly, it just recomputes.
+// absent, rankScopeFor still answers correctly, it just recomputes. A
+// stream's events have one for every two seconds (AdmitSubscriptionRow).
 type rankScopeMemo struct {
 	once   answerOnce
 	engine *MemQLEngine

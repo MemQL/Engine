@@ -7,7 +7,8 @@
 // and developer only (dsl/rbac/seeds.memql). The engine refuses every other
 // caller before the executor runs. The part names no account, so the inventory
 // also refuses an account the caller may not handle in bulk (its Owner and its
-// Developers may; the primary account is the part's), and the status totals
+// Developers may; the primary account is the part's, and with an owner of its
+// own is for whoever has more than a Viewer's place there), and the status totals
 // only the accounts the caller may (AccountBulkAccess,
 // component/memql/client_boundary.go). The handlers read the node table
 // directly and answer counts, never a row.
@@ -61,7 +62,9 @@ builtin accountNoticesSend { }
 // refuses every other caller before the executor runs. A call that names an
 // account also refuses one the caller may not handle in bulk, and a move asks
 // again, under the authority lock, for the destination and each row's own
-// account (component/memql/account_move.go).
+// account (component/memql/account_move.go). The rows in no account count as the
+// primary account's: with an owner of its own, whoever handles them needs a role
+// there that is higher than a Viewer's.
 // The handlers read rows directly; they answer a row's id, the values of its
 // kind's @displayCard fields, its owner and dates, never its payload and never
 // a field declared @secret. Moving rows (other than a preview) and leaving a conflict out also
@@ -82,7 +85,7 @@ builtin accountNoticesSend { }
 @executor("integration.accounts.rows")
 @requiresCapability("execute", "app:accounts/move")
 builtin accountRows {
-  accountId  string   @description("The account, bare or v1:accounts:account:<bare>; empty for rows in no account.")
+  accountId  string   @description("The account, bare or v1:accounts:account:<bare>; empty for rows in no account, for whoever may handle the primary account's rows.")
   concept    string!  @description("The kind, as its concept id.")
   after      string   @description("The nextCursor of the previous page.")
   limit      integer  @description("Rows per page: 50 when absent, at most 200.")
@@ -114,9 +117,9 @@ builtin accountRowsMove {
   preview      boolean    @description("Answer what would move and write nothing.")
 }
 
-/// Record that a row awaiting a decision stays in no account for good. Answers {kind: "conflict",
-/// concept, rowId, conflict, detail, candidates, foundAt, leftOutAt}. A conflict that is no longer
-/// open is refused.
+/// Record that a row awaiting a decision stays in no account for good, for whoever may handle the
+/// primary account's rows. Answers {kind: "conflict", concept, rowId, conflict, detail, candidates,
+/// foundAt, leftOutAt}. A conflict that is no longer open is refused.
 @sdk
 @executor("integration.accounts.conflictLeaveOut")
 @requiresCapability("execute", "app:accounts/move")
@@ -176,6 +179,36 @@ builtin accountlessPlace {
 }
 
 /// Read the account manager's reduced roster and current access revision.
+///
+/// Whoever manages the account (canManageMembers) also reads ownershipSeparate: true when the
+/// account has an owner of its own, false when the roles of the instance count for it, which is
+/// so in the primary account until its ownership is separate. And for each group they read, by
+/// name and in order, what its grants give and deny whoever is in it: gives and denies, twenty
+/// names each, and givesMore and deniesMore for how many there are besides. A denial takes from
+/// a person what their role gives, so leaving a group that denies something gives it back.
+/// A group's listsApps is whether it has a list of apps at all: apps is empty without one and
+/// for one that was emptied. In a client account somebody who does not manage it opens only what
+/// a list of theirs names, once one of their groups has a list. So an empty list closes every
+/// app to them, and no list closes none.
+/// Whoever may only see the people or the list of apps gets none of these fields.
+///
+/// addressNotShown is true on a person and on a candidate who came in by the link of an
+/// invitation and has not shown yet that the address is theirs: whoever had the link has that
+/// access. It is absent on everybody else. Their first sign-in by a letter to the address, or
+/// through the directory with it, takes it away and ends every passkey, session and connection
+/// from before. So a screen says it before somebody gives them a higher role.
+///
+/// invites are the roles at which they may invite somebody into the account by a link
+/// (personInvite), the highest first: those below their own there. In the primary account it
+/// is member and viewer alone, because whoever has the link is who it lets in: nobody comes to
+/// look after the instance that way, and is raised when they are in. The field is absent for
+/// whoever may invite nobody, a badge and a program that runs with somebody's token among them,
+/// and where the instance has no page that takes an invitation.
+///
+/// A group's apps, its own list, opens something in a client account alone, inside that
+/// account's list. In the primary account (primary) it decides nothing, and what a group gives
+/// there is what its grants give.
+///
 /// Whoever came with a badge is answered as the role they act with. Their own place in the
 /// account, its owner's too, counts for no more than the terminal's role stands for. An account
 /// that could not be read is account_access_unavailable: ask again.

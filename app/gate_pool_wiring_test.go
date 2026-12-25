@@ -28,6 +28,7 @@ type gateWiringSite struct {
 
 var gateWiringSites = []gateWiringSite{
 	{"plugins.go", "GateDB:", "a.gateDBGetter()", "every plug-in's gates (PluginContext.GateDB)"},
+	{"integrations_identity.go", "GateDB:", "a.gateDBGetter()", "the lock under which an invitation lets somebody in (identity.Store.GateDB)"},
 }
 
 func TestEveryWriteGateCallerIsHandedTheGatePool(t *testing.T) {

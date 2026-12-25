@@ -1,0 +1,42 @@
+{{define "said"}}{{range .}}{{if .RightToLeft}}<bdi>{{.Text}}</bdi>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+
+{{define "approve"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/approve.js" type="module"></script>
+</head>
+<body>
+<main id="approve" data-request="{{.Request}}"{{if not .Assistant}} data-from="device"{{end}}>
+<h1>{{.Instance}}</h1>
+<p>{{with .Assistant}}<bdi>{{.}}</bdi> asks{{else}}A device asks{{end}} you to approve this{{with .Company}} for <bdi>{{.}}</bdi>{{end}} in <bdi>{{.Instance}}</bdi>:</p>
+<p class="ask"{{if .Digits}} id="asked"{{end}}>{{template "said" .Says}}</p>
+{{range .Details}}<p>{{template "said" .}}</p>
+{{end}}{{if .Digits}}<label class="digits">Type the six digits that your device shows
+<input id="digits" inputmode="numeric" enterkeyhint="go" autocomplete="off" aria-describedby="asked" autofocus></label>
+<p>Read them on the device itself, never in a message or a chat. If your device shows none, decline.</p>
+{{end}}<p class="hint">Approve it only if you asked for it. Nothing happens until you do.</p>
+<p class="actions">
+<button type="button">Approve with your passkey</button>
+<button type="button" class="other">Decline</button>
+</p>
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "ended"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+{{if .Request}}<script src="/assistant/static/approved.js" type="module"></script>
+{{end}}</head>
+<body>
+<main{{with .Request}} id="approved" data-request="{{.}}"{{end}}>
+<h1>{{.Instance}}</h1>
+<p class="ask">{{.Says}}</p>
+{{with .Then}}<p>{{.}}</p>
+{{end}}</main>
+</body>
+</html>
+{{end}}

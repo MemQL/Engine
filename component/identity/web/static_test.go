@@ -44,6 +44,9 @@ func TestThePageScriptWritesTextOnly(t *testing.T) {
 	for name, parts := range map[string][]string{
 		"connect.js":     {"textContent", "/authorize/approve"},
 		"connections.js": {"textContent", "/connections/end"},
+		"approve.js":     {"textContent", "/approve/decline"},
+		"link.js":        {"append(", "/approve/link"},
+		"invitation.js":  {"textContent", "/invitation/accept"},
 	} {
 		for _, part := range parts {
 			if !strings.Contains(scripts[name], part) {
@@ -68,6 +71,8 @@ func TestNoScriptWritesANameIntoASentence(t *testing.T) {
 		"page.js":        {`createElement("bdi")`, "append(named(name))"},
 		"connect.js":     {"named(person)", "named(asked.assistant)", "accountName("},
 		"connections.js": {"named(assistant)", "accountName("},
+		"link.js":        {`"Send this to ", named(whom), ". It works until "`},
+		"invitation.js":  {`"Now add a passkey for ", named(accepted.email), ". `},
 	} {
 		for _, part := range parts {
 			if !strings.Contains(scripts[name], part) {
@@ -87,7 +92,7 @@ func TestAScriptAsksForAnotherTryWhenTheNodeCouldNotRead(t *testing.T) {
 }
 
 // Whoever is refused for who they are, or for the accounts they are in, reads which it
-// was. Both pages say the same of somebody who was switched off.
+// was. The pages say the same of somebody who was switched off.
 func TestWhoeverIsRefusedReadsWhichItWas(t *testing.T) {
 	scripts := scripts(t)
 	for name, says := range map[string]map[string]string{
@@ -97,6 +102,17 @@ func TestWhoeverIsRefusedReadsWhichItWas(t *testing.T) {
 			"not_in_account":  "You are not in this account.",
 		},
 		"connections.js": {"person_inactive": "You no longer have access here."},
+		"invitation.js": {
+			"account_not_active": "You no longer have access here.",
+			"enrolment_revoked":  "Somebody went on with this link somewhere else. Please try again.",
+		},
+		"approve.js": {
+			"person_inactive":    "You no longer have access here.",
+			"request_of_another": "This request is not yours to approve. Nothing was changed.",
+			"address_not_shown":  "You cannot approve this yet, because you came in by the link of an invitation. Sign in once by email or through the directory, and add a passkey. Then try again here.",
+			"number_missing":     "Type the six digits that your device shows.",
+			"number_wrong":       "That is not the number that your device shows. Nothing was approved. After five wrong tries this request ends.",
+		},
 	} {
 		for code, words := range says {
 			if line := code + `: "` + words + `",`; !strings.Contains(scripts["page.js"]+scripts[name], line) {
@@ -125,6 +141,122 @@ func TestTheConnectionsPageShowsNoListItWasNotGiven(t *testing.T) {
 	}
 	if made := regexp.MustCompile(`connections\s*(=|\?\?|\|\|)\s*\[`).FindString(script); made != "" {
 		t.Errorf("connections.js makes up a list: %s", made)
+	}
+}
+
+// AN ANSWER THAT DOES NOT SAY "APPROVED" IS NO APPROVAL. The node that answers may be
+// of another release than the page. A page that went by the touch alone would send a
+// person away from something that waits for them.
+func TestTheApprovePageSaysApprovedWhenTheNodeDoes(t *testing.T) {
+	script := scripts(t)["approve.js"]
+	for _, want := range []string{
+		"if (!approved) {\n\t\t\tthrow ",
+		`"Approved. Go back to the page you came from, which finishes it."`,
+		`"Approved. Go back to your device, which finishes it."`,
+		`"Declined. Nothing was changed."`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("approve.js does not hold %q", want)
+		}
+	}
+}
+
+// The digits that a person typed go along as the touch begins, and only the node knows
+// whether they are right. The field keeps digits alone, so that a number copied with a
+// space in it is taken too.
+func TestTheApprovePageSendsTheDigitsThatWereTyped(t *testing.T) {
+	script := scripts(t)["approve.js"]
+	for _, want := range []string{
+		`touchPasskey({ purpose: "approve", request, number: digits?.value })`,
+		`digits.value = digits.value.replace(/\D/g, "").slice(0, 6);`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("approve.js does not hold %q", want)
+		}
+	}
+}
+
+// THE LINK STAYS IN THE TAB OF THE TOUCH. What reads it is kept where no other tab, and no
+// later visit, finds it. It goes in the body of a request and never in an address, and the
+// link itself is shown as text in a field, not as something to follow.
+func TestTheLinkOfAnApprovalStaysInItsTab(t *testing.T) {
+	scripts := scripts(t)
+	link := scripts["link.js"]
+	for _, want := range []string{
+		`post("/approve/link", { request, key })`,
+		"sessionStorage.setItem(kept(request), key)",
+		"sessionStorage.removeItem(kept(request))",
+		`error.code === "approval_ended"`,
+		"navigator.clipboard.writeText(url)",
+	} {
+		if !strings.Contains(link, want) {
+			t.Errorf("link.js does not hold %q", want)
+		}
+	}
+	for name, script := range scripts {
+		for _, not := range []string{"localStorage", "document.cookie", "console.", ".href", "window.open"} {
+			if strings.Contains(script, not) {
+				t.Errorf("%s holds %s", name, not)
+			}
+		}
+	}
+	if want := "awaitLink(page, request, linkKey);"; !strings.Contains(scripts["approve.js"], want) {
+		t.Errorf("approve.js does not hold %q", want)
+	}
+}
+
+// WHOEVER ACCEPTS WHAT CANNOT BE ACCEPTED reads what whoever opens a link that is over reads,
+// and no reason. The node drew it.
+func TestWhoeverIsNotLetInReadsTheOneAnswer(t *testing.T) {
+	if want := "invitation_over: () => show(over),"; !strings.Contains(scripts(t)["invitation.js"], want) {
+		t.Errorf("invitation.js does not hold %q", want)
+	}
+}
+
+// WHAT ADDS THE FIRST PASSKEY STAYS IN THE PAGE, for as long as it is good, and goes in a
+// header and never in an address. The link gives another one until its person has a passkey:
+// when the time of this one is over, or when they open the page again. So its code stays in
+// the address until then, and nobody is told to ask an administrator. That it is added stays
+// with this page, for whoever loads it anew, and not with the tab: another link that is opened
+// there says what it is itself.
+func TestWhatAddsTheFirstPasskeyStaysInThePage(t *testing.T) {
+	script := scripts(t)["invitation.js"]
+	for _, want := range []string{
+		`accepted ??= await post("/invitation/accept", { code })`,
+		"addPasskey(`Enrolment ${accepted.enrolmentCode}`);\n\t\t\thistory.replaceState({ added: true }, \"\", location.pathname);",
+		"if (!code) {\n\tif (history.state?.added) {\n",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("invitation.js does not hold %q", want)
+		}
+	}
+	for _, not := range []string{"dministrator", "JSON", "localStorage", "sessionStorage"} {
+		if strings.Contains(script, not) {
+			t.Errorf("invitation.js holds %q", not)
+		}
+	}
+}
+
+// A BROWSER THAT CANNOT MAKE A PASSKEY IS TOLD BEFORE ANYTHING IS ACCEPTED, and offers no
+// "Accept". A link in a message often opens in the browser of the app it came by.
+func TestABrowserWithoutPasskeysAcceptsNothing(t *testing.T) {
+	script := scripts(t)["invitation.js"]
+	want := "} else if (!window.PublicKeyCredential) {\n\tactions.replaceWith(" +
+		`paragraph("", "This browser cannot make a passkey. Open this link in another one."));` + "\n} else {\n"
+	if !strings.Contains(script, want) {
+		t.Errorf("invitation.js does not hold %q", want)
+	}
+	if before, _, _ := strings.Cut(script, "window.PublicKeyCredential"); strings.Contains(before, `actions.querySelector("button")`) {
+		t.Error("invitation.js offers to accept before it asks for passkeys")
+	}
+}
+
+// What a request has become since its page was drawn is for the node to say: it was
+// answered in another tab, or its ten minutes are over. The page is drawn anew then,
+// and does not guess.
+func TestTheApprovePageIsDrawnAnewWhenItsRequestHasEnded(t *testing.T) {
+	if want := "if (code === \"approval_ended\") {\n\t\tlocation.reload();"; !strings.Contains(scripts(t)["approve.js"], want) {
+		t.Errorf("approve.js does not hold %q", want)
 	}
 }
 
@@ -173,6 +305,26 @@ func TestTheToolsPageHandsTheCodeOverInAForm(t *testing.T) {
 	for _, tag := range []string{"<form", "<input"} {
 		if strings.Contains(page, tag) {
 			t.Errorf("the page holds a %s> before anybody touched a passkey:\n%s", tag, page)
+		}
+	}
+}
+
+// THE FORM WAITS FOR THE PASSKEY'S WINDOW TO GO. While the browser's own window for the
+// passkey stands, Safari cannot ask whether to send a form to an http address, and sends
+// nothing. The page has the focus back once that window has gone, so the script waits
+// until it has. The wait has an end: whoever went to another window meanwhile gets the
+// form sent all the same.
+func TestTheToolsPageWaitsForThePasskeysWindowToGo(t *testing.T) {
+	script := scripts(t)["tool.js"]
+	for _, want := range []string{
+		"await passkeyWindowGone();\n\tdocument.body.append(form);\n\tform.submit();\n",
+		"if (!document.hasFocus()) {\n",
+		`window.addEventListener("focus", resolve, { once: true });`,
+		"setTimeout(resolve, 5000);\n",
+		"\t}\n\tawait new Promise((resolve) => setTimeout(resolve, 300));\n",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("tool.js does not hold %q", want)
 		}
 	}
 }

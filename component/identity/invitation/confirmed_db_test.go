@@ -80,6 +80,7 @@ func TestAConfirmedAcceptSpendsOnlyForTheInvitedAddress(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, u)
 	require.Equal(t, "developer", u.Role)
+	require.Empty(t, u.LetInBy, "whoever followed a letter has shown the address")
 	spent, err := store.LookupInvitationById(system, row.ID)
 	require.NoError(t, err)
 	require.Equal(t, "accepted", spent.Status)

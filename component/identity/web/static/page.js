@@ -1,5 +1,5 @@
-// What the scripts of the node's own pages share: the touch of a passkey, a
-// request to the node, and one step at a time.
+// What the scripts of the node's own pages share: the touch of a passkey, the
+// making of one, a request to the node, and one step at a time.
 //
 // THE PROMPT'S OPTIONS COME FROM THE NODE, for what the page itself asks. What a
 // passkey signs names this host, and not the page on it. A page that prompted
@@ -38,12 +38,13 @@ function base64url(buffer) {
 }
 
 // post sends one request to the node. No page signs the browser in, so no cookie
-// goes along and none is kept.
-export async function post(path, body) {
+// goes along and none is kept. authorization is the header that shows what the page may
+// do, where a request asks for one.
+export async function post(path, body, authorization) {
 	const response = await fetch(path, {
 		method: "POST",
 		credentials: "omit",
-		headers: { "Content-Type": "application/json" },
+		headers: { "Content-Type": "application/json", ...(authorization && { Authorization: authorization }) },
 		body: JSON.stringify(body),
 	});
 	const answer = await response.json();
@@ -87,12 +88,47 @@ export async function touchPasskey(ask) {
 	});
 }
 
+// addPasskey has the browser make a passkey, for the person whom authorization names to the
+// node. The node says for whom it is and where it works. Whether the browser can make one is
+// for the page to ask, before the person does anything on it.
+export async function addPasskey(authorization) {
+	const { challengeId, creationOptions } = await post("/auth/webauthn/register/begin", {}, authorization);
+	const { challenge, user, excludeCredentials = [], ...options } = creationOptions.publicKey;
+	const passkey = await navigator.credentials
+		.create({
+			publicKey: {
+				...options,
+				challenge: bytes(challenge),
+				user: { ...user, id: bytes(user.id) },
+				excludeCredentials: excludeCredentials.map((known) => ({ ...known, id: bytes(known.id) })),
+			},
+		})
+		.catch(() => {
+			throw new Told("No passkey was added. Please try again.");
+		});
+	const { clientDataJSON, attestationObject } = passkey.response;
+	return post("/auth/webauthn/register/finish", {
+		challengeId,
+		credential: {
+			id: passkey.id,
+			rawId: base64url(passkey.rawId),
+			type: passkey.type,
+			clientExtensionResults: passkey.getClientExtensionResults(),
+			response: {
+				clientDataJSON: base64url(clientDataJSON),
+				attestationObject: base64url(attestationObject),
+				transports: passkey.response.getTransports?.() ?? [],
+			},
+		},
+	}, authorization);
+}
+
 const failure = document.createElement("p");
 failure.className = "failure";
 failure.setAttribute("role", "alert");
 
 function setDisabled(disabled) {
-	for (const control of document.querySelectorAll("button, fieldset")) {
+	for (const control of document.querySelectorAll("button, fieldset, input")) {
 		control.disabled = disabled;
 	}
 }

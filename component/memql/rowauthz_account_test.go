@@ -477,10 +477,10 @@ func closedDatabase(t *testing.T) *bun.DB {
 
 // TestAFailedMembershipReadIsNotedForWhoeverAsked: the two membership reads
 // answer from what they could read -- nothing, when the database refuses --
-// because the action guards must not lose everybody's access to a blink, and
-// they note the failure on the context's auth.ReadFailures, so an operator's
-// read of somebody refuses rather than answering as if the person were in no
-// group at all.
+// and they note the failure on the context's auth.ReadFailures. The action
+// guards go by that note, for a group that is missing may have a deny
+// (auth.Subject.GroupsUnread), and so does an operator's read of somebody,
+// which refuses rather than answering as if the person were in no group at all.
 func TestAFailedMembershipReadIsNotedForWhoeverAsked(t *testing.T) {
 	db := closedDatabase(t)
 

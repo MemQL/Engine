@@ -41,6 +41,7 @@ package groups
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,6 +169,14 @@ func (s *Store) MembersOfGroup(ctx context.Context, groupID string) ([]Membershi
 		out = append(out, membershipFromRow(r))
 	}
 	return out, nil
+}
+
+// HasBeenIn says whether a person is in a group or was taken out of it.
+func (s *Store) HasBeenIn(ctx context.Context, groupID, userID string) (bool, error) {
+	rows, err := s.rows(ctx, fmt.Sprintf("query groupsForUser(userId: %s, includeRemoved: true)", langparser.QuoteString(userID)))
+	return slices.ContainsFunc(rows, func(row map[string]any) bool {
+		return membershipFromRow(row).GroupID == memql.BareShortId(groupID)
+	}), err
 }
 
 // AccountStatus reads one account's status, empty when the row is not there, past

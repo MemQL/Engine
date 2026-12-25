@@ -114,7 +114,7 @@ func TestPlanReferencesActor(t *testing.T) {
 	}
 
 	// A plain concept/payload filter with no actor reference -> NOT
-	// actor-dependent (shared cache key across callers).
+	// actor-dependent (it asks for no actor in the cache key).
 	plain := &LogicalExpression{
 		Op:   LogicalAnd,
 		Left: conceptCmp("v1:probe:row"),

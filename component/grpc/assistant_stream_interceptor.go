@@ -78,6 +78,7 @@ func NewAssistantStreamInterceptor(base grpc.StreamServerInterceptor, v *verifie
 		// it runs under this context.
 		ctx := auth.ContextWithAssistantSession(verifier.AttachToContext(withoutToken(ss.Context()), vc), auth.AssistantCaller{
 			UserID: vc.UserId, SessionID: vc.SessionId, Label: vc.Assistant, Account: vc.Account,
+			Approval: approvalOf(ss.Context()),
 		})
 		return handler(srv, &assistantStream{ServerStream: ss, ctx: ctx, logger: logger})
 	}
@@ -109,6 +110,18 @@ func admitAssistant(ctx context.Context, v *verifier.Verifier, logger *slog.Logg
 	return vc, nil
 }
 
+// approvalMetadata is where the door's gateway says which approval a call runs with
+// (Gateway.QueryApproved). It is read on the door's line alone, which nothing but that
+// gateway sends on, and the gateway sends nothing there that a context of its caller has.
+const approvalMetadata = "memql-approval"
+
+func approvalOf(ctx context.Context) string {
+	for _, approval := range metadata.ValueFromIncomingContext(ctx, approvalMetadata) {
+		return approval
+	}
+	return ""
+}
+
 // withoutToken is ctx, the context of a stream, as an app's code may have it.
 // What came with the stream can be read there twice: off the metadata, and off
 // the context of the stream that gRPC keeps there. So the one is answered
@@ -121,6 +134,7 @@ func admitAssistant(ctx context.Context, v *verifier.Verifier, logger *slog.Logg
 func withoutToken(ctx context.Context) context.Context {
 	sent, _ := metadata.FromIncomingContext(ctx)
 	sent.Delete("authorization")
+	sent.Delete(approvalMetadata) // auth.AssistantSession says it
 	instead := metadata.NewIncomingContext(context.Background(), sent)
 	instead = grpc.NewContextWithServerTransportStream(instead, coveredStream{grpc.ServerTransportStreamFromContext(ctx)})
 	return coveredContext{under: ctx, instead: instead}

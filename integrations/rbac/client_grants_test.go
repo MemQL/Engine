@@ -3,12 +3,14 @@ package rbac
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
 	"google.golang.org/protobuf/types/known/structpb"
 
 	componentAuth "github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/memql"
 )
 
@@ -39,6 +41,13 @@ type clientAnswers struct {
 	// personErr is what MayManageClientPerson answers when the rows behind it
 	// could not be read.
 	personErr error
+	// accountErr is a read behind MayManageClientAccount that failed. The
+	// engine's answer has no place for it, so it is noted.
+	accountErr error
+	// onlyLooks is a caller who only looks in the organization and holds no
+	// right to give there; placeErr a read behind that answer which failed.
+	onlyLooks bool
+	placeErr  error
 	// asked records every question, as "account:<id>" or "person:<id>".
 	asked []string
 }
@@ -58,8 +67,9 @@ func (e *clientAnswers) Execute(ctx context.Context, q string) (*memql.ExecuteRe
 	return res, nil
 }
 
-func (e *clientAnswers) MayManageClientAccount(_ context.Context, accountID string) bool {
+func (e *clientAnswers) MayManageClientAccount(ctx context.Context, accountID string) bool {
 	e.asked = append(e.asked, "account:"+accountID)
+	componentAuth.NoteReadFailure(ctx, e.accountErr)
 	return !e.notManaged[accountID]
 }
 
@@ -69,6 +79,11 @@ func (e *clientAnswers) MayManageClientPerson(_ context.Context, targetUserID st
 		return false, e.personErr
 	}
 	return !e.notManagedPeople[bareTestId(targetUserID)], nil
+}
+
+func (e *clientAnswers) MayGiveByName(ctx context.Context, _, _ string) bool {
+	componentAuth.NoteReadFailure(ctx, e.placeErr)
+	return !e.onlyLooks
 }
 
 // answersOf is the double grantsEngine installed.
@@ -102,15 +117,6 @@ func TestAGrantIntoAClientAccountAsksWhoManagesIt(t *testing.T) {
 			setup: func(e *clientAnswers) { e.notManagedPeople = map[string]bool{"member": true} },
 			args:  setArgs("user", "v1:identity:user:member", "read", app, "deny"),
 			code:  "grant_client_not_managed", asked: []string{"person:member"},
-		},
-		{
-			// A read that failed has not found out that the caller manages
-			// them, and refusing as "not a manager" would send the operator to
-			// the account's owner for a database that blinked.
-			name:  "a person whose managers could not be read",
-			setup: func(e *clientAnswers) { e.personErr = errManagersUnreadable },
-			args:  setArgs("user", "member", "read", app, "allow"),
-			code:  codeGrantUnknownSubject, asked: []string{"person:member"},
 		},
 		{
 			name:  "a group of a client account the caller manages",
@@ -187,6 +193,58 @@ func TestAGrantIntoAClientAccountAsksWhoManagesIt(t *testing.T) {
 	}
 }
 
+// NOBODY HAS FOUND OUT THAT THE CALLER IS NO MANAGER while a read behind that fails, and
+// refusing them as "not a manager" would send them to the account's owner for a database that
+// blinked. They are told to try again, as while a right of their own cannot be read, and
+// nothing is written. That they manage the account stands, whatever else could not be read.
+func TestAGrantIntoAClientAccountWaitsWhileItsManagersCannotBeRead(t *testing.T) {
+	const app = "app:first"
+	for _, subject := range []struct{ kind, id, asked string }{
+		{"user", "member", "person:member"},
+		{"group", "support", "account:harbor"},
+	} {
+		for name, call := range map[string]func(*Integration, context.Context) ([]memorynodes.MemoryNode, error){
+			"grantSet": func(i *Integration, ctx context.Context) ([]memorynodes.MemoryNode, error) {
+				return i.handleGrantSet(ctx, setArgs(subject.kind, subject.id, "read", app, "allow"), 0)
+			},
+			"grantRevoke": func(i *Integration, ctx context.Context) ([]memorynodes.MemoryNode, error) {
+				return i.handleGrantRevoke(ctx, map[string]any{"grantId": "of-theirs"}, 0)
+			},
+		} {
+			ask := func(t *testing.T, answers clientAnswers) (*recordingEngine, []memorynodes.MemoryNode, error, error) {
+				t.Helper()
+				i, eng := grantsEngine(t)
+				eng.grant = &testGrant{id: "of-theirs", kind: subject.kind, subject: subject.id, verb: "read", resource: app, effect: "deny", active: true}
+				answers.recordingEngine, answers.groupAccounts = eng, map[string]string{"support": "harbor"}
+				i.engine = &answers
+				asking, failures := componentAuth.ContextHearingReadFailures(asRole("admin"))
+				nodes, err := call(i, asking)
+				if got := strings.Join(answers.asked, ","); got != subject.asked {
+					t.Errorf("the engine was asked [%s], want [%s]", got, subject.asked)
+				}
+				return eng, nodes, err, failures.Err()
+			}
+			t.Run(name+" for a "+subject.kind, func(t *testing.T) {
+				eng, nodes, err, heard := ask(t, clientAnswers{
+					notManaged: map[string]bool{"harbor": true}, accountErr: errRightsUnreadable, personErr: errRightsUnreadable})
+				toldToTryAgain(t, nodes, err)
+				if eng.wrote("mutation") {
+					t.Fatalf("written: %v", eng.statementsWith("mutation"))
+				}
+				if subject.kind == "group" && !errors.Is(heard, errRightsUnreadable) {
+					t.Errorf("whoever listens to the call heard %v, want the read that failed", heard)
+				}
+			})
+			t.Run(name+" for a "+subject.kind+" that they manage", func(t *testing.T) {
+				eng, nodes, err, _ := ask(t, clientAnswers{accountErr: errRightsUnreadable})
+				if ok, code := readDecision(t, nodes, err); !ok || !eng.wrote("mutation") {
+					t.Fatalf("ok=%v code=%q, written %v; want it done", ok, code, eng.statementsWith("mutation"))
+				}
+			})
+		}
+	}
+}
+
 func TestARevokeIntoAClientAccountAsksTheSame(t *testing.T) {
 	const app = "app:first"
 	i, eng := grantsEngine(t)
@@ -242,6 +300,90 @@ func TestAnEngineThatCannotSayWhoManagesGrantsNothingIntoAClientAccount(t *testi
 	}
 }
 
+// WHOEVER ONLY LOOKS IN THE ORGANIZATION gives and takes back what they hold there and no more.
+// A client account's group is another matter: what is given to it counts in that account alone.
+// While a read behind their answer fails nobody has found out what they hold, and an engine
+// that cannot answer has shown nobody to hold anything.
+func TestWhoeverOnlyLooksGivesWhatTheyHoldInTheOrganization(t *testing.T) {
+	const app = "app:first"
+	people := []struct{ kind, id, account string }{
+		{"user", "member", ""}, {"group", "support", ""}, {"group", "support", "self"}, {"group", "support", "harbor"},
+	}
+	tries := func(t *testing.T, subject struct{ kind, id, account string }, narrow func(*Integration, *clientAnswers), check func(*testing.T, *recordingEngine, []memorynodes.MemoryNode, error, error)) {
+		for name, call := range map[string]func(*Integration, context.Context) ([]memorynodes.MemoryNode, error){
+			"gives": func(i *Integration, ctx context.Context) ([]memorynodes.MemoryNode, error) {
+				return i.handleGrantSet(ctx, setArgs(subject.kind, subject.id, "read", app, "allow"), 0)
+			},
+			"denies": func(i *Integration, ctx context.Context) ([]memorynodes.MemoryNode, error) {
+				return i.handleGrantSet(ctx, setArgs(subject.kind, subject.id, "read", app, "deny"), 0)
+			},
+			"takes back": func(i *Integration, ctx context.Context) ([]memorynodes.MemoryNode, error) {
+				return i.handleGrantRevoke(ctx, map[string]any{"grantId": "of-theirs"}, 0)
+			},
+		} {
+			t.Run(name+" for a "+subject.kind+" of the account "+strconv.Quote(subject.account), func(t *testing.T) {
+				i, eng := grantsEngine(t)
+				eng.grant = &testGrant{id: "of-theirs", kind: subject.kind, subject: subject.id, verb: "read", resource: app, effect: "deny", active: true}
+				answers := answersOf(t, i)
+				if subject.account != "" {
+					answers.groupAccounts = map[string]string{subject.id: subject.account}
+				}
+				narrow(i, answers)
+				asking, failures := componentAuth.ContextHearingReadFailures(asRole("admin"))
+				nodes, err := call(i, asking)
+				check(t, eng, nodes, err, failures.Err())
+			})
+		}
+	}
+	done := func(t *testing.T, eng *recordingEngine, nodes []memorynodes.MemoryNode, err, _ error) {
+		if ok, code := readDecision(t, nodes, err); !ok || !eng.wrote("mutation") {
+			t.Fatalf("ok=%v code=%q, written %v; want it done", ok, code, eng.statementsWith("mutation"))
+		}
+	}
+	refused := func(t *testing.T, eng *recordingEngine, nodes []memorynodes.MemoryNode, err, _ error) {
+		if ok, code := readDecision(t, nodes, err); ok || code != codeGrantCapabilityNotHeld || eng.wrote("mutation") {
+			t.Fatalf("ok=%v code=%q, written %v; want refused %s", ok, code, eng.statementsWith("mutation"), codeGrantCapabilityNotHeld)
+		}
+	}
+	waits := func(t *testing.T, eng *recordingEngine, nodes []memorynodes.MemoryNode, err, heard error) {
+		toldToTryAgain(t, nodes, err)
+		if eng.wrote("mutation") || !errors.Is(heard, errRightsUnreadable) {
+			t.Fatalf("written %v, heard %v; want nothing written and the read that failed", eng.statementsWith("mutation"), heard)
+		}
+	}
+	for _, subject := range people {
+		ours := !clientAccount(subject.account)
+		answer := func(inTheOrganization func(*testing.T, *recordingEngine, []memorynodes.MemoryNode, error, error)) func(*testing.T, *recordingEngine, []memorynodes.MemoryNode, error, error) {
+			if ours {
+				return inTheOrganization
+			}
+			return done
+		}
+		t.Run("whoever holds it there", func(t *testing.T) {
+			tries(t, subject, func(*Integration, *clientAnswers) {}, done)
+		})
+		t.Run("whoever holds it there, while another read fails", func(t *testing.T) {
+			tries(t, subject, func(_ *Integration, e *clientAnswers) { e.placeErr = errRightsUnreadable }, done)
+		})
+		t.Run("whoever does not", func(t *testing.T) {
+			tries(t, subject, func(_ *Integration, e *clientAnswers) { e.onlyLooks = true }, answer(refused))
+		})
+		t.Run("whoever is not found out about", func(t *testing.T) {
+			tries(t, subject, func(_ *Integration, e *clientAnswers) { e.onlyLooks, e.placeErr = true, errRightsUnreadable }, answer(waits))
+		})
+		t.Run("an engine that cannot answer", func(t *testing.T) {
+			tries(t, subject, func(i *Integration, e *clientAnswers) { i.engine = onlyAboutManagers{e, e} }, answer(refused))
+		})
+	}
+}
+
+// onlyAboutManagers is an engine that says who manages a client account and nothing about
+// whoever only looks in the organization.
+type onlyAboutManagers struct {
+	roleEngine
+	clientManagers
+}
+
 // READING A CLIENT ACCOUNT'S PEOPLE AND GROUPS (effectiveAccessForSubject) IS
 // FOR THEIR MANAGERS AND THE CLUSTER OWNER. The person half refuses before the
 // engine's resolver is asked, so the recording engine (which has none) shows
@@ -288,7 +430,7 @@ func TestReadingAClientsAccessAsksWhoManagesThem(t *testing.T) {
 		answersOf(t, i).personErr = errManagersUnreadable
 		err := read(t, i, "admin", "user", "member")
 		refusedWith(t, err, codeAccessUnavailable)
-		if !strings.Contains(err.Error(), errManagersUnreadable.Error()) {
+		if !strings.Contains(err.Error(), "try again: "+errManagersUnreadable.Error()) {
 			t.Fatalf("err = %v: the refusal must carry the failed read", err)
 		}
 	})
@@ -322,6 +464,23 @@ func TestReadingAClientsAccessAsksWhoManagesThem(t *testing.T) {
 		}
 		if strings.Join(answers.asked, ",") != "account:harbor" {
 			t.Fatalf("asked %v, want the admin's one question", answers.asked)
+		}
+	})
+	t.Run("a group whose managers could not be read", func(t *testing.T) {
+		i, _ := grantsEngine(t)
+		groupGrants(t)
+		answers := answersOf(t, i)
+		answers.groupAccounts = map[string]string{"support": "harbor"}
+		answers.notManaged, answers.accountErr = map[string]bool{"harbor": true}, errManagersUnreadable
+		err := read(t, i, "admin", "group", "support")
+		refusedWith(t, err, codeAccessUnavailable)
+		if !strings.Contains(err.Error(), "try again: "+errManagersUnreadable.Error()) {
+			t.Fatalf("err = %v: the refusal must carry the failed read", err)
+		}
+		// That they manage it stands, whatever else could not be read.
+		answers.notManaged = nil
+		if err := read(t, i, "admin", "group", "support"); err != nil {
+			t.Fatalf("its manager reading the group: %v", err)
 		}
 	})
 	t.Run("an archived group of a client account says nothing more to a non-manager", func(t *testing.T) {

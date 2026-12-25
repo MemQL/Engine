@@ -106,7 +106,8 @@ func TestABadgeKeepsWhatIsAPersonsOwn(t *testing.T) {
 // alsoReads is each operation that shares its code with one that writes, and why it
 // writes nothing itself.
 var alsoReads = map[string]string{
-	"accountAccess": "it has accountAccessOperation read, and accountAccessUpdate has it write",
+	"accountAccess":                          "it has accountAccessOperation read, and accountAccessUpdate has it write",
+	"integration.identity.personInviteCheck": "it has the rules of personInvite decide, which stop for it before anything is made",
 }
 
 func TestEveryOperationThatChangesWhoMayDoWhatIsListed(t *testing.T) {

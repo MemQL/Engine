@@ -51,7 +51,8 @@ package http
 //
 // An ASSISTANT's touch is begun and verified here like any other, and is
 // neither a sign-in nor the same auth code: assistant_connect.go. Nor is the
-// touch that shows a person their connections: assistant_connections.go.
+// touch that shows a person their connections, assistant_connections.go, or the
+// one that approves a request, approvals.go.
 
 import (
 	"bytes"
@@ -72,6 +73,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/webauthn"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // envPasskeyLoginPerHour tunes the per-IP login-attempt rate limit.
@@ -122,8 +124,17 @@ type WebAuthnLoginBeginRequest struct {
 
 	// Purpose names what the touch is for when it is not a sign-in for a
 	// client. "connections" shows the person what their assistants hold
-	// (assistant_connections.go). Any other is refused.
+	// (assistant_connections.go), and "approve" approves a request
+	// (approvals.go). Any other is refused.
 	Purpose string `json:"purpose,omitempty"`
+
+	// Request is the id of the request to approve, from the address of its page.
+	// It comes with that purpose and with no other.
+	Request string `json:"request,omitempty"`
+
+	// Number is the six digits that the person typed from the device that makes that
+	// request. It is read only for a request that has a number.
+	Number string `json:"number,omitempty"`
 }
 
 // WebAuthnLoginBeginResponse carries the browser-ready request options
@@ -178,6 +189,14 @@ type WebAuthnLoginFinishResponse struct {
 	// when they hold nothing, and absent from every other answer. Ticket then ends
 	// any of them (POST /connections/end).
 	Connections []ConnectionView `json:"connections,omitzero"`
+
+	// Approved comes instead when the touch was begun for a request, and approved
+	// it. A node that does not know that purpose never says so.
+	Approved bool `json:"approved,omitempty"`
+
+	// LinkKey comes with it for the request of an assistant. With it this browser, and
+	// no other, reads the link that the approved change may leave (approvals.go).
+	LinkKey string `json:"linkKey,omitempty"`
 }
 
 // passkeyLoginLimiter returns this Server's per-IP login limiter, built
@@ -234,7 +253,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		CodeChallengeMethod: strings.TrimSpace(body.CodeChallengeMethod),
 	}
 
-	if body.Purpose != "" && (body.Purpose != forConnections || !s.Cfg.AssistantsOn()) {
+	if body.Purpose != "" && ((body.Purpose != forConnections && body.Purpose != forApproval) || !s.Cfg.AssistantsOn()) {
 		// Refused and not ignored: a page that asked for something else than a
 		// sign-in must not be handed one.
 		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "unknown_purpose", nil)
@@ -242,7 +261,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// FOUR ARMS, AND ONLY FOUR.
+	// FIVE ARMS, AND ONLY FIVE.
 	//
 	//  1. A RELYING-PARTY ceremony (memql#3407), the original one. A client
 	//     is named, validated here, and held on the challenge; the assertion
@@ -264,6 +283,9 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	//  4. A person's CONNECTIONS, asked for by its purpose. It is for no
 	//     client and ends in a list, with neither code nor session:
 	//     assistant_connections.go.
+	//  5. The answer to one REQUEST, asked for by its purpose and the
+	//     request's id. It is for no client either and ends in that request's
+	//     approval, with neither code nor session: approvals.go.
 	//
 	// ARM 2 GRANTS STRICTLY LESS THAN ARM 1, which is why it is not a new
 	// boundary. The proof it demands is identical: a user-verified assertion
@@ -288,15 +310,23 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	// with a relying party in scope, so it remains a progressive enhancement
 	// beside the magic-link form rather than a second front door.
 	switch {
-	case body.Purpose != "":
-		if oauth.ClientId != "" || oauth.RedirectURI != "" || body.FirstParty {
+	case body.Purpose != "" || body.Request != "":
+		// A request with no purpose, or with another, is refused as well: a page
+		// that asked for its approval must not be handed something else.
+		if oauth.ClientId != "" || oauth.RedirectURI != "" || body.FirstParty || (body.Request != "" && body.Purpose != forApproval) {
 			s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "ambiguous_ceremony", map[string]any{
 				"clientId": oauth.ClientId, "purpose": body.Purpose,
 			})
-			s.writeCodedError(w, r, http.StatusBadRequest, "ambiguous_ceremony", "a purpose cannot be combined with clientId, redirectUri or firstParty")
+			s.writeCodedError(w, r, http.StatusBadRequest, "ambiguous_ceremony", "a purpose cannot be combined with clientId, redirectUri or firstParty, and a request needs its own purpose")
 			return
 		}
 		oauth = webauthn.OAuthContext{Purpose: body.Purpose} // and no state or PKCE value, as below
+		if body.Purpose == forApproval {
+			var ok bool
+			if oauth, ok = s.admitApprovalBegin(w, r, body.Request, body.Number); !ok {
+				return
+			}
+		}
 
 	case s.isAssistant(oauth.ClientId):
 		// Both are the assistant's own words and are kept as they came: it
@@ -430,14 +460,18 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// A touch that was begun for the person's connections shows them those, and
-	// is never the sign-in below. A node of another release may have begun one for
+	// A touch that was begun for the person's connections shows them those, one that
+	// was begun for a request approves it, and neither is ever the sign-in below. A
+	// node of another release may have begun one for
 	// a purpose that this node does not know. That is refused: whatever it was
 	// taken for here, the page told the person something else.
 	switch asserted.OAuth.Purpose {
 	case "":
 	case forConnections:
 		s.finishConnections(w, r, store, asserted)
+		return
+	case forApproval:
+		s.finishApproval(w, r, store, asserted)
 		return
 	default:
 		s.auditPasskey(r, "passkey_login_denied", strings.TrimSpace(asserted.Row.UserId), asserted.Row.ID,
@@ -512,10 +546,11 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	userId, ok := s.personOfTouch(w, r, asserted)
+	r, userId, ok := s.personOfTouch(w, r, store, asserted)
 	if !ok {
 		return
 	}
+	ctx = r.Context()
 	now := time.Now().UTC()
 
 	// WHICH ARM THIS CEREMONY WAS BEGUN AS is read off the CHALLENGE, never
@@ -662,21 +697,36 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// personOfTouch is the person a verified touch is of. It answers the request
-// itself when there is none to go on with: the passkey names nobody, or it is a
-// first owner's whose claim of the instance could not be finished.
-func (s *Server) personOfTouch(w http.ResponseWriter, r *http.Request, asserted *webauthn.AssertedLogin) (userId string, ok bool) {
+// personOfTouch is the person a verified touch is of, and the request to go on with: it
+// has the person as they were read (identity.ContextWithPersonAsRead). It answers the
+// request itself when there is none to go on with: the passkey names nobody, it is a
+// first owner's whose claim of the instance could not be finished, or it ended while it
+// was touched.
+func (s *Server) personOfTouch(w http.ResponseWriter, r *http.Request, store *webauthn.Store, asserted *webauthn.AssertedLogin) (with *http.Request, userId string, ok bool) {
 	userId = strings.TrimSpace(asserted.Row.UserId)
 	if userId == "" {
 		s.auditPasskey(r, "passkey_login_denied", "", asserted.Row.ID, identity.AuditOutcomeFailure, "credential_unowned", nil)
 		s.writeCodedError(w, r, http.StatusInternalServerError, "credential_unowned", "passkey row carries no owner")
-		return "", false
+		return r, "", false
 	}
 	if err := s.resumeBootstrapAfterAssertion(r.Context(), userId); err != nil {
 		s.bootstrapError(w, r, err)
-		return "", false
+		return r, "", false
 	}
-	return userId, true
+	person, err := s.Store.LookupUserById(r.Context(), userId)
+	var passkey *webauthn.Row
+	if err == nil && person != nil && person.LetInBy != "" {
+		// Their own first sign-in by a letter ends every passkey from before it
+		// (identity.Store.AddressShown), and may have done so since this one was found.
+		passkey, err = store.LookupByCredentialId(memqlengine.ContextWithFreshRead(r.Context()), asserted.Row.CredentialId)
+		if err == nil && (passkey == nil || !passkey.Active) {
+			status, code := passkeyLoginErrorCode(webauthn.ErrCredentialRevoked)
+			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeBlocked, code, nil)
+			s.writeCodedError(w, r, status, code, "the passkey ended while it was touched")
+			return r, "", false
+		}
+	}
+	return r.WithContext(identity.ContextWithPersonAsRead(r.Context(), person, err)), userId, true
 }
 
 // recordTouch is best-effort bookkeeping, AFTER the code is minted so a
@@ -690,10 +740,9 @@ func (s *Server) personOfTouch(w http.ResponseWriter, r *http.Request, asserted 
 func (s *Server) recordTouch(r *http.Request, store *webauthn.Store, asserted *webauthn.AssertedLogin, now time.Time) {
 	r, cancel := toItsEnd(r)
 	defer cancel()
-	if err := store.RecordAssertion(
-		identity.ContextWithSystemCredentialActor(r.Context()),
-		&asserted.Row, asserted.SignCount, asserted.BackupState, now,
-	); err != nil {
+	if err := s.Store.AsRead(identity.ContextWithSystemCredentialActor(r.Context()), func(ctx context.Context) error {
+		return store.RecordAssertion(ctx, &asserted.Row, asserted.SignCount, asserted.BackupState, now)
+	}); err != nil {
 		s.logErr("webauthn: passkey assertion bookkeeping failed", err)
 	}
 }

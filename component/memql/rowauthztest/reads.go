@@ -74,7 +74,7 @@ var Shapes = map[string]string{
 	"identity.oauthClientFull": "clientId clientName corsOriginsJSON createdAt grantTypes id redirectURIsJSON registeredAt responseTypes tokenEndpointAuthMethod",
 	"identity.patSummary":      "active createdAt id label lastUsedAt userId",
 	"identity.userDisplayCard": "displayName id",
-	"identity.userFull": "active avatar birthdate createdAt deletionScheduledAt displayName firstName gender id lastName lastSeenAt phone preferences primaryEmail " +
+	"identity.userFull": "active addressShownAt avatar birthdate createdAt deletionScheduledAt displayName firstName gender id lastName lastSeenAt letInBy phone preferences primaryEmail " +
 		"primaryRole revocationEpoch role sharedMailbox signInPolicy suspendedAt suspendedReason",
 }
 

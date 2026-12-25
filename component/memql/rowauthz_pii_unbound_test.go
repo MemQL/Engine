@@ -419,10 +419,10 @@ before assuming it is guarded.`, plan.BoundConcept)
 // The cache cannot serve one caller's browse page to another.
 //
 // The row gate drops rows per caller, so an unbound read is
-// actor-dependent. Neither of the other cache-key conditions catches it:
-// an unbound plan never sets RowAuthzInjected, and the raw browse string
-// references no actor. Without the boundness term an admin's full list of
-// people would be cached and handed to the next reader.
+// actor-dependent. Of the cache-key conditions its boundness alone says so
+// here: an unbound plan never sets RowAuthzInjected, the raw browse string
+// references no actor, and the concept declares no tier. Without it an
+// admin's full list of people would be cached and handed to the next reader.
 func TestUnboundPlansAreActorKeyedInTheCache(t *testing.T) {
 	loadGuests(t)
 
@@ -434,8 +434,8 @@ func TestUnboundPlansAreActorKeyedInTheCache(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	admin := e.planCacheSignature(piiActorCtx("operator", auth.RoleAdmin), plan)
-	reader := e.planCacheSignature(piiActorCtx("bob", auth.RoleReader), plan)
+	admin := keyOf(e, piiActorCtx("operator", auth.RoleAdmin), plan)
+	reader := keyOf(e, piiActorCtx("bob", auth.RoleReader), plan)
 
 	if admin == reader {
 		t.Fatalf(`the generic browse produces ONE cache signature for an admin and a reader:

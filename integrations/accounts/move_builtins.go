@@ -22,11 +22,11 @@ package accounts
 // The move asks the destination again and each row's own account under the
 // authority lock (memql.MemQLEngine.MoveAccountRows). accountMoves lists a move
 // only when both of its accounts are ones the caller may open, or it placed a
-// row that had none. Rows in no account have no account to ask: accountRows
-// with an empty account, accountUnplaced and accountConflictLeaveOut are as
-// they were, except that a conflict's candidates and detail name accounts, and
-// a person the client boundary judges is told only those in their allowed set
-// (boundary.go, conflictView).
+// row that had none. For the rows in no account the primary one is asked, by
+// accountRows with an empty account and by accountConflictLeaveOut. A
+// conflict's candidates and detail name accounts, and a person the client
+// boundary judges is told only those in their allowed set (boundary.go,
+// conflictView).
 //
 // # Rows are read directly
 //
@@ -208,8 +208,10 @@ func (m *Moves) handleRows(ctx context.Context, args map[string]any, _ int) ([]m
 		// Before the database is taken: an account the caller may not open
 		// reads as one that does not exist, and nothing of it is read.
 		if !m.rowsInv.allowed(ctx, account) {
-			return nil, errAccountAccess
+			return nil, refusedAccess(account)
 		}
+	} else if !m.rowsInv.allowedUnplaced(ctx) {
+		return nil, errPrimaryAccess
 	}
 	db, err := m.rowsInv.database()
 	if err != nil {
@@ -584,7 +586,7 @@ func (m *Moves) handleRowsMove(ctx context.Context, args map[string]any, _ int) 
 	}
 	// A preview is refused the same: it would show what an account holds.
 	if !m.rowsInv.allowed(ctx, to) {
-		return nil, errAccountAccess
+		return nil, refusedAccess(to)
 	}
 	if m.mover == nil {
 		return nil, errors.New("This node cannot move rows. Try again.")
@@ -602,7 +604,7 @@ func (m *Moves) handleRowsMove(ctx context.Context, args map[string]any, _ int) 
 		// The engine asks the destination again under the authority lock: the
 		// caller was removed from it after the ask above, and is refused as
 		// anybody outside it is.
-		return nil, errAccountAccess
+		return nil, refusedAccess(to)
 	}
 	if err != nil {
 		return nil, err
@@ -751,6 +753,9 @@ func (m *Moves) handleConflictLeaveOut(ctx context.Context, args map[string]any,
 	if concept == "" || rowID == "" || code == "" {
 		return nil, errors.New("accountConflictLeaveOut needs the kind, the row and the conflict")
 	}
+	if !m.rowsInv.allowedUnplaced(ctx) {
+		return nil, errPrimaryAccess
+	}
 	db, err := m.rowsInv.database()
 	if err != nil {
 		return nil, err
@@ -833,7 +838,7 @@ func (m *Moves) handleMoves(ctx context.Context, args map[string]any, _ int) ([]
 			return nil, err
 		}
 		if !m.rowsInv.allowed(ctx, account) {
-			return nil, errAccountAccess
+			return nil, refusedAccess(account)
 		}
 	}
 	var cursorAt sql.NullTime

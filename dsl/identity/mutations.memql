@@ -207,10 +207,10 @@ mutation accessRequest approveAccessRequest {
 // bumpPATLastUsedAt
 // =================
 //
-// Updates the lastUsedAt stamp on a PAT identity row. Called by the
-// gRPC interceptor on every accepted PAT request (best-effort; a
-// failure here MUST NOT fail the request -- callers are expected to
-// log the error and proceed).
+// Updates the lastUsedAt stamp on a PAT identity row. Called for an
+// accepted PAT request, at most once a minute for each token
+// (best-effort; a failure here MUST NOT fail the request -- callers
+// are expected to log the error and proceed).
 //
 // Read-merge: the other fields (identityType discriminator,
 // credentials, active flag) inherit from the persisted row.
@@ -648,7 +648,7 @@ mutation auditEvent createAuditEvent {
     actorEmail       string
     actorRole        string
     actorIdentityId  string
-    targetType       enum("user", "session", "identity", "invitation", "accessRequest", "config", "magicLinkRequest", "authCode", "clusterSettings", "deviceCode", "enrolmentToken", "passkeyIdentity", "badgeIdentity", "appSession", "oauthClient", "upstreamIdentity", "rowOwnership", "role", "group", "groupMembership", "grant", "accountExport", "account")
+    targetType       enum("user", "session", "identity", "invitation", "accessRequest", "config", "magicLinkRequest", "authCode", "clusterSettings", "deviceCode", "enrolmentToken", "passkeyIdentity", "badgeIdentity", "appSession", "oauthClient", "upstreamIdentity", "rowOwnership", "role", "group", "groupMembership", "grant", "accountExport", "account", "approvalRequest")
     targetId         string
     targetEmail      string
     detail           object
@@ -880,6 +880,194 @@ mutation connectTicket consumeConnectTicket {
   update {
     id: args.ticketId
     consumedAt: now
+  }
+}
+
+// createApprovalRequest
+// =====================
+//
+// Persists a v1:identity:approvalRequest row, waiting for a person. An app asks
+// for it through the wiring of its node (app/approvals.go), which has checked
+// the texts and says who asks.
+//
+// Arguments:
+//   requestId    (string)            - Request node ID, which is not the plain id
+//   requestHash  (string)            - SHA-256 hex of the plain id; primary lookup key
+//   says         (string)            - What the person approves
+//   details      ([]string)          - Up to four further lines
+//   digest       (string)            - SHA-256 hex of exactly what is to be done
+//   subject      (string)            - The task that asks, for the audit trail
+//   number       (string, optional)  - Six digits to compare with a device
+//   assistant    (string, optional)  - What the asking assistant is called
+//   userId       (string, optional)  - v1:identity:user.id of that assistant's person
+//   sessionId    (string, optional)  - v1:identity:authSession.id of that assistant
+//   account      (string, optional)  - The account it works in
+//   accountName  (string, optional)  - What that account is called
+//   expiresAt    (string)            - Absolute expiration (ten minutes after creation)
+//
+
+/// Ask a person to approve something with their passkey.
+///
+/// Scoping it to actor.userId is not the fix: a device asks before anybody has signed in, and an
+/// assistant's own request has to be made by the server, which knows whose assistant it is.
+@serverOnly
+mutation approvalRequest createApprovalRequest {
+  args {
+    requestId    string!
+    requestHash  string!
+    says         string!
+    details      []string!
+    digest       string!
+    subject      string!
+    number       string
+    assistant    string
+    userId       string
+    sessionId    string
+    account      string
+    accountName  string
+    expiresAt    string!
+  }
+  insert {
+    accept { requestHash, says, details, digest, subject, expiresAt }
+    stamp {
+      id: args.requestId
+      number: args.number ?? ""
+      assistant: args.assistant ?? ""
+      userId: args.userId ?? ""
+      sessionId: args.sessionId ?? ""
+      account: args.account ?? ""
+      accountName: args.accountName ?? ""
+      state: "waiting"
+    }
+  }
+}
+
+// countApprovalNumber, approveApprovalRequest, declineApprovalRequest,
+// takeApprovalRequest, useApprovalRequest
+// ===================================================================
+//
+// The changes a request sees: a person types the number of the device that asks, they
+// approve the request or decline it, who asked takes the approval, and a change that
+// leaves a link uses it. The conditions, "only while it waits" and "only once it is
+// approved", are the caller's: an update{} has no predicate. The identity store has the
+// engine refuse the write when the row is no longer the version it read, so of two that
+// arrive together one is refused (component/identity/approval_store.go).
+//
+// Arguments:
+//   requestId     (string) - Request node ID
+//   wrongNumbers  (int)    - count: how often the number was typed wrong until now
+//   userId        (string) - approve: v1:identity:user.id of the person who touched
+//   identityId    (string) - approve: v1:identity:identity.id of their passkey
+//   readerHash    (string) - approve: SHA-256 hex of what their browser reads a link with
+//
+
+/// Write how often the number of the device that asks was typed wrong. A right one writes the count
+/// as it was, so that each try is a change of the row it was read from.
+///
+/// Scoping it to actor.userId is not the fix, for createApprovalRequest's reason: the page that takes
+/// the number starts no session.
+@serverOnly
+mutation approvalRequest countApprovalNumber {
+  args {
+    requestId     string!
+    wrongNumbers  int!
+  }
+  update {
+    id: args.requestId
+    wrongNumbers: args.wrongNumbers
+  }
+}
+
+/// Mark a waiting request approved by the person whose passkey answered for it.
+///
+/// Scoping it to actor.userId is not the fix, for createAssistantAuthCode's reason: the page starts
+/// no session, and the person is the one whose passkey was used.
+@serverOnly
+mutation approvalRequest approveApprovalRequest {
+  args {
+    requestId   string!
+    userId      string!
+    identityId  string!
+    readerHash  string
+  }
+  update {
+    id: args.requestId
+    state: "approved"
+    approvedBy: args.userId
+    identityId: args.identityId
+    readerHash: args.readerHash ?? ""
+  }
+}
+
+/// Mark a waiting request declined. Nobody is named: declining takes no passkey.
+///
+/// Scoping it to actor.userId is not the fix, for approveApprovalRequest's reason.
+@serverOnly
+mutation approvalRequest declineApprovalRequest {
+  args {
+    requestId  string!
+  }
+  update {
+    id: args.requestId
+    state: "declined"
+  }
+}
+
+/// Mark an approval given out to who asked for it.
+///
+/// Scoping it to actor.userId is not the fix, for createApprovalRequest's reason.
+@serverOnly
+mutation approvalRequest takeApprovalRequest {
+  args {
+    requestId  string!
+  }
+  update {
+    id: args.requestId
+    state: "taken"
+  }
+}
+
+/// Mark an approval used by a change that leaves a link.
+///
+/// Scoping it to actor.userId is not the fix, for createApprovalRequest's reason.
+@serverOnly
+mutation approvalRequest useApprovalRequest {
+  args {
+    requestId  string!
+  }
+  update {
+    id: args.requestId
+    usedAt: now
+  }
+}
+
+// createApprovalLink
+// ==================
+//
+// Persists a v1:identity:approvalLink row: a sealed link for the person who approved a
+// change. It is read and deleted by one statement of the identity store, and by no query
+// (component/identity/approval_link.go).
+//
+// Arguments:
+//   linkId     (string) - Node ID, which is the request's
+//   sealed     (string) - The link, sealed with the key of the instance's secrets
+//   expiresAt  (string) - Until when it can be read
+//
+
+/// Leave a link for the person who approved a change.
+///
+/// Scoping it to actor.userId is not the fix: the change runs for the person's assistant, which must
+/// not get the link, so only the server says that there is one.
+@serverOnly
+mutation approvalLink createApprovalLink {
+  args {
+    linkId     string!
+    sealed     string!
+    expiresAt  string!
+  }
+  insert {
+    accept { sealed, expiresAt }
+    stamp { id: args.linkId }
   }
 }
 
@@ -1354,7 +1542,9 @@ mutation magicLinkRequest createMagicLinkRequest {
 /// Create a Personal Access Token identity (api_key). Stores only the SHA-256 hex hash; plaintext
 /// lives at the caller for one-time display. A token acts as the person it names, so `userId` is
 /// the caller's own, and the call has to come from their own signed-in session. Whoever may create
-/// data may make one: a token does no more than its person does.
+/// data may make one: a token does no more than its person does. Somebody who came in by the link
+/// of an invitation is refused with address_not_shown until they have signed in once by email or
+/// through the directory.
 @requiresCapability("create", "data")
 mutation identity createPATIdentity {
   args {
@@ -1467,6 +1657,7 @@ mutation user createUser {
 //   role          (string, optional)  - Cluster role; defaults to "reader"
 //   internal      (bool)              - Whether the email matched MEMQL_IDENTITY_INTERNAL_DOMAINS at registration
 //   preferences   (object, optional)  - User preference bag
+//   letInBy       (string, optional)  - Invitation whose link lets them in (v1:identity:user.letInBy)
 //
 
 /// Create a user record on first successful magic-link login.
@@ -1490,6 +1681,8 @@ mutation user createUserOnFirstLogin {
     internal      bool!
     sharedMailbox bool
     preferences   object
+    /// The invitation whose link lets them in, when a link does.
+    letInBy       string
   }
   insert {
     id: args.userId
@@ -1507,6 +1700,7 @@ mutation user createUserOnFirstLogin {
     args.internal
     sharedMailbox: args.sharedMailbox ?? false
     signInPolicy: "any"
+    letInBy: args.letInBy ?? ""
     legalAcceptance: []
   }
 }
@@ -2717,7 +2911,8 @@ mutation user clearMyAvatar {
 /// themselves and may read the cluster's data may ask. Where the role only reads, the request is
 /// this call and nothing else. The cluster's only owner is refused with the code last_owner, and
 /// whoever owns a client account that is active with account_owner_required: they hand it on to
-/// somebody else first.
+/// somebody else first. Somebody who came in by the link of an invitation is refused with
+/// address_not_shown until they have signed in once by email or through the directory.
 @actor
 mutation user scheduleMyAccountDeletion {
   update {
@@ -3097,9 +3292,10 @@ mutation invitation recordUserInvitationDelivery {
     invitationId   string!
     /// not_attempted when this node has no mail seam -- nobody asked for a
     /// send; sent when the provider accepted it; failed when it was tried and
-    /// refused. What the issuing path OBSERVED, never a guess.
-    deliveryState  enum("not_attempted", "sent", "failed")!
-    /// The provider's own text when deliveryState is failed, so an operator can
+    /// refused; page when the link was left for the person who approved the
+    /// invitation instead. What the issuing path OBSERVED, never a guess.
+    deliveryState  enum("not_attempted", "sent", "failed", "page")!
+    /// The provider's own text when a send was tried and refused, so an operator can
     /// tell a refused credential from a refused sender from an unreachable
     /// host. NEVER the link: that is a bearer credential.
     deliveryError  string

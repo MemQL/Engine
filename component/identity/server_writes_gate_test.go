@@ -55,6 +55,7 @@ import (
 	langast "github.com/MemQL/Engine/component/language/ast"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/secret"
 )
 
 // whatSends is everything that sends a statement for the identity service. What
@@ -68,6 +69,7 @@ func whatSends() []any {
 }
 
 func TestTheIdentityServiceSendsAsTheServer(t *testing.T) {
+	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32)) // a link is sealed before it is written
 	declared := shippedConstructs(t)
 	source := readSource(t)
 	engine := &statementEngine{}
@@ -81,6 +83,7 @@ func TestTheIdentityServiceSendsAsTheServer(t *testing.T) {
 		engine.role = map[bool]string{false: "reader", true: "owner"}[has(3)]
 		engine.refusesSecondWrite = has(4)
 		engine.empty = has(5)
+		with.taken = has(5)
 		for _, sender := range whatSends() {
 			v := reflect.ValueOf(sender)
 			with.fill(v.Elem())
@@ -147,12 +150,12 @@ func shippedConstructs(t *testing.T) *memqlengine.FunctionRegistry {
 	return shipped.Functions()
 }
 
-// signedInOwner is a call of the instance's owner, as it comes in: the origin is
-// a client's, so a method that needs the server's has to say so itself.
+// signedInOwner is a call of the instance's owner in their own session, as it comes in:
+// the origin is a client's, so a method that needs the server's has to say so itself.
 func signedInOwner(id string) context.Context {
-	return auth.ContextWithClientOrigin(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
+	return auth.ContextWithClientOrigin(auth.ContextWithClaims(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
 		UserId: id, PrimaryEmail: "owner@example.test", Role: auth.RoleOwner, IdentityId: "v1:identity:identity:owner",
-	}))
+	}), map[string]any{"sub": id}))
 }
 
 const (
@@ -257,6 +260,7 @@ type values struct {
 	ctx    context.Context
 	engine *statementEngine
 	yes    bool // what a bool is, and whether what is called back does its work
+	taken  bool // whether an approval was given out already
 }
 
 var (
@@ -265,6 +269,7 @@ var (
 	timeType     = reflect.TypeFor[time.Time]()
 	loggerType   = reflect.TypeFor[*slog.Logger]()
 	databaseType = reflect.TypeFor[*sql.DB]()
+	requestType  = reflect.TypeFor[*identity.ApprovalRequestRow]()
 )
 
 func (v values) call(method reflect.Value, names []string) {
@@ -296,14 +301,16 @@ func (v values) make(name string, t reflect.Type) reflect.Value {
 	switch {
 	case t == contextType:
 		return reflect.ValueOf(v.ctx)
-	case t == timeType && v.yes && name == "ConsumedAt":
-		return made // of a code that nobody has used
+	case t == timeType && v.yes && (name == "ConsumedAt" || name == "AddressShownAt"):
+		return made // of a code that nobody has used, and of an address that nobody has shown
 	case t == timeType:
 		return reflect.ValueOf(time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC))
 	case t == loggerType:
 		return reflect.ValueOf(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	case t == databaseType:
 		return reflect.ValueOf(sql.OpenDB(openDatabase{}))
+	case t == requestType:
+		return reflect.ValueOf(v.request())
 	case t == errorType && !v.yes:
 		return reflect.ValueOf(errors.New("it did not work"))
 	}
@@ -350,6 +357,24 @@ func (v values) make(name string, t reflect.Type) reflect.Value {
 	return made
 }
 
+// request is a request that a method can change: one that waits, one that was approved,
+// or one whose approval was given out. It is read, because only a read gives it the version that the change is
+// fenced on.
+func (v values) request() *identity.ApprovalRequestRow {
+	read, err := (&identity.Store{Engine: &statementEngine{}}).LookupApprovalRequestById(v.ctx, "row")
+	if err != nil {
+		panic(err)
+	}
+	read.State, read.ExpiresAt = identity.ApprovalWaiting, read.ExpiresAt.AddDate(1, 0, 0)
+	if v.yes {
+		read.State = identity.ApprovalGiven
+	}
+	if v.taken {
+		read.State = identity.ApprovalTaken
+	}
+	return read
+}
+
 // text is one that a parameter or a field of the name takes.
 func (v values) text(name string) string {
 	name = strings.ToLower(name)
@@ -357,7 +382,7 @@ func (v values) text(name string) string {
 		{"decision", "approve", "reject"}, {"accountrole", "viewer", "owner"}, {"role", "reader", "reader"},
 		{"email", "person@example.test"}, {"policy", "passkey_only"}, {"mode", "open"}, {"json", "[]"}, {"samesite", "lax"},
 		{"origin", "https://app.example.test"}, {"url", "https://app.example.test"}, {"uri", "https://app.example.test"},
-		{"domain", "example.test"}, {"hash", identity.HashSessionToken("row")},
+		{"domain", "example.test"}, {"hash", identity.HashSessionToken("row")}, {"digest", identity.HashSessionToken("row")},
 	} {
 		if strings.Contains(name, is[0]) {
 			if is[2] != "" && !v.yes {

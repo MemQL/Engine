@@ -40,6 +40,19 @@ type IntegrationCapability struct {
 	// Leave false (the default) for handlers that don't care about
 	// order.
 	PreserveOrder bool
+
+	// Outlasts says that what the operation gives goes on after the
+	// session of whoever called it: a key, or a code that somebody gets
+	// one for. The engine keeps no list of what an app gives, so the app
+	// says it here.
+	//
+	// Such an operation is asked about its caller before the handler runs,
+	// as one that changes who may do what is (authority_changes.go and
+	// address_not_shown.go). Whoever came in by the link of an invitation
+	// is refused it with address_not_shown until their address is shown. A
+	// badge is refused it, and a program that runs for a person, and so is a
+	// credential that has ended since its stream was opened.
+	Outlasts bool
 }
 
 // IntegrationProvider is implemented by integrations to formally register

@@ -51,6 +51,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -156,9 +157,8 @@ func (s *Service) validateInvitationGroups(
 		// caller the boundary does not judge the engine answers true. So this
 		// refuses only when the account's rows answer differently from the
 		// roster just read, or an engine cannot answer at all (review R4,
-		// finding 9). Known limit: MayManageClientAccount answers a read that
-		// failed as "no", so such a failure is reported here as
-		// client_invitation_refused rather than group_read_failed.
+		// finding 9). Where a read behind that answer failed nobody is refused
+		// as no manager: they are told to try again (errManagersUnread).
 		//
 		// AN OWNER INVITATION'S OWN GROUP IS THE EXCEPTION: the primary owner
 		// sends it from outside the account, on canReplaceOwner's authority,
@@ -168,9 +168,15 @@ func (s *Service) validateInvitationGroups(
 		// the account still needs a manager's say, and an Owner invitation
 		// carries no other group (decideAccountInvitation).
 		ownersGroup := ownerOf != "" && id == "acct-"+ownerOf && account == ownerOf && rowString(group, "kind") == "account"
-		if account != "" && account != "self" && !ownersGroup && !s.managesClientAccount(ctx, account) {
-			return out, "client_invitation_refused", errors.New(
-				"identity admin: only a manager of that client account can invite into its groups")
+		if account != "" && account != "self" && !ownersGroup {
+			manages, err := s.managesClientAccount(ctx, account)
+			if err != nil {
+				return out, "", err
+			}
+			if !manages {
+				return out, "client_invitation_refused", errors.New(
+					"identity admin: only a manager of that client account can invite into its groups")
+			}
 		}
 		if strings.TrimSpace(rowString(group, "status")) != "active" {
 			return out, "group_not_active", fmt.Errorf(
@@ -188,14 +194,14 @@ func (s *Service) validateInvitationGroups(
 // custom group tied to it, the same groups a person's membership is read from
 // once they exist (targetIsAccountMember).
 //
-// A group that cannot be read answers "no" for the whole invitation: a scoped
-// role issued on an unchecked group is the failure that rule exists to prevent,
-// and validateInvitationGroups refuses the unreadable group a moment later
-// anyway.
-func (s *Service) invitationJoinsAccount(ctx context.Context, groupIDs []string, accountID string) bool {
+// A group that cannot be read leaves that open for the whole invitation, which
+// ends with the error (refuseClusterRole): a scoped role issued on an unchecked
+// group is the failure that rule exists to prevent, and nobody has found out
+// that the group is none of the organization's.
+func (s *Service) invitationJoinsAccount(ctx context.Context, groupIDs []string, accountID string) (bool, error) {
 	accountID = memql.BareShortId(strings.TrimSpace(accountID))
 	if accountID == "" {
-		return false
+		return false, nil
 	}
 	joins := false
 	for _, raw := range groupIDs {
@@ -205,14 +211,14 @@ func (s *Service) invitationJoinsAccount(ctx context.Context, groupIDs []string,
 		}
 		group, err := s.groupByID(ctx, id)
 		if err != nil {
-			return false
+			return false, err
 		}
 		if group != nil && rowString(group, "status") == "active" &&
 			memql.BareShortId(rowString(group, "accountId")) == accountID {
 			joins = true
 		}
 	}
-	return joins
+	return joins, nil
 }
 
 // clientAccountAuthority is the engine's answer to whether the caller manages
@@ -226,27 +232,62 @@ type clientAccountAuthority interface {
 // managesClientAccount asks the engine whether the caller manages a client
 // account. An engine that cannot answer manages it for nobody: a missing
 // answer opens nothing.
-func (s *Service) managesClientAccount(ctx context.Context, accountID string) bool {
+//
+// Where a read behind that fails the engine answers no and notes the failure. Nobody has
+// found out then that they do not manage it: that is errManagersUnread, with why in the log.
+func (s *Service) managesClientAccount(ctx context.Context, accountID string) (bool, error) {
 	authority, answers := s.Engine.(clientAccountAuthority)
-	return answers && authority.MayManageClientAccount(ctx, accountID)
+	if !answers {
+		return false, nil
+	}
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	manages := authority.MayManageClientAccount(asking, accountID)
+	unread := failures.Err()
+	auth.NoteReadFailure(ctx, unread)
+	if manages || unread == nil {
+		return manages, nil
+	}
+	if s.Logger != nil {
+		s.Logger.Warn("identity admin: who manages the account of an invitation's group could not be read",
+			slog.String("account", accountID), slog.String("error", unread.Error()))
+	}
+	return false, errManagersUnread
 }
 
-// groupByID reads one group under internal origin.
+// errGroupUnread is groupByID's error, and errManagersUnread is managesClientAccount's.
+// Neither says anything about the group or about whoever invites, so an invitation is
+// answered with CodeUnavailable for both (groupReadFailed).
+var (
+	errGroupUnread    = errors.New("the group could not be read just now")
+	errManagersUnread = errors.New("who manages that client account could not be read just now")
+)
+
+// groupByID reads one group under internal origin. The query refuses nobody: a group that
+// may not be shown to whoever asks is left out, as if it were not there. So an error is a
+// read that failed.
 //
-// groupById is @requiresRank("admin") and this path has already refused
-// anybody below that (authorizeAdmission runs first), so the floor is
-// satisfied by the caller rather than bypassed here.
+// Where it could not be read whether the group may be shown, the engine leaves it out as
+// well, and notes the failure. Both are errGroupUnread, with why in the log, and not a group
+// that is not there.
 func (s *Service) groupByID(ctx context.Context, groupID string) (map[string]any, error) {
-	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx),
+	reading, failures := auth.ContextHearingReadFailures(ctx)
+	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(reading),
 		fmt.Sprintf(`query groupById(groupId: %s)`, langparser.QuoteString(groupID)))
+	unread := failures.Err()
+	auth.NoteReadFailure(ctx, unread)
 	if err != nil {
-		return nil, fmt.Errorf("identity admin: reading group %s: %w", groupID, err)
+		unread = err
+	} else if rows := memql.MaterializeRows(res); len(rows) > 0 {
+		return rows[0], nil
 	}
-	rows := memql.MaterializeRows(res)
-	if len(rows) == 0 {
+	if unread == nil {
 		return nil, nil
 	}
-	return rows[0], nil
+	if s.Logger != nil {
+		s.Logger.Warn("identity admin: a group of an invitation could not be read",
+			slog.String("group", groupID), slog.String("error", unread.Error()))
+	}
+	return nil, errGroupUnread
 }
 
 func rowString(m map[string]any, key string) string {

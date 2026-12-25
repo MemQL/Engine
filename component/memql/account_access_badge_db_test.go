@@ -499,3 +499,33 @@ func TestAnAccountOnANodeWithNoDatabaseSaysToTryAgain(t *testing.T) {
 		require.Contains(t, unavailable.Sentence, "try again", name)
 	}
 }
+
+// WHOEVER INVITES NOBODY READS OF NO ROLE THAT THEY MIGHT INVITE AT. Neither a badge nor a
+// program that runs with somebody's token changes who may do what (auth.MayChangeAuthority),
+// whatever place its person has. So an app, which goes by this field, offers no invitation.
+func TestABadgeAndAProgramReadOfNobodyThatTheyMayInvite(t *testing.T) {
+	e := badgeCast(t)
+	e.SetInvitationPage(true)
+	program := func(user string) context.Context {
+		claims := map[string]any{"sub": userRef(user), "class": auth.ForwardedClassAppSession}
+		ac, err := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+			return map[string]any{"role": string(storedRole(t, e, user))}, nil
+		}), nil).LoadFromClaims(context.Background(), claims)
+		require.NoError(t, err)
+		return contextWithAccountScopeMemo(actingOn(context.Background(), claims, ac), e)
+	}
+	reads := func(ctx context.Context, account string) map[string]any {
+		t.Helper()
+		answer, err := callAccountBuiltin(e, ctx, fmt.Sprintf("accountAccess(accountId: %q)", account))
+		require.NoError(t, err)
+		return answer
+	}
+	for user, account := range map[string]string{"client-owner": "client", "primary-owner": "self", "lead": "client"} {
+		require.NotEmpty(t, reads(ownSession(t, e, user, storedRole(t, e, user)), account)["invites"], "%s, in their own session", user)
+		others := badgesAt(t, e, user, "developer")
+		others["a program"] = program(user)
+		for how, ctx := range others {
+			require.NotContains(t, reads(ctx, account), "invites", "%s, %s", user, how)
+		}
+	}
+}

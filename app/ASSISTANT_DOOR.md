@@ -259,6 +259,138 @@ A handler that takes the `*memql.BuiltinRefusal` out of such an error, with
 changed, so a handler that has changed something by then returns the error as it
 is.
 
+## Asking a person to approve something
+
+An app may want a person's own yes before it does something: for what their
+assistant asks, or for a device that has no credential yet. It asks for
+`Approvals` while it is wired:
+
+```go
+approvals, err := w.Approvals()
+```
+
+```go
+asked, err := approvals.Ask(r, app.ApprovalAsk{
+	Says:    `Lend "Ana's Mac" to Ben`,
+	Details: []string{"Until tomorrow at 18:00"},
+	Digest:  digest, // the SHA-256 of the call as it is to run
+	Subject: "notices.noticeLend",
+})
+```
+
+`asked.URL` is a page of the sign-in node, `https://<sign-in host>/approve` with
+the request's id. There the person reads what is asked and touches their passkey,
+or declines. Nothing happens by that alone. The app asks what became of the
+request with `Take`, and does what was approved when the answer is `approved`:
+
+```go
+state, err := approvals.Take(r, asked.ID, digest)
+```
+
+What was approved for an assistant runs with the approval, so that an operation of
+the Engine which asks for one has it, such as `personInvite`:
+
+```go
+result, err := query.Run(approvals.With(r, asked.ID), "personInvite", args, "")
+```
+
+`With` marks the request only when `Take` answered `approved` for that id, on this
+node, for the same connection, and until a minute after the ten of the request: an
+approval that was taken in the last second is used up, so its change can still run.
+Any other request it gives back without a mark. A handler sees the mark as
+`Approval` in what `auth.AssistantSession` answers. Nothing that an app, its caller
+or an input says can set it.
+
+`personInvite` invites somebody into the account of the connection. Its answer says who
+has the link and never has it: `given` is `page` when the person finds it on the page
+where they approved, and `email` when it was sent to the address. So say in your own page
+where the link is. It takes an approval whose `Says` or `Details` have the whole address
+and the role (`member`) in them, each as one word, and refuses any other. It compares
+nothing else, such as the group, with what the person read: that your app runs what they
+approved is for its digest to hold. It uses the approval up, so one touch invites one
+person.
+
+Run `personInviteCheck` with the same inputs before you ask for the approval, so nobody
+touches their passkey for an invitation that cannot be made. It refuses with the codes of
+`personInvite`, and writes and uses nothing. Somebody who is on the instance already is not
+invited: into the primary account both say so (`address_in_use`, `account_suspended`). Into a
+client's account only `personInvite` does, with `address_not_possible` and without a reason.
+That refusal uses the approval up, so through your app one touch asks about one address.
+Do not guess at the reason in your own words.
+
+Somebody who came by the link of an invitation themselves invites nobody until they have
+shown their address. Both operations refuse them with `address_not_shown`, before an approval
+is used. So does every operation that changes somebody's access, but that they may leave a
+group or an account themselves, and call an invitation off. Say that they sign in once by
+email or through the directory first.
+
+An operation of your own app that gives something which goes on after its caller's session,
+such as a key, or a code that a machine gets one for, sets `Outlasts` in its
+`memql.IntegrationCapability`. The Engine then asks about the caller before your handler runs:
+it refuses them with the same code, and it gives nothing to a badge or to a program that runs
+for a person (`person_session_required`), nor to a session that has ended (`session_revoked`).
+
+Before you offer to invite anybody, read `invites` in what `accountAccess` answers: the
+roles that this person may invite somebody at there. It is absent for whoever may invite
+nobody, and where the instance has no page that takes an invitation.
+
+`personInvitationCallOff` calls an open invitation off, and needs no approval.
+
+| State | What it means |
+|---|---|
+| `waiting` | Nobody has answered yet. |
+| `approved` | A person approved it. This is said exactly once, so an answer that gets lost is lost: the person is asked again. |
+| `declined` | A person declined it, or typed the number of the device wrong five times. The digest does not matter here. |
+| `ended` | There is nothing to go by, and never will be: the request is unknown, over after ten minutes, used, of somebody else, or for another digest, or the connection no longer stands. Which of them is on the node's log, when it could be a mistake of the app's. |
+
+An error is no answer. The request is as it was, unless the error came while the
+approval was being used up: then the next answer may be `ended`. `Take` is an error also
+while the Engine cannot read what the person may do, because it would refuse the change
+then: ask again a little later, with the same request.
+
+- `Ask` is for the assistant whose request the door let in. Only its person can
+  approve, and only the same session, in the same account, can take it. `Take` asks
+  again whether the person is active and the connection still stands: an app may wait
+  for the answer with a request that came in before the person ended it, or before
+  their role changed.
+- `AskAnyone` and `TakeAnyone` are for a device. Whoever touches is the person, and
+  `TakeAnyone` says who it was, as `Assistant.UserID` names people. Somebody who came by
+  the link of an invitation and has not shown their address approves nothing for a device:
+  the page tells them what helps, and the request stays `waiting`. Whoever has the
+  address can open the page, also somebody whom a stranger sent it to, or whose
+  assistant was misled into handing it to them. So give the device a `Number` of six
+  random digits, and have the device show them. The page asks the person to type them,
+  and nobody touches a passkey before they are right. It does not say them, so leave
+  them out of `Says` and `Details`. After five wrong tries the request is over, and
+  `TakeAnyone` answers `declined`. This protects a person who does not see the device.
+  It does not protect one who is talked into typing the number of a stranger's device,
+  so go by something the person did themselves before you act, and say on the page what
+  the device gets. There is no session to hold the
+  answer to: whoever has the id and the digest can take it. So make the digest of
+  something that the device alone knows as well.
+- The page is on the host where the person's passkey works. For an assistant that is
+  the sign-in host of the door it came in at, where its person approved the connection.
+  For a device it is the instance's own, from the settings. Nothing in a request says
+  where.
+
+The digest is the app's promise. The page shows `Says` and `Details`, and the
+approval counts for `Digest`: make all three from the same call, and make the digest
+again, from the call that is about to run, before `Take`. `Says` is at most 300
+characters, and `Details` at most four lines of 120. A longer text is an error and is
+never cut. A name in it was chosen by somebody. The page shows it as text on one line,
+without the characters that turn the direction of text. Put a name in quotation marks,
+so that it reads as one, and shorten a long one yourself.
+
+`Approvals` works on the API node and on an app's own node, and needs
+`MEMQL_ASSISTANT_DOOR_URL` there and the public address of the sign-in node, as "What
+it needs" says. The page is on the sign-in node only while the instance accepts
+assistants: with no assistant in `MEMQL_ASSISTANT_CLIENTS` a request can be made, and
+its page is not found. An app's own node has no door. `Ask` and `Take` refuse every
+request there, whatever it says of itself.
+
+What the person sees, and what is kept, is in `component/identity/ASSISTANTS.md`,
+under "The page of a request".
+
 ## The pointer and the document
 
 Both follow OAuth 2.0 Protected Resource Metadata (RFC 9728). A 401 tells the
@@ -296,6 +428,11 @@ app in `caller_query_fixture_db_test.go`. In `component/grpc`
 `assistant_stream_interceptor_test.go` covers the line they go down and
 `gateway_query_test.go` what comes back, and in `component/memql`
 `handler_calls_test.go` covers whose refusal a refusal is.
+
+`approvals_test.go` and `approvals_db_test.go` cover who gets an approval, and
+`approvals_flow_db_test.go` goes the whole way of one over the sign-in node, the API
+node and an app's own node. `approvals_with_db_test.go` covers what runs with one, and
+`approvals_invite_db_test.go` an invitation, from the assistant to the link on the page.
 
 `assistant_flow_db_test.go` goes the whole way over both nodes, started as their
 programs start them. An assistant that knows the address of a door finds the way

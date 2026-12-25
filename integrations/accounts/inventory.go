@@ -213,7 +213,7 @@ func (i *Integration) handleInventory(ctx context.Context, args map[string]any, 
 	// Before the existence check, so an account the caller may not open and
 	// one that does not exist answer the same (boundary.go).
 	if !i.allowed(ctx, bare) {
-		return nil, errAccountAccess
+		return nil, refusedAccess(bare)
 	}
 	db, err := i.database()
 	if err != nil {

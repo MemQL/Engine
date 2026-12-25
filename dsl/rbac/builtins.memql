@@ -47,8 +47,10 @@ builtin rbacCanCreatePrincipal {
 // role_slug_taken, role_rank_not_below_caller, role_rank_taken,
 // role_grant_not_held, role_predefined_immutable, role_held_above_caller,
 // role_held -- so a client renders the refusal it got rather than parsing a
-// sentence. A builtin carries no @requiresRank (its annotation set is closed),
-// so the capability floor is repeated in the handler.
+// sentence. A caller whose own rights could not be read is not refused: the call
+// fails with access_unavailable, and they ask again. A builtin carries no
+// @requiresRank (its annotation set is closed), so the capability floor is
+// repeated in the handler.
 
 @description("Create a custom role with its grants, in one internal-origin write. Guards, in order: the caller holds `create` on `role`; the slug matches ^[a-z][a-z0-9-]{1,39}$ and is claimed by no role and no alias (role_slug_taken); the rank is strictly below the caller's (role_rank_not_below_caller) and equal to no existing rung (role_rank_taken); every grant is a pair the caller themselves holds (role_grant_not_held, naming the pair); accountId, if given, scopes the role to that account and only members of it may then hold the role. Writes the role row (predefined false, active true) and one active capability row per grant. Returns {ok, slug, code}.")
 @sdk
@@ -106,8 +108,13 @@ builtin roleDeactivate {
 // grant_not_found -- so a client renders
 // the refusal it got rather than parsing a sentence. Every write lands on
 // v1:identity:auditEvent with targetType `grant`.
+//
+// While the caller's own rights could not be read, each of the three fails with
+// access_unavailable: ask again. So do the two that write while it could not be
+// read whether the caller manages the subject's client account. The read gives
+// the whole set or none.
 
-@description("Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group, or whose client account's managers could not be read, is grant_unknown_subject. Audited as grant_set. Returns {ok, grantId, code, message}.")
+@description("Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group is grant_unknown_subject. Where it could not be read whether the caller holds a capability or manages an account, nothing is written and the call fails with access_unavailable: try again. Audited as grant_set. Returns {ok, grantId, code, message}.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.grantSet")

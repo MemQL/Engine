@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -9,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
@@ -43,6 +46,44 @@ func TestDisplayNameCapabilityRefusesExtraPayloadAndMissingEngine(t *testing.T) 
 	require.Empty(t, engine.statements)
 	_, err = NewIdentityIntegration().handleSetUserDisplayName(appCtx(auth.RoleOwner, "caller"), map[string]any{"userId": "target", "displayName": "Name"}, 0)
 	require.ErrorContains(t, err, "engine unavailable")
+}
+
+// unreadGrants cannot read what was granted to anybody.
+type unreadGrants struct{}
+
+func (unreadGrants) ActiveGrantsForUser(context.Context, string) ([]auth.Grant, error) {
+	return nil, errors.New("statement timeout")
+}
+
+func (g unreadGrants) ActiveGrantsForGroups(ctx context.Context, _ []string) ([]auth.Grant, error) {
+	return g.ActiveGrantsForUser(ctx, "")
+}
+
+// While nobody can read whether the caller may change a person, each of the three calls says
+// that and to try again, with a code of its own that the stream passes on. Only the audit sink
+// reaches the engine.
+func TestAChangeOfAPersonSaysToTryAgainWhileTheCallersRightsCannotBeRead(t *testing.T) {
+	grants := auth.InstalledGrantSource()
+	t.Cleanup(func() { auth.SetGrantSource(grants) })
+	auth.SetGrantSource(unreadGrants{})
+	for name, call := range map[string]struct {
+		handle func(*IdentityIntegration, context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error)
+		args   map[string]any
+	}{
+		"setUserDisplayName": {(*IdentityIntegration).handleSetUserDisplayName, map[string]any{"userId": "target", "displayName": "Name"}},
+		"revokeUserSession":  {(*IdentityIntegration).handleRevokeUserSession, map[string]any{"sessionId": "theirs"}},
+		"cancelUserDeletion": {(*IdentityIntegration).handleCancelUserDeletion, map[string]any{"userId": "target"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine := &beginFakeEngine{}
+			_, err := call.handle(NewIdentityIntegrationWithEngine(engine, nil, nil), appCtx(auth.RoleOwner, "caller"), call.args, 0)
+			requireRefusal(t, err, adminops.CodeUnavailable, "access_unavailable")
+			require.ErrorContains(t, err, "could not be read just now; try again")
+			require.Len(t, engine.statements, 1)
+			require.True(t, strings.HasPrefix(engine.statements[0], "mutation createAuditEvent("))
+			require.Contains(t, engine.statements[0], "access_unavailable")
+		})
+	}
 }
 
 func appCtx(role auth.Role, userId string) context.Context {

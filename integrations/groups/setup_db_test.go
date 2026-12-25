@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -191,4 +192,40 @@ func TestOperatorPlacementKeepsConcurrentInvitationAndRemoval(t *testing.T) {
 			require.Equal(t, OriginInvitation, latest["origin"])
 		})
 	}
+}
+
+// AN INVITATION PLACES ITS PERSON ONCE. Accepting is done again when it broke off before
+// they had a passkey, and somebody may have taken them out of the group since: they stay out.
+func TestAnInvitationPlacesItsPersonInAGroupOnce(t *testing.T) {
+	eng, db := connectionLocalEngine(t, "invited membership")
+	ctx := SystemActorContext(context.Background())
+	for id, role := range map[string]string{"owner": "owner", "kit": "viewer"} {
+		_, err := eng.Execute(ctx, fmt.Sprintf(`insert("v1:identity:user", id="%s", payload={"displayName":"%s", "primaryEmail":"%s@example.test", "role":"%s", "active":true})`, id, id, id, role))
+		require.NoError(t, err)
+	}
+	groups := New(setupDBEngine{eng}, nil)
+	require.NoError(t, groups.ConfigureSelfAccount(ctx, "Example", "owner"))
+	for _, id := range []string{"team", "other-team"} {
+		require.NoError(t, groups.store.WriteGroup(ctx, Group{ID: id, Name: id, Kind: KindCustom, AccountID: "self", Status: StatusActive}))
+	}
+	is := func() (status string, versions int) {
+		t.Helper()
+		require.NoError(t, db.NewRaw(`SELECT (array_agg(payload->>'status' ORDER BY "createdAt" DESC))[1], count(*) FROM "MemoryNodes" WHERE id = ?`,
+			"v1:identity:groupMembership:"+MembershipID("team", "kit")).Scan(ctx, &status, &versions))
+		return status, versions
+	}
+	for range 2 {
+		require.NoError(t, groups.PlaceInvitedMember(ctx, "team", "kit", "owner"))
+		status, versions := is()
+		require.Equal(t, StatusActive, status)
+		require.Equal(t, 1, versions)
+	}
+	require.NoError(t, groups.store.WriteMembership(ctx, Membership{ID: MembershipID("team", "kit"), GroupID: "team", UserID: "kit", Origin: OriginInvitation, Status: StatusRemoved}, "owner", "owner"))
+	require.NoError(t, groups.PlaceInvitedMember(ctx, "team", "kit", "owner"))
+	status, _ := is()
+	require.Equal(t, StatusRemoved, status, "the invitation brought back somebody who was taken out")
+	require.NoError(t, groups.PlaceInvitedMember(ctx, "other-team", "kit", "owner"))
+	placed, err := groups.store.MembersOfGroup(ctx, "other-team")
+	require.NoError(t, err)
+	require.Len(t, placed, 1, "a place in one group is none in another")
 }

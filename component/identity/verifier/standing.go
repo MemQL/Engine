@@ -85,10 +85,13 @@ import (
 // counter of its person, and so ends when either of them moves.
 //
 // The token of an app that runs for a person (class "app_session") has no
-// session row and carries no counter. Its `sub` is that person, and it stands
-// while they are active. That they were given another role does not show here:
-// whoever acts under a role that it read before compares the two (an open
-// stream does, component/grpc/stream_standing.go).
+// session row and does not say at which counter it was made. Its `sub` is that
+// person, and it stands while they are active. That they were given another role
+// does not show here: whoever acts under a role that it read before compares the
+// two (an open stream does, component/grpc/stream_standing.go). When a link let
+// the person in and nobody has shown yet that their address is theirs, the token
+// names the counter at which it is over (over_at_epoch): showing the address
+// raises the counter to it (component/memql, address_shown.go).
 //
 // The other machine classes (service_account, node), a badge grant, a role-test
 // token and a PAT have no session row and carry no counter either. On the nodes
@@ -204,7 +207,10 @@ func (s SessionStanding) CheckStanding(ctx context.Context, vc *VerifiedClaims) 
 	case CarriesSession(vc):
 		return s.Check(ctx, SessionCredential{UserId: vc.UserId, SessionId: vc.SessionId, RevocationEpoch: vc.RevocationEpoch})
 	case runsForAPerson(vc):
-		_, err := s.activePerson(ctx, vc.UserId)
+		epoch, err := s.activePerson(ctx, vc.UserId)
+		if err == nil && vc.OverAtEpoch > 0 && epoch >= vc.OverAtEpoch {
+			return ErrTokenSuperseded
+		}
 		return err
 	}
 	return nil

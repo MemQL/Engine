@@ -583,7 +583,7 @@ func TestTheBoundReadsKeyNamesItsKindsCut(t *testing.T) {
 	require.True(t, treeHasUnplacedRule(plan.Root), "precondition: the read carries the rule's node")
 
 	key := func(ctx context.Context) string {
-		return e.planCacheSignature(contextWithAccountScopeMemo(ctx, e), plan)
+		return keyOf(e, contextWithAccountScopeMemo(ctx, e), plan)
 	}
 	reader := ownSessionContext(t, context.Background(), "own2", auth.RoleOwner)
 	before := key(reader)

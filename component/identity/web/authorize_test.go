@@ -199,20 +199,25 @@ func TestAuthorize(t *testing.T) {
 }
 
 // withoutAssistants are two instances that accept no assistant: one has no door for
-// one, and the other names none.
+// one, and the other names none. A request and an invitation wait on each.
 func withoutAssistants() map[string]*Server {
-	noDoor, noAssistant := testServer(helper), testServer(board)
+	noDoor, noAssistant := asking(nil), asking(nil)
+	noDoor.Invitations, noAssistant.Invitations = oneInvitation{}, oneInvitation{}
+	noAssistant.Cfg = testServer(board).Cfg
 	noDoor.Cfg.AssistantDoorURL = ""
 	return map[string]*Server{"no door": noDoor, "no assistant": noAssistant}
 }
 
-// The page of a person's connections is there while the instance accepts an
+// The page of a person's connections, the one of a request that they are asked to
+// approve and the one of an invitation are there while the instance accepts an
 // assistant. The route of the connect page is there for the tools as well, and so are
 // the files of the pages. It tells an assistant that it is not allowed to connect.
 func TestWhatIsForAssistantsIsAbsentWhenTheyAreOff(t *testing.T) {
 	for name, s := range withoutAssistants() {
-		if w := get(s, issuerHost, "/connections"); w.Code != http.StatusNotFound {
-			t.Errorf("%s: GET /connections = %d, want 404", name, w.Code)
+		for _, target := range []string{"/connections", "/approve?request=r1", "/invitation?code=c1"} {
+			if w := get(s, issuerHost, target); w.Code != http.StatusNotFound {
+				t.Errorf("%s: GET %s = %d, want 404", name, target, w.Code)
+			}
 		}
 		if w := get(s, issuerHost, authorize(t, "")); w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "This app is not allowed to connect here.") {
 			t.Errorf("%s: an assistant gets a %d, want the 400 page:\n%s", name, w.Code, w.Body)
@@ -222,9 +227,10 @@ func TestWhatIsForAssistantsIsAbsentWhenTheyAreOff(t *testing.T) {
 
 // Where the settings give people no web address to sign in at, there is no page.
 func TestThereAreNoPagesWithNowhereToSignIn(t *testing.T) {
-	s := testServer(helper)
+	s := asking(nil)
+	s.Invitations = oneInvitation{}
 	s.Cfg.BaseURL = "ftp://" + issuerHost
-	for _, target := range []string{authorize(t, ""), authorizeTool(t, ""), "/connections", "/assistant/static/connect.js", "/assistant/static/tool.js", "/assistant/static/pages.css"} {
+	for _, target := range []string{authorize(t, ""), authorizeTool(t, ""), "/connections", "/approve?request=r1", "/invitation?code=c1", "/assistant/static/connect.js", "/assistant/static/tool.js", "/assistant/static/pages.css"} {
 		if w := get(s, issuerHost, target); w.Code != http.StatusNotFound {
 			t.Errorf("GET %s = %d, want 404", target, w.Code)
 		}
@@ -457,10 +463,13 @@ func TestEveryAnswerHasTheHeadersOfAPage(t *testing.T) {
 		"a tool, on to the issuer":        {doorHost, authorizeTool(t, ""), 302, nowhere},
 		"the connections":                 {issuerHost, "/connections", 200, nowhere},
 		"the connections, else":           {"id.memql.ghost.test", "/connections", 404, nowhere},
+		"a request":                       {issuerHost, "/approve?request=r1", 200, nowhere},
+		"no request":                      {issuerHost, "/approve?request=r2", 404, nowhere},
+		"a request, else":                 {"id.memql.ghost.test", "/approve?request=r1", 404, nowhere},
 		"the script":                      {issuerHost, "/assistant/static/connect.js", 200, nowhere},
 		"no such file":                    {issuerHost, "/assistant/static/else.js", 404, nowhere},
 	} {
-		s := testServer(helper)
+		s := asking(nil)
 		if tc.status == 500 {
 			s.Doors = identity.NewDoorResolver(&liveDoors{failure: errors.New("no list")})
 		}
@@ -493,8 +502,10 @@ func TestPagesHoldNothingInline(t *testing.T) {
 		"the page for a tool":  authorizeTool(t, ""),
 		"a refusal":            authorize(t, "client_id=x"),
 		"the connections page": "/connections",
+		"a request":            "/approve?request=r1",
+		"no request":           "/approve?request=r2",
 	} {
-		s := testServer(helper)
+		s := asking(nil)
 		body := get(s, issuerHost, target).Body.String()
 		if found := inline.FindString(body); found != "" {
 			t.Errorf("%s holds %q:\n%s", name, found, body)
@@ -522,9 +533,13 @@ func TestStaticFilesHaveTheirTypes(t *testing.T) {
 		"connections.js": "text/javascript; charset=utf-8",
 		"page.js":        "text/javascript; charset=utf-8",
 		"tool.js":        "text/javascript; charset=utf-8",
+		"approve.js":     "text/javascript; charset=utf-8",
 		"pages.css":      "text/css; charset=utf-8",
 	} {
 		for instance, s := range instances() {
+			if file == "approve.js" && instance != "with assistants" {
+				continue // it goes with its page: TestTheScriptSaysWhetherThereIsAnApprovalPage
+			}
 			w := get(s, issuerHost, "/assistant/static/"+file)
 			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != want || w.Body.Len() == 0 {
 				t.Errorf("%s, %s: status %d, type %q, %d bytes; want 200, %q and its text",
@@ -601,9 +616,10 @@ func TestAPageThatNeedsAnUnreadableListAsksForAnotherTry(t *testing.T) {
 		"the page for no door, on a front door's host":    {doorHost, authorize(t, "state=kept-back"), 302},
 		"the page for a tool, on a front door's host":     {doorHost, authorizeTool(t, "state=kept-back"), 302},
 		"the connections, on a front door's host":         {doorHost, "/connections", 200},
+		"a request, on a front door's host":               {doorHost, "/approve?request=r1", 200},
 	} {
 		var log bytes.Buffer
-		doors, s := &liveDoors{failure: errors.New("the list is locked")}, testServer(helper)
+		doors, s := &liveDoors{failure: errors.New("the list is locked")}, asking(nil)
 		s.Doors, s.Logger = identity.NewDoorResolver(doors), slog.New(slog.NewTextHandler(&log, nil))
 		w := get(s, tc.host, tc.target)
 		body := w.Body.String()
@@ -638,8 +654,9 @@ func TestTheInstancesOwnPagesNeedNoList(t *testing.T) {
 			authorize(t, "resource=https://x.test/y"): 302,
 			authorizeTool(t, ""):                      200,
 			"/connections":                            200,
+			"/approve?request=r1":                     200,
 		} {
-			s := testServer(helper)
+			s := asking(nil)
 			s.Cfg.BaseURL = "https://" + issuer
 			s.Doors = identity.NewDoorResolver(&liveDoors{failure: errors.New("no list")})
 			if w := get(s, issuer, target); w.Code != want {

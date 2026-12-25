@@ -289,9 +289,8 @@ func RoleIsOwnSession(ctx context.Context) bool {
 // run, a delegation, a personal access token or a machine class are
 // RoleIsOwnSession's to weigh. It exists for a caller that holds an actor and
 // no context to ask (component/memql boundaryMayJudge, which decides from the
-// stream's actor whether its live events need the client boundary's stored
-// role at all). It can make nothing true that the sign-in did not record, and
-// grants nothing.
+// actor alone whether the client boundary needs their stored role at all). It
+// can make nothing true that the sign-in did not record, and grants nothing.
 func (ac *AccessContext) RoleIsFromSignIn() bool {
 	return ac != nil && ac.signIn.role != "" && ac.signIn.role == ac.Role && bareUserId(ac.signIn.subject) == bareUserId(ac.UserId)
 }

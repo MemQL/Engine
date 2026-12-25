@@ -191,8 +191,9 @@ func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[s
 	// kind, because a boundary kind may declare no tier, and before
 	// rowAuthzWriteEscapeFor, because neither escape lifts it: the cluster
 	// owner's is about the tier, and internal origin says trusted Go is
-	// writing while the actor is still that person. Nobody the boundary does
-	// not judge is asked anything.
+	// writing while the actor is still that person. Of whoever the boundary
+	// does not judge only a Viewer of the primary account is refused
+	// (primary_viewer.go).
 	if existed {
 		if err := contentEngine(ctx).contentWriteAllowed(ctx, conceptName, id, prior); err != nil {
 			return err

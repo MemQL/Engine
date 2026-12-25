@@ -3,6 +3,7 @@ package invitation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -29,7 +30,8 @@ type AcceptDeps struct {
 	InternalDefaultRole string
 
 	// PlaceInGroups writes one membership per group the invitation carried,
-	// and then applies domain join (epic memql#5165, section G). Nil on a
+	// and then applies domain join (epic memql#5165, section G), which rests on
+	// the address and so is not for a door where nobody showed it. Nil on a
 	// node with no groups plug-in wired, which is not an error: the user row
 	// is written either way, and an arrival that lands in no group is a
 	// person who signs in and sees their own work.
@@ -89,8 +91,10 @@ type AcceptDeps struct {
 	//
 	// A FUNCTION for the reason PlaceInGroups is one: the groups live in
 	// integrations/, which this package must not import. NIL REFUSES every
-	// scoped role, exactly as a nil membership answer refuses one at issue.
-	JoinsOrganization func(ctx context.Context, groupIds []string, accountId string) bool
+	// scoped role, exactly as a nil membership answer refuses one at issue. A group
+	// that could not be read is an error: it lets nobody in, and it is no refusal, so
+	// nobody is told that the invitation is no good.
+	JoinsOrganization func(ctx context.Context, groupIds []string, accountId string) (bool, error)
 }
 
 // AcceptResult is what the accept hands back to the page.
@@ -104,6 +108,8 @@ type AcceptResult struct {
 	Email string
 	// InvitationId is the canonical id of the row that was spent.
 	InvitationId string
+	// Again says that the invitation had let the person in before (Page.goOn).
+	Again bool
 }
 
 // ErrNotRedeemable is returned when the presented token resolves to nothing
@@ -121,9 +127,12 @@ var ErrOrganizationNotJoined = errors.New("identity: the invitation's role belon
 // invitation, still pending and unexpired. The one test Accept and the
 // confirmed accept both make, so the two doors cannot disagree about which
 // rows they spend.
-func redeemable(row *identity.InvitationRow) bool {
+func redeemable(row *identity.InvitationRow) bool { return liveAs(row, "pending") }
+
+// liveAs reports whether a user invitation has a status, before its end and not withdrawn.
+func liveAs(row *identity.InvitationRow, status string) bool {
 	return row != nil && strings.EqualFold(strings.TrimSpace(row.Kind), "user") &&
-		row.Active && strings.EqualFold(strings.TrimSpace(row.Status), "pending") &&
+		row.Active && strings.EqualFold(strings.TrimSpace(row.Status), status) &&
 		(row.ExpiresAt.IsZero() || row.ExpiresAt.After(time.Now().UTC()))
 }
 
@@ -134,6 +143,10 @@ type prepared struct {
 	row      *identity.InvitationRow
 	role     string
 	internal bool
+	// byLink says that the person comes in by the invitation's link alone. Whoever
+	// has a link is who it lets in, so their row says that nobody has shown the address
+	// to be theirs (identity.UserRow.AddressNotShown). A followed letter shows it.
+	byLink bool
 }
 
 // prepare asks, WRITING NOTHING, everything spending an invitation asks before
@@ -153,7 +166,14 @@ func prepare(ctx context.Context, deps AcceptDeps, row *identity.InvitationRow) 
 	// holdable only by a member of its organization, and the membership comes
 	// from the groups this invitation carries.
 	if scope := auth.RoleAccountScope(auth.Role(role)); scope != "" {
-		if deps.JoinsOrganization == nil || !deps.JoinsOrganization(ctx, row.GroupIds, scope) {
+		if deps.JoinsOrganization == nil {
+			return prepared{}, ErrOrganizationNotJoined
+		}
+		joins, err := deps.JoinsOrganization(ctx, row.GroupIds, scope)
+		if err != nil {
+			return prepared{}, fmt.Errorf("identity: a group of the invitation cannot be read: %w", err)
+		}
+		if !joins {
 			return prepared{}, ErrOrganizationNotJoined
 		}
 	}
@@ -179,15 +199,35 @@ func spend(ctx context.Context, deps AcceptDeps, p prepared, userId, displayName
 		// later, and the heuristic never runs again.
 		SharedMailbox: registration.LooksLikeSharedMailbox(p.row.Email),
 	}
-	if err := deps.Store.CreateUserOnFirstLogin(ctx, userId, displayName, p.row.Email, p.role, p.internal, seed); err != nil {
+	if p.byLink {
+		seed.LetInBy = p.row.ID
+	}
+	// ONE AT A TIME, and the invitation is read again once it is this one's turn: another
+	// tab, or another node, may have spent it since prepare asked.
+	if err := deps.Store.WithInvitedAddress(ctx, p.row.Email, func(ctx context.Context) error {
+		row, err := deps.Store.LookupInvitationById(ctx, p.row.ID)
+		if err != nil {
+			return err
+		}
+		if !redeemable(row) {
+			return ErrNotRedeemable
+		}
+		if err := deps.Store.CreateUserOnFirstLogin(ctx, userId, displayName, p.row.Email, p.role, p.internal, seed); err != nil {
+			return err
+		}
+		return deps.Store.MarkUserInvitationAccepted(ctx, p.row.ID, userId)
+	}); err != nil {
 		return err
 	}
-	if err := deps.Store.MarkUserInvitationAccepted(ctx, p.row.ID, userId); err != nil {
-		return err
-	}
+	place(ctx, deps, userId, p.row)
+	return nil
+}
 
+// place puts the person in the account and the groups of their invitation. Where they have a
+// place already it changes nothing.
+func place(ctx context.Context, deps AcceptDeps, userId string, row *identity.InvitationRow) {
 	// The groups this invitation carried, plus domain join (epic memql#5165,
-	// section G).
+	// section G) where the address was shown to be theirs.
 	//
 	// AFTER the accepted stamp, not before, and the ordering argument in
 	// Accept carries straight over: the single-use mark must land before
@@ -202,15 +242,15 @@ func spend(ctx context.Context, deps AcceptDeps, p prepared, userId, displayName
 	// The account the invitation names comes first, at its role, because the
 	// groups placer leaves the account's own group to it.
 	if deps.PlaceInAccount != nil {
-		deps.PlaceInAccount(ctx, userId, p.row)
+		deps.PlaceInAccount(ctx, userId, row)
 	}
 	if deps.PlaceInGroups != nil {
-		// The address is treated as VERIFIED: the link was delivered to it
-		// and the person holding it just followed it, which is the same
-		// evidence a magic-link sign-in rests on.
-		deps.PlaceInGroups(ctx, userId, p.row)
+		// Whether the person has shown that the address is theirs is for the
+		// door to know that spends the invitation. A followed letter shows it,
+		// and the page of a link does not (page.go). So the door installs the
+		// placer that fits it.
+		deps.PlaceInGroups(ctx, userId, row)
 	}
-	return nil
 }
 
 const conceptUser = "v1:identity:user"
@@ -264,6 +304,7 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 	if err != nil {
 		return AcceptResult{}, err
 	}
+	p.byLink = true
 	userId, err := identity.NewRandomId("")
 	if err != nil {
 		return AcceptResult{}, err
@@ -271,7 +312,11 @@ func Accept(ctx context.Context, deps AcceptDeps, plainToken, sourceIP string) (
 	if err := spend(ctx, deps, p, userId, row.Email); err != nil {
 		return AcceptResult{}, err
 	}
+	return enrol(ctx, deps, row, userId, sourceIP)
+}
 
+// enrol mints what adds a passkey for the person whom an invitation let in.
+func enrol(ctx context.Context, deps AcceptDeps, row *identity.InvitationRow, userId, sourceIP string) (AcceptResult, error) {
 	plain, hash, err := enrolment.Mint()
 	if err != nil {
 		return AcceptResult{}, err

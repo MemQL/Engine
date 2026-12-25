@@ -398,6 +398,44 @@ query connectTicket connectTicketById {
   shape   connectTicketFull
 }
 
+// approvalRequestByHash, approvalRequestById - Read one request for an approval
+// ============================================================================
+//
+// The two reads of v1:identity:approvalRequest, and there is no other. The page
+// and who asked carry the plain id, which is hashed to find the row; the by-id
+// read is the touch's, whose challenge holds the row and not the plain id.
+//
+// Neither filters on state or expiresAt: the page says what became of a request,
+// and the reader tells the cases apart.
+//
+
+/// Returns the request whose requestHash matches the argument, in any state -- SERVER-SIDE ONLY.
+/// Zero or one result.
+///
+/// Scoping it to actor.userId is not the fix: the page starts no session, so its requests have no
+/// actor, and a device's request names nobody yet.
+@serverOnly
+@unbounded("approval request by unique requestHash -- a credential lookup bounded to a single row")
+query approvalRequest approvalRequestByHash {
+  args {
+    requestHash  string!
+  }
+  filter  row => row.requestHash == args.requestHash
+  shape   approvalRequestFull
+}
+
+/// Returns the request with this id, in any state -- SERVER-SIDE ONLY, read when a passkey answers.
+///
+/// Scoping it to actor.userId is not the fix, for approvalRequestByHash's reason.
+@serverOnly
+query approvalRequest approvalRequestById {
+  args {
+    requestId  string!
+  }
+  filter  row => row.id == args.requestId
+  shape   approvalRequestFull
+}
+
 // oauthClientByClientId - Look up a dynamically-registered OAuth client
 // ======================================================================
 //
@@ -2450,6 +2488,21 @@ query enrolmentToken enrolmentTokenByHash {
     tokenHash  string!
   }
   filter  row => row.tokenHash == args.tokenHash
+  shape   enrolmentTokenFull
+}
+
+/// The codes of one invitation that can still add a passkey. Each further one that its link gives
+/// ends those before it.
+@serverOnly
+@unbounded("the open codes of one invitation -- another one ends them, so there are one or two")
+query enrolmentToken openEnrolmentsOfInvitation {
+  args {
+    invitationId  string!
+  }
+  filter  row => row.invitationId == args.invitationId
+    && (row.consumedAt == nil || row.consumedAt == "")
+    && (row.revokedAt == nil || row.revokedAt == "")
+    && row.expiresAt > now
   shape   enrolmentTokenFull
 }
 

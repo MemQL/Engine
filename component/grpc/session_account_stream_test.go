@@ -114,7 +114,7 @@ func TestAStreamsRequestsCarryTheSessionsAccount(t *testing.T) {
 	// The fan-out's context carries it too, for an account-narrowed admission.
 	// The admission is handed the actor beside the context
 	// (AdmitSubscriptionRow), so the binding answers once it is attached.
-	if got, ok := boundAccount(t, auth.ContextWithAccess(s.rankScopeContext(), actor)); !ok || got != want {
+	if got, ok := boundAccount(t, auth.ContextWithAccess(s.rankScopeContext(actor), actor)); !ok || got != want {
 		t.Fatalf("the subscription admission context carried %+v (bound %v)", got, ok)
 	}
 	// A borrowed actor never inherits it.

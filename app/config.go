@@ -63,8 +63,9 @@ func (a *App) configAndAuth() {
 
 	// Where outside assistants call the API node, read here and never again.
 	// An address the node cannot use stops it, even with authentication
-	// switched off, when it would open no door. An app's own node has no door
-	// and does not read the setting.
+	// switched off, when it would open no door. An app's own node has no door,
+	// and reads the setting only when its app asks for approvals
+	// (checkApprovalPage).
 	door := ""
 	if !a.appNode {
 		var err error

@@ -32,6 +32,7 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/enrolment"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // EnrolmentLink is the issue request.
@@ -126,6 +127,11 @@ func (s *Service) IssueEnrolmentLink(ctx context.Context, in EnrolmentLink) Resu
 	// or with a sign-in letter (identity.MayAddAnotherPasskey). The session is the
 	// one the transport verified (ContextWithSessionId, session_id.go).
 	if samePerson(user.ID, act.userID) {
+		if user.AddressNotShown {
+			// Whoever came by the link of an invitation gets none yet, however they signed in
+			// (component/memql, address_not_shown.go). They read that, and not to sign in again.
+			return s.finish(ctx, identity.AuditCategoryAdmin, "enrolment_link_issued", act, userID, user.PrimaryEmail, detail, "", memql.ErrOwnAddressNotShown)
+		}
 		err := (&identity.Store{Engine: s.Engine, Logger: s.Logger}).MayAddAnotherPasskey(ctx, user.ID, sessionIdFrom(ctx), s.Now(), 0)
 		if errors.Is(err, identity.ErrFreshSignInRequired) {
 			return s.refuse(ctx, CodePermissionDenied, "enrolment_link_issued", act, userID, user.PrimaryEmail, detail,

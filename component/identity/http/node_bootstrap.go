@@ -498,6 +498,13 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 		ttl = appSessionCredentialMaxTTL
 	}
 
+	// A run of somebody whom a link let in is over when their address is shown,
+	// with all else from before that (component/memql, address_shown.go).
+	overAt := int64(0)
+	if user.AddressNotShown() {
+		overAt = user.RevocationEpoch + 1
+	}
+
 	now := time.Now().UTC()
 	token, expiresAt, err := s.Issuer.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{
 		// The subject IS the user: row authz then applies to the
@@ -507,6 +514,7 @@ func (s *Server) mintAppSessionCredential(w http.ResponseWriter, r *http.Request
 		// it was minted for.
 		Label:       "app-session:" + sessionId,
 		TTLOverride: ttl,
+		OverAtEpoch: overAt,
 	}, now)
 	if err != nil {
 		s.writeCodedError(w, r, http.StatusInternalServerError, "mint_failed", "app-session credential mint failed",

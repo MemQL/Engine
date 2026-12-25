@@ -39,7 +39,11 @@ func (e *MemQLEngine) latestScanKeys(ctx context.Context, expr ExpressionNode, t
 		}
 		idFilters = append(idFilters, filter)
 	}
-	keys := e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+	db := e.database()
+	if db == nil {
+		return nil
+	}
+	keys := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
 		Column("id", "createdAt").DistinctOn("id").
 		Where("concept = ?", concept).OrderExpr(`id ASC, "createdAt" DESC`)
 	for _, filter := range idFilters {

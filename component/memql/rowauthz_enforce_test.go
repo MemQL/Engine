@@ -203,12 +203,10 @@ func TestClusterOwnerTierInjectsTheAdminGate(t *testing.T) {
 
 // The result cache must not serve caller A's rows to caller B.
 //
-// `planReferencesActor(plan.Root)` decides whether the cache key folds
-// caller identity. An enforcement that injected the term anywhere but
-// plan.Root would leave an enforced query with one shared key across
-// callers -- caching is on by default, with a 60s TTL, for every concept
-// off the short denylist -- and the cache would hand one caller's rows to
-// the next.
+// `planReferencesActor(plan.Root)` is one of the reasons for which the cache
+// key folds caller identity (partsOfTheKey), and the one that an enforced
+// query gives by its text. Caching is on by default, with a 60s TTL, for
+// every concept off the short denylist.
 //
 // This asserts the precondition at the plan level: an enforced plan
 // depends on the actor, so the key must fold. The two-caller end-to-end
@@ -223,8 +221,8 @@ func TestEnforcedPlanMakesTheCacheKeyActorDependent(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	if !e.planReferencesActor(plan.Root) {
-		t.Fatalf("the enforced plan does not read as actor-dependent, so the result cache "+
-			"keys it once for every caller and serves one caller's rows to another.\n"+
+		t.Fatalf("the enforced plan does not read as actor-dependent, so its text gives "+
+			"the result cache no reason to key it by caller.\n"+
 			"plan root: %s", canonicalExpression(plan.Root))
 	}
 }

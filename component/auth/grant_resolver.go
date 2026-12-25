@@ -29,6 +29,24 @@ package auth
 // "give this one person access" fail silently whenever any group they are in
 // says no.
 //
+// # What could not be read
+//
+// A pair is held only where nothing that could take it away is unread:
+//
+//   - The actor's own grants were read and name the pair: that stands, whatever
+//     else could not be read. No level is more specific than theirs.
+//   - Their own grants could not be read: not held.
+//   - Their own grants say nothing about the pair, and the grants of their
+//     groups, the groups themselves, or which of them bind could not all be
+//     read: a deny of a group that was read decides, and without one the pair
+//     is not held.
+//
+// "Not held" is then an answer about this moment and not about the person, and
+// it is kept for the request alone: the next one reads again. Each read that
+// failed is noted for whoever listens (ReadFailures), at the question that made
+// it and at every one that the request's memo answers. Whoever refuses somebody,
+// or shows what they hold, listens, and says "try again" where a read failed.
+//
 // # Who is a subject
 //
 // A PRINCIPAL: a person holding a rung on the role ladder. MaintenanceActor,
@@ -39,14 +57,23 @@ package auth
 // stop that code's own write on that person's behalf. An Unranked subject
 // resolves exactly as the role catalog alone answers, and costs no read.
 //
+// So does whoever has an id that the server made up (NamesNoPerson): a system
+// actor, one of the cluster's own, a connector and the visitors. Nobody is stored
+// under such an id, a grant that names one is refused (component/memql,
+// refuseGrantToNobody), and only people are placed in groups. So nothing that is
+// unread could take a right from them, and they keep what their role holds while
+// no grant can be read. A blank id is not among these: a caller who came without
+// one is asked about as a person is.
+//
 // # Why the package holds the source rather than taking it as a parameter
 //
 // The same argument capability_catalog.go makes for the catalog: the gates are
 // free functions called across four modules, and a half-threaded resolver --
 // some sites reading rows, some not -- would have two opinions about one
 // caller on one request. component/memql installs a graph-backed GrantSource
-// at engine start and a MembershipSource beside it; before that, or on a node
-// with no database, CapableFor is the catalog's answer and nothing else.
+// at engine start and a MembershipSource beside it, and an engine starts with a
+// database or not at all. Before that, and in a process that starts no engine,
+// CapableFor is the catalog's answer and nothing else.
 //
 // # Cost (D9)
 //
@@ -60,6 +87,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -87,6 +115,11 @@ const (
 // memoised by the engine per request. Unranked marks a non-principal, whose
 // grants are not consulted -- see the header.
 //
+// GroupsUnread says that GroupIds may not be all of them, because a read behind
+// them failed. Whoever builds a subject, or narrows the groups of one, sets it
+// from the read that gave the groups: a list alone cannot say that somebody is
+// missing from it, and a grant of a group that is missing is one nobody read.
+//
 // Account says WHAT THE DECISION IS ABOUT: the bare id of one account, or
 // empty for a decision about the cluster. It is set only where a subject is
 // narrowed to that account's groups (and the groups of no account) in the
@@ -96,11 +129,12 @@ const (
 // request carries sets it. It changes one thing here: which groups bind is
 // asked only for a decision about the cluster (GroupBindingSource).
 type Subject struct {
-	Role     Role
-	UserId   string
-	GroupIds []string
-	Unranked bool
-	Account  string
+	Role         Role
+	UserId       string
+	GroupIds     []string
+	GroupsUnread bool
+	Unranked     bool
+	Account      string
 }
 
 // Grant is one v1:rbac:grant row as the resolver sees it: the pair it names
@@ -161,11 +195,10 @@ type GrantSource interface {
 // WHY HERE. Subjects are built in several places (SubjectFromContext, the
 // engine's own gates, a read about a named person), and every one of them
 // reaches its group grants through readGrants. Asking there gives every gate
-// that decides for the cluster one answer; the one reader of group grants
-// outside readGrants, role testing's start gate, asks through the same
-// function (BindingGroups). Narrowing the memberships
-// themselves would not do: a person's group ids also decide what is SHARED
-// with them (a machine, a shared file), and those are not grants.
+// that decides for the cluster one answer, and a reader of group grants outside
+// readGrants asks through the same function (BindingGroups). Narrowing the
+// memberships themselves would not do: a person's group ids also decide what is
+// SHARED with them (a machine, a shared file), and those are not grants.
 //
 // WHY THE SOURCE ANSWERS, AND WHY IT IS HANDED THE SUBJECT. The rule needs
 // facts this package cannot read: the account each group is tied to and, for a
@@ -178,8 +211,8 @@ type GrantSource interface {
 //
 // The answer is a subset of subject.GroupIds in the spelling given. A source
 // that cannot read what it needs returns them unchanged and notes the failure
-// (NoteReadFailure): a failed read must never turn into "no groups", which
-// would take their group's apps from every client's people.
+// (NoteReadFailure), which is how it says that the question has no answer: of
+// the groups it returns a deny then decides, and an allow does not.
 type GroupBindingSource interface {
 	GroupsBinding(ctx context.Context, subject Subject) []string
 }
@@ -188,6 +221,10 @@ type GroupBindingSource interface {
 // component/memql over v1:identity:groupMembership, memoised per request on
 // the same holder the account scope uses, so a request costs one membership
 // read whichever gates it passes.
+//
+// A source that could not read all of them returns those it did and notes the
+// failure (NoteReadFailure): SubjectFromContext hears it, and the subject says
+// so (Subject.GroupsUnread).
 type MembershipSource interface {
 	ActiveGroupIdsForUser(ctx context.Context, userId string) []string
 }
@@ -257,7 +294,11 @@ func SubjectFromContext(ctx context.Context) (Subject, bool) {
 		return s, true
 	}
 	if ms := InstalledMembershipSource(); ms != nil {
-		s.GroupIds = ms.ActiveGroupIdsForUser(ctx, s.UserId)
+		asking, failures := ContextHearingReadFailures(ctx)
+		s.GroupIds = ms.ActiveGroupIdsForUser(asking, s.UserId)
+		unread := failures.Err()
+		s.GroupsUnread = unread != nil
+		NoteReadFailure(ctx, unread)
 	}
 	return s, true
 }
@@ -282,7 +323,9 @@ const (
 // role level, the id of the group whose grant decided for the group level
 // (the denying group when the subject's groups disagree, since deny wins
 // there), the subject's own id for the user level. Empty when the source
-// could not say -- a GrantSource that reports no SubjectId.
+// could not say -- a GrantSource that reports no SubjectId -- and where a level
+// that could not be read leaves the pair not held: Source is that level then,
+// and nobody at it has spoken.
 //
 // Barred reports that a limit on the subject's ROLE refused the pair before
 // any level was consulted (ScopedRoleMayUse): an organization role on the
@@ -321,29 +364,48 @@ func DecideFor(ctx context.Context, subject Subject, verb, resource string) Deci
 		Source:   SourceRole,
 		SourceId: string(role),
 	}
-	if subject.Unranked {
+	if subject.withoutGrants() {
 		return d
 	}
 	src := InstalledGrantSource()
 	if src == nil {
 		return d
 	}
-	userGrants, groupGrants := grantsFor(ctx, src, subject)
-	return decideOver(d, subject.UserId, userGrants, groupGrants)
+	return decideOver(d, subject.UserId, grantsFor(ctx, src, subject))
+}
+
+// withoutGrants reports whether no grant is this subject's, so that none is read for it:
+// an Unranked one, and an id that the server made up (the header, "Who is a subject").
+func (s Subject) withoutGrants() bool {
+	return s.Unranked || strings.TrimSpace(s.UserId) != "" && NamesNoPerson(s.UserId)
 }
 
 // decideOver folds the two grant levels over a role-level answer, naming the
 // group or person that decided. A user grant that reports no SubjectId is
 // still the subject's own, so the subject's id stands in for it.
-func decideOver(d Decision, userId string, userGrants, groupGrants []Grant) Decision {
-	if v, decided, by := overlay(groupGrants, d.Verb, d.Resource); decided {
-		d.Held, d.Source, d.SourceId = v, SourceGroup, by
-	}
-	if v, decided, by := overlay(userGrants, d.Verb, d.Resource); decided {
+//
+// From the most specific level down, and no further than a level that could not
+// be read (the header's rule): what it would have said is not known, so what
+// stands below it does not count either. What was read of the groups still
+// counts where it takes the pair away.
+func decideOver(d Decision, userId string, read grantLevels) Decision {
+	if held, decided, by := overlay(read.user, d.Verb, d.Resource); decided {
 		if by == "" {
 			by = strings.TrimSpace(userId)
 		}
-		d.Held, d.Source, d.SourceId = v, SourceUser, by
+		d.Held, d.Source, d.SourceId = held, SourceUser, by
+		return d
+	}
+	if read.userUnread {
+		d.Held, d.Source, d.SourceId = false, SourceUser, ""
+		return d
+	}
+	if held, decided, by := overlay(read.group, d.Verb, d.Resource); decided && !(held && read.groupUnread) {
+		d.Held, d.Source, d.SourceId = held, SourceGroup, by
+		return d
+	}
+	if read.groupUnread {
+		d.Held, d.Source, d.SourceId = false, SourceGroup, ""
 	}
 	return d
 }
@@ -362,16 +424,20 @@ func decideOver(d Decision, userId string, userGrants, groupGrants []Grant) Deci
 // ONE READ OF EACH GRANT LEVEL, through the same memo CapableFor uses. The set
 // is meant to be read once per sign-in by every signed-in person, so the cost
 // of resolving it is the cost of one capability question.
+//
+// Where a level could not be read each pair says so as DecideFor does, and a
+// pair that only a grant of that level names is missing. Whoever shows the set
+// to somebody listens for that (ReadFailures).
 func EffectiveCapabilities(ctx context.Context, subject Subject) []Decision {
 	role := Role(normalizeSlug(string(subject.Role)))
 	universe := map[VerbResource]struct{}{}
 	for _, vr := range catalogUniverse(role) {
 		universe[vr] = struct{}{}
 	}
-	var userGrants, groupGrants []Grant
-	if src := InstalledGrantSource(); src != nil && !subject.Unranked {
-		userGrants, groupGrants = grantsFor(ctx, src, subject)
-		for _, g := range append(append([]Grant(nil), userGrants...), groupGrants...) {
+	var read grantLevels
+	if src := InstalledGrantSource(); src != nil && !subject.withoutGrants() {
+		read = grantsFor(ctx, src, subject)
+		for _, g := range append(append([]Grant(nil), read.user...), read.group...) {
 			if g.Inactive || g.Verb == "" || g.Resource == "" {
 				continue
 			}
@@ -397,8 +463,8 @@ func EffectiveCapabilities(ctx context.Context, subject Subject) []Decision {
 			Source:   SourceRole,
 			SourceId: string(role),
 		}
-		if !subject.Unranked {
-			d = decideOver(d, subject.UserId, userGrants, groupGrants)
+		if !subject.withoutGrants() {
+			d = decideOver(d, subject.UserId, read)
 		}
 		if !ScopedRoleMayUse(subject.Role, vr.Resource) {
 			d.Held = false
@@ -487,17 +553,26 @@ func overlay(grants []Grant, verb, resource string) (held bool, decided bool, by
 	return false, false, ""
 }
 
+// grantLevels is what was read of a subject's grants, level by level. A level
+// that could not be read may be missing grants, and says so: a grant that is in
+// it was read, and one that is not in it may still exist.
+type grantLevels struct {
+	user, group             []Grant
+	userUnread, groupUnread bool
+}
+
+// errGroupsUnread is what a listener hears at a question about a subject whose
+// groups could not all be read, when it did not hear that read fail itself.
+var errGroupsUnread = errors.New("the groups of the person could not all be read")
+
 // grantsFor reads both levels for a subject, through the request memo when
 // one is installed.
 //
-// A READ ERROR LEAVES THE CATALOG ANSWER STANDING. The alternative -- refuse
-// everything when the rows cannot be read -- takes every person's access away
-// because the database blinked, mid request, on one replica, which is the
-// failure rbac_catalog.go's header argues against for roles. The request that
-// blinked here fails on its own read a moment later anyway. The error is
-// noted for whoever installed a ReadFailures to hear it, and for nobody else:
-// at the question that made the read, and at each that the memo answers.
-func grantsFor(ctx context.Context, src GrantSource, subject Subject) (user, group []Grant) {
+// A LEVEL THAT COULD NOT BE READ IS SAID TO BE, and decideOver holds nothing
+// that it could have taken away. The error is noted for whoever installed a
+// ReadFailures to hear it, at the question that made the read and at each that
+// the memo answers: "not held" alone does not say which of the two it is.
+func grantsFor(ctx context.Context, src GrantSource, subject Subject) grantLevels {
 	memo, _ := ctx.Value(grantMemoKey{}).(*grantMemo)
 	if memo == nil {
 		return readGrants(ctx, src, subject)
@@ -505,28 +580,43 @@ func grantsFor(ctx context.Context, src GrantSource, subject Subject) (user, gro
 	entry := memo.entryFor(subject)
 	entry.once.Do(func() {
 		reading, failures := ContextHearingReadFailures(ctx)
-		entry.user, entry.group = readGrants(reading, src, subject)
+		entry.read = readGrants(reading, src, subject)
 		entry.failed = failures.Err()
 	})
 	NoteReadFailure(ctx, entry.failed)
-	return entry.user, entry.group
+	return entry.read
 }
 
-func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, group []Grant) {
-	if u, err := src.ActiveGrantsForUser(ctx, subject.UserId); err == nil {
-		user = u
+// readGrants reads the two levels. The group level is read when the subject's
+// groups were, which of them bind was, and those groups' grants were: it
+// listens to all three, and passes on what it hears.
+func readGrants(ctx context.Context, src GrantSource, subject Subject) grantLevels {
+	var read grantLevels
+	user, err := src.ActiveGrantsForUser(ctx, subject.UserId)
+	if err == nil {
+		read.user = user
 	} else {
+		read.userUnread = true
 		NoteReadFailure(ctx, err)
 	}
-	groups := BindingGroups(ctx, src, subject)
-	if len(groups) > 0 {
-		if g, err := src.ActiveGrantsForGroups(ctx, groups); err == nil {
-			group = g
+
+	asking, failures := ContextHearingReadFailures(ctx)
+	if groups := BindingGroups(asking, src, subject); len(groups) > 0 {
+		group, err := src.ActiveGrantsForGroups(asking, groups)
+		if err == nil {
+			read.group = group
 		} else {
-			NoteReadFailure(ctx, err)
+			NoteReadFailure(asking, err)
 		}
 	}
-	return user, group
+	if subject.GroupsUnread {
+		NoteReadFailure(asking, errGroupsUnread)
+	}
+	if err := failures.Err(); err != nil {
+		read.groupUnread = true
+		NoteReadFailure(ctx, err)
+	}
+	return read
 }
 
 // BindingGroups is the subject's groups whose grants take part in its
@@ -537,9 +627,7 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) (user, gr
 // groups, and every one of them binds. A source that does not answer binds
 // every group.
 //
-// Exported for the one reader of group grants outside the resolver, role
-// testing's start gate (component/identity/roletest), which reads them itself
-// because a read the resolver tolerates must refuse there. Asking this
+// Exported for a reader of group grants outside the resolver: asking this
 // function keeps the two from disagreeing about which groups bind.
 func BindingGroups(ctx context.Context, src GrantSource, subject Subject) []string {
 	groups := subject.GroupIds
@@ -569,16 +657,19 @@ func BindingGroups(ctx context.Context, src GrantSource, subject Subject) []stri
 // answered for both, so a client's deny on its group could bar the cluster
 // owner for the rest of that request, or miss the writer it binds
 // (TestTheGrantMemoKeepsTheRoleAndTheStandInApart).
+//
+// And so is whether all of the subject's groups could be read. A list of groups
+// that is missing one can look like a list that is whole, and one request can
+// ask with both (TestTheGrantMemoKeepsAPersonWhoseGroupsCouldNotAllBeReadApart).
 type grantMemo struct {
 	mu      sync.Mutex
 	entries map[string]*grantMemoEntry
 }
 
 type grantMemoEntry struct {
-	once  sync.Once
-	user  []Grant
-	group []Grant
-	// failed is the first read behind them that failed (grantsFor).
+	once sync.Once
+	read grantLevels
+	// failed is the first read behind it that failed (grantsFor).
 	failed error
 }
 
@@ -591,7 +682,11 @@ func (m *grantMemo) entryFor(subject Subject) *grantMemoEntry {
 	if subject.Unranked {
 		standIn = "stand-in"
 	}
-	key := strings.Join([]string{subject.UserId, subject.Account, normalizeSlug(string(subject.Role)), standIn, strings.Join(groups, "\x1e")}, "\x1f")
+	all := "all of these groups"
+	if subject.GroupsUnread {
+		all = "at least these groups"
+	}
+	key := strings.Join([]string{subject.UserId, subject.Account, normalizeSlug(string(subject.Role)), standIn, all, strings.Join(groups, "\x1e")}, "\x1f")
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.entries == nil {
@@ -621,15 +716,16 @@ func ContextWithGrantMemo(ctx context.Context) context.Context {
 // ReadFailures hears the authorization reads that failed while one question
 // was being answered.
 //
-// The tolerant readers -- readGrants here, the membership reads in
-// component/memql -- answer from what they could read when a read fails, ON
-// PURPOSE: grantsFor's header says why, and it stays the rule for every gate.
-// A read ABOUT somebody is different. An operator asking what a person can
-// open (integration.rbac's effectiveAccessForSubject) is shown a picture, and
-// one drawn from part of the rows is a wrong picture stated with confidence.
-// So such a read installs a holder; the readers still answer as they always
-// do, and also note each error they swallowed on it; and the read refuses when
-// anything was noted. With no holder installed, noting is a no-op.
+// What could not be read is not held and not reached: readGrants here and the
+// membership reads in component/memql answer so, for every gate alike. That
+// answer looks like the one about somebody who was never given the right, and
+// telling a person that they may not is only right in the second case. So
+// whoever refuses installs a holder and says "try again" when anything was
+// noted on it. A read ABOUT somebody does the same (integration.rbac's
+// effectiveAccessForSubject, and a person's own effectiveCapabilities): it shows
+// a picture, and one drawn from part of the rows is a wrong picture stated with
+// confidence. The readers answer the same with a holder and without one, and
+// with none installed noting is a no-op.
 type ReadFailures struct {
 	mu    sync.Mutex
 	first error
@@ -664,8 +760,11 @@ func ContextHearingReadFailures(ctx context.Context) (context.Context, *ReadFail
 }
 
 // NoteReadFailure records a read's error on the context's holder, when there
-// is one, and changes nothing else: the reader that calls it still answers
-// from what it could read.
+// is one. A source whose answer has no place for an error says by it that the
+// answer may be missing something (MembershipSource, GroupBindingSource).
+//
+// The innermost holder hears it and no other. Whoever installs one inside a call
+// passes on what it heard, so that the call's own holder hears it too.
 func NoteReadFailure(ctx context.Context, err error) {
 	if ctx == nil || err == nil {
 		return

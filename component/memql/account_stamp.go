@@ -44,7 +44,9 @@ package memql
 //     existing rows gives it one on its next pass, by rules that agree with
 //     the call: a person in no account whom the day-one list does not answer
 //     for acts in none, and their rows keep none there too (call_account.go,
-//     "In no account").
+//     "In no account"). Where it is a read that failed which leaves it without
+//     one, and the primary account has an owner of its own, whoever may not put
+//     a row there tries again instead (unplacedRefusal, primary_viewer.go).
 //
 // `accountId: ""` counts as no key in every one of these, including on a
 // `shared` concept: a cluster-provided row is one that no
@@ -274,8 +276,14 @@ func (e *MemQLEngine) stampAccountField(ctx context.Context, conceptMeta *memory
 
 	// 5. The call's account, on a create only (see the file header).
 	if prior == nil {
-		if account := e.CallAccount(ctx); account != "" {
+		asking, failures := auth.ContextHearingReadFailures(ctx)
+		account, unread := e.CallAccount(asking), failures.Err()
+		auth.NoteReadFailure(ctx, unread)
+		switch {
+		case account != "":
 			payload[accountField] = account
+		case unread != nil:
+			return e.unplacedRefusal(ctx, conceptMeta.Name, unread)
 		}
 	}
 	return nil

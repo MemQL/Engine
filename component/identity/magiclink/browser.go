@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/identity"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // Only the first-party browser can spend this purpose. It never provisions
@@ -96,7 +97,9 @@ func (v *Verifier) finishBrowserRequest(ctx context.Context, row *identity.Magic
 	if err != nil || !browserAllowed(row, user, origin, nonce) {
 		return nil, ErrInvalidToken
 	}
-	return user, nil
+	// Whoever followed the letter has shown the address. Before there is a session, all
+	// that was before it ends for somebody whom only a link had let in.
+	return v.Store.AddressShown(ctx, user, memqlengine.AddressShownBy{Address: row.Email, How: "letter", SourceIP: ip})
 }
 
 // The entire cookie is bound to the request. Knowing the public request

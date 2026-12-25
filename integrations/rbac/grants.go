@@ -15,7 +15,10 @@ package rbac
 //  1. The caller holds `update` on `principal`.
 //  2. The caller holds the capability being granted -- resolved for the
 //     caller THEMSELVES through auth.CapableFor, so a grant naming the caller
-//     counts. Nobody hands out, or denies, an app they do not have.
+//     counts. Nobody hands out, or denies, an app they do not have. A Viewer
+//     of an organization with an owner of its own holds it there as well
+//     (memql.MayGiveByName), unless the subject is a client account's group,
+//     whose grants bind in that account alone.
 //  3. The subject ranks no higher than the caller. A user subject ranks as
 //     their role; a group subject ranks as its highest-ranked member, so a
 //     developer cannot deny an app to a group that contains the owner. A
@@ -111,6 +114,14 @@ type clientManagers interface {
 	MayManageClientPerson(ctx context.Context, targetUserID string) (bool, error)
 }
 
+// viewersRights is what the engine answers about whoever only looks in an
+// organization with an owner of its own (component/memql, primary_viewer.go).
+type viewersRights interface {
+	MayGiveByName(ctx context.Context, verb, resource string) bool
+}
+
+var _ viewersRights = (*memql.MemQLEngine)(nil)
+
 // The audit vocabulary. `grant` is declared on v1:identity:auditEvent's
 // targetType enum and on createAuditEvent's args, which
 // test/dslconformance/identity_audit_enum_contract_test.go keeps in step.
@@ -161,7 +172,11 @@ func (i *Integration) handleGrantSet(ctx context.Context, args map[string]any, _
 	if d.code != "" {
 		return grantNodes(d), nil
 	}
-	if d := i.checkGrantAuthority(ctx, access, spec, false); d.code != "" {
+	d, err := i.checkGrantAuthority(ctx, access, spec, false)
+	if err != nil {
+		return nil, err
+	}
+	if d.code != "" {
 		return grantNodes(d), nil
 	}
 
@@ -195,8 +210,11 @@ func (i *Integration) handleGrantRevoke(ctx context.Context, args map[string]any
 	// The caller's own authority is checked BEFORE the row is read, so a
 	// refusal never confirms whether a grant id exists to somebody who may
 	// not revoke one.
-	callerSubject, _ := componentAuth.SubjectFromContext(ctx)
-	if !componentAuth.CapableFor(ctx, callerSubject, componentAuth.VerbUpdate, componentAuth.ResourcePrincipal) {
+	held, err := callerHolds(ctx, componentAuth.VerbUpdate, componentAuth.ResourcePrincipal)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
 		return grantNodes(refuseGrant(id, codeGrantCallerNotPermitted,
 			"your role does not hold update on principal, which is what writing or revoking a grant requires")), nil
 	}
@@ -210,7 +228,11 @@ func (i *Integration) handleGrantRevoke(ctx context.Context, args map[string]any
 	// The remaining four rules apply to a revoke exactly as to a set: taking
 	// a deny off somebody is handing them the app, and lifting an allow is
 	// barring them from it, so the same authority is needed either way.
-	if d := i.checkGrantAuthority(ctx, access, spec, true); d.code != "" {
+	d, err := i.checkGrantAuthority(ctx, access, spec, true)
+	if err != nil {
+		return nil, err
+	}
+	if d.code != "" {
 		d.grantId = id
 		return grantNodes(d), nil
 	}
@@ -231,19 +253,58 @@ func (i *Integration) handleGrantRevoke(ctx context.Context, args map[string]any
 // else's: it takes no arguments, so there is no subject to name. Every
 // signed-in person may call it -- the read a client decides what to offer them
 // from -- which is why it is not floored at admin.
+//
+// THE WHOLE LIST, OR NONE. A pair that could not be read is one the caller does not
+// hold just then (component/auth's resolver), and a list that said so would take
+// away from them what they have. So a read behind it that fails is an error
+// (accessUnread), never a shorter list.
 func (i *Integration) handleEffectiveCapabilities(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	subject, ok := componentAuth.SubjectFromContext(ctx)
+	reading, failures := componentAuth.ContextWithReadFailures(ctx)
+	subject, ok := componentAuth.SubjectFromContext(reading)
 	if !ok {
 		return effectiveNodes("", "", nil, nil, codeGrantCallerNotPermitted), nil
 	}
-	decisions := componentAuth.EffectiveCapabilities(ctx, subject)
+	decisions := componentAuth.EffectiveCapabilities(reading, subject)
 	organizationEntries := []memql.OrganizationCapability{}
 	if resolver, ok := i.engine.(interface {
 		ResolveOrganizationCapabilities(context.Context, []componentAuth.Decision) []memql.OrganizationCapability
 	}); ok {
-		organizationEntries = resolver.ResolveOrganizationCapabilities(ctx, decisions)
+		organizationEntries = resolver.ResolveOrganizationCapabilities(reading, decisions)
+	}
+	if unread := failures.Err(); unread != nil {
+		componentAuth.NoteReadFailure(ctx, unread)
+		return nil, accessUnread(ctx, "what you may do", unread)
 	}
 	return effectiveNodes(string(subject.Role), memql.BareShortId(subject.UserId), decisions, organizationEntries, ""), nil
+}
+
+// callerHolds reports whether the caller holds a pair, for the builtins that answer
+// whoever does not with a decision of their own (grants.go, roles.go). While a read
+// behind that fails nobody has found out that they do not hold it, and the error says
+// to try again instead. A pair they hold stands: nothing unread could take it away.
+func callerHolds(ctx context.Context, verb, resource string) (bool, error) {
+	asking, failures := componentAuth.ContextHearingReadFailures(ctx)
+	caller, _ := componentAuth.SubjectFromContext(asking)
+	held := componentAuth.CapableFor(asking, caller, verb, resource)
+	unread := failures.Err()
+	componentAuth.NoteReadFailure(ctx, unread)
+	if held || unread == nil {
+		return held, nil
+	}
+	return false, accessUnread(ctx, "whether you hold "+verb+" on "+resource, unread)
+}
+
+// accessUnread is the answer to a caller of whom something could not be read: try
+// again. Whoever has ended their call is told that they did.
+func accessUnread(caller context.Context, what string, why error) error {
+	if caller.Err() != nil {
+		return why
+	}
+	return &memql.BuiltinRefusal{
+		Status:   14, // Unavailable
+		Code:     codeAccessUnavailable,
+		Sentence: what + " could not be read just now; try again: " + why.Error(),
+	}
 }
 
 // ---------------------------------------------------------------------
@@ -402,18 +463,16 @@ func accessCallerRank(ctx context.Context) (int, error) {
 //     organization has none: each app pair comes once with accountId empty,
 //     and no data verb has a row at all.
 //
-// EVERY READ BEHIND THE ANSWER, OR NO ANSWER. The grant and membership
-// readers answer from what they could read when a read fails, on purpose: a
-// gate that refused everything because the database blinked would take
-// everybody's access away mid request (component/auth's grantsFor). This read
-// is not a gate. It draws an operator a picture of somebody, and one drawn
-// from part of the rows is a wrong picture stated with confidence -- a group's
-// deny that could not be read shows the app open. So the person's resolution
-// runs under a componentAuth.ReadFailures the readers note every failure on,
-// and any failure refuses, access_unavailable, with no rows. The holder brings
-// a grant memo of its own and ContextForPerson an account-scope memo (with its
-// membership cache) of its own, so nothing the request memoised earlier, with
-// nobody listening, answers for the person.
+// EVERY READ BEHIND THE ANSWER, OR NO ANSWER. A pair that could not be read is
+// not held (component/auth's resolver), and whoever a gate refuses for that is
+// told to try again. This read is not a gate. It draws an operator a picture
+// of somebody, and one drawn from part of the rows is a wrong picture stated
+// with confidence -- grants of a group that could not be read show the app
+// shut. So the person's resolution runs under a componentAuth.ReadFailures the
+// readers note every failure on, and any failure refuses, access_unavailable,
+// with no rows. The holder brings a grant memo of its own and ContextForPerson
+// an account-scope memo (with its membership cache) of its own, so nothing the
+// request memoised earlier, with nobody listening, answers for the person.
 func (i *Integration) personAccess(ctx context.Context, callerRank int, userId string) ([]accessRow, error) {
 	role, found, err := i.userRole(ctx, userId)
 	if err != nil {
@@ -532,7 +591,7 @@ func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]access
 	account = memql.BareShortId(strings.TrimSpace(account))
 	if clientAccount(account) {
 		if err := i.refuseClientRead(ctx, "group", func(m clientManagers) (bool, error) {
-			return m.MayManageClientAccount(ctx, account), nil
+			return managesAccount(ctx, m, account)
 		}); err != nil {
 			return nil, err
 		}
@@ -582,11 +641,7 @@ func (i *Integration) groupAccess(ctx context.Context, groupId string) ([]access
 // A NODE THAT CANNOT SAY, and a read that failed, refuse access_unavailable:
 // neither has shown the caller to be a manager, and this read's rule is that a
 // picture drawn from what could not be read is not drawn
-// (personAccess, "every read behind the answer"). The person's question
-// returns its failure (MayManageClientPerson). The group's does not:
-// MayManageClientAccount reads through the engine's tolerant reader, which
-// answers a failed read as "in no account", so that read is refused as one by
-// somebody who does not manage the account. Closed either way.
+// (personAccess, "every read behind the answer").
 func (i *Integration) refuseClientRead(ctx context.Context, what string, manages func(clientManagers) (bool, error)) error {
 	access, _ := componentAuth.AccessFromContext(ctx)
 	if access != nil && componentAuth.Role(strings.ToLower(strings.TrimSpace(string(access.Role)))) == componentAuth.RoleOwner {
@@ -598,13 +653,28 @@ func (i *Integration) refuseClientRead(ctx context.Context, what string, manages
 	}
 	managed, err := manages(managers)
 	if err != nil {
-		return accessRefusal(codeAccessUnavailable, "who manages the "+what+" could not be read: "+err.Error())
+		return accessRefusal(codeAccessUnavailable, "who manages the "+what+" could not be read just now; try again: "+err.Error())
 	}
 	if !managed {
 		return accessRefusal(codeAccessCallerNotPermitted,
 			"only a manager of that client account, or the cluster owner, reads what its people and groups can open")
 	}
 	return nil
+}
+
+// managesAccount asks the engine whether the caller manages a client account. Where a read
+// behind that fails the engine answers no and notes the failure. Nobody has found out then
+// that they do not manage it, so the failure is returned, as MayManageClientPerson returns
+// its own.
+func managesAccount(ctx context.Context, managers clientManagers, account string) (bool, error) {
+	asking, failures := componentAuth.ContextHearingReadFailures(ctx)
+	managed := managers.MayManageClientAccount(asking, account)
+	unread := failures.Err()
+	componentAuth.NoteReadFailure(ctx, unread)
+	if managed {
+		return true, nil
+	}
+	return false, unread
 }
 
 // clientAccount reports whether a bare account id names a CLIENT account: not
@@ -654,22 +724,33 @@ func accessNodes(rows []accessRow) []memorynodes.MemoryNode {
 
 // checkGrantAuthority applies the record's four rules and client approval's
 // fifth (the file header's list), in order, to one grant the caller wants to
-// write or take back.
-func (i *Integration) checkGrantAuthority(ctx context.Context, access *componentAuth.AccessContext, spec grantSpec, takingBack bool) grantDecision {
-	callerSubject, _ := componentAuth.SubjectFromContext(ctx)
-
+// write or take back. The error is for what could not be read just now of the
+// caller: whether they hold a pair, or manage the subject's client account.
+func (i *Integration) checkGrantAuthority(ctx context.Context, access *componentAuth.AccessContext, spec grantSpec, takingBack bool) (grantDecision, error) {
 	// 1. The caller holds `update` on `principal`. A builtin carries no
 	//    @requiresCapability, so the floor is repeated here -- and it is a
 	//    grant rather than a rank, because "may you decide who reaches what"
 	//    is a permission, not a rung.
-	if !componentAuth.CapableFor(ctx, callerSubject, componentAuth.VerbUpdate, componentAuth.ResourcePrincipal) {
+	held, err := callerHolds(ctx, componentAuth.VerbUpdate, componentAuth.ResourcePrincipal)
+	if err != nil {
+		return grantDecision{}, err
+	}
+	if !held {
 		return refuseGrant("", codeGrantCallerNotPermitted,
-			"your role does not hold update on principal, which is what writing or revoking a grant requires")
+			"your role does not hold update on principal, which is what writing or revoking a grant requires"), nil
 	}
 	// 2. The caller holds what they are granting -- or denying.
-	if !componentAuth.CapableFor(ctx, callerSubject, spec.verb, spec.resource) {
+	if held, err = callerHolds(ctx, spec.verb, spec.resource); err != nil {
+		return grantDecision{}, err
+	}
+	if held {
+		if held, err = i.heldInTheOrganization(ctx, spec); err != nil {
+			return grantDecision{}, err
+		}
+	}
+	if !held {
 		return refuseGrant("", codeGrantCapabilityNotHeld, fmt.Sprintf(
-			"you do not hold %s on %s yourself, so you cannot grant or deny it", spec.verb, spec.resource))
+			"you do not hold %s on %s yourself, so you cannot grant or deny it", spec.verb, spec.resource)), nil
 	}
 	// 3. The subject ranks no higher than the caller.
 	callerRank := componentAuth.RoleRank(componentAuth.Role(strings.ToLower(strings.TrimSpace(string(access.Role)))))
@@ -677,23 +758,46 @@ func (i *Integration) checkGrantAuthority(ctx context.Context, access *component
 		// Rank 0 is what an unknown or retired role resolves to. A caller
 		// whose rank cannot be resolved cannot be compared to anybody, and
 		// "cannot compare" denies (record section 3).
-		return refuseGrant("", codeGrantSubjectOutranksCaller, "your own rank could not be resolved")
+		return refuseGrant("", codeGrantSubjectOutranksCaller, "your own rank could not be resolved"), nil
 	}
 	subjectRank, d := i.subjectRank(ctx, spec, takingBack)
 	if d.code != "" {
-		return d
+		return d, nil
 	}
 	if subjectRank > callerRank {
 		return refuseGrant("", codeGrantSubjectOutranksCaller, fmt.Sprintf(
 			"the %s ranks above you (%d over your %d); a grant may only name somebody you outrank or equal",
-			spec.kind, subjectRank, callerRank))
+			spec.kind, subjectRank, callerRank)), nil
 	}
 	// 4. Not yourself.
 	if spec.kind == componentAuth.SubjectKindUser && sameUser(spec.subject, access.UserId) {
-		return refuseGrant("", codeGrantSelf, "you cannot write a grant naming yourself")
+		return refuseGrant("", codeGrantSelf, "you cannot write a grant naming yourself"), nil
 	}
 	// 5. A client account's people and groups are its managers' to grant to.
 	return i.refuseClientGrant(ctx, spec)
+}
+
+// heldInTheOrganization is what rule 2 asks of a Viewer besides: whether they
+// hold the pair in the organization. It is true for everybody else, for a Viewer
+// who runs the instance, and for a client account's group. An engine that does
+// not answer has shown nobody to hold anything there.
+func (i *Integration) heldInTheOrganization(ctx context.Context, spec grantSpec) (bool, error) {
+	engine, answers := i.engine.(viewersRights)
+	asking, failures := componentAuth.ContextHearingReadFailures(ctx)
+	held := answers && engine.MayGiveByName(asking, spec.verb, spec.resource)
+	unread := failures.Err()
+	componentAuth.NoteReadFailure(ctx, unread)
+	if !held && spec.kind == componentAuth.SubjectKindGroup {
+		account, found, err := i.groupAccount(ctx, spec.subject)
+		if unread == nil {
+			unread = err
+		}
+		held = found && clientAccount(account)
+	}
+	if held || unread == nil {
+		return held, nil
+	}
+	return false, accessUnread(ctx, "whether you hold "+spec.verb+" on "+spec.resource, unread)
 }
 
 // refuseClientGrant is rule 5 (the file header says why it exists and why it
@@ -707,49 +811,51 @@ func (i *Integration) checkGrantAuthority(ctx context.Context, access *component
 // a group. A group the read no longer finds refuses, as one the rank rule did
 // not find does.
 //
-// A read that failed, and a node whose engine cannot say who manages an
-// account, refuse grant_unknown_subject, the code this file gives every read
-// about the subject that could not be answered. grant_client_not_managed is
-// for an answer that says the caller is not a manager, and would send them to
-// the account's owner for a database that blinked. One read cannot tell its
-// failure apart: MayManageClientAccount, the group's question, reads through
-// the engine's tolerant reader and answers a failed read as "in no account",
-// so a group's subject is then refused grant_client_not_managed. Closed either
-// way.
-func (i *Integration) refuseClientGrant(ctx context.Context, spec grantSpec) grantDecision {
+// A read about the subject that failed, and a node whose engine cannot say who
+// manages an account, refuse grant_unknown_subject, the code this file gives
+// every read about the subject that could not be answered.
+// grant_client_not_managed is for an answer that says the caller is not a
+// manager, and would send them to the account's owner for a database that
+// blinked: where it could not be read whether they are one, they are told to
+// try again (accessUnread), as for a pair of their own.
+func (i *Integration) refuseClientGrant(ctx context.Context, spec grantSpec) (grantDecision, error) {
 	const notManaged = "only a manager of that client account changes what its people and groups may open"
 	managers, answers := i.engine.(clientManagers)
 	switch spec.kind {
 	case componentAuth.SubjectKindGroup:
 		account, found, err := i.groupAccount(ctx, spec.subject)
 		if err != nil {
-			return refuseGrant("", codeGrantUnknownSubject, "the group could not be read: "+err.Error())
+			return refuseGrant("", codeGrantUnknownSubject, "the group could not be read: "+err.Error()), nil
 		}
 		if !found {
-			return refuseGrant("", codeGrantUnknownSubject, "no active group by that id")
+			return refuseGrant("", codeGrantUnknownSubject, "no active group by that id"), nil
 		}
 		if !clientAccount(account) {
-			return grantDecision{}
+			return grantDecision{}, nil
 		}
 		if !answers {
-			return refuseGrant("", codeGrantUnknownSubject, "this node cannot tell who manages the group's client account")
+			return refuseGrant("", codeGrantUnknownSubject, "this node cannot tell who manages the group's client account"), nil
 		}
-		if !managers.MayManageClientAccount(ctx, account) {
-			return refuseGrant("", codeGrantClientNotManaged, notManaged)
+		managed, err := managesAccount(ctx, managers, account)
+		if err != nil {
+			return grantDecision{}, accessUnread(ctx, "who manages the group", err)
+		}
+		if !managed {
+			return refuseGrant("", codeGrantClientNotManaged, notManaged), nil
 		}
 	case componentAuth.SubjectKindUser:
 		if !answers {
-			return refuseGrant("", codeGrantUnknownSubject, "this node cannot tell who manages the person's client accounts")
+			return refuseGrant("", codeGrantUnknownSubject, "this node cannot tell who manages the person's client accounts"), nil
 		}
 		managed, err := managers.MayManageClientPerson(ctx, spec.subject)
 		if err != nil {
-			return refuseGrant("", codeGrantUnknownSubject, "who manages the person could not be read: "+err.Error())
+			return grantDecision{}, accessUnread(ctx, "who manages the person", err)
 		}
 		if !managed {
-			return refuseGrant("", codeGrantClientNotManaged, notManaged)
+			return refuseGrant("", codeGrantClientNotManaged, notManaged), nil
 		}
 	}
-	return grantDecision{}
+	return grantDecision{}, nil
 }
 
 // subjectRank resolves the rank rule 3 compares: a user's role rank, or the

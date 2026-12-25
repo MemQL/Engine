@@ -152,9 +152,8 @@ func (e *MemQLEngine) parseWithFunctionsAmbient(query string, fns *FunctionRegis
 	// would leave a bare reference no compile stage resolves.
 	//
 	// Placed in the PLAN path rather than in Execute so plan.Root ITSELF
-	// carries the term: the result-cache signature is taken from
-	// plan.Root, so a term injected into a local would leave an enforced
-	// query with one cache key shared across callers.
+	// carries the term: the text that the result-cache signature starts from
+	// is plan.Root's, so a term injected into a local would not be in it.
 	if err := enforceRowAuthzOnPlan(plan); err != nil {
 		return nil, err
 	}

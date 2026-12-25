@@ -12,6 +12,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -226,35 +227,70 @@ func (s *Store) LookupByHash(ctx context.Context, tokenHash string) (*Row, error
 		return nil, nil
 	}
 	q := fmt.Sprintf(`query enrolmentTokenByHash(tokenHash:%s)`, langparser.QuoteString(tokenHash))
-	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
+	rows, err := s.rows(ctx, q)
 	if err != nil {
 		return nil, fmt.Errorf("enrolment.Store.LookupByHash: %w", err)
 	}
-	if res == nil {
+	if len(rows) == 0 {
 		return nil, nil
 	}
-	// enrolmentTokenByHash projects through shape(), so rows land in the Data
-	// axis rather than Bundle.Nodes. Same shape-axis fall-through used by
+	return rows[0], nil
+}
+
+// EndOfInvitation revokes the codes of an invitation that are still open. Whoever goes on
+// with its link gets another one, so that however often they do, one code is good.
+func (s *Store) EndOfInvitation(ctx context.Context, invitationId string, at time.Time) error {
+	if s == nil || s.Engine == nil {
+		return errors.New("enrolment.Store: engine not wired")
+	}
+	open, err := s.rows(memqlengine.ContextWithFreshRead(ctx), fmt.Sprintf(`query openEnrolmentsOfInvitation(invitationId:%s)`, langparser.QuoteString(invitationId)))
+	if err != nil {
+		return fmt.Errorf("enrolment.Store.EndOfInvitation: %w", err)
+	}
+	for _, row := range open {
+		if err := s.Revoke(ctx, row.ID, at); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rows runs a query of the enrolment tokens.
+func (s *Store) rows(ctx context.Context, q string) ([]*Row, error) {
+	res, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)
+	if err != nil || res == nil {
+		return nil, err
+	}
+	var rows []*Row
+	// The queries project through shape(), so rows land in the Data axis
+	// rather than Bundle.Nodes. Same shape-axis fall-through used by
 	// workerpairing/store.go, workertoken/store.go and pat/store.go.
 	if res.Bundle != nil && len(res.Bundle.Nodes) > 0 {
-		return rowFromNode(res.Bundle.Nodes[0]), nil
+		for _, node := range res.Bundle.Nodes {
+			if row := rowFromNode(node); row != nil {
+				rows = append(rows, row)
+			}
+		}
+		return rows, nil
 	}
 	_, data, err := res.ToAPIResult()
 	if err != nil {
-		return nil, fmt.Errorf("enrolment.Store.LookupByHash: extract shape: %w", err)
+		return nil, fmt.Errorf("extract shape: %w", err)
 	}
-	if len(data) == 0 || data[0] == nil {
-		return nil, nil
+	for _, one := range data {
+		sv := one.GetStructValue()
+		if sv == nil {
+			continue
+		}
+		node := &memqlv1.MemoryNode{Payload: &structpb.Struct{Fields: sv.Fields}}
+		if v, ok := sv.Fields["id"]; ok {
+			node.Id = v.GetStringValue()
+		}
+		if row := rowFromNode(node); row != nil {
+			rows = append(rows, row)
+		}
 	}
-	sv := data[0].GetStructValue()
-	if sv == nil {
-		return nil, nil
-	}
-	node := &memqlv1.MemoryNode{Payload: &structpb.Struct{Fields: sv.Fields}}
-	if v, ok := sv.Fields["id"]; ok {
-		node.Id = v.GetStringValue()
-	}
-	return rowFromNode(node), nil
+	return rows, nil
 }
 
 // Resolve is the redeem path's one call: hash the presented plaintext, look

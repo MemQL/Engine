@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,6 +171,42 @@ func TestTheNodesReadTheDoorsUnderTheRulesOfThePage(t *testing.T) {
 			})
 		}
 	}
+}
+
+// unreadGrants is a source of grants of which every read fails.
+type unreadGrants struct{}
+
+func (unreadGrants) ActiveGrantsForUser(context.Context, string) ([]auth.Grant, error) {
+	return nil, errors.New("the grants could not be read")
+}
+
+func (unreadGrants) ActiveGrantsForGroups(context.Context, []string) ([]auth.Grant, error) {
+	return nil, errors.New("the grants could not be read")
+}
+
+// A DOOR STAYS OPEN WHILE NOBODY CAN READ WHO MAY DO WHAT. A node reads the doors as itself,
+// and no grant names a node, so it asks for none. The app here keeps its doors as an
+// organization's own, where whoever reads the rows needs the right to.
+func TestADoorStaysOpenWhileNoGrantCanBeRead(t *testing.T) {
+	kind := "v1:" + doorApp + ":frontDoor"
+	memqlengine.RegisterOrganizationOwned(kind, "app:doors")
+	t.Cleanup(func() { memqlengine.UnregisterOrganizationOwned(kind) })
+	opens, reads := doorNodes(t, builtIn, "@belongsTo(account)\n"+ownersDoors, "", "")
+	if reads == nil {
+		return
+	}
+	opens(1)
+	grants := auth.InstalledGrantSource()
+	auth.SetGrantSource(unreadGrants{})
+	t.Cleanup(func() { auth.SetGrantSource(grants) })
+
+	cfg := Config{AssistantDoorURL: "https://api.example.test/mcp"}
+	open, err := cfg.AssistantDoorOpen(context.Background(), NewDoorResolver(reads), doorResource(1), doorAccount(1))
+	require.NoError(t, err)
+	require.True(t, open, "the sign-in node")
+	account, err := reads.DoorAccountAt(context.Background(), "api.memql.a01.test")
+	require.NoError(t, err)
+	require.Equal(t, doorAccount(1), account, "the API node")
 }
 
 // AN INSTANCE MAY HAVE MORE FRONT DOORS THAN ONE READ GIVES. The engine gives a list

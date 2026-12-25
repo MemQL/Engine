@@ -135,15 +135,15 @@ func relaxRowAuthzForConnector(ctx context.Context, plan *QueryPlan) {
 	//
 	// The name says "a predicate was ANDed into Root", which is not
 	// literally true here -- but the field's job is the RESULT-CACHE KEY
-	// (engine_types.go says so): it is what folds the caller identity
-	// into planCacheSignature. Clearing it here would drop the actor from
-	// the signature at the exact moment the plan became actor-dependent
-	// in the most dangerous way available, because canonicalExpression of
+	// (engine_types.go says so): it is one of the reasons for which the caller
+	// identity is in planCacheSignature. This plan needs it there more than
+	// any other, because canonicalExpression of
 	// the relaxed root is BYTE-IDENTICAL to the plan an ordinary
-	// caller writes over the same concept. The connector's tier-free
-	// result would be cached under that signature and served to the next
+	// caller writes over the same concept. Under that text alone the
+	// connector's tier-free result would be served to the next
 	// caller -- every gate correct, a whole mirror published anyway.
 	//
-	// planCacheSignature also reads RowAuthzRelaxedForConnector, so the
+	// planCacheSignature also reads RowAuthzRelaxedForConnector, and it names
+	// a connector in the key of every answer to one (isPrincipal), so the
 	// property survives someone later "tidying" this field to false.
 }

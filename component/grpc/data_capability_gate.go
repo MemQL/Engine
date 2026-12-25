@@ -113,8 +113,8 @@ func dataPlaneRole(access *auth.AccessContext) auth.Role {
 // The check is the global one, excluding grants attached to organizations so
 // a grant in one organization cannot authorize data outside it.
 //
-// It goes by what could be read of the caller's rights. Where a read of them failed, its
-// refusal is answered with a request to try again (refusedOrUnread).
+// A right that could not be read is not held. The refusal is then answered with a request to
+// try again (refusedOrUnread).
 func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) (bool, string) {
 	access, _ := auth.AccessFromContext(ctx)
 	role := dataPlaneRole(access)
@@ -167,7 +167,7 @@ func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) 
 // (LoneMutation). A badge at a shared terminal, a program that runs for a person, a personal
 // access token and a machine go the ordinary way: whether to leave is for the person to say
 // (auth.RequirePersonSession). Neither question goes by a row, so no read that fails
-// refuses anybody.
+// refuses anybody here. Whether they may read is asked before it.
 //
 // Nothing that comes beside the query is stored with the row. Its origin is taken from a
 // node's message alone, and here the engine stores its own (contextWithEnvelopeProvenance).

@@ -54,63 +54,11 @@ func (e *MemQLEngine) newAccountAccessWriter(ctx context.Context, tx bun.Tx, s *
 }
 
 func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string, payload map[string]any) error {
-	// This is a closed transaction writer. It cannot re-enter executeWrite
-	// on another connection without losing atomic ownership transfer and
-	// batch rollback. Operations compose these payloads after current
-	// account authority checks; no caller can choose a concept or raw payload.
-	switch concept {
-	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
-	case conceptIdentityAuditEvent:
-		// The audit row of an operation that records itself in its own
-		// transaction (the change of a client account's owner,
-		// account_owner_change.go; the placement of a person in no account; a
-		// role that the primary account changes, changeRole), so the act and
-		// its record commit together or not at all, which a write through
-		// createAuditEvent on another connection could not promise. The engine
-		// composes that payload too.
-	default:
-		return errors.New("account_access_concept_refused")
-	}
-	meta, err := w.e.concepts.Get(concept)
-	if err != nil {
-		return err
-	}
-	// The operation of an app can have the engine write for whoever called it
-	// (authority_changes.go). Whatever else comes here asked before it began.
-	if err := refuseAuthorityWrite(auth.ContextWithInternalOrigin(ctx), meta, MutationNode{}); err != nil {
-		return err
-	}
 	prior, _, err := authorityRow(ctx, w.tx, concept, id)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
-	if !now.After(prior.CreatedAt) {
-		now = prior.CreatedAt.Add(time.Microsecond)
-	}
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	var normalized map[string]any
-	if err := json.Unmarshal(encoded, &normalized); err != nil {
-		return err
-	}
-	// The row's createdBy is never empty (memorynodes refuses a write with no
-	// actor), so an engine write (w.actor "", the creator's place) is recorded
-	// as accountAccessEngineActor. Only createdBy: addedBy, removedBy and
-	// clientApprovedBy keep w.actor, where empty means "no person did this".
-	createdBy := w.actor
-	if createdBy == "" {
-		createdBy = accountAccessEngineActor
-	}
-	// The payload is the whole row, so what is in it as it is stored is what this
-	// change does not name (undeclared_fields.go).
-	params := memorynodes.CreateParams{Actor: createdBy, ID: BareShortId(id), Payload: normalized, Stored: accountRowPayload(prior), Clock: func() time.Time { return now }}
-	if w.e.metadataCollector != nil {
-		params.Metadata = w.e.metadataCollector.Collect(ctx)
-	}
-	node, err := meta.Create(ctx, &bunStore{db: w.tx}, params)
+	node, err := w.compose(ctx, &bunStore{db: w.tx}, concept, id, prior, payload)
 	if err != nil {
 		return err
 	}
@@ -130,6 +78,108 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 		s.invitations[BareShortId(id)] = row
 	}
 	return nil
+}
+
+// changeRows is appendRow for many rows of one concept, given as they are stored: one
+// statement stores them all. It answers what they hold now.
+func (w *accountAccessWriter) changeRows(ctx context.Context, concept string, rows []memorynodes.MemoryNode, change func(payload map[string]any)) (changed []map[string]any, err error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	var composed composedRows
+	for _, row := range rows {
+		payload := accountRowPayload(row)
+		change(payload)
+		node, err := w.compose(ctx, &composed, concept, row.ID, row, payload)
+		if err != nil {
+			return nil, err
+		}
+		w.written, changed = append(w.written, node), append(changed, payload)
+	}
+	_, err = w.tx.NewInsert().Model(&composed.rows).Exec(ctx)
+	return changed, err
+}
+
+// composedRows keeps the rows that it is given, to be stored together.
+type composedRows struct {
+	memorynodes.Store
+	rows []memorynodes.MemoryNode
+}
+
+func (c *composedRows) InsertMemoryNode(_ context.Context, node *memorynodes.MemoryNode) error {
+	c.rows = append(c.rows, *node)
+	return nil
+}
+
+// compose makes the next version of a row and gives it to the store.
+func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Store, concept, id string, prior memorynodes.MemoryNode, payload map[string]any) (memorynodes.Node, error) {
+	// This is a closed transaction writer. It cannot re-enter executeWrite
+	// on another connection without losing atomic ownership transfer and
+	// batch rollback. Operations compose these payloads after current
+	// account authority checks; no caller can choose a concept or raw payload.
+	switch concept {
+	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
+	case conceptIdentityAuditEvent:
+		// The audit row of an operation that records itself in its own
+		// transaction (the change of a client account's owner,
+		// account_owner_change.go; the placement of a person in no account; a
+		// role that the primary account changes, changeRole; the handover of an
+		// owner role, ownership.go), so the act and
+		// its record commit together or not at all, which a write through
+		// createAuditEvent on another connection could not promise. The engine
+		// composes that payload too.
+	case conceptIdentityIdentity, conceptIdentityAuthSession, conceptIdentityEnrolmentToken,
+		conceptIdentityAuthCode, conceptIdentityConnectTicket, conceptIdentityDeviceCode, conceptIdentityApproval:
+		// What ends with the mark of a person whose address was never shown
+		// (address_shown.go), and the ways to sign in as whoever takes an owner role
+		// over (endWaysInOthersMade, ownership_ways_in.go), with the change of owner.
+		// Both write a row back as it is, ended.
+	default:
+		return memorynodes.Node{}, errors.New("account_access_concept_refused")
+	}
+	meta, err := w.e.concepts.Get(concept)
+	if err != nil {
+		return memorynodes.Node{}, err
+	}
+	// The operation of an app can have the engine write for whoever called it
+	// (authority_changes.go). Whatever else comes here asked before it began.
+	if err := refuseAuthorityWrite(auth.ContextWithInternalOrigin(ctx), meta, MutationNode{}); err != nil {
+		return memorynodes.Node{}, err
+	}
+	var stored map[string]any
+	if prior.ID != "" {
+		stored = accountRowPayload(prior)
+	}
+	if err := refuseWriteUntilShown(ctx, w.tx, concept, id, stored, payload, writeMeta{asksForDeletion: asksForDeletion(stored, payload)}); err != nil {
+		return memorynodes.Node{}, err
+	}
+	now := time.Now().UTC()
+	if !now.After(prior.CreatedAt) {
+		now = prior.CreatedAt.Add(time.Microsecond)
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return memorynodes.Node{}, err
+	}
+	var normalized map[string]any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return memorynodes.Node{}, err
+	}
+	// The row's createdBy is never empty (memorynodes refuses a write with no
+	// actor), so an engine write (w.actor "", the creator's place) is recorded
+	// as accountAccessEngineActor. Only createdBy: addedBy, removedBy and
+	// clientApprovedBy keep w.actor, where empty means "no person did this".
+	createdBy := w.actor
+	if createdBy == "" {
+		createdBy = accountAccessEngineActor
+	}
+	// The payload is the whole row, so what is in it as it is stored is what this
+	// change does not name (undeclared_fields.go).
+	params := memorynodes.CreateParams{Actor: createdBy, ID: BareShortId(id), Payload: normalized, Stored: accountRowPayload(prior), Clock: func() time.Time { return now }}
+	if w.e.metadataCollector != nil {
+		params.Metadata = w.e.metadataCollector.Collect(ctx)
+	}
+	return meta.Create(ctx, store, params)
 }
 
 // changeRole puts a role on a person's row, and records it when it is another one

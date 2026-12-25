@@ -290,6 +290,20 @@ func TestAnAppsRunStandsWhileItsPersonIsActive(t *testing.T) {
 	assert.ErrorIs(t, f.v.CheckStanding(context.Background(), vc), verifier.ErrStandingNotConfigured)
 }
 
+// THE RUN OF SOMEBODY WHOM A LINK LET IN IS OVER WHEN THEIR ADDRESS IS SHOWN. Its token has the
+// counter that they have from then on.
+func TestAnAppsRunIsOverAtTheCounterInItsToken(t *testing.T) {
+	f := newStandingFixture(t)
+	token, _, err := f.iss.IssueAppSessionAccessToken(identity.ServiceAccountIssueInput{Subject: standingUser, Label: "run-1", OverAtEpoch: 4}, time.Now().UTC())
+	require.NoError(t, err)
+	vc, err := f.v.VerifyBearer(context.Background(), token)
+	require.NoError(t, err)
+	for epoch, want := range map[int64]error{0: nil, 3: nil, 4: verifier.ErrTokenSuperseded, 5: verifier.ErrTokenSuperseded} {
+		f.rows.epochs[standingUser] = epoch
+		assert.ErrorIs(t, f.v.CheckStanding(context.Background(), vc), want, "at %d", epoch)
+	}
+}
+
 // THE DEFAULT IS TO REFUSE. The check this replaces was an option, and no node
 // switched it on. A verifier nobody gave a checker to admits no person.
 func TestAVerifierWithNoCheckerRefusesEveryPerson(t *testing.T) {

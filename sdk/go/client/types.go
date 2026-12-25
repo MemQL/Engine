@@ -186,9 +186,11 @@ type Event struct {
 	// connections.
 	Seq uint64
 
-	// GapBefore is true when one or more deliveries were DROPPED between
-	// the previous notification on this stream and this one -- the engine's
-	// per-stream event channel overflowed (memql#4536).
+	// GapBefore is true when deliveries may be MISSING between the previous
+	// notification on this stream and this one (memql#4536): the engine's
+	// per-stream event channel overflowed, an event was over the message limit,
+	// or RotateAuth had the stream go on for somebody else, with other rights,
+	// after a badge that had ended, or while an event was on its way.
 	//
 	// The correct response is to RE-SEED: re-run the read that produced the
 	// current state. There is no replay to ask for.
@@ -200,9 +202,9 @@ type Event struct {
 }
 
 // EventKindResync is the Kind of a marker the SDK delivers itself; no row
-// changed. Deliveries for the subscription were dropped -- its queue or the
-// connection's was full, an event could not be decoded, or the server dropped
-// one on this stream -- so the marker's GapBefore is true and the consumer
+// changed. Deliveries for the subscription may be missing -- its queue or the
+// connection's was full, an event could not be decoded, or the server set
+// GapBefore on this stream -- so the marker's GapBefore is true and the consumer
 // re-seeds. It is queued after every delivery that was made, and it arrives
 // even when the dropped delivery was the last.
 const EventKindResync = "RESYNC"

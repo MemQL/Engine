@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -209,8 +211,8 @@ func TestCapableForDoesNotConsultGrantsForANonPrincipal(t *testing.T) {
 }
 
 // TestCapableForWithNoSourceIsTheCatalogAnswer: before the engine installs a
-// source -- a test engine, a node type built without a database -- the
-// resolver is exactly the role-shaped one it replaced.
+// source -- a test engine, a process that starts none -- the resolver is
+// exactly the role-shaped one it replaced.
 func TestCapableForWithNoSourceIsTheCatalogAnswer(t *testing.T) {
 	grantTestCatalog(t)
 	SetGrantSource(nil)
@@ -531,13 +533,11 @@ func (s unreadableSource) ActiveGrantsForGroups(context.Context, []string) ([]Gr
 	return nil, s.group
 }
 
-// TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse
-// (access clarity review, item 1). A failed read still leaves the role's
-// answer standing -- grantsFor's rule, which keeps a blinking database from
-// taking everybody's access away -- and it is noted on the context's
-// ReadFailures when a caller installed one, so a read ABOUT somebody can
-// refuse rather than answer from part of the rows.
-func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *testing.T) {
+// A GRANT THAT COULD NOT BE READ LEAVES NOTHING HELD, AND WHOEVER LISTENS HEARS OF IT. The
+// role holds the pair here, and nobody can say whether a grant takes it away. The answer is
+// the same with a holder on the context and without one; the holder is what tells "not held"
+// from "not known just now".
+func TestAGrantThatCouldNotBeReadLeavesNothingHeldAndWhoeverListensHearsOfIt(t *testing.T) {
 	grantTestCatalog(t)
 	const app = "app:first"
 	subject := Subject{Role: "user", UserId: "u1", GroupIds: []string{"g1"}}
@@ -549,11 +549,11 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 	} {
 		t.Run(name, func(t *testing.T) {
 			installGrantFake(t, src)
-			if !CapableFor(context.Background(), subject, VerbRead, app) {
-				t.Fatal("with nobody listening, a failed read took away what the role holds")
+			if CapableFor(context.Background(), subject, VerbRead, app) {
+				t.Fatal("with nobody listening, a pair is held whose grants could not be read")
 			}
 			ctx, failures := ContextWithReadFailures(context.Background())
-			if !CapableFor(ctx, subject, VerbRead, app) {
+			if CapableFor(ctx, subject, VerbRead, app) {
 				t.Fatal("a holder changed the answer; it may only listen")
 			}
 			if !errors.Is(failures.Err(), unreadable) {
@@ -596,6 +596,264 @@ func TestAFailedGrantReadIsNotedForWhoeverAskedAndSwallowedForEveryoneElse(t *te
 	var none *ReadFailures
 	if none.Err() != nil {
 		t.Fatal("a nil holder reported a failure")
+	}
+}
+
+// What can fail behind the answer to one question, and the one read that a decision about an
+// account does not make: which of the groups bind.
+const (
+	ownGrants   = "their own grants"
+	groupGrants = "the grants of their groups"
+	allGroups   = "the groups, and none was read"
+	oneGroup    = "the groups, and one was read"
+	whichBind   = "which of the groups bind"
+)
+
+// partlyRead is somebody with grants of their own and in one group with some, for whom the
+// read that fails says cannot be made. It is both sources, and counts what it is asked.
+type partlyRead struct {
+	own, group []Grant
+	groups     []string
+	fails      string
+	reads      int
+}
+
+var errPartlyRead = errors.New("the rows could not be read")
+
+func (s *partlyRead) ActiveGrantsForUser(context.Context, string) ([]Grant, error) {
+	s.reads++
+	if s.fails == ownGrants {
+		return nil, errPartlyRead
+	}
+	return s.own, nil
+}
+
+func (s *partlyRead) ActiveGrantsForGroups(_ context.Context, groupIds []string) ([]Grant, error) {
+	s.reads++
+	if s.fails == groupGrants {
+		return nil, errPartlyRead
+	}
+	if !slices.Contains(groupIds, "g1") {
+		return nil, nil
+	}
+	return s.group, nil
+}
+
+func (s *partlyRead) GroupsBinding(ctx context.Context, subject Subject) []string {
+	s.reads++
+	if s.fails == whichBind {
+		NoteReadFailure(ctx, errPartlyRead)
+	}
+	return subject.GroupIds
+}
+
+func (s *partlyRead) ActiveGroupIdsForUser(ctx context.Context, _ string) []string {
+	s.reads++
+	switch s.fails {
+	case allGroups:
+		NoteReadFailure(ctx, errPartlyRead)
+		return nil
+	case oneGroup:
+		NoteReadFailure(ctx, errPartlyRead)
+	}
+	return s.groups
+}
+
+var _ GroupBindingSource = (*partlyRead)(nil)
+
+// install makes s both sources for the rest of the test.
+func (s *partlyRead) install(t *testing.T) {
+	t.Helper()
+	installGrantFake(t, s)
+	SetMembershipSource(s)
+	t.Cleanup(func() { SetMembershipSource(nil) })
+}
+
+// asks is u1 with this role in a request of their own.
+func (s *partlyRead) asks(role Role) context.Context {
+	return ContextWithGrantMemo(ContextWithAccess(context.Background(), &AccessContext{UserId: "u1", Role: role}))
+}
+
+// listingCatalog is grantTestCatalog's, and can say which roles there are, as the engine's
+// can: the set of everything somebody holds begins with the pairs that any role holds.
+type listingCatalog struct{ CapabilityCatalog }
+
+func (listingCatalog) Slugs() []string { return []string{"user", "viewer"} }
+
+// WHAT COULD NOT BE READ GIVES NOTHING, AND LIFTS NOTHING. A pair is held where nothing that
+// could take it away is unread. Their own grants stand above everything else, so a grant of
+// their own that names the pair decides whatever else could not be read, and while their own
+// could not be read nothing is held. Where their own grants say nothing, the deny of a group
+// that was read decides, and an allow, or the role's yes, counts only when everything about
+// the groups was read. The set of everything somebody holds says the same of the pair, a
+// second question of the request is answered like the first, and every listener hears of the
+// read that failed.
+func TestAPairIsHeldOnlyWhereNothingThatCouldTakeItAwayIsUnread(t *testing.T) {
+	grantTestCatalog(t)
+	installFake(t, listingCatalog{InstalledCapabilityCatalog()})
+	const app, none, says, denies, elsewhere = "app:first", "none", "allow", "deny", "one that says nothing of the pair"
+	grants := func(by, what string) []Grant {
+		switch what {
+		case says:
+			return []Grant{{Verb: VerbRead, Resource: app, Effect: GrantAllow, SubjectId: by}}
+		case denies:
+			return []Grant{{Verb: VerbRead, Resource: app, Effect: GrantDeny, SubjectId: by}}
+		case elsewhere:
+			return []Grant{{Verb: VerbRead, Resource: "app:second", Effect: GrantDeny, SubjectId: by}}
+		}
+		return nil
+	}
+
+	for _, role := range []Role{"user", "viewer"} { // the first holds the pair, the second does not
+		for _, group := range []string{none, says, denies, elsewhere} {
+			for _, own := range []string{none, says, denies} {
+				for _, fails := range []string{"", ownGrants, groupGrants, allGroups, oneGroup, whichBind} {
+					t.Run(fmt.Sprintf("%s, own: %s, group: %s, unread: %s", role, own, group, fails), func(t *testing.T) {
+						// Nobody asks for the grants of no group, nor which of none bind.
+						groupsUnread := fails == allGroups || fails == oneGroup ||
+							group != none && (fails == groupGrants || fails == whichBind)
+						groupWasRead := group != none && fails != allGroups && fails != groupGrants
+						want := Decision{Verb: VerbRead, Resource: app, Held: role == "user", Source: SourceRole, SourceId: string(role)}
+						switch {
+						case own != none && fails != ownGrants:
+							want.Held, want.Source, want.SourceId = own == says, SourceUser, "u1"
+						case fails == ownGrants:
+							want.Held, want.Source, want.SourceId = false, SourceUser, ""
+						case groupWasRead && group == denies:
+							want.Held, want.Source, want.SourceId = false, SourceGroup, "g1"
+						case groupsUnread:
+							want.Held, want.Source, want.SourceId = false, SourceGroup, ""
+						case group == says:
+							want.Held, want.Source, want.SourceId = true, SourceGroup, "g1"
+						}
+
+						src := &partlyRead{own: grants("u1", own), group: grants("g1", group), fails: fails}
+						if group != none {
+							src.groups = []string{"g1"}
+						}
+						src.install(t)
+						request := src.asks(role)
+						for _, when := range []string{"the first question", "the second"} {
+							ctx, failures := ContextHearingReadFailures(request)
+							subject, _ := SubjectFromContext(ctx)
+							if got := DecideFor(ctx, subject, VerbRead, app); got != want {
+								t.Errorf("%s: %+v, want %+v", when, got, want)
+							}
+							if got := CapableFor(ctx, subject, VerbRead, app); got != want.Held {
+								t.Errorf("%s: held = %v, want %v", when, got, want.Held)
+							}
+							if at := slices.IndexFunc(EffectiveCapabilities(ctx, subject), func(d Decision) bool {
+								return d.Verb == VerbRead && d.Resource == app
+							}); at < 0 {
+								t.Errorf("%s: the whole set does not name the pair", when)
+							} else if got := EffectiveCapabilities(ctx, subject)[at]; got != want {
+								t.Errorf("%s: the whole set says %+v, want %+v", when, got, want)
+							}
+							if unread := fails == ownGrants || groupsUnread; unread != errors.Is(failures.Err(), errPartlyRead) {
+								t.Errorf("%s: heard of %v, and a read failed: %v", when, failures.Err(), unread)
+							}
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+// A PERSON WHOSE GROUPS COULD NOT BE READ IS NOT ANSWERED FOR BY THE SAME PERSON WITH THE
+// SAME GROUPS, ALL OF THEM READ, and does not answer for them. One request can ask about
+// both: the groups that could not all be read at its first question are read at a later one.
+// Whoever listens is told at every question about the first, also when they began to listen
+// after the groups were asked for.
+func TestTheGrantMemoKeepsAPersonWhoseGroupsCouldNotAllBeReadApart(t *testing.T) {
+	grantTestCatalog(t)
+	src := &partlyRead{groups: []string{"g1"}, fails: oneGroup}
+	src.install(t)
+	building := src.asks("user")
+	partly, _ := SubjectFromContext(building)
+	src.fails = ""
+	whole, _ := SubjectFromContext(building)
+
+	for name, order := range map[string][]Subject{
+		"the one whose groups were not all read first": {partly, whole, partly, whole},
+		"the other one first":                          {whole, partly, whole, partly},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src.reads = 0
+			request := src.asks("user")
+			firstRead := name == "the other one first"
+			for i, subject := range order {
+				ctx, failures := ContextHearingReadFailures(request)
+				read := (i%2 == 0) == firstRead
+				if held := CapableFor(ctx, subject, VerbRead, "app:first"); held != read {
+					t.Errorf("question %d, about groups that were read: %v; held = %v", i, read, held)
+				}
+				if heard := failures.Err() != nil; heard == read {
+					t.Errorf("question %d, about groups that were read: %v; heard of %v", i, read, failures.Err())
+				}
+			}
+			// Their own grants, which groups bind and the groups' grants, once for each.
+			if src.reads != 6 {
+				t.Errorf("four questions about two subjects cost %d reads, want 6", src.reads)
+			}
+		})
+	}
+}
+
+// NOTHING IS ASKED WHERE NO GRANT DECIDES, so a read that would fail changes nothing: the
+// server's own actors, whoever has an id that the server made up, a pair that a role is
+// barred from, and a process with no source. A decision about an account does not ask which
+// of the groups bind either. A person is asked about, however their id begins.
+func TestWhatAsksForNoGrantIsAnsweredAsItIsWhateverCannotBeRead(t *testing.T) {
+	installFake(t, &fakeCatalog{
+		ranks:  map[string]int{"user": 100, "org-role": 60},
+		scopes: map[string]string{"org-role": "organization"},
+		grants: map[string]map[VerbResource]bool{"user": {{Verb: VerbRead, Resource: "app:first"}: true}},
+	})
+	for _, c := range []struct {
+		name, fails, resource string
+		subject               Subject
+		sourceless            bool
+		held                  bool
+		reads                 int
+	}{
+		{"the server's own actor", ownGrants, "app:first", Subject{Role: "user", UserId: "u1", GroupIds: []string{"g1"}, Unranked: true}, false, true, 0},
+		{"a system actor's id", ownGrants, "app:first", Subject{Role: "user", UserId: SystemActor("sweep").UserId, GroupIds: []string{"g1"}}, false, true, 0},
+		{"an id of the cluster's own", ownGrants, "app:first", Subject{Role: "user", UserId: OperatorSubject, GroupIds: []string{"g1"}}, false, true, 0},
+		{"a connector's id", ownGrants, "app:first", Subject{Role: "user", UserId: ConnectorActor("mirror").UserId, GroupIds: []string{"g1"}}, false, true, 0},
+		{"the visitors' id", ownGrants, "app:first", Subject{Role: "user", UserId: AnonymousUserId, GroupIds: []string{"g1"}}, false, true, 0},
+		{"a person whose id begins like one of those", ownGrants, "app:first", Subject{Role: "user", UserId: "system-1", GroupIds: []string{"g1"}}, false, false, 3},
+		{"the same person by their whole id", ownGrants, "app:first", Subject{Role: "user", UserId: "v1:identity:user:system-1", GroupIds: []string{"g1"}}, false, false, 3},
+		{"a pair that the role is barred from", ownGrants, ResourcePrincipal, Subject{Role: "org-role", UserId: "u1", GroupIds: []string{"g1"}}, false, false, 0},
+		{"a process with no source", ownGrants, "app:first", Subject{Role: "user", UserId: "u1", GroupIds: []string{"g1"}}, true, true, 0},
+		{"which groups bind, about the cluster", whichBind, "app:first", Subject{Role: "user", UserId: "u1", GroupIds: []string{"g1"}}, false, false, 3},
+		{"which groups bind, about an account", whichBind, "app:first", Subject{Role: "user", UserId: "u1", GroupIds: []string{"g1"}, Account: "acme"}, false, true, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			src := &partlyRead{groups: []string{"g1"}, fails: c.fails}
+			src.install(t)
+			if c.sourceless {
+				SetGrantSource(nil)
+			}
+			ctx, failures := ContextHearingReadFailures(context.Background())
+			if held := CapableFor(ctx, c.subject, VerbRead, c.resource); held != c.held {
+				t.Errorf("held = %v, want %v", held, c.held)
+			}
+			if src.reads != c.reads {
+				t.Errorf("%d reads, want %d", src.reads, c.reads)
+			}
+			if heard := failures.Err() != nil; heard != (c.reads == 3) {
+				t.Errorf("heard of %v after %d reads", failures.Err(), src.reads)
+			}
+			// The set of everything they hold says the same of the pair, and reads no more for
+			// one that is held.
+			held := slices.ContainsFunc(EffectiveCapabilities(ctx, c.subject), func(d Decision) bool {
+				return d.Verb == VerbRead && d.Resource == c.resource && d.Held
+			})
+			if held != c.held || held && src.reads != 2*c.reads {
+				t.Errorf("the whole set: held = %v, want %v; %d reads with it, want %d", held, c.held, src.reads, 2*c.reads)
+			}
+		})
 	}
 }
 
@@ -868,10 +1126,11 @@ func TestTheGrantMemoKeepsTheRoleAndTheStandInApart(t *testing.T) {
 	ctx := ContextWithGrantMemo(context.Background())
 	standIn := writer
 	standIn.Unranked = true
-	if _, group := grantsFor(ctx, src, writer); len(group) != 1 {
-		t.Fatalf("the writer read %d group grants, want the client's deny", len(group))
+	src.reads = 0
+	if grantsFor(ctx, src, writer); src.reads != 2 {
+		t.Fatalf("the writer cost %d reads, want 2: their own grants and the client's group's", src.reads)
 	}
-	if _, group := grantsFor(ctx, src, standIn); len(group) != 0 {
-		t.Fatalf("a stand-in of the same person was answered from the writer's entry: %d group grants, want none", len(group))
+	if grantsFor(ctx, src, standIn); src.reads != 3 {
+		t.Fatalf("a stand-in of the same person brought the reads to %d, want 3: 2 is an answer from the writer's entry, 4 is one that the client's group binds", src.reads)
 	}
 }

@@ -293,6 +293,50 @@ func TestAnOwnersAccountKeepsTheInstanceRole(t *testing.T) {
 	require.Empty(t, primary("operator").ClusterRole)
 }
 
+// NOBODY GETS AN OWNER ROLE WHOSE ADDRESS WAS NEVER SHOWN: whoever had the link of their
+// invitation may be who answers. It is asked when they are invited, and again when they
+// accept. A refusal changes nothing, so the same invitation is good once they have shown it.
+func TestAnOwnerHasShownTheirAddress(t *testing.T) {
+	for _, scope := range []string{"instance", "organization"} {
+		t.Run(scope, func(t *testing.T) {
+			e, other := ownerFixture(t, "")
+			ctx := context.Background()
+			_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "claim"})
+			require.NoError(t, err)
+			invite := OwnershipRequest{Actor: "operator", Action: "invite", Scope: scope, Email: "invited@example.test", Subject: "invited", Digest: "proof"}
+			accept := OwnershipRequest{Actor: "invited", Action: "accept", Digest: "proof"}
+			refused := func(engine *MemQLEngine, r OwnershipRequest) {
+				t.Helper()
+				before := storedVersionOf(t, e, conceptIdentityUser, "invited")
+				_, err := engine.Ownership(ctx, r)
+				var refusal *BuiltinRefusal
+				require.ErrorAs(t, err, &refusal, r.Action)
+				require.Equal(t, "address_not_shown", refusal.Code)
+				require.Contains(t, refusal.Sentence, "signs in once by email or through the directory first")
+				require.Equal(t, before, storedVersionOf(t, e, conceptIdentityUser, "invited"))
+			}
+
+			letInByLink(t, e, "invited", nil)
+			refused(e, invite)
+			v, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
+			require.NoError(t, err)
+			require.Empty(t, v.Pending, "a refused invitation is open")
+
+			// Invited all the same, by a node that does not ask.
+			letInByLink(t, e, "invited", map[string]any{"letInBy": ""})
+			_, err = e.Ownership(ctx, invite)
+			require.NoError(t, err)
+			letInByLink(t, e, "invited", nil)
+			refused(other, accept)
+
+			letInByLink(t, e, "invited", map[string]any{"addressShownAt": time.Now().UTC().Format(time.RFC3339Nano)})
+			v, err = other.Ownership(ctx, accept)
+			require.NoError(t, err)
+			require.Equal(t, []bool{scope == "instance", scope == "organization"}, []bool{v.Instance, v.Organization})
+		})
+	}
+}
+
 func TestOneReminderAcrossReplicasAndPendingHandoff(t *testing.T) {
 	e, replica := ownerFixture(t, "")
 	ctx := context.Background()

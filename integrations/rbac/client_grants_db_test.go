@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/uptrace/bun"
@@ -253,6 +254,81 @@ func TestAGrantToAClientsGroupNeedsItsManager(t *testing.T) {
 	written(t, "the cluster owner granting on the group of an account he owns", ok, code)
 	ok, code = w.lift(owner, componentAuth.GrantRowID("group", generalLedgerGroup, "read", "app:first"))
 	written(t, "the cluster owner revoking on the group of an account he owns", ok, code)
+}
+
+// statementThatFails fails one statement of the call it is on, the at-th, and counts them.
+type statementThatFails struct{ at, seen atomic.Int64 }
+
+type statementThatFailsKey struct{}
+
+func (*statementThatFails) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	s, _ := ctx.Value(statementThatFailsKey{}).(*statementThatFails)
+	if s == nil || s.seen.Add(1) != s.at.Load() {
+		return ctx
+	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	return gone
+}
+
+func (*statementThatFails) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// AN ACCOUNT'S MANAGER IS NEVER TOLD THAT THEY ARE NONE, whichever read behind a call of theirs
+// fails: one that says who manages the account ends the call, and they are told to try again.
+func TestAnAccountsManagerIsNotTakenForAnybodyElseWhileAReadFails(t *testing.T) {
+	w := newAccessWorld(t)
+	harbor := w.id("harbor")
+	w.installCatalog(harbor)
+	group := w.organization(harbor)
+	member := w.person("member", "viewer")
+	w.join(group, harbor, member)
+	lead := w.person("lead", "developer")
+	w.place(harbor, lead, "developer")
+	accessEngineState.db.AddQueryHook(&statementThatFails{})
+	asLead := accessCaller(lead, componentAuth.RoleDeveloper)
+
+	itsGroup := `subjectKind: "group", subjectId: ` + langparser.QuoteString(group)
+	itsPerson := `subjectKind: "user", subjectId: ` + langparser.QuoteString(member)
+	const denied = `, verb: "read", resourceType: "app:first", effect: "deny")`
+	for name, call := range map[string]string{
+		"a grant to its group":            `builtin grantSet(` + itsGroup + denied,
+		"a grant to one of its people":    `builtin grantSet(` + itsPerson + denied,
+		"taking a grant from its group":   `builtin grantRevoke(grantId: ` + langparser.QuoteString(componentAuth.GrantRowID("group", group, "read", "app:second")) + `)`,
+		"what its group can open":         `builtin effectiveAccessForSubject(` + itsGroup + `)`,
+		"what one of its people can open": `builtin effectiveAccessForSubject(` + itsPerson + `)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := func(at int64) (said string, statements int64) {
+				t.Helper()
+				w.grant(group, "read", "app:second", "allow")
+				failing := &statementThatFails{}
+				failing.at.Store(at)
+				res, err := w.eng.Execute(context.WithValue(asLead, statementThatFailsKey{}, failing), call)
+				if err != nil {
+					return err.Error(), failing.seen.Load()
+				}
+				answer, _ := json.Marshal(memql.MaterializeRows(res))
+				return string(answer), failing.seen.Load()
+			}
+			whole, statements := run(0)
+			if strings.Contains(whole, `"ok":false`) || !strings.HasPrefix(whole, "[") {
+				t.Fatalf("where everything can be read: %s", whole)
+			}
+			waits := 0
+			for at := int64(1); at <= statements; at++ {
+				said, _ := run(at)
+				if strings.Contains(said, codeGrantClientNotManaged) || strings.Contains(said, codeAccessCallerNotPermitted) {
+					t.Errorf("statement %d of %d failed: %s", at, statements, said)
+				}
+				if strings.Contains(said, codeAccessUnavailable+": who manages the ") && strings.Contains(said, "try again: ") {
+					waits++
+				}
+			}
+			if waits == 0 {
+				t.Errorf("no statement of %d that fails leaves it open who manages the account, so nothing is tried here", statements)
+			}
+		})
+	}
 }
 
 func TestAGrantToAClientsPersonNeedsTheirManager(t *testing.T) {

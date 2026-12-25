@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/MemQL/Engine/component/auth"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
@@ -37,6 +39,8 @@ type rosterEngine struct {
 	lookupErr  error
 	invitation map[string]any
 	readErr    error
+	caller     map[string]any // the row of whoever calls
+	callerErr  error
 
 	asked   []rosterAsk
 	queries []string
@@ -83,6 +87,12 @@ func (e *rosterEngine) Execute(ctx context.Context, q string) (*memqlengine.Exec
 			}
 		}
 		return shapedRows(), nil
+	case strings.HasPrefix(q, "query userByIdSystem(") && strings.TrimPrefix(callArg(q, "userId"), "v1:identity:user:") == "caller":
+		if e.caller == nil || e.callerErr != nil {
+			return shapedRows(), e.callerErr
+		}
+		payload, err := structpb.NewStruct(e.caller)
+		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{{Id: "v1:identity:user:caller", Payload: payload}}}}, err
 	case strings.HasPrefix(q, "query userByEmail("):
 		if e.lookupErr != nil {
 			return nil, e.lookupErr
@@ -570,6 +580,19 @@ func TestAnInvitationIntoAnAccountThatCannotBeReadIsNotRefused(t *testing.T) {
 			require.Equal(t, identity.AuditOutcomeFailure, audit.events[0].Outcome)
 		})
 	}
+}
+
+// A GROUP THAT IS NOT THERE NAMES NO GROUP, where everything that says so was read. One that
+// could not be read is another answer (component/identity/invitation,
+// TestAnInvitationWhoseGroupCouldNotBeReadSaysSo).
+func TestAnInvitationWithAGroupThatIsNotThereIsRefused(t *testing.T) {
+	eng := &rosterEngine{roster: acmeRoster("owner", false, false)}
+	svc, audit, _ := newAccountRoleService(t, eng)
+
+	res := svc.IssueUserInvitation(ctxAs("viewer"), UserInvitation{Email: "kit@example.test", AccountId: "acme", AccountRole: "member"})
+
+	requireRefused(t, res, eng, audit, CodeInvalidArgument, "group_not_found", "identity admin: acct-acme names no group")
+	require.Equal(t, identity.AuditOutcomeBlocked, audit.events[0].Outcome)
 }
 
 // A CLIENT'S INVITATION GIVES THE CLUSTER ROLE VIEWER, OR A ROLE OF THAT

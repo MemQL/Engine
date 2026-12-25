@@ -38,7 +38,7 @@ func (e groupRowsEngine) Execute(_ context.Context, q string) (any, error) {
 
 // The acceptance seam's organization question, through the placer the node
 // wires in: one carried group that is an active group of the organization is
-// enough, and anything unreadable is a no.
+// enough, and anything unreadable is neither a yes nor a no.
 func TestInvitationJoinsOrganizationThroughOneActiveGroupOfIt(t *testing.T) {
 	rows := map[string]map[string]any{
 		"acct-org-a": {"id": "acct-org-a", "name": "A", "kind": "account", "accountId": "org-a", "status": "active"},
@@ -59,13 +59,14 @@ func TestInvitationJoinsOrganizationThroughOneActiveGroupOfIt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &groupPlacer{groups: groups.New(groupRowsEngine{rows: rows, err: tc.err}, func(string, ...any) {})}
-			if got := p.invitationJoinsOrganization(context.Background(), tc.groups, "org-a"); got != tc.want {
-				t.Fatalf("invitationJoinsOrganization(%v, org-a) = %v, want %v", tc.groups, got, tc.want)
+			got, err := p.invitationJoinsOrganization(context.Background(), tc.groups, "org-a")
+			if got != tc.want || !errors.Is(err, tc.err) {
+				t.Fatalf("invitationJoinsOrganization(%v, org-a) = %v, %v, want %v, %v", tc.groups, got, err, tc.want, tc.err)
 			}
 		})
 	}
 	var nilPlacer *groupPlacer
-	if nilPlacer.invitationJoinsOrganization(context.Background(), []string{"acct-org-a"}, "org-a") {
+	if joins, _ := nilPlacer.invitationJoinsOrganization(context.Background(), []string{"acct-org-a"}, "org-a"); joins {
 		t.Fatal("a node with no groups integration answered yes")
 	}
 }
@@ -237,6 +238,50 @@ func TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine(t *testing.T) {
 			require.Equal(t, tc.want, append([]string{}, engine.written...))
 		})
 	}
+}
+
+// Whoever opens the link of an invitation on its page has shown nobody that they read the
+// invited address: the link came to them from whoever invited them. So the address places
+// them nowhere. A manager of one account could else invite an address of another company's
+// domain, use the link themselves, and be placed in that company's account. A letter that
+// was followed does show it.
+func TestTheHolderOfALinkIsPlacedNowhereByTheAddress(t *testing.T) {
+	for name, place := range map[string]struct {
+		by     func(*groupPlacer) func(context.Context, string, *identity.InvitationRow)
+		placed []string
+	}{
+		"the page of the link": {func(p *groupPlacer) func(context.Context, string, *identity.InvitationRow) {
+			return p.placeInvitedGroups
+		},
+			[]string{"client-team"}},
+		"a letter": {func(p *groupPlacer) func(context.Context, string, *identity.InvitationRow) { return p.placeInvitedUser },
+			[]string{"acct-company", "client-team"}},
+	} {
+		engine := &joiningWritesEngine{domain: "company.test", account: "company", membershipWritesEngine: membershipWritesEngine{groups: map[string]map[string]any{
+			"acct-client":  {"id": "acct-client", "name": "Client", "kind": "account", "accountId": "client", "status": "active"},
+			"client-team":  {"id": "client-team", "name": "Team", "kind": "custom", "accountId": "client", "status": "active"},
+			"acct-company": {"id": "acct-company", "name": "Company", "kind": "account", "accountId": "company", "status": "active"},
+		}}}
+		row := identity.InvitationRow{ID: "v1:identity:invitation:inv", Email: "somebody@company.test", InviterId: "v1:identity:user:client-owner",
+			GroupIds: []string{"acct-client", "client-team"}, AccountId: "client", AccountRole: "member"}
+		place.by(&groupPlacer{groups: groups.New(engine, func(string, ...any) {})})(context.Background(), "new-person", &row)
+		sort.Strings(engine.written)
+		require.Equal(t, place.placed, engine.written, name)
+	}
+}
+
+// joiningWritesEngine is membershipWritesEngine on an instance where whoever has an address
+// of the domain joins the account.
+type joiningWritesEngine struct {
+	membershipWritesEngine
+	domain, account string
+}
+
+func (e *joiningWritesEngine) Execute(ctx context.Context, q string) (any, error) {
+	if strings.HasPrefix(q, "query accountForDomainJoin(") && strings.Contains(q, `"`+e.domain+`"`) {
+		return map[string]any{"rows": []any{map[string]any{"id": e.account}}}, nil
+	}
+	return e.membershipWritesEngine.Execute(ctx, q)
 }
 
 // recordingAccounts is the engine's half of an account-role invitation, as the

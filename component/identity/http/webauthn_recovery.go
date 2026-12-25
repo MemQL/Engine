@@ -148,7 +148,7 @@ func recoveryRejectionMessage(state recoverykey.State) string {
 	case recoverykey.StateAlreadyRedeemed:
 		return "this recovery key has already been used; a replacement was minted when it was spent"
 	case recoverykey.StateDeactivated:
-		return "this recovery key was replaced by a newer one"
+		return "this recovery key was ended, or replaced by a newer one"
 	default:
 		return "this recovery key is not valid"
 	}

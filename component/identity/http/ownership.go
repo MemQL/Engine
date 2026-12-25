@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -64,6 +65,20 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
+	// failed answers what may be no refusal. When something could not be read or stored on the
+	// way, whose role it is has not changed. When that alone is not known, the answer says so.
+	failed := func(err error) {
+		switch {
+		case memql.OwnershipRefused(err):
+			deny()
+		case errors.Is(err, memql.ErrOwnershipUncertain):
+			s.writeCodedError(w, r, http.StatusServiceUnavailable, "ownership_uncertain",
+				"whether the role was handed over could not be read; look who holds it before you try again", "error", err.Error())
+		default:
+			s.writeCodedError(w, r, http.StatusServiceUnavailable, "ownership_not_changed",
+				"an owner role was not handed over: something could not be read or stored, and who holds it has not changed", "error", err.Error())
+		}
+	}
 	ctx := memql.ContextWithFreshRead(r.Context())
 	cmd := memql.OwnershipRequest{Action: in.Action}
 	accepting := in.Action == "review" || in.Action == "accept"
@@ -113,7 +128,7 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	// is held while waiting for the recipient or a device prompt.
 	release, err := s.Store.AcquireBootstrapGate(ctx)
 	if err != nil {
-		deny()
+		failed(err)
 		return
 	}
 	defer func() {
@@ -134,7 +149,7 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	if accepting {
 		v, err := o.Engine.Ownership(ctx, memql.OwnershipRequest{Action: "inspect", Digest: cmd.Digest})
 		if err != nil {
-			deny()
+			failed(err)
 			return
 		}
 		target, scope, email = v.Subject, v.Pending, v.Recipient
@@ -163,7 +178,11 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	store := &webauthn.Store{Engine: s.Store.Engine, Logger: s.Logger}
 	user, err := s.Store.LookupUserByEmail(ctx, email)
-	if err != nil || user != nil && (!user.Active || accepting && memql.BareShortId(user.ID) != target) {
+	if err != nil {
+		failed(err)
+		return
+	}
+	if user != nil && (!user.Active || accepting && memql.BareShortId(user.ID) != target) {
 		deny()
 		return
 	}
@@ -174,7 +193,7 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		// that address.
 		holder, err := s.Store.HolderOfAddress(ctx, email)
 		if err != nil {
-			deny()
+			failed(err)
 			return
 		}
 		if holder != nil {
@@ -182,6 +201,11 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			s.writeCodedError(w, r, http.StatusForbidden, code, refusal.Error())
 			return
 		}
+	}
+	if user.AddressNotShown() {
+		// The engine refuses it too. Asked here, nobody has touched their passkey for it.
+		s.writeCodedError(w, r, http.StatusForbidden, memql.ErrAddressNotShown.Code, memql.ErrAddressNotShown.Error())
+		return
 	}
 	if in.Action == "review" {
 		writeJSON(w, 200, map[string]any{"scope": scope, "create": user == nil})
@@ -227,29 +251,41 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		existing, err := store.LookupByCredentialId(ctx, cred.CredentialId)
-		if err != nil || existing != nil {
+		if err != nil {
+			failed(err)
+			return
+		}
+		if existing != nil {
 			deny()
 			return
 		}
 		iid, err := identity.NewRandomId("")
 		if err != nil {
-			deny()
+			failed(err)
 			return
 		}
 		if err = store.Create(identity.ContextWithSystemCredentialActor(ctx), iid, target, "Owner passkey", cred, target); err != nil {
-			deny()
+			failed(err)
 			return
 		}
 		if err = s.Store.CreateUserOnFirstLogin(ctx, target, name, email, "viewer", false, identity.UserProfileSeed{}); err != nil {
-			deny()
+			failed(err)
 			return
 		}
 		if err = s.Store.SetUserSignInPolicy(ctx, target, identity.SignInPolicyPasskeyOnly); err != nil {
-			deny()
+			failed(err)
 			return
 		}
 	} else {
-		asserted, err := ceremony.FinishOwnership(in.Challenge, binding, bytes.NewReader(in.Credential), func(id string) (*webauthn.Row, error) { return store.LookupByCredentialId(ctx, id) })
+		var unread error // a passkey that could not be read is not a wrong one
+		asserted, err := ceremony.FinishOwnership(in.Challenge, binding, bytes.NewReader(in.Credential), func(id string) (row *webauthn.Row, err error) {
+			row, unread = store.LookupByCredentialId(ctx, id)
+			return row, unread
+		})
+		if unread != nil {
+			failed(unread)
+			return
+		}
 		actor := cmd.Actor
 		if accepting {
 			actor = target
@@ -259,16 +295,19 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := store.RecordAssertion(identity.ContextWithSystemCredentialActor(ctx), &asserted.Row, asserted.SignCount, asserted.BackupState, time.Now().UTC()); err != nil {
-			deny()
+			failed(err)
 			return
 		}
 	}
 	if accepting {
 		cmd.Actor = target
 		if _, err := o.Engine.Ownership(ctx, cmd); err != nil {
-			deny()
+			failed(err)
 			return
 		}
+		// The handover ended the recovery key that the program had made for them. Whoever took
+		// the organization over may be the Instance Owner, too.
+		s.ownerClaimed(ctx)
 		writeJSON(w, 200, map[string]bool{"accepted": true})
 		return
 	}

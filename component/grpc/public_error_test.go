@@ -300,6 +300,7 @@ func TestABuiltinsRefusalIsAnsweredWithItsOwnCodes(t *testing.T) {
 		{"not the caller's", &memqlengine.BuiltinRefusal{Status: int32(codes.PermissionDenied), Code: "target_outranks_caller", Sentence: rawSentinel}, codes.PermissionDenied, "target_outranks_caller", "refusal"},
 		{"wrapped", fmt.Errorf("a step: %w", &memqlengine.BuiltinRefusal{Status: int32(codes.NotFound), Code: "session_not_found", Sentence: rawSentinel}), codes.NotFound, "session_not_found", "refusal"},
 		{"done elsewhere", &memqlengine.BuiltinRefusal{Status: int32(codes.FailedPrecondition), Code: memqlengine.CodeOwnershipPageRequired, Sentence: rawSentinel}, codes.FailedPrecondition, "ownership_page_required", "refusal"},
+		{"a Viewer's change to the data of their organization", fmt.Errorf("%s: %w", rawSentinel, memqlengine.ErrClientAccountViewer), codes.PermissionDenied, "organization_forbidden", "refusal"},
 		// It is the type that says so and not the words.
 		{"only reads like one", errors.New("session_not_found: " + rawSentinel), codes.Internal, "", "failure"},
 	} {

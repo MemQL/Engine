@@ -37,6 +37,23 @@ func (e oneBadgeEngine) Execute(_ context.Context, q string) (*memqlengine.Execu
 	return &memqlengine.ExecuteResult{}, nil
 }
 
+// peopleEngine knows somebody else besides, and cannot say who owns the organization.
+type peopleEngine struct{ oneBadgeEngine }
+
+func (e peopleEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	if strings.HasPrefix(q, "query userById") {
+		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{{
+			Id: "v1:identity:user:ada",
+			Payload: &structpb.Struct{Fields: map[string]*structpb.Value{
+				"primaryEmail": structpb.NewStringValue("ada@example.test"),
+				"role":         structpb.NewStringValue("viewer"),
+				"active":       structpb.NewBoolValue(true),
+			}},
+		}}}}, nil
+	}
+	return e.oneBadgeEngine.Execute(ctx, q)
+}
+
 // A badge message that the node could not carry out says which half failed: what
 // it had to read first, or the row itself. The code is all a client gets beside
 // the reference.
@@ -51,6 +68,11 @@ func TestABadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
 		err := s.handleCreateBadge(&memqlv1.MemqlClientMessage{}, &memqlv1.CreateBadgeMsg{BadgeId: "3", Label: "floor badge 3"})
 		return out.lastSent().GetCreateBadgeResult(), err
 	}
+	registerForAnother := func(s *streamSession, out *captureStream) (reply, error) {
+		s.access.Role = auth.RoleAdmin
+		err := s.handleCreateBadge(&memqlv1.MemqlClientMessage{}, &memqlv1.CreateBadgeMsg{BadgeId: "3", Label: "floor badge 3", OwnerUserId: "ada"})
+		return out.lastSent().GetCreateBadgeResult(), err
+	}
 	end := func(s *streamSession, out *captureStream) (reply, error) {
 		err := s.handleRevokeBadge(&memqlv1.MemqlClientMessage{}, &memqlv1.RevokeBadgeMsg{IdentityId: "floor"})
 		return out.lastSent().GetRevokeBadgeResult(), err
@@ -61,11 +83,12 @@ func TestABadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
 	}{
 		{"the badges could not be read, registering", "query badgeByKeyHash(", "lookup_failed", register},
 		{"the row was not written, registering", "mutation createBadgeIdentity(", "persist_failed", register},
+		{"who owns the organization could not be read, registering for somebody else", "nothing else", "lookup_failed", registerForAnother},
 		{"the badge could not be read, ending", "query badgeById(", "lookup_failed", end},
 		{"the row was not written, ending", "mutation revokeBadgeIdentity(", "persist_failed", end},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc, err := adminops.New(&adminops.Service{Engine: oneBadgeEngine{fails: tc.fails}, Audit: discardIdentityAudit{}})
+			svc, err := adminops.New(&adminops.Service{Engine: peopleEngine{oneBadgeEngine{fails: tc.fails}}, Audit: discardIdentityAudit{}})
 			require.NoError(t, err)
 			logger, stream := slog.New(slog.DiscardHandler), newCaptureStream(t)
 			session := &streamSession{service: &service{identityAdminHandler: svc, logger: logger}, stream: stream, logger: logger,

@@ -11,6 +11,7 @@ import (
 
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
 // ErrRowVersionChanged means the read that authorized a write is no longer
@@ -24,6 +25,12 @@ var ErrRowVersionChanged = errors.New("row version changed before the write comm
 func IsRowVersionChanged(err error) bool {
 	return err != nil && (errors.Is(err, ErrRowVersionChanged) || strings.Contains(err.Error(), ErrRowVersionChanged.Error()))
 }
+
+// rowVersionLost is ErrRowVersionChanged, with the row that has another version by now.
+type rowVersionLost struct{ id string }
+
+func (*rowVersionLost) Error() string { return ErrRowVersionChanged.Error() }
+func (*rowVersionLost) Unwrap() error { return ErrRowVersionChanged }
 
 type rowVersionFence struct {
 	concept, id string
@@ -70,11 +77,36 @@ func rowVersionFences(ctx context.Context) []rowVersionFence {
 	return fences
 }
 
+// lockRowVersions holds the versions of one row still until the transaction is over: a
+// write that is fenced on the row waits, and so does another holder.
+func lockRowVersions(ctx context.Context, tx bun.Tx, concept, rowID string) error {
+	if !strings.HasPrefix(rowID, concept+":") {
+		rowID = concept + ":" + rowID
+	}
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1296387415, hashtext(?))`, rowID)
+	return err
+}
+
+// lockVersionsOfRows is lockRowVersions for many rows of one concept. They are named by their
+// whole ids, and in the order of everybody who takes more than one of these locks.
+func lockVersionsOfRows(ctx context.Context, tx bun.Tx, ids []string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1296387415, hashtext(id)) FROM unnest(?::text[]) AS id`, pgdialect.Array(ids))
+	return err
+}
+
 // checkRowVersionFences executes inside the mutation's own transaction. A
 // killed database session rolls back the mutation along with its locks.
+//
+// Everybody takes the locks in one order: people first, as the write does that ends all of
+// a person's access (address_shown.go), and then by id.
 func (e *MemQLEngine) checkRowVersionFences(ctx context.Context, tx bun.Tx) error {
 	fences := append([]rowVersionFence(nil), rowVersionFences(ctx)...)
-	sort.Slice(fences, func(i, j int) bool { return fences[i].id < fences[j].id })
+	sort.Slice(fences, func(i, j int) bool {
+		if person := fences[i].concept == conceptIdentityUser; person != (fences[j].concept == conceptIdentityUser) {
+			return person
+		}
+		return fences[i].id < fences[j].id
+	})
 	for _, f := range fences {
 		if f.concept == "" || f.id == "" || f.id == f.concept+":" {
 			return fmt.Errorf("row version fence requires a concept and row id")
@@ -85,7 +117,7 @@ func (e *MemQLEngine) checkRowVersionFences(ctx context.Context, tx bun.Tx) erro
 		if _, err := e.concepts.Get(f.concept); err != nil {
 			return fmt.Errorf("row version fence: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(1296387415, hashtext(?))`, f.id); err != nil {
+		if err := lockRowVersions(ctx, tx, f.concept, f.id); err != nil {
 			return err
 		}
 		var at time.Time
@@ -94,13 +126,13 @@ func (e *MemQLEngine) checkRowVersionFences(ctx context.Context, tx bun.Tx) erro
 			if f.version.IsZero() {
 				continue
 			}
-			return ErrRowVersionChanged
+			return &rowVersionLost{f.id}
 		}
 		if err != nil {
 			return err
 		}
 		if f.version.IsZero() || !at.Equal(f.version) {
-			return ErrRowVersionChanged
+			return &rowVersionLost{f.id}
 		}
 	}
 	return nil
@@ -128,11 +160,12 @@ func (e *MemQLEngine) latestRowVersion(ctx context.Context, concept, rowID strin
 	if !strings.HasPrefix(canonical, concept+":") {
 		canonical = concept + ":" + canonical
 	}
-	if e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return time.Time{}, fmt.Errorf("row version fence requires a database")
 	}
 	var at time.Time
-	err := versionsOfOneID(e.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).ModelTableExpr(`"MemoryNodes" AS mn`).Column("createdAt").Where("concept = ?", concept), canonical, false).Limit(1).Scan(ctx, &at)
+	err := versionsOfOneID(db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).ModelTableExpr(`"MemoryNodes" AS mn`).Column("createdAt").Where("concept = ?", concept), canonical, false).Limit(1).Scan(ctx, &at)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, err
 	}

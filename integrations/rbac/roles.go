@@ -117,8 +117,11 @@ func (i *Integration) handleRoleCreate(ctx context.Context, args map[string]any,
 	//    Asked of the ACTOR, not the role (epic memql#5296): the subject is
 	//    the verified caller plus their groups, so a grant naming them
 	//    widens or narrows this exactly as it does at every other gate.
-	subject, _ := componentAuth.SubjectFromContext(ctx)
-	if !componentAuth.CapableFor(ctx, subject, componentAuth.VerbCreate, componentAuth.ResourceRole) {
+	held, err := callerHolds(ctx, componentAuth.VerbCreate, componentAuth.ResourceRole)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
 		return decisionNodes(refuse(slug, codeNotAuthorized,
 			"your role does not hold create on role")), nil
 	}
@@ -185,8 +188,11 @@ func (i *Integration) handleRoleUpdate(ctx context.Context, args map[string]any,
 	}
 
 	slug := strings.ToLower(strings.TrimSpace(stringArg(args, "slug")))
-	subject, _ := componentAuth.SubjectFromContext(ctx)
-	if !componentAuth.CapableFor(ctx, subject, componentAuth.VerbUpdate, componentAuth.ResourceRole) {
+	held, err := callerHolds(ctx, componentAuth.VerbUpdate, componentAuth.ResourceRole)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
 		return decisionNodes(refuse(slug, codeNotAuthorized,
 			"your role does not hold update on role")), nil
 	}
@@ -284,8 +290,11 @@ func (i *Integration) handleRoleDeactivate(ctx context.Context, args map[string]
 		return decisionNodes(refuse("", codeNotAuthorized, "this call carries no caller identity")), nil
 	}
 	slug := strings.ToLower(strings.TrimSpace(stringArg(args, "slug")))
-	subject, _ := componentAuth.SubjectFromContext(ctx)
-	if !componentAuth.CapableFor(ctx, subject, componentAuth.VerbUpdate, componentAuth.ResourceRole) {
+	held, err := callerHolds(ctx, componentAuth.VerbUpdate, componentAuth.ResourceRole)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
 		return decisionNodes(refuse(slug, codeNotAuthorized,
 			"your role does not hold update on role")), nil
 	}

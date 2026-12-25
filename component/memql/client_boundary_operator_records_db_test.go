@@ -351,12 +351,12 @@ func TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing(t *testing.T) {
 	require.True(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"])
 	require.Equal(t, start+1, hits(), "precondition: the read is answered from the cache")
 	require.NoError(t, writeOn(e, borrowedServer(), rawInsertOf(t, catalogDispatch, "dispatch-third", map[string]any{"status": "sent"})), "a borrow of the owner")
-	keyAsOwner := e.planCacheSignature(owner(), mustPlan(t, e, call))
+	keyAsOwner := keyOf(e, owner(), mustPlan(t, e, call))
 
 	// Demoted to admin; their session still carries the owner role.
 	time.Sleep(2 * time.Millisecond)
 	seedPrincipal(t, e, "primary-owner", auth.RoleAdmin)
-	require.NotEqual(t, keyAsOwner, e.planCacheSignature(owner(), mustPlan(t, e, call)), "the key moved with the stored role")
+	require.NotEqual(t, keyAsOwner, keyOf(e, owner(), mustPlan(t, e, call)), "the key moved with the stored role")
 	start = hits()
 	require.False(t, rootsVisibleTo(t, e, owner(), call)["supplier-third"], "demoted, they read no client supplier, and the entry cached before was not served")
 	require.Equal(t, start, hits(), "the demoted read was not answered from the cache")

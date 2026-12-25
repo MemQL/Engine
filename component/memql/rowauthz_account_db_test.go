@@ -513,17 +513,10 @@ func TestAccountGrantAppliesToAReadIssuedAfterTheMembershipLands(t *testing.T) {
 	// The grant is resolved PER REQUEST, so a membership written between two
 	// reads changes the second one.
 	//
-	// EACH READ CARRIES ITS OWN QUERY STRING, and that is not a trick to make
-	// the test pass -- it is the test being honest about what it measures.
-	// Read results are cached for 60 seconds under a signature that folds in
-	// the ACTOR but not their memberships (engine.go's planCacheSignature:
-	// the account fingerprint joins the key only when the plan actually
-	// carries an account term, which an UNBOUND generic browse never does).
-	// So on the browse path a freshly-placed member waits out the TTL. That
-	// is the rank scope's own shape rather than anything the account grant
-	// adds, and it is stated here rather than papered over, because a test
-	// that quietly avoided it would leave the next reader believing the
-	// browse is immediate.
+	// BOTH READS CARRY THE SAME QUERY STRING, and the first answer is kept
+	// before the second is asked for. The key of an UNBOUND generic browse
+	// carries the account fingerprint (engine.go's planCacheSignature), and
+	// that moves with the caller's memberships.
 	mountCatalogKinds(t)
 	eng, _, _ := readMergeTestEngine(t)
 	suffix := uniqueSuffix("acctfresh")
@@ -537,16 +530,13 @@ func TestAccountGrantAppliesToAReadIssuedAfterTheMembershipLands(t *testing.T) {
 	seedAccountOwnedBy(t, eng, "operator-"+suffix, auth.RoleOwner, acme, "Acme")
 	seedBoardFor(t, eng, "board-"+suffix, builder, acme)
 
-	read := func(tag string) bool {
+	read := func(when string) bool {
 		t.Helper()
-		// The extra always-true term makes the query string -- and therefore
-		// the cache signature -- distinct per read.
-		q := fmt.Sprintf(`concept==%s && id!=%s`,
-			langparser.QuoteString(catalogBoard), langparser.QuoteString("never-"+tag))
-		res, err := eng.Execute(rankActorCtx(member, auth.RoleWriter), q)
+		res, err := eng.Execute(rankActorCtx(member, auth.RoleWriter), "concept=="+langparser.QuoteString(catalogBoard))
 		if err != nil {
-			t.Fatalf("read %s: %v", tag, err)
+			t.Fatalf("read %s: %v", when, err)
 		}
+		eng.cache.cache.Wait()
 		for _, n := range res.Bundle.GetNodes() {
 			if BareShortId(n.GetId()) == "board-"+suffix {
 				return true

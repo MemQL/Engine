@@ -85,6 +85,10 @@ type VerifiedClaims struct {
 	// raises when their role changes. See memql#106.
 	RevocationEpoch int64
 
+	// OverAtEpoch is the `over_at_epoch` claim: the counter at which the token
+	// of an app's run is over, or zero for one that no counter ends.
+	OverAtEpoch int64
+
 	// Class identifies the credential family the token was minted
 	// for. Populated from the JWT `class` claim; empty claim is
 	// treated as ClassUser for backward compatibility. PATs surface
@@ -378,6 +382,7 @@ func (v *Verifier) verifyJWT(ctx context.Context, token string) (*VerifiedClaims
 		Internal:        boolClaim(cm, "internal"),
 		SessionId:       stringClaim(cm, "sid"),
 		RevocationEpoch: int64Claim(cm, "revocation_epoch"),
+		OverAtEpoch:     int64Claim(cm, "over_at_epoch"),
 		Class:           class,
 		NodeId:          stringClaim(cm, "node_id"),
 		NodeType:        stringClaim(cm, "node_type"),

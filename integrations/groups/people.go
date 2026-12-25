@@ -15,11 +15,11 @@ import (
 //
 // A READ THAT FAILED IS NO ANSWER ABOUT WHOEVER ASKS. Which groups they are in, what they
 // were granted and whether the client boundary judges them are each read here, and a reader
-// that cannot read answers with what it has and notes that (auth.NoteReadFailure). A refusal
-// that was worked out then may be a wrong one, so nobody is told it: they hear to try again.
-// Somebody whom their role lets through in their own session stands by it, as at every gate
-// that a grant could not be read for (auth.grantsFor). With a badge nothing is listed then:
-// what could not be read may be what holds it back.
+// that cannot read notes that (auth.NoteReadFailure). A right that could not be read is not
+// held (auth.CapableFor), so a refusal that was worked out then may be a wrong one, and nobody
+// is told it: they hear to try again. Whoever is let through all the same in their own session
+// is listed the people: nothing that could take that from them is among what was not read.
+// With a badge nothing is listed while any of it cannot be read.
 func (i *Integration) handleGroupPeople(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	reading, failures := auth.ContextWithReadFailures(ctx)
 	people, err := i.groupPeople(reading, asString(args["groupId"]))

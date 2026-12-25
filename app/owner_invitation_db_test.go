@@ -221,16 +221,50 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 	require.NoError(t, store.CreateUserOnFirstLogin(server, "in-other-letters", "Somebody", "Somebody@example.test", "viewer", false, identity.UserProfileSeed{}))
 	refused("address_in_use", owner.AccessToken, map[string]any{"action": "invite", "scope": "organization", "email": "somebody@example.test"})
 
-	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, invite())
-	var invitation magiclink.OwnerInvitation
-	select {
-	case invitation = <-mailedInvitations:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the invitation did not reach the sign-in sender")
+	mailed := func() (invitation magiclink.OwnerInvitation, proof string) {
+		t.Helper()
+		select {
+		case invitation = <-mailedInvitations:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the invitation did not reach the sign-in sender")
+		}
+		proof, ok := strings.CutPrefix(invitation.Link, nodesShellOrigin+"/identity/setup#handoff=")
+		require.True(t, ok, "the invitation opens the shell")
+		invitation.Link = ""
+		return invitation, proof
 	}
-	proof, ok := strings.CutPrefix(invitation.Link, nodesShellOrigin+"/identity/setup#handoff=")
-	require.True(t, ok, "the invitation opens the shell")
-	invitation.Link = ""
+
+	// Somebody whom the link of an invitation let in shows first that the address is theirs.
+	// The owner is told so before their passkey is asked for, and the person before theirs.
+	setsOfTheLinked := func(fields string) {
+		t.Helper()
+		_, err := node.BunDB().ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || ?::jsonb WHERE id = 'v1:identity:user:came-by-a-link'`, fields)
+		require.NoError(t, err)
+	}
+	require.NoError(t, store.CreateUserOnFirstLogin(server, "came-by-a-link", "Linked", "linked@example.test", "viewer", false, identity.UserProfileSeed{LetInBy: "an-invitation"}))
+	toTheLinked := func(scope string) map[string]any {
+		return map[string]any{"action": "invite", "scope": scope, "email": "linked@example.test"}
+	}
+	for _, scope := range []string{"instance", "organization"} {
+		refused("address_not_shown", owner.AccessToken, toTheLinked(scope))
+	}
+	setsOfTheLinked(`{"letInBy": ""}`)
+	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, toTheLinked("instance"))
+	_, toThem := mailed()
+	setsOfTheLinked(`{"letInBy": "an-invitation"}`) // invited all the same, by a node that does not ask
+	for _, action := range []string{"review", "accept"} {
+		refused("address_not_shown", "", map[string]any{"action": action, "proof": toThem})
+	}
+	setsOfTheLinked(`{"addressShownAt": "2020-01-01T00:00:00Z"}`)
+	status, body = ownershipOnNode(t, addresses[1], "", map[string]any{"action": "review", "proof": toThem})
+	require.Equal(t, http.StatusOK, status, string(body))
+	status, body = ownershipOnNode(t, addresses[1], owner.AccessToken, map[string]any{"action": "cancel"})
+	require.Equal(t, http.StatusOK, status, string(body))
+	_, err = node.BunDB().ExecContext(ctx, `UPDATE identity_ownership SET state = jsonb_set(state, '{LastSent}', '"2020-01-01T00:00:00Z"')`)
+	require.NoError(t, err)
+
+	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, invite())
+	invitation, proof := mailed()
 	require.Equal(t, magiclink.OwnerInvitation{
 		From: "signin@example.test", To: "next@example.test", Role: "Organization Owner", Lifetime: 24 * time.Hour,
 	}, invitation)

@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -103,8 +104,9 @@ func anyConceptCacheDenylisted(deps []string) bool {
 // one cache entry for an owned query (`payload.ownerUserId == actor.userId`)
 // and the second caller would be served the first caller's rows. So when a plan
 // references the actor, the resolved actor identity MUST be folded into the
-// cache key (see actorCacheKeyComponent). Actor-independent plans keep sharing
-// one key across callers (the common, safe case).
+// cache key (see actorCacheKeyComponent). A plan that does not can still have an
+// answer that goes by the actor: the rules of the kinds in it and who is asking
+// decide that (partsOfTheKey). Callers share one key where none of these does.
 //
 // Spec references are expanded so a context-spec that gates on
 // `actor.<field>` (e.g. requiresAdmin on actor.role) is detected too; a
@@ -174,12 +176,18 @@ func (e *MemQLEngine) planReferencesActor(expr ExpressionNode) bool {
 }
 
 // actorCacheKeyComponent returns the cache-key fragment identifying the
-// calling actor, for folding into the result-cache key of an
-// actor-dependent plan (planReferencesActor). It pins the resolved
+// calling actor, for folding into the result-cache key of an answer that
+// goes by the actor (partsOfTheKey). It pins the resolved
 // identity (UserId + Role + IdentityId) so two different callers can
-// never share a cached result for an owned/role-gated query. Returns a
-// stable "anon" sentinel when no AccessContext is present (a single
-// shared bucket for unauthenticated reads, which carry no actor rows).
+// never share a cached result for an owned/role-gated query, and what else
+// of an actor decides about rows: PrimaryEmail, which a query compares with
+// as actor.primaryEmail, and Unranked, which the row gate asks
+// (accountsStaff). Of the actor envelope only actor.now is left out: an
+// answer is kept for its time, and a query that compares with the clock says
+// with @cache how long that may be.
+//
+// Returns a stable "anon" sentinel when no AccessContext is present: requests
+// with no actor share their entries with each other and with nobody else.
 func actorCacheKeyComponent(ctx context.Context) string {
 	ac, ok := auth.AccessFromContext(ctx)
 	if !ok || ac == nil {
@@ -188,5 +196,5 @@ func actorCacheKeyComponent(ctx context.Context) string {
 	// IdentityId distinguishes two credentials of the same user (PAT vs
 	// session vs delegation) in case a query ever gates on it; UserId +
 	// Role cover the owned/role-gated cases.
-	return ac.UserId + "|" + string(ac.Role) + "|" + ac.IdentityId
+	return fmt.Sprintf("%s|%s|%s|%t|%s", ac.UserId, ac.Role, ac.IdentityId, ac.Unranked, ac.PrimaryEmail)
 }

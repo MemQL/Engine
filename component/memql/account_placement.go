@@ -172,7 +172,8 @@ func (e *MemQLEngine) PlaceAccountlessPerson(ctx context.Context, userID, accoun
 	if accountID == "" {
 		return errPlacementAccountRequired
 	}
-	if e == nil || e.database() == nil {
+	db := e.database()
+	if db == nil {
 		return errPlacementUnavailable
 	}
 	if auth.InstalledCapabilityCatalog() == nil {
@@ -181,7 +182,7 @@ func (e *MemQLEngine) PlaceAccountlessPerson(ctx context.Context, userID, accoun
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var written []memorynodes.Node
-	err = e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}

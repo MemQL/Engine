@@ -82,12 +82,12 @@ func TestAPersonsOwnStreamIsTheirOwnSessionAtFanOut(t *testing.T) {
 	claims := map[string]any{"sub": ownStreamPerson, "role": "owner"}
 
 	own, rec := ownStreamSession(t, &service{logger: testLogger(), engine: eng, identityResolver: signInReading("owner")}, claims)
-	require.True(t, auth.RoleIsOwnSession(auth.ContextWithAccess(own.rankScopeContext(), own.currentAccess())),
+	require.True(t, auth.RoleIsOwnSession(auth.ContextWithAccess(own.rankScopeContext(own.currentAccess()), own.currentAccess())),
 		"the fan-out's context does not carry the stream's own session")
 	require.Equal(t, 1, delivered(t, own, rec, primaryGroup()), "a person's own stream withheld a group of the primary account")
 
 	fromClaims, rec := ownStreamSession(t, &service{logger: testLogger(), engine: eng}, claims)
-	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(fromClaims.rankScopeContext(), fromClaims.currentAccess())),
+	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(fromClaims.rankScopeContext(fromClaims.currentAccess()), fromClaims.currentAccess())),
 		"control: an actor built from the token's claims is not the person's own session")
 	require.Zero(t, delivered(t, fromClaims, rec, primaryGroup()), "control: a stored role that cannot be read gives nothing")
 }
@@ -102,7 +102,8 @@ func TestRotateAuthCarriesTheNewActorsOwnSession(t *testing.T) {
 	svc := &service{logger: testLogger(), engine: eng, identityResolver: signInReading("owner"), verifier: v}
 	s, rec := ownStreamSession(t, svc, map[string]any{"sub": ownStreamPerson})
 
-	before, first := s.rankScopeContext(), s.currentAccess()
+	first := s.currentAccess()
+	before := s.rankScopeContext(first)
 	require.True(t, auth.RoleIsOwnSession(auth.ContextWithAccess(before, first)), "precondition: the stream's first actor is carried")
 
 	rotate := func(token string) {
@@ -113,15 +114,18 @@ func TestRotateAuthCarriesTheNewActorsOwnSession(t *testing.T) {
 		require.True(t, res.GetOk(), "%s", res.GetErrorDescription())
 	}
 	rotate(issue(ownStreamPerson, "olga@example.test", "owner"))
-	after, second := s.rankScopeContext(), s.currentAccess()
+	second := s.currentAccess()
+	after := s.rankScopeContext(second)
 	require.NotSame(t, first, second, "precondition: the rotation resolved a new actor")
 	require.True(t, auth.RoleIsOwnSession(auth.ContextWithAccess(after, second)), "the rotated-in actor's own session is not carried")
 	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(before, second)), "the superseded context vouches for the new actor")
 	require.Equal(t, 1, delivered(t, s, rec, primaryGroup()), "the rotated stream withheld a group of the primary account")
+	require.True(t, s.rankScopeContext(second) == after, "the events of one reader share one context")
+	require.False(t, s.rankScopeContext(first) == after, "what is read for the first actor would answer the second one's events")
 
 	// The terminal's role is the person's own, so the badge alone says that it is not them.
 	svc.identityResolver = signInReading("developer")
 	rotate(issueBadge(ownStreamPerson, "developer", 5*time.Minute))
-	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(s.rankScopeContext(), s.currentAccess())),
+	require.False(t, auth.RoleIsOwnSession(auth.ContextWithAccess(s.rankScopeContext(s.currentAccess()), s.currentAccess())),
 		"a badge rotated in was carried as the person's own session")
 }

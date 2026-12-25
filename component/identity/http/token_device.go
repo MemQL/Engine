@@ -31,6 +31,7 @@ import (
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/devicecode"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/core/publicerror"
 )
 
@@ -214,7 +215,22 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 			"event", "device_grant_redeem_failed", "error", err.Error())
 		return
 	}
-	r, cancel := toItsEnd(r)
+	person, err := s.Store.LookupUserById(ctx, row.ApprovedByUserId)
+	if err == nil && person != nil && person.LetInBy != "" {
+		// Their own first sign-in by a letter ends what they approved before it
+		// (identity.Store.AddressShown), and may have done so since the row was read.
+		row, err = s.DeviceCodes.LookupByDeviceCodeHash(memqlengine.ContextWithFreshRead(ctx), devicecode.HashDeviceCode(presented))
+		if err == nil && (row == nil || row.Status != devicecode.StatusApproved) {
+			s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "the device authorization ended meanwhile", 0)
+			return
+		}
+	}
+	if err != nil {
+		s.writeJSONError(w, r, http.StatusInternalServerError, "server_error", "lookup failed",
+			"event", "device_grant_lookup_failed", "error", err.Error())
+		return
+	}
+	r, cancel := toItsEnd(r.WithContext(identity.ContextWithPersonAsRead(r.Context(), person, nil)))
 	defer cancel()
 
 	// Spend the authorization BEFORE minting, so a concurrent second

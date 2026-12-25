@@ -53,9 +53,9 @@ func canonicalExpression(expr ExpressionNode) string {
 		// list and vanished from the widened one, decided by call order.
 		//
 		// It cannot change any existing signature: the only other producer of
-		// this node is resolveActorComparisonsToConstants, which runs inside
-		// evaluateExpressionSet -- long after planCacheSignature has read
-		// plan.Root.
+		// this node is resolveActorComparisonsToConstants, which leaves
+		// plan.Root as it is. It runs inside evaluateExpressionSet, and on the
+		// rules of the kinds in an answer when its key is made (aRankDecides).
 		return fmt.Sprintf("const(%t)", node.value)
 	case *NotExpression:
 		// Part of the query's IDENTITY for the reason the constant above is:
