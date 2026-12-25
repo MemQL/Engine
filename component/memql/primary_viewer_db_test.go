@@ -451,6 +451,7 @@ func TestAViewerChangesNothingWhileAReadFails(t *testing.T) {
 					require.True(t, unread != nil || errors.Is(told, context.Canceled), "%s %s, while read %d fails: %v", what, how, at, told)
 				} else if newest[accountField] == nil {
 					unfiled++
+					require.Error(t, unread, "%s %s, while read %d fails", what, how, at)
 				}
 			}
 			require.NotZero(t, waits)
@@ -526,6 +527,19 @@ func TestWhomTheRuleForViewersLeavesOut(t *testing.T) {
 		require.Equal(t, now, e.looksOnly(ownSession(t, e, "works-user", auth.RoleWriter), "self"))
 	}
 	require.NotZero(t, unreadable.hit.Load())
+	unreadable.while.Store(false)
+
+	// In a client's account the place there counts, whatever the one in the organization is.
+	seedAccountOwnedBy(t, e, "operator", auth.RoleOwner, "client", "Client")
+	admitToAccount(t, e, "client", "looks-user", auth.AccountMember)
+	for how, calls := range calledAs(t, e, "looks-user") {
+		require.True(t, e.looksOnly(calls(), conceptAccount+":self"), how)
+		require.False(t, e.looksOnly(calls(), "client"), how)
+	}
+	for account, holds := range map[string]bool{"self": false, "client": true} {
+		calls := ownSession(t, e, "looks-user", auth.RoleWriter)
+		require.Equal(t, holds, e.OrganizationCapable(calls, account, auth.VerbExecute, "app:first/publish"), account)
+	}
 }
 
 // While one person owns both, whoever calls is asked about nothing but the primary account's own
