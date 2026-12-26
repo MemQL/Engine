@@ -17,6 +17,7 @@ import (
 )
 
 type displayNameEngine struct {
+	clientAnswers
 	readErr, writeErr error
 	missing           bool
 	queries           []string

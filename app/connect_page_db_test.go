@@ -204,8 +204,12 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode, host)
 		hasItsOwnHeaders(resp, "'none'")
 		require.Contains(t, connections, "Assistants that can act as you here.")
+		resp, passkeys := get(host, "/passkeys")
+		require.Equal(t, http.StatusOK, resp.StatusCode, host)
+		hasItsOwnHeaders(resp, "'none'")
+		require.Contains(t, passkeys, "Passkeys that let you in here.")
 		for file, on := range map[string]string{
-			"connect.js": page, "tool.js": toolPage, "connections.js": connections, "pages.css": page + connections, "page.js": "",
+			"connect.js": page, "tool.js": toolPage, "connections.js": connections, "passkeys.js": passkeys, "pages.css": page + connections, "page.js": "",
 		} {
 			resp, _ := get(host, "/assistant/static/"+file)
 			require.Equal(t, http.StatusOK, resp.StatusCode, file)
@@ -214,6 +218,16 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 			}
 		}
 	}
+
+	resp, recovers := get("identity.test", "/recover")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	hasItsOwnHeaders(resp, "'none'")
+	require.Contains(t, recovers, "Come back in with your recovery key.")
+	require.Contains(t, recovers, `"/assistant/static/recover.js"`)
+	resp, _ = get("identity.test", "/assistant/static/recover.js")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, _ = get("id.memql.acme.test", "/recover")
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, "the passkey that it adds belongs to the issuer's host")
 
 	forFrontDoor := strings.Replace(authorize, url.QueryEscape(helperDoor), url.QueryEscape("https://api.memql.acme.test/mcp"), 1)
 	resp, page = get("id.memql.acme.test", forFrontDoor)

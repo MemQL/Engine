@@ -14,6 +14,9 @@ type variable struct {
 	Name      string
 	Value     string
 	ValueFrom struct {
+		FieldRef struct {
+			Path string `yaml:"fieldPath"`
+		} `yaml:"fieldRef"`
 		SecretKeyRef struct{ Name, Key string } `yaml:"secretKeyRef"`
 	} `yaml:"valueFrom"`
 }
@@ -196,11 +199,12 @@ func TestNodeImagesPortsAndPrivateSettings(t *testing.T) {
 				secrets[v.Name] = ref.Name
 			}
 		}
-		if name == "api" {
-			found := slices.ContainsFunc(c.Env, func(v variable) bool { return v.Name == "MEMQL_NODE_ADDRESS" && v.Value == "[$(POD_IP)]:9090" })
-			if !found {
-				t.Fatal("API mesh does not advertise its own pod address")
-			}
+		// The others find a node by the address that it gives as its own. Kubernetes
+		// fills in a variable only from one that stands above it.
+		ip := slices.IndexFunc(c.Env, func(v variable) bool { return v.Name == "POD_IP" && v.ValueFrom.FieldRef.Path == "status.podIP" })
+		address := slices.IndexFunc(c.Env, func(v variable) bool { return v.Name == "MEMQL_NODE_ADDRESS" && v.Value == "[$(POD_IP)]:9090" })
+		if ip < 0 || address < ip {
+			t.Errorf("the %s node does not say at which address of its own pod it is reached", name)
 		}
 		wantSigner := ""
 		if name == "identity" {

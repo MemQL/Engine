@@ -493,6 +493,8 @@ func principalOf(userID, role string) auth.Principal { return auth.PrincipalOf(u
 
 // refuseOutrankedTarget applies the RANK TREE to a write that names another
 // person, and answers the refusal to return when the caller may not act on them.
+// Whether they own the organization is asked next (refuseOrganizationOwner), since
+// their role on the instance says nothing of that.
 //
 // `authorize` asks whether the caller manages people at all; it compares
 // nobody. Until this guard that was the whole authorization of every write here
@@ -511,7 +513,7 @@ func principalOf(userID, role string) auth.Principal { return auth.PrincipalOf(u
 // Regression tests: target_rank_guard_test.go.
 func (s *Service) refuseOutrankedTarget(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
 	if auth.GovernPrincipal(principalOf(act.userID, string(act.role)), principalOf(user.ID, user.Role), auth.GovernUpdate) {
-		return Result{}, false
+		return s.refuseOrganizationOwner(ctx, action, act, user, detail)
 	}
 	detail["targetRole"] = strings.ToLower(strings.TrimSpace(user.Role))
 	return s.refuse(ctx, CodePermissionDenied, action, act, user.ID, user.PrimaryEmail, detail,
@@ -575,14 +577,11 @@ type clientPersonAuthority interface {
 // answer opens nothing. The operator is told the answer is missing, not that
 // they were refused.
 //
-// The organization's owner is asked about first (refuseOrganizationOwner): the
-// primary account is no client account, so the engine's answer here leaves them out.
+// The primary account is no client account, so the engine's answer here leaves its
+// owner out. They are asked about before (refuseOrganizationOwner).
 //
 // Regression tests: client_person_guard_test.go.
 func (s *Service) refuseClientPerson(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
-	if refusal, refused := s.refuseOrganizationOwner(ctx, action, act, user, detail); refused {
-		return refusal, true
-	}
 	authority, answers := s.Engine.(clientPersonAuthority)
 	managed, err := false, errNoClientAccountAnswer
 	if answers {
@@ -612,13 +611,18 @@ type organizationOwnerAuthority interface {
 	IsSeparateOrganizationOwner(ctx context.Context, userID string) (bool, error)
 }
 
-// refuseOrganizationOwner keeps a way to sign in as the Organization Owner the Instance
-// Owner's to make, once two people hold the two owner roles. The Organization Owner's
-// role on the instance can be as low as a Viewer's, so the rank tree lets every
-// developer and admin act on them, and whoever signs in as them has the organization.
+// refuseOrganizationOwner keeps the Organization Owner's account the Instance Owner's to
+// act on, once two people hold the two owner roles: the ways to sign in as them, what
+// they signed in with, their profile, their role on the instance, their suspension and
+// their deletion. The Organization Owner's role on the instance can be as low as a
+// Viewer's, so the rank tree lets every developer and admin act on them, and whoever
+// signs in as them has the organization.
 //
-// The Instance Owner makes one for anybody, and everybody for themselves, as before, so
-// neither waits for the engine's answer. For the rest a missing answer opens nothing.
+// The Instance Owner acts on anybody, and everybody on themselves, so neither waits
+// for the engine's answer. For the rest a missing answer opens nothing.
+//
+// It is part of refuseOutrankedTarget. A write that compares the two people by itself, as
+// a change of a role and an enrolment link do, asks it after that.
 //
 // Regression tests: organization_owner_guard_test.go.
 func (s *Service) refuseOrganizationOwner(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
@@ -631,9 +635,9 @@ func (s *Service) refuseOrganizationOwner(ctx context.Context, action string, ac
 		owns, err = authority.IsSeparateOrganizationOwner(ctx, user.ID)
 	}
 	if err != nil {
-		return s.refuse(ctx, CodeFailedPrecondition, action, act, user.ID, user.PrimaryEmail, detail,
+		return s.refuse(ctx, CodeUnavailable, action, act, user.ID, user.PrimaryEmail, detail,
 			identity.AuditOutcomeFailure, "organization_owner_unreadable",
-			"identity admin: who owns the instance's organization could not be read, so nothing was changed"), true
+			"identity admin: who owns the instance's organization could not be read just now, so nothing was changed; try again"), true
 	}
 	if !owns {
 		return Result{}, false
@@ -646,6 +650,21 @@ func (s *Service) refuseOrganizationOwner(ctx context.Context, action string, ac
 // errNoOrganizationOwnerAnswer is refuseOrganizationOwner's failure for an engine that
 // cannot say who owns the organization.
 var errNoOrganizationOwnerAnswer = errors.New("the engine cannot answer about the organization's owner")
+
+// wayInFence is the context for storing a way to sign in as person. They may take an owner role
+// over after the caller was let through, so the engine asks once more when it stores one:
+// component/memql's ContextWithWayInFence. finish answers what it says.
+//
+// Everybody's own is stored without that question, as in refuseOrganizationOwner. So is what the
+// operator's key makes: it may make one for an owner too, and no row says so.
+//
+// Regression tests: way_in_fence_test.go, and component/grpc's way_in_during_handover_db_test.go.
+func wayInFence(ctx context.Context, act actor, person string) context.Context {
+	if samePerson(act.userID, person) || auth.ServerMadeClusterOwner(ctx, act.userID) {
+		return ctx
+	}
+	return memqlengine.ContextWithWayInFence(ctx, act.userID, person)
+}
 
 func (a actor) userContext() auth.UserContext {
 	return auth.UserContext{ID: a.userID, Email: a.email, Role: a.role}
@@ -712,9 +731,11 @@ func (s *Service) finish(
 	message string,
 	runErr error,
 ) Result {
-	if errors.Is(runErr, memqlengine.ErrOwnAddressNotShown) {
+	for _, refusal := range []*memqlengine.BuiltinRefusal{memqlengine.ErrOwnAddressNotShown, memqlengine.ErrBecameOwner} {
+		if !errors.Is(runErr, refusal) {
+			continue
+		}
 		// The engine's answer to whoever asks, and no failure of the write.
-		refusal := memqlengine.ErrOwnAddressNotShown
 		result := fail(refusal.Status, s.emit(ctx, category, action, act, targetID, targetEmail, detail,
 			identity.AuditOutcomeBlocked, refusal.Code), "identity admin: "+refusal.Sentence)
 		result.Reason = refusal.Code
@@ -725,6 +746,14 @@ func (s *Service) finish(
 			s.Logger.Warn("identity admin write failed",
 				slog.String("action", action), slog.String("target", targetID),
 				slog.String("error", runErr.Error()))
+		}
+		var unread *memqlengine.BuiltinRefusal
+		if errors.As(runErr, &unread) && unread.Code == memqlengine.CodeOwnerUnread {
+			result := fail(CodeUnavailable, s.emit(ctx, category, action, act, targetID, targetEmail, detail,
+				identity.AuditOutcomeFailure, unread.Code),
+				"identity admin: whether that person is an owner by now could not be read just now; try again")
+			result.Reason = unread.Code
+			return result
 		}
 		eventID := s.emit(ctx, category, action, act, targetID, targetEmail, detail,
 			identity.AuditOutcomeFailure, runErr.Error())
@@ -862,6 +891,9 @@ func (s *Service) SetUserRole(ctx context.Context, userId, role string) Result {
 		return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "user_role_changed",
 			act, userID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, string(refused)),
 			"identity admin: "+auth.AssignRefusalSentence(refused, act.role, newRole))
+	}
+	if refusal, refused := s.refuseOrganizationOwner(ctx, "user_role_changed", act, user, detail); refused {
+		return refusal
 	}
 
 	user.Role = newRole

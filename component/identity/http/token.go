@@ -225,6 +225,18 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			s.writeJSONError(w, r, http.StatusBadRequest, "access_denied", sessionLimitMessage)
 			return
 		}
+		if errors.Is(err, identity.ErrAccessEnded) {
+			s.audit(r, identity.AuditEvent{
+				Category:      identity.AuditCategoryAuth,
+				Action:        "auth_code_redemption_blocked",
+				TargetType:    "authCode",
+				TargetId:      row.ID,
+				Outcome:       identity.AuditOutcomeBlocked,
+				FailureReason: "access_ended",
+			})
+			s.writeJSONError(w, r, http.StatusBadRequest, "invalid_grant", "what the auth code was made with has ended")
+			return
+		}
 		s.writeJSONError(w, r, http.StatusInternalServerError, "internal_error", "issue failed",
 			"event", "token_issue_failed", "error", err.Error())
 		return

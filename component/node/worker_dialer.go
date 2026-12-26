@@ -55,10 +55,10 @@ type WorkerTarget struct {
 // So the identity node joins the mesh only when a bff dials it, and identity's
 // OWN events travel down the stream the bff opened (memql#5338).
 //
-// Reachability is all this grants. The identity node is still not a mesh EVENT
-// participant: EventBridge.sendToPeers excludes it from every broadcast
-// (meshEventParticipants), so joining the bff's peer table does not start
-// fanning graph events at the auth service.
+// Reachability is all this grants. The identity node hears only the few events
+// that keep its answers up to date and passes on none (signInNodeHears), so
+// joining the bff's peer table does not start fanning graph events at the auth
+// service.
 func isDialableType(t NodeType) bool {
 	return t == NodeTypeIdentity
 }

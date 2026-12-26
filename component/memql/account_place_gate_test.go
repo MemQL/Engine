@@ -52,10 +52,12 @@ var whosePlace = map[string]string{
 	"accountAccessState.roster":                     "whoever asks, by accountAsker, and each of the account's people",
 	"MemQLEngine.resolveDeveloperPeers":             "each of the account's people",
 	"MemQLEngine.MayManageClientPerson":             "whom the caller acts on",
+	"MemQLEngine.MayManageOrganizationPerson":       "whom the caller acts on",
 	"MemQLEngine.personAccounts":                    "whose session it is, to say which accounts it can be in",
 	"MemQLEngine.changeAccountAccess":               "whom a change is about, which nobody makes with a badge",
 	"accountAccessState.placesNewMembers":           "whoever makes such a change, and whoever is told whom they can bring in",
 	"accountAccessWriter.writeMember":               "whoever makes such a change",
+	"accountAccessWriter.placeInGroup":              "whose membership is written, for the log",
 	"accountAccessState.ownerChangeRefusal":         "whoever is to own the account",
 	"accountAccessState.planOwnerChange":            "whoever is to own the account, and whoever does",
 	"MemQLEngine.writePlacement":                    "whom the primary owner places, in a session of their own",
@@ -79,15 +81,16 @@ var callersRows = map[string]string{
 // answersByTheCallers is each function that goes by what counts of the caller's own place, and the
 // question of placeQuestions that it answers with it: every badge is asked that.
 var answersByTheCallers = map[string]string{
-	"MemQLEngine.accountHierarchyDecision": "what they may do in it",
-	"MemQLEngine.resolveDeveloperPeers":    "which of its records they are shown",
-	"MemQLEngine.accountAccessFingerprint": "which of its records they are shown", // by the key that they are kept under
-	"MemQLEngine.resolveAllowedSet":        "what role a write goes by",
-	"MemQLEngine.AccountBulkAccess":        "whether all of it is",
-	"MemQLEngine.operatorClientAccounts":   "whether its own row is",
-	"MemQLEngine.MayManageClientAccount":   "whether they decide about its people",
-	"MemQLEngine.MayManageClientPerson":    "for whom of its people they act",
-	"MemQLEngine.accountAccessOperation":   "what it tells them",
+	"MemQLEngine.accountHierarchyDecision":    "what they may do in it",
+	"MemQLEngine.resolveDeveloperPeers":       "which of its records they are shown",
+	"MemQLEngine.accountAccessFingerprint":    "which of its records they are shown", // by the key that they are kept under
+	"MemQLEngine.resolveAllowedSet":           "what role a write goes by",
+	"MemQLEngine.AccountBulkAccess":           "whether all of it is",
+	"MemQLEngine.operatorClientAccounts":      "whether its own row is",
+	"MemQLEngine.MayManageClientAccount":      "whether they decide about its people",
+	"MemQLEngine.MayManageClientPerson":       "for whom of its people they act",
+	"MemQLEngine.MayManageOrganizationPerson": "for whom of the organization's people they act",
+	"MemQLEngine.accountAccessOperation":      "what it tells them",
 }
 
 func TestWhoeverReadsAPlaceInAnAccountSaysWhose(t *testing.T) {

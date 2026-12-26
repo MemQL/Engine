@@ -84,9 +84,11 @@ func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[
 				}
 			}
 			if !present {
-				if err := i.store.WriteMembership(ctx, Membership{ID: MembershipID(AccountGroupID(accountID), owner), GroupID: AccountGroupID(accountID), UserID: owner, Origin: OriginAdded, Status: StatusActive}, "", ""); err != nil {
+				m := Membership{ID: MembershipID(AccountGroupID(accountID), owner), GroupID: AccountGroupID(accountID), UserID: owner, Origin: OriginAdded, Status: StatusActive}
+				if err := i.store.WriteMembership(ctx, m, "", ""); err != nil {
 					return err
 				}
+				i.logPlace(ctx, caller{}, "group_member_added", m, accountID)
 			}
 		}
 
@@ -119,6 +121,7 @@ func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[
 			if err := i.store.WriteGroup(ctx, *existing); err != nil {
 				return nil, err
 			}
+			i.log(ctx, caller{}, "group_updated", existing.ID, map[string]any{"name": name, "accountId": accountRef(accountID)})
 		}
 		if err := ensureOwner(); err != nil {
 			return nil, err
@@ -139,6 +142,7 @@ func (i *Integration) handleGroupEnsureForAccount(ctx context.Context, args map[
 	if err := i.store.WriteGroup(ctx, g); err != nil {
 		return nil, err
 	}
+	i.log(ctx, caller{}, "group_created", g.ID, map[string]any{"name": g.Name, "accountId": accountRef(accountID), "kind": g.Kind})
 	if err := ensureOwner(); err != nil {
 		return nil, err
 	}
@@ -206,7 +210,7 @@ func (i *Integration) ArchiveGroupsForAccount(ctx context.Context, accountID str
 			if g.Status != StatusActive || archived[g.ID] {
 				continue
 			}
-			removed, err := i.archiveGroup(ctx, g, "")
+			removed, err := i.archiveGroup(ctx, g, caller{})
 			if err != nil {
 				return len(archived), membershipsRemoved, err
 			}

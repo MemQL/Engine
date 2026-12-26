@@ -76,26 +76,28 @@ func (s *Service) SetOwnSignInPolicy(ctx context.Context, policy string) Result 
 			fmt.Sprintf("identity: %q is not a sign-in policy", policy))
 	}
 
+	passkey := ""
 	if policy == identity.SignInPolicyPasskeyOnly {
-		count, err := s.activePasskeyCount(ctx)
+		passkeys, err := s.activePasskeys(ctx)
 		if err != nil {
-			// FAIL CLOSED. Without the count there is no way to tell a safe
+			// FAIL CLOSED. Without the list there is no way to tell a safe
 			// change from a lockout, and making one blind is precisely what
 			// this precondition exists to prevent.
 			if s.Logger != nil {
-				s.Logger.Warn("identity: passkey count failed; refusing sign-in policy change",
+				s.Logger.Warn("identity: the passkeys could not be read; refusing sign-in policy change",
 					"error", err, "userId", userID)
 			}
 			return fail(CodeFailedPrecondition, s.emit(ctx, identity.AuditCategoryIdentity, action,
 				act, userID, act.email, detail, identity.AuditOutcomeFailure, "passkey_count_unreadable"),
 				identity.SignInPolicyPrecheckFailedMessage)
 		}
-		detail["activePasskeys"] = count
-		if count == 0 {
+		detail["activePasskeys"] = len(passkeys)
+		if len(passkeys) == 0 {
 			return fail(CodeFailedPrecondition, s.emit(ctx, identity.AuditCategoryIdentity, action,
 				act, userID, act.email, detail, identity.AuditOutcomeFailure, "no_active_passkey"),
 				identity.SignInPolicyNeedsPasskeyMessage)
 		}
+		passkey = passkeys[0]
 	}
 
 	user, err := s.userById(ctx, userID)
@@ -111,8 +113,13 @@ func (s *Service) SetOwnSignInPolicy(ctx context.Context, policy string) Result 
 	}
 
 	user.SignInPolicy = policy
+	// Held to the passkey that it goes by. That may be removed at this moment, and its removal
+	// goes by the letters (component/memql, passkey_removal.go).
+	err = (&identity.Store{Engine: s.Engine, Logger: s.Logger}).WhilePasskeyStands(ctx, passkey, func(ctx context.Context) error {
+		return s.writeUser(ctx, user)
+	})
 	return s.finish(ctx, identity.AuditCategoryIdentity, action, act, userID, user.PrimaryEmail,
-		detail, identity.SignInPolicyMessage(policy), s.writeUser(ctx, user))
+		detail, identity.SignInPolicyMessage(policy), err)
 }
 
 // OwnSignInPolicy reads the policy currently in force on the CALLER'S OWN
@@ -136,42 +143,42 @@ func (s *Service) OwnSignInPolicy(ctx context.Context) (string, error) {
 	return signInPolicyOrDefault(user.SignInPolicy), nil
 }
 
-// activePasskeyCount reports how many ACTIVE passkeys the caller holds.
+// activePasskeys lists the ids of the ACTIVE passkeys the caller holds.
 //
 // Read through passkeysForSelf under the CALLER'S OWN actor context -- not
 // the internal-origin context the neighbouring admin reads use. That is the
-// ownership check as well as the count: the query's filter is
+// ownership check as well as the list: the query's filter is
 // `userId==actor.userId`, so there is no caller-supplied user id anywhere in
 // this path and no way to ask how recoverable somebody else's account is.
 //
-// Returns an error rather than zero when the list cannot be read, so the
+// Returns an error rather than none when the list cannot be read, so the
 // caller can fail closed instead of reading a transport blip as "no
 // passkeys".
-func (s *Service) activePasskeyCount(ctx context.Context) (int, error) {
+func (s *Service) activePasskeys(ctx context.Context) ([]string, error) {
 	if s == nil || s.Engine == nil {
-		return 0, fmt.Errorf("adminops: engine not configured")
+		return nil, fmt.Errorf("adminops: engine not configured")
 	}
 	if _, resolved := auth.AccessFromContext(ctx); !resolved {
 		// passkeysForSelf resolves its row set from actor.userId. With no
 		// actor the query matches nothing, which would read as "no passkeys"
 		// -- the one answer that must never be produced by accident here.
-		return 0, fmt.Errorf("adminops: no access context for a self-scoped passkey read")
+		return nil, fmt.Errorf("adminops: no access context for a self-scoped passkey read")
 	}
 	res, err := s.Engine.Execute(ctx, `query passkeysForSelf()`)
 	if err != nil {
-		return 0, fmt.Errorf("adminops: list own passkeys: %w", err)
+		return nil, fmt.Errorf("adminops: list own passkeys: %w", err)
 	}
 	if res == nil || res.Bundle == nil {
-		return 0, nil
+		return nil, nil
 	}
-	count := 0
+	var active []string
 	for _, node := range res.Bundle.Nodes {
 		if node == nil || node.Payload == nil {
 			continue
 		}
 		if v, present := node.Payload.GetFields()["active"]; present && v != nil && v.GetBoolValue() {
-			count++
+			active = append(active, node.GetId())
 		}
 	}
-	return count, nil
+	return active, nil
 }

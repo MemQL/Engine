@@ -50,8 +50,23 @@ func (invitationMailer) OwnerInvitationDelivery(*Wiring) (magiclink.OwnerInvitat
 	}, nil
 }
 
+// letterMailer writes an owner what else there is to tell them.
+type letterMailer struct{ invitationMailer }
+
+// ownerLetter is a letter that was handed to letterMailer.
+type ownerLetter struct{ from, to, subject, text string }
+
+var mailedLetters = make(chan ownerLetter, 8)
+
+func (letterMailer) OwnerLetterDelivery(*Wiring) (magiclink.OwnerLetterDelivery, error) {
+	return func(_ context.Context, from, to, subject, text string) error {
+		mailedLetters <- ownerLetter{from, to, subject, text}
+		return nil
+	}, nil
+}
+
 func init() {
-	for _, mailer := range []memql.IntegrationProvider{signInMailer("signInMailer"), invitationMailer{"invitationMailer"}} {
+	for _, mailer := range []memql.IntegrationProvider{signInMailer("signInMailer"), invitationMailer{"invitationMailer"}, letterMailer{invitationMailer{"letterMailer"}}} {
 		memql.RegisterPlugin(mailer.IntegrationName(), func(memql.PluginContext) (memql.IntegrationProvider, error) {
 			if os.Getenv("MEMQL_IDENTITY_BROWSER_PROVIDER") != mailer.IntegrationName() {
 				return nil, nil
@@ -265,6 +280,10 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 
 	confirmOwnership(t, addresses[0], owner.AccessToken, passkey, handle, invite())
 	invitation, proof := mailed()
+	var with, theirs string
+	require.NoError(t, node.BunDB().QueryRowContext(ctx, `SELECT 'v1:identity:identity:' || (state->'Pending'->>'Passkey') FROM identity_ownership`).Scan(&with))
+	require.NoError(t, node.BunDB().QueryRowContext(ctx, `SELECT DISTINCT id FROM "MemoryNodes" WHERE concept = 'v1:identity:identity' AND payload->>'identityType' = 'passkey'`).Scan(&theirs))
+	require.Equal(t, theirs, with, "the invitation ends with the passkey that it was sent with")
 	require.Equal(t, magiclink.OwnerInvitation{
 		From: "signin@example.test", To: "next@example.test", Role: "Organization Owner", Lifetime: 24 * time.Hour,
 	}, invitation)

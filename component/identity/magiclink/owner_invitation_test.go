@@ -89,42 +89,70 @@ func takeMail(t *testing.T, took <-chan tookMail) tookMail {
 	}
 }
 
+const mailShell = "https://os.example.test"
+
+// mailingInstance is an instance that may send letters.
+func mailingInstance() identity.Config {
+	cfg := identity.Config{BaseURL: "https://identity.example.test", DeployProvider: "kubernetes", SigningKeyB64: "test", CORSAllowedOrigins: []string{mailShell}}
+	cfg.Bootstrap.Domain = "example.test"
+	return cfg
+}
+
+// mailSettings are the settings of a sender: BOOTSTRAP is the claim mailbox, and BROWSER sends
+// the sign-in emails. What values does not name is not set.
+func mailSettings(t *testing.T, prefix string, values map[string]string) {
+	t.Helper()
+	for _, name := range []string{"ORIGIN", "PROVIDER", "FROM", "SMTP_ADDR", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_CA_FILE"} {
+		t.Setenv("MEMQL_IDENTITY_"+prefix+"_"+name, values[name])
+	}
+}
+
+func claimMailboxHere(t *testing.T) <-chan tookMail {
+	t.Helper()
+	address, authority, took := mailServer(t)
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, []byte(authority), 0o600))
+	mailSettings(t, "BOOTSTRAP", map[string]string{"SMTP_ADDR": address, "SMTP_USERNAME": "claims", "SMTP_PASSWORD": "fixture", "SMTP_FROM": "claims@example.test", "SMTP_CA_FILE": ca})
+	return took
+}
+
+// signInMailboxHere sends the sign-in emails from a mailbox on this machine.
+func signInMailboxHere(t *testing.T) (Sender, <-chan tookMail) {
+	t.Helper()
+	address, authority, took := mailServer(t)
+	mailSettings(t, "BROWSER", map[string]string{"ORIGIN": mailShell, "SMTP_ADDR": address, "SMTP_USERNAME": "signin", "SMTP_PASSWORD": "fixture", "SMTP_FROM": "signin@example.test"})
+	_, sender, err := BrowserMailFromEnv(mailingInstance())
+	require.NoError(t, err)
+	sender.(*browserMailer).roots = x509.NewCertPool()
+	require.True(t, sender.(*browserMailer).roots.AppendCertsFromPEM([]byte(authority)))
+	return sender, took
+}
+
+// signInAdapter sends the sign-in emails with an adapter, and none is sent here.
+func signInAdapter(t *testing.T) Sender {
+	t.Helper()
+	mailSettings(t, "BROWSER", map[string]string{"ORIGIN": mailShell, "PROVIDER": "mailer", "FROM": "signin@example.test"})
+	_, sender, err := BrowserMailWithDelivery(mailingInstance(), func(context.Context, string, string, string, time.Duration) error {
+		t.Error("a letter went out as a sign-in email")
+		return nil
+	})
+	require.NoError(t, err)
+	return sender
+}
+
 // A role invitation goes out through the sender of the sign-in emails when
 // that one can write it, and through the claim mailbox when it cannot.
 func TestARoleInvitationGoesOutThroughTheSignInSender(t *testing.T) {
 	ctx := context.Background()
-	const shell = "https://os.example.test"
-	cfg := identity.Config{BaseURL: "https://identity.example.test", DeployProvider: "kubernetes", SigningKeyB64: "test", CORSAllowedOrigins: []string{shell}}
-	cfg.Bootstrap.Domain = "example.test"
+	cfg := mailingInstance()
 	key := strings.Repeat("k", 43)
-	link := shell + "/identity/setup#handoff=" + key
-	settings := func(t *testing.T, prefix string, values map[string]string) {
-		for _, name := range []string{"ORIGIN", "PROVIDER", "FROM", "SMTP_ADDR", "SMTP_USERNAME", "SMTP_PASSWORD", "SMTP_FROM", "SMTP_CA_FILE"} {
-			t.Setenv("MEMQL_IDENTITY_"+prefix+"_"+name, values[name])
-		}
-	}
-	claimMailbox := func(t *testing.T) <-chan tookMail {
-		address, authority, took := mailServer(t)
-		ca := filepath.Join(t.TempDir(), "ca.pem")
-		require.NoError(t, os.WriteFile(ca, []byte(authority), 0o600))
-		settings(t, "BOOTSTRAP", map[string]string{"SMTP_ADDR": address, "SMTP_USERNAME": "claims", "SMTP_PASSWORD": "fixture", "SMTP_FROM": "claims@example.test", "SMTP_CA_FILE": ca})
-		return took
-	}
-	adapter := func(t *testing.T) Sender {
-		settings(t, "BROWSER", map[string]string{"ORIGIN": shell, "PROVIDER": "mailer", "FROM": "signin@example.test"})
-		_, sender, err := BrowserMailWithDelivery(cfg, func(context.Context, string, string, string, time.Duration) error {
-			t.Error("a role invitation went out as a sign-in email")
-			return nil
-		})
-		require.NoError(t, err)
-		return sender
-	}
+	link := mailShell + "/identity/setup#handoff=" + key
 
 	t.Run("an adapter that writes them", func(t *testing.T) {
-		settings(t, "BOOTSTRAP", nil)
+		mailSettings(t, "BOOTSTRAP", nil)
 		var got []OwnerInvitation
 		var answer error
-		send, err := OwnershipDelivery(cfg, adapter(t), func(_ context.Context, in OwnerInvitation) error {
+		send, err := OwnershipDelivery(cfg, signInAdapter(t), func(_ context.Context, in OwnerInvitation) error {
 			got = append(got, in)
 			return answer
 		})
@@ -150,13 +178,8 @@ func TestARoleInvitationGoesOutThroughTheSignInSender(t *testing.T) {
 		require.NotContains(t, err.Error(), key, "what a provider answers stays with its adapter")
 	})
 	t.Run("the sign-in mailbox", func(t *testing.T) {
-		settings(t, "BOOTSTRAP", nil)
-		address, authority, took := mailServer(t)
-		settings(t, "BROWSER", map[string]string{"ORIGIN": shell, "SMTP_ADDR": address, "SMTP_USERNAME": "signin", "SMTP_PASSWORD": "fixture", "SMTP_FROM": "signin@example.test"})
-		_, sender, err := BrowserMailFromEnv(cfg)
-		require.NoError(t, err)
-		sender.(*browserMailer).roots = x509.NewCertPool()
-		require.True(t, sender.(*browserMailer).roots.AppendCertsFromPEM([]byte(authority)))
+		mailSettings(t, "BOOTSTRAP", nil)
+		sender, took := signInMailboxHere(t)
 		send, err := OwnershipDelivery(cfg, sender, nil)
 		require.NoError(t, err)
 		require.NoError(t, send(ctx, "next@example.test", "organization", key))
@@ -167,21 +190,21 @@ func TestARoleInvitationGoesOutThroughTheSignInSender(t *testing.T) {
 		require.Contains(t, mail.message, link)
 	})
 	for name, signIn := range map[string]func(*testing.T) Sender{
-		"an adapter that does not write them": adapter,
+		"an adapter that does not write them": signInAdapter,
 		"no sign-in sender":                   func(*testing.T) Sender { return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			took := claimMailbox(t)
+			took := claimMailboxHere(t)
 			send, err := OwnershipDelivery(cfg, signIn(t), nil)
 			require.NoError(t, err)
 			require.NoError(t, send(ctx, "next@example.test", "instance", key))
 			mail := takeMail(t, took)
 			require.Equal(t, []string{" claims fixture", "<claims@example.test>", "<next@example.test>"}, []string{mail.login, mail.from, mail.to})
 			require.Contains(t, mail.message, "Subject: Verify installation ownership\n")
-			require.Contains(t, mail.message, "become Instance Owner on "+shell)
+			require.Contains(t, mail.message, "become Instance Owner on "+mailShell)
 			require.Contains(t, mail.message, link)
 
-			settings(t, "BOOTSTRAP", nil)
+			mailSettings(t, "BOOTSTRAP", nil)
 			_, err = OwnershipDelivery(cfg, signIn(t), nil)
 			require.ErrorIs(t, err, ErrNoOwnerMailbox)
 		})

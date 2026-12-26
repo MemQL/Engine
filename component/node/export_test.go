@@ -1,5 +1,7 @@
 package node
 
+import "google.golang.org/grpc"
+
 // BoundAddrForTest is the address NodeServer's listener actually bound, for a
 // test that configured MEMQL_NODE_SERVICE_ADDRESS=127.0.0.1:0 and has to dial
 // what the kernel picked (Address() answers the configured value). Valid only
@@ -9,4 +11,10 @@ func (s *NodeServer) BoundAddrForTest() string {
 		return ""
 	}
 	return s.listener.Addr().String()
+}
+
+// ServicesForTest is every service that the server's port has, valid when
+// BoundAddrForTest is.
+func (s *NodeServer) ServicesForTest() map[string]grpc.ServiceInfo {
+	return s.grpcServer.GetServiceInfo()
 }

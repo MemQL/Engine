@@ -119,21 +119,33 @@ func TestGroupPeopleOfAClientAccountAsksTheAccountsRoster(t *testing.T) {
 			t.Fatalf("err = %v, want %s", err, CodeCapabilityMissing)
 		}
 	})
-	t.Run("a group of the primary account is listed as before", func(t *testing.T) {
+	t.Run("a group of the primary account goes by who manages it", func(t *testing.T) {
 		_, stub := newFixture(t)
 		stub.groups["acct-self"] = map[string]any{"id": "acct-self", "name": "Primary", "kind": KindAccount, "accountId": "self", "status": StatusActive}
 		var asked []string
-		if err := roster(t, rosterAnswer{Engine: stub, asked: &asked}, "acct-self"); err != nil {
-			t.Fatalf("the primary account's group: %v", err)
+		if err := roster(t, managedRoster{rosterAnswer{Engine: stub, asked: &asked}, true}, "acct-self"); err != nil {
+			t.Fatalf("a manager of the primary account: %v", err)
 		}
-		if err := roster(t, stub, "acct-self"); err != nil {
-			t.Fatalf("the primary account's group, on a node with no account roster: %v", err)
+		if err := roster(t, managedRoster{rosterAnswer{Engine: stub, asked: &asked, seesPeople: true}, false}, "acct-self"); RefusalCode(err) != CodeCapabilityMissing {
+			t.Fatalf("somebody who does not manage the primary account: %v, want %s", err, CodeCapabilityMissing)
+		}
+		if err := roster(t, stub, "acct-self"); RefusalCode(err) != CodeCapabilityMissing {
+			t.Fatalf("on a node that cannot say who manages it: %v, want %s", err, CodeCapabilityMissing)
 		}
 		if len(asked) != 0 {
 			t.Fatalf("the roster was asked about %v for the primary account", asked)
 		}
 	})
 }
+
+// managedRoster is the roster double with the engine's answer to who manages an account
+// (memql.MemQLEngine.MayManageClientAccount) beside it.
+type managedRoster struct {
+	rosterAnswer
+	manages bool
+}
+
+func (r managedRoster) MayManageClientAccount(context.Context, string) bool { return r.manages }
 
 // judgedRoster is the roster double with the engine's answer to whom the
 // client boundary judges (memql.MemQLEngine.ClientBoundaryJudges) beside it;

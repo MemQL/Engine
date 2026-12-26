@@ -35,7 +35,15 @@ type stubEngine struct {
 	// switched joining on -- the three conditions accountForDomainJoin
 	// tests, held here as the answer the query would give.
 	joinDomains map[string]string
-	writes      []string
+	// notTheirs is whom in the organization the caller does not decide about, bare ids;
+	// placesErr a read behind that answer that failed.
+	notTheirs map[string]bool
+	placesErr error
+	writes    []string
+}
+
+func (s *stubEngine) MayManageOrganizationPerson(_ context.Context, userID string) (bool, error) {
+	return s.placesErr == nil && !s.notTheirs[userID], s.placesErr
 }
 
 func newStub() *stubEngine {
@@ -258,6 +266,36 @@ func TestNobodyAddsThemselves(t *testing.T) {
 	}
 	if len(stub.writesNamed("writeGroupMembership")) != 0 {
 		t.Fatal("a refused self-add still wrote a membership")
+	}
+}
+
+// WHO DECIDES ABOUT ONE OF THE ORGANIZATION'S PEOPLE is the engine's to say, and nothing is
+// written on a node that cannot say it, or while it cannot be read.
+func TestOnlyWhoeverDecidesAboutSomebodyPutsThemInAGroup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		engine func(*stubEngine) Engine
+		code   string
+	}{
+		"whoever does":     {func(s *stubEngine) Engine { return s }, ""},
+		"whoever does not": {func(s *stubEngine) Engine { s.notTheirs = map[string]bool{"u-writer": true}; return s }, CodeCapabilityMissing},
+		"not read":         {func(s *stubEngine) Engine { s.placesErr = errors.New("no such table"); return s }, CodeCheckUnavailable},
+		"nobody to ask":    {func(s *stubEngine) Engine { return struct{ Engine }{s} }, CodeCapabilityMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, stub := newFixture(t)
+			i := New(tc.engine(stub), func(string, ...any) {})
+			for _, move := range []func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error){i.handleGroupMemberAdd, i.handleGroupMemberRemove} {
+				stub.writes = nil
+				_, err := move(adminCtx(), map[string]any{"groupId": "g-custom", "userId": "u-writer"}, 0)
+				if RefusalCode(err) != tc.code || (err == nil) != (tc.code == "") || (len(stub.writes) == 0) != (tc.code != "") {
+					t.Errorf("%v, written %v; want the code %q", err, stub.writes, tc.code)
+				}
+			}
+			stub.writes = nil
+			if _, err := i.handleGroupMemberRemove(memberCtx(), map[string]any{"groupId": "g-custom", "userId": "u-writer"}, 0); err != nil || len(stub.writes) == 0 {
+				t.Errorf("they leave: %v, written %v", err, stub.writes)
+			}
+		})
 	}
 }
 

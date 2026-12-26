@@ -305,6 +305,9 @@ func (s *Server) handleWebAuthnRegisterBegin(w http.ResponseWriter, r *http.Requ
 		s.writeCodedError(w, r, http.StatusBadRequest, "unauthorized_client", assistantNeedsPasskey)
 		return
 	}
+	if enroller.Recovery != nil && !s.requireRecoveryOpen(w, r, enroller) {
+		return
+	}
 
 	user := &webauthn.User{Id: userId, Name: userId, DisplayName: userId}
 	if row, lookupErr := s.Store.LookupUserById(ctx, userId); lookupErr == nil && row != nil {
@@ -415,23 +418,25 @@ func (s *Server) handleWebAuthnRegisterFinish(w http.ResponseWriter, r *http.Req
 		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "challengeId and credential are both required")
 		return
 	}
-	if person == nil || person.LetInBy == "" {
-		s.finishPasskey(w, r, body, enroller, person)
-		return
-	}
-	// ONE AT A TIME FOR SOMEBODY WHOM A LINK LET IN, and what authorizes it is asked again
-	// when it is this one's turn, now that the person was read. Two codes of one link may be
-	// used at the same moment, and the first of them adds the one passkey that it is good
-	// for (identity.Store.AwaitsFirstPasskey). And their own first sign-in by a letter ends
-	// every session and link from before it (identity.Store.AddressShown), and may have done
-	// so since this one was found.
-	if err := s.Store.WithInvitedAddress(ctx, person.PrimaryEmail, func(context.Context) error {
+	// WHAT AUTHORIZES IT IS ASKED AGAIN, now that the person was read. The use of their recovery
+	// key ends every session and link from before it (identity.Store.UseRecoveryKey), and so does
+	// the first sign-in by a letter of somebody whom a link let in (identity.Store.AddressShown).
+	// Either may have come since this one was found.
+	finish := func(context.Context) error {
 		fresh := r.WithContext(memqlengine.ContextWithFreshRead(ctx))
 		if enroller, ok := s.requirePasskeyEnroller(w, fresh, "passkey_registration_denied", webauthn.DefaultChallengeTTL); ok {
 			s.finishPasskey(w, r, body, enroller, person)
 		}
 		return nil
-	}); err != nil {
+	}
+	if person == nil || person.LetInBy == "" {
+		_ = finish(ctx)
+		return
+	}
+	// ONE AT A TIME FOR SOMEBODY WHOM A LINK LET IN. Two codes of one link may be used at the
+	// same moment, and the first of them adds the one passkey that it is good for
+	// (identity.Store.AwaitsFirstPasskey).
+	if err := s.Store.WithInvitedAddress(ctx, person.PrimaryEmail, finish); err != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "turn_not_taken", nil)
 		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "whose turn it is cannot be established", "error", err.Error())
 	}
@@ -514,29 +519,21 @@ func (s *Server) finishPasskey(w http.ResponseWriter, r *http.Request, body WebA
 			return
 		}
 	}
-	// The recovery arm's equivalent (memql#3968), spent before the persist for
-	// the identical reason spelled out just above -- and with more at stake,
-	// since a live recovery key that has already produced a passkey is a replay
-	// window on the cluster owner's account.
+
 	if enroller.Recovery != nil {
-		if err := s.spendRecoveryKey(r, enroller.Recovery, sourceIP); err != nil {
-			s.auditPasskey(r, "passkey_registration_denied", userId, recoveryTargetId(enroller.Recovery),
-				identity.AuditOutcomeFailure, "recovery_redeem_failed", nil)
-			s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", "recovery redeem",
-				"event", "recovery: redeem stamp failed", "error", err.Error())
+		// The engine spends the key and stores the passkey in one write.
+		if !s.useRecoveryKey(w, r, enroller, identityId, label, cred) {
 			return
 		}
-	}
-
-	// A passkey row is a credential row, so the memql#2513 credential-actor
-	// guard admits only a system actor. This handler runs under the
-	// enroller's own bearer, which the guard rejects; the verified
-	// attestation above is the authorization and the system credential
-	// actor is how it reaches the write. memql#2549.
-	writeCtx := identity.ContextWithSystemCredentialActor(ctx)
-	if err := s.Store.AsRead(writeCtx, func(ctx context.Context) error {
-		return store.Create(ctx, identityId, userId, label, cred, userId)
-	}); err != nil {
+	} else if err := s.Store.AsRead(
+		// A passkey row is a credential row, so the memql#2513 credential-actor
+		// guard admits only a system actor. This handler runs under the
+		// enroller's own bearer, which the guard rejects; the verified
+		// attestation above is the authorization and the system credential
+		// actor is how it reaches the write. memql#2549.
+		identity.ContextWithSystemCredentialActor(ctx), func(ctx context.Context) error {
+			return store.Create(ctx, identityId, userId, label, cred, userId)
+		}); err != nil {
 		s.auditPasskey(r, "passkey_registration_denied", userId, "", identity.AuditOutcomeFailure, "persist_failed", nil)
 		s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", err.Error())
 		return
@@ -596,8 +593,9 @@ type passkeyEnroller struct {
 	Enrolment *enrolment.Row
 	// Recovery is non-nil when an owner recovery key authorized the ceremony
 	// (memql#3968). Same lifecycle as Enrolment above: spent at finish, never
-	// at begin. At most one of the two is ever set -- they are different
-	// Authorization schemes and a request carries one scheme.
+	// at begin, which may begin the day that the key waits. At most one of the
+	// two is ever set -- they are different Authorization schemes and a request
+	// carries one scheme.
 	Recovery *recoverykey.Row
 }
 
@@ -621,11 +619,11 @@ type passkeyEnroller struct {
 //     it is how a first credential is obtainable with no mailbox.
 //  3. An owner recovery key (memql#3968), presented as
 //     `Authorization: Recovery mql_rec_<...>`. The break-glass authority, for
-//     the cluster owner who has lost every sign-in route. Unlike the other
-//     two it is GATED on that being true: redemption is refused while the
-//     bound owner can still sign in normally (memql#3967), because a key
-//     usable at any time is not a break-glass credential, it is a second
-//     password.
+//     the cluster owner who cannot come in any more. It opens at once with no
+//     way in left. While one is on record it opens a day after it was asked
+//     for, and whoever comes in meanwhile calls it off: at once it would be a
+//     second password. The engine says which (webauthn_recovery.go), and what
+//     this resolves is the key and its person.
 //
 // (The doc above said "TWO AUTHORITIES, AND ONLY TWO" until memql#3968 added
 // the third. Three is still a closed set, and each arm reads the owner off a

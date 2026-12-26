@@ -23,7 +23,9 @@ package memql
 //
 // An operation is asked once, and the answer holds for the rest of it: one that ends its
 // caller's session on the way does all that it does. An operation that another one calls
-// is asked for whoever called that, and for its own caller besides.
+// is asked for whoever called that, and for its own caller besides. Only what lets its maker
+// in without their sign-in is asked about once more, right where it is stored
+// (lasting_hold.go).
 //
 // Whatever runs on a context of its own is not the caller's: an automation that hears
 // of a row, or work that a handler starts for the instance. Nor is a statement of SQL

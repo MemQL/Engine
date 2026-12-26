@@ -264,11 +264,10 @@ func (i *Integration) handleGroupArchive(ctx context.Context, args map[string]an
 					"its groups and their memberships follow", g.ID, g.AccountID))
 		}
 	}
-	removed, err := i.archiveGroup(ctx, *g, c.userID)
+	removed, err := i.archiveGroup(ctx, *g, c)
 	if err != nil {
 		return nil, err
 	}
-	i.log(ctx, c, "group_archived", g.ID, map[string]any{"membershipsRemoved": removed})
 	return i.node("groupArchive", map[string]any{
 		"groupId": g.ID, "status": StatusArchived, "membershipsRemoved": removed,
 	})
@@ -316,6 +315,9 @@ func (i *Integration) handleGroupMemberAdd(ctx context.Context, args map[string]
 		return nil, refusal(CodeTargetUserNotFound, fmt.Sprintf("%s names no user on this cluster", target))
 	}
 	if err := c.requireTargetBelow(target, role); err != nil {
+		return nil, err
+	}
+	if err := i.requireOrganizationPerson(ctx, target); err != nil {
 		return nil, err
 	}
 	if err := i.requireOrganizationTarget(ctx, c, g.AccountID, target); err != nil {
@@ -382,6 +384,9 @@ func (i *Integration) handleGroupMemberRemove(ctx context.Context, args map[stri
 			return nil, refusal(CodeTargetUserNotFound, fmt.Sprintf("%s names no user on this cluster", target))
 		}
 		if err := c.requireTargetBelow(target, role); err != nil {
+			return nil, err
+		}
+		if err := i.requireOrganizationPerson(ctx, target); err != nil {
 			return nil, err
 		}
 	}
@@ -457,32 +462,48 @@ func (i *Integration) requireActiveAccount(ctx context.Context, accountID string
 	return nil
 }
 
-// archiveGroup archives one group and removes every active membership on it. It
-// asks for them until none is left, because one answer has so many of them and no
-// more.
+// archiveGroup archives one group and removes every active membership on it, and
+// records both (audit.go). It asks for them until none is left, because one answer has
+// so many of them and no more. by is who archives it, and nobody with an account.
 //
 // Returns the count removed, which the archive cascade reports too -- an
 // operator archiving an account wants to know how many people that moved.
-func (i *Integration) archiveGroup(ctx context.Context, g Group, actingUserID string) (int, error) {
+func (i *Integration) archiveGroup(ctx context.Context, g Group, by caller) (int, error) {
 	for removed := map[string]bool{}; ; {
 		members, err := i.store.MembersOfGroup(ctx, g.ID)
 		if err != nil {
 			return len(removed), err
 		}
 		before := len(removed)
+		// Nobody is taken out of a group of no account this way either whom the caller may not
+		// take out by name (handleGroupMemberRemove).
+		for _, m := range members {
+			if g.AccountID == "" && !sameUser(m.UserID, by.userID) {
+				if err := i.requireOrganizationPerson(ctx, m.UserID); err != nil {
+					return before, err
+				}
+			}
+		}
 		for _, m := range members {
 			if m.Status != StatusActive || removed[m.ID] {
 				continue
 			}
 			m.Status = StatusRemoved
-			if err := i.store.WriteMembership(ctx, m, "", actingUserID); err != nil {
+			if err := i.store.WriteMembership(ctx, m, "", by.userID); err != nil {
 				return len(removed), err
 			}
 			removed[m.ID] = true
+			i.logPlace(ctx, by, "group_member_removed", m, g.AccountID)
 		}
 		if len(removed) == before {
 			g.Status = StatusArchived
-			return before, i.store.WriteGroup(ctx, g)
+			if err := i.store.WriteGroup(ctx, g); err != nil {
+				return before, err
+			}
+			i.log(ctx, by, "group_archived", g.ID, map[string]any{
+				"name": g.Name, "accountId": accountRef(g.AccountID), "membershipsRemoved": before,
+			})
+			return before, nil
 		}
 	}
 }

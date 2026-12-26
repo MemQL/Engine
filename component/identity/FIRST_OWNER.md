@@ -62,8 +62,8 @@ separate.
 ## Independent ownership
 
 A fresh invitation setup with the ownership migration starts with one
-Instance Owner. Until the primary organization has an Organization Owner,
-its business content stays closed to the operator. A self-managed installer
+Instance Owner, who can do everything in the primary organization too, before
+it has an Organization Owner and afterwards. A self-managed installer
 can explicitly take both assignments. For a managed installation, set
 `MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL` to the client's verified contact
 on **every Identity replica before the first claim**. The initial technical
@@ -97,24 +97,41 @@ authority lock. Reassigning the instance changes the cluster roles and
 revocation epochs. Reassigning the organization alone keeps the instance
 operator and existing account ID. A role given in the organization leaves
 the person's instance role as it is, so its Organization Owner can give one
-to anybody on the instance, the Instance Owner included. An instance role gives
-nobody a place in the organization: not while they hold it, and not afterwards.
-Whoever loses one is there what the organization itself made them. A Viewer of
-the organization reads its records and does not change them, whatever their
-instance role is, and the tools that count, list and move its records at once
+to anybody on the instance, the Instance Owner included.
+
+The Instance Owner sees and changes in the organization whatever its Organization
+Owner does, whatever role they were given there, if any. They cannot take the
+organization from its owner, nor give its owner another role. With a badge at a
+shared terminal both owners do there what the terminal's own role allows, and no
+more. What the Instance Owner is in the organization ends with the instance role.
+Whoever hands it on leaves the organization too, unless they own it, and its owner
+can give them a role there again. No other instance role gives anybody a place in
+the organization: not while they hold it, and not afterwards.
+A Viewer of the organization reads its records and does not change them, whatever
+their instance role is, and the tools that count, list and move its records at once
 need a higher role there than a Viewer's. Explicit business permissions, given
 to a person or to their group, and any additional application policy still apply.
 A Viewer gives others only the permissions they hold in the organization
 themselves, unless their instance role is Admin or higher.
 
-While two people hold the two roles, only the Instance Owner makes a way to
-sign in as the Organization Owner, whatever that person's instance role is: a
-link that adds a passkey, a recovery key, a badge, or sign-in letters turned
-back on. Anybody else who manages people is refused with `organization_owner`,
-and with `organization_owner_unreadable` when who the owner is could not be
-read. The Organization Owner's own are theirs to make as before. Suspending
-them, ending their sign-ins and changing their profile or instance role go by
-rank, as for everybody.
+Where the two roles are separate, also while nobody has the Organization Owner's
+yet, an instance role of Admin or Developer does not make anybody a manager of the
+organization. They need the role of Admin or higher in it as well to change its
+name and contact, to manage its groups or list its people, and to give or deny one
+of its people or groups a permission by name. About a person, their role in it has
+to be higher than that person's. The Instance Owner needs none, and nobody else
+denies the Organization Owner anything, by name or through a group that they are in.
+The Instance Owner is denied nothing at all, on the instance or in the organization.
+
+While two people hold the two roles, only the Instance Owner acts on the
+Organization Owner's account, whatever that person's instance role is. That is a
+way to sign in as them (a link that adds a passkey, a recovery key, a badge, or
+sign-in letters turned back on), the end of their sign-ins, tokens and badges,
+their profile and their instance role. Anybody else who manages people is
+refused with `organization_owner`, and with `organization_owner_unreadable`
+when who the owner is could not be read. What is the Organization Owner's own
+stays theirs to change. They are suspended by nobody while they own the
+organization.
 
 A handover of either role ends what somebody else made earlier for whoever
 takes it over, together with the change of owner or not at all: each open link
@@ -123,8 +140,14 @@ entry for each, with who made it. What they made for themselves stays, and so
 do their passkeys, also one that somebody else's link added. Whoever came by the
 link of an invitation has none of either from before they showed their address
 (above). A sign-in already made with a badge ends by itself, after an hour at the
-latest. An Instance Owner who is left without a recovery key gets one right after
+latest. A handover of the instance also ends the recovery keys of whoever hands it
+on. An Instance Owner who is left without a recovery key gets one right after
 the handover, and when that fails, when Identity starts next.
+
+What somebody else is making for them at that moment ends with the rest, or it is
+not stored: whoever asked for it is refused with `became_owner`. When who the
+owners are could not be read, the answer is `owner_unreadable`, and they can try
+again.
 
 Whoever accepts reads 403 when the invitation is not good or not theirs, and 503
 with `ownership_not_changed` when something could not be read or stored: the role
@@ -136,6 +159,99 @@ of the node has the cause of both.
 The migration creates storage and changes no assignment. Do not replay the
 first-owner setup on a claimed installation. Run `make test` with a local
 test database to exercise both modes and concurrent replicas.
+
+## A passkey that somebody no longer has
+
+At `/passkeys` on the sign-in address a person sees which passkeys let them in,
+and removes one. The page is there without assistants too, and works like the
+[page of a person's connections](ASSISTANTS.md): a touch with the `purpose`
+`passkeys` shows the list, signs nobody in, and leaves a ticket that is good for
+five minutes. `POST /passkeys/remove` takes the ticket and the id of a passkey.
+
+A passkey that was removed opens nothing any more, on any node. What was opened
+with it ends in the same write: sessions, an assistant's connections, and the
+codes, tickets and approvals that were still to be used. So do the links for
+another passkey that its person made for themselves and nobody used yet. An open
+invitation to an owner role that was sent with it is canceled. Its row stays, so
+the device that still holds it cannot register it again.
+
+Only what the person opened with another passkey that they still have goes on: a
+lost device may be signed in by email as well. So with somebody's last passkey
+every sign-in of theirs ends, and so it is when the Instance Owner removes one of
+somebody else's. An assistant's connections that were made with another passkey go
+on in each case. Personal tokens, badges and a recovery key stay. So when somebody
+else had the passkey, end the tokens and badges that its person does not know
+(`RevokeUserToken`, `RevokeBadge`), and an owner gets a new recovery key.
+
+A window that is still open with a sign-in that has ended cannot change who may do
+what. Otherwise it goes on until its node checks the sign-in again, within five
+minutes.
+
+Nobody removes their own last way in (`last_way_in`). What lets them in again is
+another passkey, a sign-in email while the instance sends them and theirs are on,
+or the directory that they have come by. An address that was verified once does
+not, and neither does a recovery key.
+
+The Instance Owner finds somebody else's passkeys on the same page by the address
+(`POST /passkeys/find`) and removes any of them, the last one too, because they
+can give that person a new way in. Nobody else does, whatever their role
+(`instance_owner_required`). The audit log has `passkey_removed`, with whose it
+was and who removed it, and `passkeys_refused` for every refusal.
+
+Whoever has a passkey of the Instance Owner can do what the Instance Owner does,
+until it is removed: remove their other passkeys, get a new recovery key, hand the
+instance on. Nobody but the Instance Owner can remove it. So they remove one that
+is lost at once, after signing in with another passkey or by email, and then get a
+new recovery key.
+
+## When the Instance Owner cannot sign in
+
+A recovery key registers one new passkey for its person, once. An instance makes
+one for its Instance Owner by itself and shows it to nobody, so they fetch one
+while they can still sign in (`RotateRecoveryKey`): once they have a passkey, within
+five minutes of signing in, as for [another passkey](ASSISTANTS.md). That ends every
+older key of theirs, and a key that was used is replaced by one that has to be
+fetched again.
+
+With no way in left, a key opens at once. A way in is what lets somebody remove a
+passkey (above). While one is on record nobody here can know that it is lost, so
+the key opens a day after somebody first came with it. The day is stored with the
+key: it is the same at every node, and coming again neither begins another nor
+makes it shorter. Whether it is over goes by the clock of the node that is asked.
+
+As the day begins, the person of the key and both owners are written to, each once
+([README.md](magiclink/README.md)). The day does not wait for the letters: one that
+could not be sent leaves a line on the node's log. As long as the key waits,
+`accounts.myAccounts` has `recoveryKey` for the same people, so a screen says it
+wherever they are signed in. Neither names anybody, only the role that the person of
+the key has. `myAccounts` also tells the Instance Owner while they have fetched no
+key, or none since they used one.
+
+A sign-in of the person calls it off: with a passkey, at whichever page, by a
+sign-in email or through the directory. An open session, a connection, a badge or a
+token does not. Whoever comes with the key after that waits another day, and so they
+do when the person was suspended meanwhile, who could not have called it off. A new
+key ends the request, and so does a handover of the instance.
+
+Using the key ends every passkey, session, connection, token and badge of the
+person and registers the new passkey, together or not at all. A sign-in at the same
+moment either calls it off first or is refused. Another passkey, a link for one, a
+token or a badge that they are just making from an older sign-in is refused too, and
+so is a device that they approved before. An open invitation to an owner role that was
+sent in their name is canceled. An open window goes on as after a removal (above).
+What has no row to end ends by itself: a sign-in already made with a badge after an
+hour at the latest, and the run of an app with its token. What was done in their name
+for other people stays: open invitations, roles and rights. So they look through the
+people of the organization, where an open invitation is listed, and through the audit
+log, which has every change of a role or a right.
+
+They bring the key to `/recover` on the sign-in address, in a browser that can make a
+passkey. The page is on the issuer's host alone, to which passkeys belong, and is there
+without assistants too. It sends the key as `Authorization: Recovery KEY` to
+`POST /auth/webauthn/register/begin`, which answers `recovery_waits` with `opensAt`,
+and with `calledOffAt` when a sign-in called off the request before. The audit log
+has `recovery_key_asked`, `recovery_key_called_off` and `recovery_key_used`, and
+`recovery_key_revoked` when a handover ended the key.
 
 ## An installation that already has its owner
 
@@ -165,9 +281,9 @@ Whoever opened the organization by their instance role keeps that role in it,
 recorded as the owner's approval. Everybody else in it has the role there that
 their instance role names, and a Viewer's if theirs is one that was made on the
 instance, until the Organization Owner gives them another. From then on the
-[rules above](#independent-ownership) hold: a new operator needs a role in
-the organization to open its content. Work nobody is signed in for keeps
-running for the organization.
+[rules above](#independent-ownership) hold: a new Developer or Admin of the
+instance needs a role in the organization to open its content. Work nobody is
+signed in for keeps running for the organization.
 
 With the setting on before the command, or beside bootstrap owner fields,
 Identity does not start and says what to do. The replicas already running

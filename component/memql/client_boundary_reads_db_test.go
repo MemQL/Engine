@@ -22,6 +22,10 @@ func boundaryCast(t *testing.T) *MemQLEngine {
 	return e
 }
 
+// castHasTwoOwners makes the cast's instance one whose organization has an owner of its own
+// (TestTheWallStandsWithTwoOwners).
+var castHasTwoOwners bool
+
 // seedBoundaryCast writes boundaryCast's additions through e. It is separate so
 // a test over two engines can seed through one and read through the other.
 func seedBoundaryCast(t *testing.T, e *MemQLEngine) {
@@ -32,6 +36,11 @@ func seedBoundaryCast(t *testing.T, e *MemQLEngine) {
 	seedAccountOwnedBy(t, e, "client-owner", clientOwnerRole, "third", "Third")
 	seedGroup(t, e, "acct-third", "Third", "account", "third")
 	seedAccountOwnedBy(t, e, "primary-owner", auth.RoleOwner, "self", "Primary")
+	if castHasTwoOwners {
+		// Such an instance has one Instance Owner, and own2 is a developer of it.
+		seedPrincipal(t, e, "own2", auth.RoleDeveloper)
+		seedsAnOrganizationOwner(t, e, "dev", "adm")
+	}
 }
 
 // rootsVisibleTo is the bare ids of the rows a read returns as its own, its

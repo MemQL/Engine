@@ -771,7 +771,9 @@ func (e *MemQLEngine) unplacedStateStillCurrent(ctx context.Context, deps []stri
 // primaryOwnerOf is THE PRIMARY OWNER, read from db: the person the primary
 // account names, when that person is an active user whose stored role is
 // owner; when it names nobody, the one active user whose stored role is owner,
-// if exactly one does; otherwise "". The answer is bare.
+// if exactly one does; otherwise "". Where the organization has an owner of its own, whom the
+// account names says nothing of the instance, and it is the one active user whose stored role
+// is owner. The answer is bare.
 //
 // It is the client boundary's rule (loadAccountAccess: the primary
 // account's owner(), held to clusterOwner), and primaryOwnerFrom answers the
@@ -792,7 +794,7 @@ func (e *MemQLEngine) unplacedStateStillCurrent(ctx context.Context, deps []stri
 // accounts as a developer and rely on owning them).
 //
 // One read of the primary account, then one read of the named person, or of
-// every user row when the account names nobody. Both are the authority reads
+// every user row when the account names nobody or its owner is its own. Both are the authority reads
 // (authorityRow, authorityRows), which see every row. Reads
 // through db, so a caller may ask inside its locked transaction.
 func primaryOwnerOf(ctx context.Context, db bun.IDB) (string, error) {
@@ -801,7 +803,8 @@ func primaryOwnerOf(ctx context.Context, db bun.IDB) (string, error) {
 		return "", err
 	}
 	users := map[string]memorynodes.MemoryNode{}
-	if named := BareShortId(stringFromAny(accountRowPayload(self)["ownerUserId"])); named != "" {
+	account := accountRowPayload(self)
+	if named := BareShortId(stringFromAny(account["ownerUserId"])); named != "" && !boolFromAny(account["separateOwnership"]) {
 		user, found, err := authorityRow(ctx, db, conceptIdentityUser, named)
 		if err != nil {
 			return "", err

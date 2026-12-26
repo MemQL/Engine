@@ -31,10 +31,11 @@ import (
 // # Who asks
 //
 // Whatever leads to a passkey from being signed in: the registration routes
-// (requirePasskeyEnroller, component/identity/http) and an enrolment link for oneself
-// (IssueEnrolmentLink, component/identity/adminops). An enrolment token, a recovery key
-// and the setup of the first owner do not ask. Each of them is itself what the one
-// passkey it adds is allowed by, for somebody who may have no session at all.
+// (requirePasskeyEnroller, component/identity/http), and an enrolment link or a recovery
+// key for oneself as it is made (refuseStaleSignIn, component/identity/adminops). Using
+// one of the two does not ask, and neither does the setup of the first owner. Each of them
+// is itself what the one passkey it adds is allowed by, for somebody who may have no
+// session at all.
 
 // FreshSignInWindow is how long after signing in a person who has a passkey may add
 // another one.
@@ -50,7 +51,7 @@ const FreshSignInRequiredCode = "fresh_sign_in_required"
 
 // ErrFreshSignInRequired is the one refusal of MayAddAnotherPasskey. It reads as what to
 // do about it.
-var ErrFreshSignInRequired = errors.New("sign in again with a passkey you have, or with a sign-in letter, and add the new one within five minutes")
+var ErrFreshSignInRequired = errors.New("sign in again with a passkey you have, or with a sign-in letter, and try this again within five minutes")
 
 // MayAddAnotherPasskey says whether a person may add a passkey now, from the session
 // with this id. It answers nil or ErrFreshSignInRequired.

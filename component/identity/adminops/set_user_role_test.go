@@ -30,6 +30,7 @@ import (
 // an error, which is what the write attempt hits -- so a case that reaches the
 // write is distinguishable from one refused before it.
 type roleReadingEngine struct {
+	clientAnswers
 	targetRole string
 	queries    []string
 }

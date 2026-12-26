@@ -159,9 +159,9 @@ func (a *App) adoptVerifier(v *verifier.Verifier) {
 }
 
 // nodeStandingSource is verifier.StandingSource over this node's engine: the
-// identity store's two reads by id (component/identity/session_standing.go).
-// Every node reads the same two rows from the shared store, which is what
-// makes a revocation made through one node hold on all the others.
+// identity store's reads by id (component/identity/session_standing.go). Every
+// node reads the same rows from the shared store, which is what makes a
+// revocation made through one node hold on all the others.
 type nodeStandingSource struct{ app *App }
 
 func (s nodeStandingSource) store() (*identity.Store, error) {
@@ -185,6 +185,14 @@ func (s nodeStandingSource) PersonStanding(ctx context.Context, userId string) (
 		return false, 0, err
 	}
 	return store.PersonStanding(ctx, userId)
+}
+
+func (s nodeStandingSource) PersonalTokenStands(ctx context.Context, tokenId string) (bool, error) {
+	store, err := s.store()
+	if err != nil {
+		return false, err
+	}
+	return store.PersonalTokenStands(ctx, tokenId)
 }
 
 // identityHTTPMiddleware wraps the completed mux in the verifier's HTTP

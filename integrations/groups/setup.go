@@ -126,9 +126,11 @@ func (i *Integration) ensurePrimaryMember(ctx context.Context, userID, addedBy s
 		return err
 	}
 	create := memql.ContextWithRowVersionFence(ctx, "v1:identity:groupMembership", id, time.Time{})
-	err := i.store.WriteMembership(create, Membership{
-		ID: id, GroupID: groupID, UserID: userID, Origin: OriginAdded, Status: StatusActive,
-	}, addedBy, "")
+	m := Membership{ID: id, GroupID: groupID, UserID: userID, Origin: OriginAdded, Status: StatusActive}
+	err := i.store.WriteMembership(create, m, addedBy, "")
+	if err == nil {
+		i.logPlace(ctx, caller{}, "group_member_added", m, "self")
+	}
 	if !memql.IsRowVersionChanged(err) {
 		return err
 	}

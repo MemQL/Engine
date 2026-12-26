@@ -216,9 +216,11 @@ func (s *Server) handleDeviceCodeGrant(w http.ResponseWriter, r *http.Request, b
 		return
 	}
 	person, err := s.Store.LookupUserById(ctx, row.ApprovedByUserId)
-	if err == nil && person != nil && person.LetInBy != "" {
-		// Their own first sign-in by a letter ends what they approved before it
-		// (identity.Store.AddressShown), and may have done so since the row was read.
+	if err == nil {
+		// The use of their recovery key ends what they approved before it
+		// (identity.Store.UseRecoveryKey), and so does the first sign-in by a letter of
+		// somebody whom a link let in (identity.Store.AddressShown). Either may have come
+		// since the row was read.
 		row, err = s.DeviceCodes.LookupByDeviceCodeHash(memqlengine.ContextWithFreshRead(ctx), devicecode.HashDeviceCode(presented))
 		if err == nil && (row == nil || row.Status != devicecode.StatusApproved) {
 			s.writeDeviceGrantError(w, r, http.StatusBadRequest, "invalid_grant", "the device authorization ended meanwhile", 0)

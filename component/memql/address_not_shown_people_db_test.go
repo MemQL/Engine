@@ -93,7 +93,8 @@ func TestNobodyIsManagedBeforeAnAddressIsShown(t *testing.T) {
 }
 
 // For everybody else nothing changes, and they are asked nothing new: neither the instance's
-// owner, nor its administrator, nor whoever has shown their address.
+// owner, nor its administrator, nor whoever has shown their address. Only what lets them in
+// themselves is asked about once more.
 func TestWhoeverHasNoMarkManagesOthers(t *testing.T) {
 	e := boundaryCast(t)
 	letInByLink(t, e, "shown", map[string]any{"role": "admin", "addressShownAt": time.Now().UTC().Format(time.RFC3339Nano)})
@@ -106,8 +107,12 @@ func TestWhoeverHasNoMarkManagesOthers(t *testing.T) {
 			ctx := auth.ContextWithCredentialStanding(ownSession(t, e, uid, role), uid, func() error { asked++; return nil })
 			require.NoError(t, writes(ctx), "%s: %s", uid, what)
 			require.Equal(t, before+1, authorityVersions(t, e), "%s: %s", uid, what)
+			want := 0
+			if what == "a link for their own passkey" || what == "such a link in another's name" {
+				want = 1 // it lets them in without this session (lasting_hold.go)
+			}
 			if uid != "shown" {
-				require.Zero(t, asked, "%s: %s: the server's own write asks nobody else about their credential", uid, what)
+				require.Equal(t, want, asked, "%s: %s: the server's own write asks nobody else about their credential", uid, what)
 			}
 		}
 	}

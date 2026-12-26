@@ -448,7 +448,7 @@ func GrantRevokeBuild(args GrantRevokeArgs) string {
 	return b.String()
 }
 
-// GrantSet -- Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group is grant_unknown_subject. Where it could not be read whether the caller holds a capability or manages an account, nothing is written and the call fails with access_unavailable: try again. Audited as grant_set. Returns {ok, grantId, code, message}.
+// GrantSet -- Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. The groups and people of an organization with an owner of its own are held to the same, for a person by a manager above them in it, and only whoever owns the instance denies its owner anything, by name or through a group that they are in. A subject that is not an active user or group is grant_unknown_subject. Where it could not be read whether the caller holds a capability or manages an account, nothing is written and the call fails with access_unavailable: try again. Audited as grant_set. Returns {ok, grantId, code, message}.
 type GrantSetArgs struct {
 	// `user` or `group`. A role is never a subject: a role's abilities are edited on the role.
 	SubjectKind string
@@ -556,7 +556,7 @@ func GroupCreateBuild(args GroupCreateArgs) string {
 	return b.String()
 }
 
-// GroupMemberAdd -- Place a person in a group. Requires `update` on `group`, refuses `group_self_add_refused` when the target is the caller (nobody adds themselves), and refuses `group_member_rank_not_below_caller` unless the target ranks STRICTLY below the caller. Re-adding somebody who was removed writes a new version at the same derived id rather than a second row. Returns {membershipId, groupId, userId, origin, status}.
+// GroupMemberAdd -- Place a person in a group. Requires `update` on `group`, refuses `group_self_add_refused` when the target is the caller (nobody adds themselves), and refuses `group_member_rank_not_below_caller` unless the target ranks STRICTLY below the caller. Into a group of no organization, somebody from an organization with an owner of its own is placed only by whoever stands above them there or owns the instance (`group_capability_missing`). Re-adding somebody who was removed writes a new version at the same derived id rather than a second row. Returns {membershipId, groupId, userId, origin, status}.
 type GroupMemberAddArgs struct {
 	GroupId string
 	UserId  string
@@ -582,7 +582,7 @@ func GroupMemberAddBuild(args GroupMemberAddArgs) string {
 	return b.String()
 }
 
-// GroupMemberRemove -- Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rank rule applies, to a suspended person as to an active one. Returns {membershipId, groupId, userId, status}.
+// GroupMemberRemove -- Remove a person from a group. Requires `update` on `group` OR that the target IS the caller -- a person may always take themselves out, which is the one asymmetry with groupMemberAdd and is deliberate. Otherwise the same rules on whom the caller may place apply, to a suspended person as to an active one. Returns {membershipId, groupId, userId, status}.
 type GroupMemberRemoveArgs struct {
 	GroupId string
 	UserId  string
@@ -608,7 +608,7 @@ func GroupMemberRemoveBuild(args GroupMemberRemoveArgs) string {
 	return b.String()
 }
 
-// GroupPeople -- List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; for a client account's group and a caller who is primary staff, also that the account's own roster shows them its people, which it does for its managers and the primary owner. Whoever came with a badge counts there as the role they act with, their own place for no more than the terminal's role stands for, and owning the instance for nothing. Never enumerates unrelated users.
+// GroupPeople -- List up to 100 active people already in this group's organization. Requires group management permission and membership of that organization; for a client account's group and a caller who is primary staff, also that the account's own roster shows them its people, which it does for its managers and the primary owner, and for a group of an organization with an owner of its own that they manage it or own the instance. Whoever came with a badge counts there as the role they act with, and their own place, which owning the instance gives too, for no more than the terminal's role stands for. Never enumerates unrelated users.
 type GroupPeopleArgs struct {
 	GroupId string
 }

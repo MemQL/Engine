@@ -135,11 +135,12 @@ func (n *ruleNode) withItsCookies(t *testing.T, answer *http.Response) string {
 }
 
 // secrets are all of them, each made for this person, and an invitation that this person
-// sends to an address. The recovery key comes first: it is for somebody who has no other
-// way in.
+// sends to an address. The recovery key comes last: whoever uses it ends all the others.
 func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aSecret {
 	t.Helper()
 	server, door := n.signInRoutes(t)
+	tomorrow, aDayLater := n.signInRoutes(t)
+	tomorrow.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
 	system := identity.ContextWithSystemCredentialActor(context.Background())
 	inAnHour := time.Now().UTC().Add(time.Hour)
 	soon := inAnHour.Format(time.RFC3339)
@@ -204,10 +205,10 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 		require.NoError(t, err)
 		return redeems(t, back.Query().Get("code"))
 	}
-	// enrols is whom a passkey signs in that is registered with what is presented here.
-	enrols := func(t *testing.T, presented string) string {
+	// enrols is whom a passkey signs in that is registered at a node with what is presented here.
+	enrols := func(t *testing.T, node, presented string) string {
 		t.Helper()
-		status, body := postToNode(t, door, "/auth/webauthn/register/begin", presented, map[string]string{})
+		status, body := postToNode(t, node, "/auth/webauthn/register/begin", presented, map[string]string{})
 		if status != http.StatusOK {
 			return ""
 		}
@@ -216,7 +217,7 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 		user, err := base64.RawURLEncoding.DecodeString(fmt.Sprint(begun.CreationOptions.Response.User.ID))
 		require.NoError(t, err)
 		key := newNodesPasskey(t)
-		status, _ = postToNode(t, door, "/auth/webauthn/register/finish", presented, identityhttp.WebAuthnRegisterFinishRequest{ChallengeId: begun.ChallengeId,
+		status, _ = postToNode(t, node, "/auth/webauthn/register/finish", presented, identityhttp.WebAuthnRegisterFinishRequest{ChallengeId: begun.ChallengeId,
 			Credential: key.create(t, begun.CreationOptions.Response.Challenge.String())})
 		if status != http.StatusOK {
 			return ""
@@ -347,29 +348,6 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 	}
 
 	return []aSecret{
-		{name: "a recovery key", kind: signInKind, digest: recoveryHash,
-			has: func(t *testing.T) {
-				require.NoError(t, recoveries.Create(system, "kept-key", whose.user, aHash, "chosen", "", ""))
-			},
-			puts: func(id, person string) []string {
-				return []string{
-					rendered("mutation", "createRecoveryKeyIdentity", with(with(with(inTheKey(person), "identityId", id), "userId", person), "label", "chosen")),
-					credential(id, person, "recovery_key", inTheKey(person)),
-					change(kept+"key", map[string]any{"credentials": inTheKey(person)}),
-				}
-			},
-			makes: func(t *testing.T, id string) {
-				require.NoError(t, recoveries.Create(system, id, whose.user, recoveryHash, "chosen", "", ""))
-			},
-			ends: func(id string) []string {
-				return []string{
-					rendered("mutation", "redeemRecoveryKey", map[string]any{"identityId": id, "redeemedAt": soon, "redeemedFromIP": ""}),
-					rendered("mutation", "deactivateRecoveryKey", map[string]any{"identityId": id}),
-					change(id, map[string]any{"active": false}),
-				}
-			},
-			opens: func(t *testing.T) string { return enrols(t, identityhttp.AuthSchemeRecovery+" "+recovery) },
-		},
 		session,
 		{name: "an enrolment link", kind: enrolmentKind, digest: enrolmentHash,
 			has: func(t *testing.T) {
@@ -391,7 +369,7 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 					rendered("mutation", "revokeEnrolmentToken", map[string]any{"enrolmentId": id, "revokedAt": soon}),
 				}
 			},
-			opens: func(t *testing.T) string { return enrols(t, identityhttp.AuthSchemeEnrolment+" "+enrolmentCode) },
+			opens: func(t *testing.T) string { return enrols(t, door, identityhttp.AuthSchemeEnrolment+" "+enrolmentCode) },
 		},
 		aMailedLink("a sign-in link for a browser", forABrowser, magiclink.HashBindingNonce(asked), func(person string) any {
 			them, err := n.store.LookupUserByEmail(system, n.addressOf(t, person))
@@ -482,7 +460,7 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 					return ""
 				}
 				require.NoError(t, err)
-				return enrols(t, identityhttp.AuthSchemeEnrolment+" "+accepted.EnrolmentCode)
+				return enrols(t, door, identityhttp.AuthSchemeEnrolment+" "+accepted.EnrolmentCode)
 			},
 		},
 		{name: "a sign-in code", kind: codeKind, digest: magiclink.HashAuthCode(code), spent: true,
@@ -550,7 +528,6 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 			},
 			ends: func(id string) []string {
 				return []string{
-					rendered("mutation", "revokePasskeyIdentity", map[string]any{"identityId": id}),
 					// a count that no later use of the passkey reaches
 					rendered("mutation", "recordPasskeyAssertion", with(with(with(inThePasskey, "identityId", id), "lastUsedAt", soon), "signCount", 1<<30)),
 					change(id, map[string]any{"active": false}),
@@ -580,6 +557,34 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 			opens: func(t *testing.T) string {
 				status, body := postToNode(t, door, "/auth/badge/grant", "Bearer "+n.writer.first, identityhttp.BadgeGrantRequest{BadgeId: number})
 				return signsIn(t, status, body)
+			},
+		},
+		{name: "a recovery key", kind: signInKind, digest: recoveryHash,
+			has: func(t *testing.T) {
+				require.NoError(t, recoveries.Create(system, "kept-key", whose.user, aHash, "chosen", "", ""))
+			},
+			puts: func(id, person string) []string {
+				return []string{
+					rendered("mutation", "createRecoveryKeyIdentity", with(with(with(inTheKey(person), "identityId", id), "userId", person), "label", "chosen")),
+					credential(id, person, "recovery_key", inTheKey(person)),
+					change(kept+"key", map[string]any{"credentials": inTheKey(person)}),
+				}
+			},
+			makes: func(t *testing.T, id string) {
+				require.NoError(t, recoveries.Create(system, id, whose.user, recoveryHash, "chosen", "", ""))
+			},
+			ends: func(id string) []string {
+				return []string{
+					rendered("mutation", "deactivateRecoveryKey", map[string]any{"identityId": id}),
+					change(id, map[string]any{"active": false}),
+				}
+			},
+			opens: func(t *testing.T) string { // while they have another way in, it waits for a day
+				presented := identityhttp.AuthSchemeRecovery + " " + recovery
+				if whom := enrols(t, door, presented); whom != "" {
+					return "at once " + whom
+				}
+				return enrols(t, aDayLater, presented)
 			},
 		},
 	}

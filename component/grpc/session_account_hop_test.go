@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -66,6 +67,10 @@ func newHopReplica(t *testing.T, ctx context.Context, id string, nt node.NodeTyp
 	pm := node.NewPeerManager(ident, hopLogger())
 	bridge := node.NewEventBridge(ident, bus, pm, hopLogger())
 	server := node.NewNodeServer(ident, pm, hopLogger())
+	// Who may link with a node is not what this file is about.
+	server.SetAuthInterceptor(func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, stream)
+	})
 	pm.Start(ctx)
 	bridge.Start(ctx)
 	server.Start(ctx)

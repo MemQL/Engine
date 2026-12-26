@@ -22,6 +22,9 @@ type OwnerInvitation struct {
 // never handed an invitation.
 type OwnerInvitationDelivery func(context.Context, OwnerInvitation) error
 
+// ownerRoles are the two owner roles, by what they own.
+var ownerRoles = map[string]string{"organization": "Organization Owner", "instance": "Instance Owner"}
+
 // OwnershipDelivery delivers a single role handoff to the installer's own
 // origin. The invitation grants no session and requires a passkey ceremony.
 //
@@ -55,7 +58,7 @@ func OwnershipDelivery(cfg identity.Config, signIn Sender, adapter OwnerInvitati
 		send = func(ctx context.Context, in OwnerInvitation) error { return claims.deliver(ctx, in.To, text(in)) }
 	}
 	return func(ctx context.Context, address, scope, key string) error {
-		role := map[string]string{"organization": "Organization Owner", "instance": "Instance Owner"}[scope]
+		role := ownerRoles[scope]
 		if !mailbox(address) || !linkPart.MatchString(key) || role == "" {
 			return errOwnerMail
 		}

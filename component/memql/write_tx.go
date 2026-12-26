@@ -13,7 +13,7 @@ import (
 // runInWriteTx runs fn inside one database transaction, handing it a
 // store bound to that transaction.
 //
-// Used for writes carrying a row-version fence and for writes that owe an
+// Used for writes carrying a fence (fencedWrite) and for writes that owe an
 // account change record. Other writes keep the single-statement path, which
 // is why this takes a closure instead of executeWrite being restructured
 // around a transaction it usually does not need.
@@ -22,7 +22,7 @@ func (e *MemQLEngine) runInWriteTx(ctx context.Context, fn func(store memorynode
 	if db == nil {
 		return fmt.Errorf("memory engine database not configured")
 	}
-	fenced := len(rowVersionFences(ctx)) > 0
+	caller, fenced := ctx, fencedWrite(ctx)
 	if fenced {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
@@ -36,6 +36,9 @@ func (e *MemQLEngine) runInWriteTx(ctx context.Context, fn func(store memorynode
 				return err
 			}
 		}
+		if err := e.checkWayInFence(ctx, caller, tx); err != nil {
+			return err
+		}
 		if err := e.checkRowVersionFences(ctx, tx); err != nil {
 			return err
 		}
@@ -45,4 +48,11 @@ func (e *MemQLEngine) runInWriteTx(ctx context.Context, fn func(store memorynode
 		// interface, and RunInTx only ever calls this with a live one.
 		return fn(&bunStore{db: tx})
 	})
+}
+
+// fencedWrite reports whether a write is stored only while something still holds: the version
+// of a row (ContextWithRowVersionFence), or that a way in may be there (ContextWithWayInFence).
+func fencedWrite(ctx context.Context) bool {
+	_, wayIn := wayInFenceOf(ctx)
+	return wayIn || len(rowVersionFences(ctx)) > 0
 }

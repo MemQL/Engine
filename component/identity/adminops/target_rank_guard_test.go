@@ -29,7 +29,7 @@ import (
 // themselves, and otherwise the caller must STRICTLY outrank the target.
 
 // rankGuardEngine answers the target read with a person of a chosen role, and
-// the token and session reads with one that person owns. Its answers about client
+// the token, badge and session reads with one that person owns. Its answers about client
 // accounts pass unless a case sets them (client_person_guard_test.go), so a
 // case here is decided by rank and reaches the write when rank admits it.
 type rankGuardEngine struct {
@@ -61,6 +61,12 @@ func (e *rankGuardEngine) Execute(_ context.Context, q string) (*memqlengine.Exe
 		return node("v1:identity:identity:pat", map[string]*structpb.Value{
 			"userId": structpb.NewStringValue(id),
 			"label":  structpb.NewStringValue("ci"),
+			"active": structpb.NewBoolValue(true),
+		})
+	case strings.Contains(q, "badgeById("):
+		return node("v1:identity:identity:badge", map[string]*structpb.Value{
+			"userId": structpb.NewStringValue(id),
+			"label":  structpb.NewStringValue("floor"),
 			"active": structpb.NewBoolValue(true),
 		})
 	case strings.Contains(q, "authSessionByIdSystem("):

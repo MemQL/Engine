@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -138,8 +139,11 @@ func (*EventBridge) Order() int {
 // So each node publishes an event once and relays it a bounded number of
 // times -- in practice once -- and there is no loop to prevent: a node that
 // already relayed a copy at least as short does nothing with this one.
+//
+// The sign-in node takes only what it needs (hearsTopic), whoever sends it
+// more, and relays nothing.
 func (eb *EventBridge) ReceiveForward(evt *nodev1.EventForward, fromNodeId string) {
-	if evt == nil {
+	if evt == nil || !hearsTopic(eb.identity.Type, evt.GetTopic()) {
 		return
 	}
 
@@ -187,8 +191,12 @@ func (eb *EventBridge) ReceiveForward(evt *nodev1.EventForward, fromNodeId strin
 // relay passes an arrived event on to this node's other peers, one link
 // further along: every event participant except the peer it came from and
 // the node it originated on. hops is how far the arriving copy travelled; a
-// copy that has already travelled meshMaxHops goes no further.
+// copy that has already travelled meshMaxHops goes no further. The sign-in node
+// is no way between two others, so it passes nothing on.
 func (eb *EventBridge) relay(evt *nodev1.EventForward, hops int32, fromNodeId string) {
+	if !takesMeshEvents(eb.identity.Type) {
+		return
+	}
 	if hops >= meshMaxHops {
 		eb.stats.hopLimited.Add(1)
 		metrics.MeshEvent(metrics.MeshHopLimited, 1)
@@ -295,7 +303,7 @@ func (eb *EventBridge) onLocalEvent(event events.Event) {
 func (eb *EventBridge) sendToPeers(forward *nodev1.EventForward, decision routingDecision, exclude ...string) int {
 	var targets []*PeerEntry
 	if decision.Broadcast {
-		targets = meshEventParticipants(eb.peerManager.AllPeers())
+		targets = meshEventParticipants(eb.peerManager.AllPeers(), forward.GetTopic())
 	} else {
 		targets = eb.peerManager.ByType(decision.TargetType)
 	}
@@ -370,9 +378,9 @@ func (eb *EventBridge) cleanup() {
 // links, and what it has done with broadcast events since it started. The
 // node's own v1:cluster:node row carries it, refreshed by the self heartbeat.
 type MeshReport struct {
-	// Receives is false on a node that takes no mesh events by design --
-	// identity (meshEventParticipants) -- so a zero `heard` there is the
-	// design and not an island.
+	// Receives is false on a node that takes only a few mesh events by design
+	// -- identity (hearsTopic) -- so a low or zero `heard` there is the design
+	// and not an island.
 	Receives bool
 	// Since is when this process started counting.
 	Since time.Time
@@ -473,25 +481,44 @@ func causeFromProto(p *nodev1.EventCause) events.Cause {
 	}
 }
 
-// takesMeshEvents reports whether a node of this type RECEIVES mesh events.
-// Every node type does but identity -- the one predicate meshEventParticipants
-// and the delivery report both read, so the report cannot call identity an
-// island while the bridge keeps it out on purpose.
+// takesMeshEvents reports whether a node of this type takes part in the mesh:
+// it hears every event that the routing rules name, and passes it on. Every
+// node type does but identity, which hears a few (hearsTopic) and passes on
+// none. The bridge, the delivery report and the choice of a parent all read
+// this one predicate, so the report cannot call identity an island while the
+// bridge keeps the rest from it on purpose.
 func takesMeshEvents(t NodeType) bool {
 	return NodeType(strings.ToLower(strings.TrimSpace(string(t)))) != NodeTypeIdentity
 }
 
+// signInNodeHears are the events that the sign-in node takes from the others:
+// that an answer it keeps is out of date, and that a role or its rights
+// changed. It answers people's sign-ins by both. Only the result cache and the
+// role catalog listen to them, and no automation does, so none runs there for
+// what happened on another node.
+var signInNodeHears = []string{
+	"cache.invalidate.*",
+	"graph.node.created.v1:rbac:role",
+	"graph.node.updated.v1:rbac:role",
+	"graph.node.created.v1:rbac:capability",
+	"graph.node.updated.v1:rbac:capability",
+}
+
+// hearsTopic reports whether a node of this type takes an event of this topic
+// from the others. The sender asks it, and the receiver again.
+func hearsTopic(t NodeType, topic string) bool {
+	return takesMeshEvents(t) || slices.ContainsFunc(signInNodeHears, func(pattern string) bool { return events.Match(pattern, topic) })
+}
+
 // meshEventParticipants filters a broadcast target list down to the nodes that
-// take part in mesh event distribution (memql#3380).
+// hear an event of this topic (memql#3380).
 //
-// It exists because reachability and event membership stopped being the same
-// thing. The bff dials the identity node (isDialableType), which puts an
-// identity PeerEntry in the bff's peer table -- and a broadcast routing rule
-// (TargetType "") targets AllPeers. Without this filter, opening that route
-// would also start fanning every broadcast topic -- graph.node.*.v1:cluster:*,
-// cache.invalidate.* -- at the auth service, which republishes them on its
-// local bus and would fire its subscribers and automations on events it has
-// never seen before.
+// Reachability and event membership are not the same thing. The bff dials the
+// identity node (isDialableType), which puts an identity PeerEntry in the bff's
+// peer table -- and a broadcast routing rule (TargetType "") targets AllPeers.
+// Without this filter every broadcast topic would fan out at the auth service,
+// which would republish it on its local bus and run its subscribers and
+// automations for what happened on another node.
 //
 // IT FILTERS WHO RECEIVES, NOT WHO SENDS (memql#5338). Identity pushes its
 // OWN events down the streams the bffs opened to it -- which is what the
@@ -503,15 +530,15 @@ func takesMeshEvents(t NodeType) bool {
 // rather than an allow-list of participants: peer types arrive from a
 // NodeWelcome / PeerIntroduction over the wire and a gossiped sibling can carry
 // an empty NodeType, so an allow-list would silently stop forwarding to peers
-// it merely failed to recognise. Failing open for an unknown type preserves
-// today's behaviour exactly; only "identity" is dropped.
+// it merely failed to recognise. A peer of an unknown type gets every event,
+// and a sign-in node that is sent more than it takes drops it (ReceiveForward).
 //
 // Targeted (non-broadcast) rules need no filter: ByType is never asked for
 // identity, because no routing rule names it.
-func meshEventParticipants(peers []*PeerEntry) []*PeerEntry {
+func meshEventParticipants(peers []*PeerEntry, topic string) []*PeerEntry {
 	out := peers[:0:0]
 	for _, p := range peers {
-		if p != nil && p.Info != nil && !takesMeshEvents(NodeType(p.Info.NodeType)) {
+		if p != nil && p.Info != nil && !hearsTopic(NodeType(p.Info.NodeType), topic) {
 			continue
 		}
 		out = append(out, p)

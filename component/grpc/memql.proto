@@ -1436,7 +1436,9 @@ message RevokeEnrolmentLinkRequest {
 //
 // It is also the response to a suspected leak, which is why the operation is
 // available to a signed-in owner rather than only inside the pod: the person
-// who needs it most urgently is the one who can still sign in.
+// who needs it most urgently is the one who can still sign in. Whoever has a
+// passkey asks for a key of their own within five minutes of signing in, as for
+// a link of their own (IssueEnrolmentLinkRequest).
 //
 // The predecessor is DEACTIVATED, not deleted, and rotated_from on the new row
 // records the lineage -- so an operator can follow the chain of custody

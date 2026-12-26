@@ -66,10 +66,15 @@ type passkeyLoginEngine struct {
 	// return an error, so the best-effort paths can be proved best-effort
 	// rather than assumed.
 	failMutationsMatching string
+	// unread is what a read of a passkey fails with, or nil.
+	unread error
 }
 
 func (e *passkeyLoginEngine) Execute(ctx context.Context, query string) (*memqlengine.ExecuteResult, error) {
 	trimmed := strings.TrimSpace(query)
+	if e.unread != nil && strings.Contains(query, "passkeyByCredentialId") {
+		return nil, e.unread
+	}
 	if e.failMutationsMatching != "" && strings.Contains(query, e.failMutationsMatching) {
 		e.mutations = append(e.mutations, query)
 		return nil, errors.New("stub engine: mutation refused")
@@ -499,6 +504,36 @@ func TestHandleWebAuthnLoginFinish_RejectsARevokedCredential(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, rec.Code, "body=%s", rec.Body.String())
 	require.Equal(t, "assertion_rejected", decodeLoginFinish(t, rec).ErrorCode)
 	require.Nil(t, engine.authCode)
+}
+
+// A passkey that could not be read is neither somebody's nor nobody's. Whoever
+// touched it is told to try again, on a sign-in and on a page that asks for a
+// touch, and what the read failed with stays in the log.
+func TestHandleWebAuthnLoginFinish_APasskeyThatCouldNotBeReadIsToldToTryAgain(t *testing.T) {
+	for name, begin := range map[string]WebAuthnLoginBeginRequest{
+		"a sign-in for a client": pkceBeginRequest(),
+		"a sign-in on the shell": {FirstParty: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newHTTPSoftwareAuthenticator(t)
+			s, engine := newPasskeyLoginServer(t, loginPasskeyRow(a, passkeyTestUserId, 0, true))
+			trail := &recordingAudit{}
+			s.Audit = trail
+			engine.unread = errors.New("stub engine: no connection")
+
+			a.signCount = 1
+			rec := runPasskeyLogin(t, s, a, passkeyTestUserId, begin)
+
+			require.Equal(t, http.StatusServiceUnavailable, rec.Code, "body=%s", rec.Body.String())
+			require.Equal(t, "lookup_failed", decodeLoginFinish(t, rec).ErrorCode)
+			require.NotContains(t, rec.Body.String(), "no connection")
+			require.Nil(t, engine.authCode)
+			denied := trail.events[len(trail.events)-1]
+			require.Equal(t, "passkey_login_denied", denied.Action)
+			require.Equal(t, identity.AuditOutcomeFailure, denied.Outcome)
+			require.Equal(t, "lookup_failed", denied.FailureReason)
+		})
+	}
 }
 
 // lastUsedAt (plus the counter and the current backup state) is stamped

@@ -93,8 +93,13 @@ import (
 // names the counter at which it is over (over_at_epoch): showing the address
 // raises the counter to it (component/memql, address_shown.go).
 //
-// The other machine classes (service_account, node), a badge grant, a role-test
-// token and a PAT have no session row and carry no counter either. On the nodes
+// A personal token (SourcePAT) acts for its person too, and has a row of its own,
+// which says whether somebody ended it. It has no hour of its own at which it ends.
+// It stands while that row is active and its person is. It carries no counter, so
+// another role is found as it is for an app's run.
+//
+// The other machine classes (service_account, node), a badge grant and a role-test
+// token have no session row and carry no counter either. On the nodes
 // this verifier guards they pass untouched, bounded by their own short lifetimes
 // and by the interceptors that pin each class to its surfaces.
 //
@@ -124,6 +129,9 @@ var (
 	// last changed (its revocation_epoch is behind the row's). The wire text
 	// goes with the code that clients know it by, token_revoked (StandingCode).
 	ErrTokenSuperseded = errors.New("token revoked")
+	// ErrPersonalTokenEnded: somebody ended the personal token, or no row has
+	// its id.
+	ErrPersonalTokenEnded = errors.New("personal token ended")
 	// ErrTokenExpired: the token has ended, TokenLeeway allowed for. A stream
 	// that lasts as long as its token ends with this
 	// (component/grpc/stream_standing.go). VerifyBearer refuses such a token in
@@ -150,7 +158,8 @@ func (e *StandingUnavailableError) Unwrap() error { return e.Err }
 func StandingRefused(err error) bool {
 	return errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrSessionUnknown) ||
 		errors.Is(err, ErrPersonInactive) || errors.Is(err, ErrTokenSuperseded) ||
-		errors.Is(err, ErrTokenExpired) || errors.Is(err, identity.ErrNotAPersonsSession)
+		errors.Is(err, ErrPersonalTokenEnded) || errors.Is(err, ErrTokenExpired) ||
+		errors.Is(err, identity.ErrNotAPersonsSession)
 }
 
 // StandingFailed reports whether err is what a check says of a credential that may not be
@@ -161,8 +170,8 @@ func StandingFailed(err error) bool {
 	return StandingRefused(err) || errors.Is(err, ErrStandingNotConfigured) || errors.As(err, &unavailable)
 }
 
-// StandingSource is the two reads the decision is made from. *identity.Store
-// provides both (component/identity/session_standing.go); the methods return
+// StandingSource is the reads the decision is made from. *identity.Store
+// provides them (component/identity/session_standing.go); the methods return
 // plain values so that package does not have to import this one.
 type StandingSource interface {
 	// SessionRevocation reports the session row with this id. found is false
@@ -171,6 +180,9 @@ type StandingSource interface {
 	// PersonStanding reports whether an active person has this id, and their
 	// current revocation counter.
 	PersonStanding(ctx context.Context, userId string) (active bool, epoch int64, err error)
+	// PersonalTokenStands reports whether the personal token whose row has this
+	// id is there and nobody has ended it.
+	PersonalTokenStands(ctx context.Context, tokenId string) (bool, error)
 }
 
 // StandingChecker is what a seam that admits credentials is built with.
@@ -196,9 +208,8 @@ type SessionStanding struct {
 	Source StandingSource
 }
 
-// CheckStanding applies the decision to a verified credential. One that
-// carries no session (CarriesSession) and runs for nobody (runsForAPerson)
-// passes: see "Which credentials it covers" above.
+// CheckStanding applies the decision to a verified credential. One that acts
+// for nobody (actsForAPerson) passes: see "Which credentials it covers" above.
 func (s SessionStanding) CheckStanding(ctx context.Context, vc *VerifiedClaims) error {
 	if vc == nil {
 		return &StandingUnavailableError{Err: errors.New("no verified claims")}
@@ -212,8 +223,27 @@ func (s SessionStanding) CheckStanding(ctx context.Context, vc *VerifiedClaims) 
 			return ErrTokenSuperseded
 		}
 		return err
+	case isPersonalToken(vc):
+		return s.checkPersonalToken(ctx, vc)
 	}
 	return nil
+}
+
+// checkPersonalToken is Check for a personal token: its own row first, and then
+// its person's.
+func (s SessionStanding) checkPersonalToken(ctx context.Context, vc *VerifiedClaims) error {
+	if s.Source == nil {
+		return &StandingUnavailableError{Err: errors.New("no standing source")}
+	}
+	stands, err := s.Source.PersonalTokenStands(ctx, vc.PATID)
+	if err != nil {
+		return &StandingUnavailableError{Err: err}
+	}
+	if !stands {
+		return ErrPersonalTokenEnded
+	}
+	_, err = s.activePerson(ctx, vc.UserId)
+	return err
 }
 
 // Check is the decision itself.
@@ -284,6 +314,25 @@ func runsForAPerson(vc *VerifiedClaims) bool {
 	return vc != nil && vc.Source == SourceJWT && vc.Class == ClassAppSession
 }
 
+// isPersonalToken reports whether vc is a personal token, which names its person
+// and the row that says whether it was ended.
+func isPersonalToken(vc *VerifiedClaims) bool {
+	return vc != nil && vc.Source == SourcePAT
+}
+
+// actsForAPerson reports whether vc is a credential that the standing check
+// reads rows for.
+func actsForAPerson(vc *VerifiedClaims) bool {
+	return CarriesSession(vc) || runsForAPerson(vc) || isPersonalToken(vc)
+}
+
+// HasNoCounter reports whether vc acts for a person and does not say at which
+// counter it was made. Another role of theirs does not show in the check then,
+// and whoever acts under a role that it read before compares the two.
+func HasNoCounter(vc *VerifiedClaims) bool {
+	return runsForAPerson(vc) || isPersonalToken(vc)
+}
+
 // StandingUnchecked admits every credential without reading anything.
 //
 // It exists so that leaving the check out is something a caller WRITES. A
@@ -305,7 +354,7 @@ func (uncheckedStanding) CheckStanding(context.Context, *VerifiedClaims) error {
 // act for no person are unaffected either way.
 func checkStanding(ctx context.Context, checker StandingChecker, vc *VerifiedClaims) error {
 	if checker == nil {
-		if CarriesSession(vc) || runsForAPerson(vc) {
+		if actsForAPerson(vc) {
 			return ErrStandingNotConfigured
 		}
 		return nil
@@ -375,7 +424,7 @@ func StandingCode(err error) string {
 		return "session_not_found"
 	case errors.Is(err, ErrPersonInactive):
 		return "account_not_active"
-	case errors.Is(err, ErrTokenSuperseded):
+	case errors.Is(err, ErrTokenSuperseded), errors.Is(err, ErrPersonalTokenEnded):
 		return "token_revoked"
 	case errors.Is(err, ErrTokenExpired):
 		return "invalid_token"
@@ -392,7 +441,7 @@ func StandingCode(err error) string {
 // happened to its session tells an attacker nothing a forgery could use and
 // tells the person holding it what to do next.
 func standingWireMessage(err error) string {
-	for _, known := range []error{ErrSessionRevoked, ErrSessionUnknown, ErrPersonInactive, ErrTokenSuperseded, ErrTokenExpired, identity.ErrNotAPersonsSession} {
+	for _, known := range []error{ErrSessionRevoked, ErrSessionUnknown, ErrPersonInactive, ErrTokenSuperseded, ErrPersonalTokenEnded, ErrTokenExpired, identity.ErrNotAPersonsSession} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -410,7 +459,7 @@ func standingRejectLabels(err error) (reason, code string) {
 		return metrics.ReasonSessionUnknown, metrics.CodeUnauthenticated
 	case errors.Is(err, ErrPersonInactive):
 		return metrics.ReasonPersonInactive, metrics.CodeUnauthenticated
-	case errors.Is(err, ErrTokenSuperseded):
+	case errors.Is(err, ErrTokenSuperseded), errors.Is(err, ErrPersonalTokenEnded):
 		return metrics.ReasonTokenRevoked, metrics.CodeUnauthenticated
 	case errors.Is(err, ErrTokenExpired):
 		return metrics.ReasonInvalidToken, metrics.CodeUnauthenticated

@@ -153,6 +153,33 @@ func (s graphGrantSource) GroupsBinding(ctx context.Context, subject auth.Subjec
 	return binding
 }
 
+var _ auth.DenialBindingSource = graphGrantSource{}
+
+// DenialsBind implements auth.DenialBindingSource: whether what was denied takes part in a
+// decision about this subject.
+//
+// WHOEVER OWNS THE INSTANCE IS DENIED NOTHING ON IT OR IN THE ORGANIZATION once that has an
+// owner of its own. Its managers go by the places that people have in it when they put
+// somebody in one of its groups, and the Instance Owner may have any place there or none. So
+// what was denied to such a group would bind them, and they could not lift it, because a
+// right that is denied to somebody is not theirs to give. While one person has both owner
+// roles the ranks of the instance keep a denial from its owner (integrations/rbac/grants.go).
+//
+// The role is the one on the call: with a badge nobody owns the instance. Inside a client
+// account a denial binds its owner as it binds anybody there.
+//
+// A FAILED READ LETS THE DENIAL BIND, and is noted.
+//
+// Test: TestNothingThatWasDeniedBindsWhoeverOwnsTheInstance.
+func (s graphGrantSource) DenialsBind(ctx context.Context, subject auth.Subject) bool {
+	if s.engine == nil || !strings.EqualFold(strings.TrimSpace(string(subject.Role)), string(auth.RoleOwner)) ||
+		subject.Account != "" && BareShortId(subject.Account) != primaryAccountBareId() {
+		return true
+	}
+	account, err := s.engine.primaryAccountRow(ctx)
+	return err != nil || !boolFromAny(account["separateOwnership"])
+}
+
 // storedPrimaryStaff reports whether the person's own row says primary staff:
 // an active user whose stored role is unscoped and at admin rank or above. Once
 // per request per person when the account scope memo is installed, and correct

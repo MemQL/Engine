@@ -135,9 +135,11 @@ func (a *App) integrationsIdentity() {
 	invitations := os.Getenv("MEMQL_IDENTITY_FIRST_OWNER")
 	// Only the named mail adapter is initialized here. Identity never runs
 	// application routes or the general app background services. Writing owner
-	// invitations is an adapter's choice, asked about only where they are on.
+	// invitations is an adapter's choice, asked about only where they are on,
+	// and so are other letters to an owner, which every instance has.
 	var send magiclink.Delivery
 	var invite magiclink.OwnerInvitationDelivery
+	var letters magiclink.OwnerLetterDelivery
 	if name := os.Getenv("MEMQL_IDENTITY_BROWSER_PROVIDER"); name != "" {
 		provider := a.engine.IntegrationByName(name)
 		adapter, ok := provider.(interface {
@@ -152,6 +154,11 @@ func (a *App) integrationsIdentity() {
 			OwnerInvitationDelivery(*Wiring) (magiclink.OwnerInvitationDelivery, error)
 		}); ok && err == nil && invitations != "" {
 			invite, err = inviter.OwnerInvitationDelivery(w)
+		}
+		if writer, ok := provider.(interface {
+			OwnerLetterDelivery(*Wiring) (magiclink.OwnerLetterDelivery, error)
+		}); ok && err == nil {
+			letters, err = writer.OwnerLetterDelivery(w)
 		}
 		w.done = true
 		if err != nil || send == nil {
@@ -194,6 +201,10 @@ func (a *App) integrationsIdentity() {
 		first = &httpidentity.FirstOwner{Origin: cfg.ShellOrigin(), Send: verify, Ownership: roles}
 	default:
 		a.fatal("unknown owner setup mode")
+	}
+	recoveryLetters, err := magiclink.RecoveryLetters(cfg, signIn, letters)
+	if err != nil {
+		a.fatal("the mailbox for letters to an owner is not configured right", "error", err)
 	}
 	// Ordinary sign-in never receives the operator's delivery credentials.
 	mlIssuer := &magiclink.Issuer{
@@ -295,6 +306,8 @@ func (a *App) integrationsIdentity() {
 		// The owner exists from this moment, so the recovery-key invariant is
 		// evaluated now rather than at the next start.
 		OnOwnerClaimed: func(ctx context.Context) { a.ensureOwnerRecoveryKey(ctx, store) },
+		// Whoever has to hear that a recovery key waits is written to.
+		RecoveryLetters: recoveryLetters,
 		// The standing read's access revision, resolved by this node's engine,
 		// which puts grant resolution in place when it starts.
 		Access: a.engine,

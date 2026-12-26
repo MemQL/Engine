@@ -1,30 +1,32 @@
 package http
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
+	"github.com/MemQL/Engine/component/identity/webauthn"
+	memqlengine "github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/core/publicerror"
 )
 
-// webauthn_recovery.go -- the `Authorization: Recovery` arm (memql#3968).
+// webauthn_recovery.go -- the `Authorization: Recovery` arm.
 //
-// NO NEW CEREMONY CODE, AND THAT IS THE DESIGN RATHER THAN AN ECONOMY. What a
-// recovery key authorizes is EXACTLY what an enrolment token authorizes --
-// register a passkey as one named user -- so it resolves to the same
-// passkeyEnroller, runs through the same begin/finish handlers, the same
-// challenge store, the same per-IP limiter and the same attestation
-// verification. A second ceremony would be a second place for the WebAuthn
-// rules to drift, on the surface where drift is least visible.
+// Whoever brings a recovery key registers a passkey as the one person that the key names. It
+// is the ceremony of an enrolment token: the same begin and finish, the same challenges, the
+// same limit for each address and the same check of what the device answers.
 //
-// What differs is only WHICH USER the ceremony is for, and WHETHER THE SERVER
-// IS WILLING -- the two things below.
+// THE PERSON COMES FROM THE ROW OF THE KEY, and never from the request. So a key that leaked
+// can only ever sign in the one person it was made for.
 //
-// THE OWNER COMES FROM THE ROW, NEVER FROM A CALLER ARGUMENT. A leaked key can
-// therefore only ever add a credential to the one account it was minted for.
-// The same property the enrolment arm has, and for the same reason.
+// WHEN IT OPENS IS THE ENGINE'S TO SAY (component/memql, recovery_key_use.go): at once for
+// somebody with no way in left, and a day after it was asked for otherwise. Begin asks, and is
+// where the day begins. Finish spends the key, and by then the engine asks everything again.
 
 // AuthSchemeRecovery is the Authorization scheme an owner recovery key
 // presents itself under: `Authorization: Recovery mql_rec_<...>`.
@@ -37,8 +39,7 @@ import (
 // this scheme exists.
 const AuthSchemeRecovery = "Recovery"
 
-// requireRecoveryKey validates a presented recovery key and applies the
-// break-glass gate.
+// requireRecoveryKey resolves a presented recovery key to its row and its person.
 //
 // Every rejection is audited with its own reason and answered with its own
 // error code, matching requireEnrolmentToken: the codes are what the /recover
@@ -91,34 +92,101 @@ func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deni
 	if !s.requireActivePerson(w, r, deniedAction, owner, recoveryTargetId(row)) {
 		return passkeyEnroller{}, false
 	}
-
-	// THE BREAK-GLASS GATE (memql#3967). Redemption is refused whenever the
-	// bound owner still holds a usable sign-in route, because a key redeemable
-	// while an ordinary login works is not a break-glass credential -- it is a
-	// second password for the account, and a permanent one.
-	//
-	// FAIL CLOSED on an error. HasSignInRoute returns (bool, error) precisely
-	// so this branch exists: an unknown answer must refuse, since allowing on
-	// "I could not tell" is exactly the state an attacker who can disrupt a
-	// database read would want.
-	hasRoute, err := s.Store.HasSignInRoute(r.Context(), owner)
-	if err != nil {
-		s.auditPasskey(r, deniedAction, owner, recoveryTargetId(row), identity.AuditOutcomeFailure,
-			"recovery_route_check_failed", nil)
-		s.writeCodedError(w, r, http.StatusInternalServerError, "lookup_failed", "could not determine whether this account still has a sign-in route; refusing",
-			"event", "recovery: sign-in route check failed", "error", err.Error())
-		return passkeyEnroller{}, false
-	}
-	if hasRoute {
-		s.auditPasskey(r, deniedAction, owner, recoveryTargetId(row), identity.AuditOutcomeBlocked,
-			"recovery_owner_still_has_sign_in_route", nil)
-		s.writeCodedError(w, r, http.StatusForbidden, "recovery_not_needed", "this account can still sign in normally, so the recovery key is refused. "+
-			"Sign in and add a passkey from your device settings; the recovery key stays "+
-			"unspent for when it is genuinely needed.")
-		return passkeyEnroller{}, false
-	}
-
 	return passkeyEnroller{UserId: owner, Recovery: row}, true
+}
+
+// recoveryUse is the use of a key by a request.
+func (s *Server) recoveryUse(r *http.Request, key *recoverykey.Row) memqlengine.RecoveryKeyUse {
+	return memqlengine.RecoveryKeyUse{KeyID: key.ID, Ways: s.waysIn(), Now: s.now(), SourceIP: clientIP(r), UserAgent: r.UserAgent()}
+}
+
+// recoveryWaitsResponse is what whoever brings a key is told while it does not open: when it
+// will, and when a sign-in called an earlier request off, if one did.
+type recoveryWaitsResponse struct {
+	codedErrorResponse
+	OpensAt     string `json:"opensAt"`
+	CalledOffAt string `json:"calledOffAt,omitempty"`
+}
+
+// requireRecoveryOpen asks whether the key opens. When it does not, the day that it waits has
+// begun, now or before, and the answer says when it is over.
+func (s *Server) requireRecoveryOpen(w http.ResponseWriter, r *http.Request, enroller passkeyEnroller) bool {
+	const denied = "passkey_registration_challenge_denied"
+	// Whoever asked may close the page. The day has begun all the same.
+	r, cancel := toItsEnd(r)
+	defer cancel()
+	asked, err := s.Store.AskToUseRecoveryKey(r.Context(), s.recoveryUse(r, enroller.Recovery))
+	if err != nil {
+		s.refuseRecovery(w, r, denied, enroller, "lookup_failed", err)
+		return false
+	}
+	if asked.Opens {
+		return true
+	}
+	s.tellOfRecovery(r.Context(), asked)
+	refusal := memqlengine.ErrRecoveryWaits
+	answer := recoveryWaitsResponse{OpensAt: timeShown(asked.OpensAt)}
+	if !asked.CalledOffAt.IsZero() {
+		answer.CalledOffAt = timeShown(asked.CalledOffAt)
+	}
+	s.auditPasskey(r, denied, enroller.UserId, recoveryTargetId(enroller.Recovery), identity.AuditOutcomeBlocked, refusal.Code, map[string]any{"opensAt": answer.OpensAt})
+	answer.codedErrorResponse = codedErrorResponse{Error: publicerror.Message, ErrorCode: refusal.Code,
+		ErrorId: s.recordFailure(r, http.StatusForbidden, refusal.Code, refusal.Sentence)}
+	writeJSON(w, http.StatusForbidden, answer)
+	return false
+}
+
+// tellOfRecovery writes to whoever has to hear that a day has begun: the person of the key and
+// the owners. Whoever brought the key does not wait for the letters, and the day does not
+// either: each is tried once, and a screen says the same for as long as the key waits
+// (component/memql, recoveryNews).
+func (s *Server) tellOfRecovery(ctx context.Context, asked memqlengine.RecoveryKeyAsked) {
+	if s.RecoveryLetters == nil {
+		return
+	}
+	for _, reader := range asked.Tell {
+		letter := magiclink.RecoveryLetter{To: reader.Address, Own: reader.Own, Owns: asked.Owns, OpensAt: asked.OpensAt}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+			defer cancel()
+			if err := s.RecoveryLetters(ctx, letter); err != nil {
+				s.logErr("recovery: a letter about a key that waits was not sent; a screen says so all the same", err)
+			}
+		}()
+	}
+}
+
+// refuseRecovery answers a key that the engine did not take, and writes why. failed is the code
+// when it could not say: then nothing was changed, and whoever asked tries again.
+func (s *Server) refuseRecovery(w http.ResponseWriter, r *http.Request, denied string, enroller passkeyEnroller, failed string, err error) {
+	var refusal *memqlengine.BuiltinRefusal
+	if !errors.As(err, &refusal) {
+		s.auditPasskey(r, denied, enroller.UserId, recoveryTargetId(enroller.Recovery), identity.AuditOutcomeFailure, "recovery_"+failed, nil)
+		w.Header().Set("Retry-After", "1")
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, failed, "whether the recovery key opens could not be read or stored; try again",
+			"event", "recovery: the engine could not say", "error", err.Error())
+		return
+	}
+	status := http.StatusForbidden
+	if refusal.Code == memqlengine.ErrRecoveryKeySpent.Code {
+		status = http.StatusConflict
+	}
+	s.auditPasskey(r, denied, enroller.UserId, recoveryTargetId(enroller.Recovery), identity.AuditOutcomeBlocked, refusal.Code, nil)
+	s.writeCodedError(w, r, status, refusal.Code, refusal.Sentence)
+}
+
+// useRecoveryKey spends the key for the passkey that the device made, and ends all that was
+// its person's before. The key's successor is made afterwards, and nobody is told its text.
+func (s *Server) useRecoveryKey(w http.ResponseWriter, r *http.Request, enroller passkeyEnroller, passkeyId, label string, cred *webauthn.RegisteredCredential) bool {
+	if err := s.Store.UseRecoveryKey(r.Context(), s.recoveryUse(r, enroller.Recovery), memqlengine.NewPasskey{
+		ID: passkeyId, Label: label, CredentialID: cred.CredentialId, PublicKey: cred.PublicKey, SignCount: cred.SignCount, AAGUID: cred.AAGUID,
+		Transports: cred.Transports, BackupEligible: cred.BackupEligible, BackupState: cred.BackupState,
+	}); err != nil {
+		s.refuseRecovery(w, r, "passkey_registration_denied", enroller, "persist_failed", err)
+		return false
+	}
+	s.succeedRecoveryKey(r, enroller)
+	return true
 }
 
 // recoveryRejectionCode maps a rejection state onto an HTTP status and the
@@ -163,66 +231,34 @@ func recoveryTargetId(row *recoverykey.Row) string {
 	return recoverykey.CanonicalId(row.ID)
 }
 
-// spendRecoveryKey stamps the redemption and deactivates the row, then mints
-// the successor.
+// succeedRecoveryKey makes the key that takes the place of a spent one. The text of it goes to
+// nobody: an operator has one made and shown with `memql-owner recovery-key`.
 //
-// SPEND BEFORE PERSIST, exactly as the enrolment arm consumes before it
-// persists, and for the same reason: a spend that fails after the credential
-// landed leaves a LIVE recovery key that has already produced a passkey, which
-// is a replay window on the highest-value credential in the cluster.
-// Inverting it means a persist error after the stamp burns the key and
-// registers nothing -- recoverable, in the direction that does not leave a
-// spent credential usable.
-//
-// THE SUCCESSOR IS BEST-EFFORT AND THE REDEMPTION IS NOT. If minting the
-// replacement fails, the redemption still stands: the operator is getting
-// their passkey, which is what they came for. The invariant mints the
-// successor on the identity node's next start anyway (memql#3965), so the
-// failure costs a window rather than the route. Refusing the whole redemption
-// over it would be strictly worse -- it would deny recovery to somebody who is
-// locked out, in order to preserve a future recovery they cannot use yet.
-func (s *Server) spendRecoveryKey(r *http.Request, row *recoverykey.Row, sourceIP string) error {
-	// The system CREDENTIAL actor, not the service actor. `recovery_key` is a
-	// machineCredentialIdentityType, so the memql#2513 guard admits these
-	// writes only from role=="system" or a "system:"-prefixed actor.
-	// ContextWithSystemActor is neither -- it stamps role="owner" and an
-	// email, and ActorFromToken prefers email over subject, so the actor comes
-	// out as "system@identity.memql.local". Under it BOTH writes below were
-	// refused: the redemption never stamped, so a spent key stayed usable, and
-	// no successor was ever minted. Every sibling credential writer here
-	// (webauthn_register.go, node_bootstrap.go, badge_grant.go) uses
-	// the credential actor for the same reason.
-	//
-	// It also overrides rather than deferring, which matters here: r.Context()
-	// carries no authenticated user (this endpoint IS the authentication), but
-	// ContextWithSystemActor would return the context UNCHANGED if it ever
-	// did, silently attributing a credential write to whoever was signed in.
-	ctx := identity.ContextWithSystemCredentialActor(r.Context())
+// IT IS BEST-EFFORT AND THE USE IS NOT. The person has their passkey, which is what they came
+// for. A failure here costs no more than the time until the node starts again, when every owner
+// without a key gets one (recoverykey.EnsureForAllOwners).
+func (s *Server) succeedRecoveryKey(r *http.Request, enroller passkeyEnroller) {
+	_, hash, err := recoverykey.Mint()
+	if err != nil {
+		s.logErr("recovery: successor mint failed (entropy); the invariant will mint on next boot", err)
+		return
+	}
+	successorId, err := recoverykey.NewId()
+	if err != nil {
+		s.logErr("recovery: successor id failed; the invariant will mint on next boot", err)
+		return
+	}
+	// The system CREDENTIAL actor, as for every other key that is written here: the engine
+	// admits these writes from nobody else, and the request has no signed-in person.
 	store := &recoverykey.Store{Engine: s.Store.Engine, Logger: s.Logger}
-	if err := store.Redeem(ctx, row.ID, sourceIP, time.Now().UTC()); err != nil {
-		return err
-	}
-
-	// The successor's PLAINTEXT is discarded on the next line and that is the
-	// point: it goes to nobody, reaches no log, and is revealed only when an
-	// operator runs `memql recovery-key claim`.
-	_, hash, mintErr := recoverykey.Mint()
-	if mintErr != nil {
-		s.logErr("recovery: successor mint failed (entropy); the invariant will mint on next boot", mintErr)
-		return nil
-	}
-	successorId, idErr := recoverykey.NewId()
-	if idErr != nil {
-		s.logErr("recovery: successor id failed; the invariant will mint on next boot", idErr)
-		return nil
-	}
-	owner := strings.TrimSpace(row.BoundOwnerUserId)
-	if owner == "" {
-		owner = strings.TrimSpace(row.UserId)
-	}
-	if err := store.Create(ctx, successorId, owner, hash, "system:identity-svc",
-		recoverykey.CanonicalId(row.ID), recoverykey.DefaultLabel); err != nil {
+	if err := store.Create(identity.ContextWithSystemCredentialActor(r.Context()), successorId, enroller.UserId, hash, "system:identity-svc",
+		recoverykey.CanonicalId(enroller.Recovery.ID), recoverykey.DefaultLabel); err != nil {
 		s.logErr("recovery: successor create failed; the invariant will mint on next boot", err)
 	}
-	return nil
+}
+
+// callOffRecovery is asked by every sign-in of a person, before anything is made for it
+// (identity.Store.CallOffRecovery).
+func (s *Server) callOffRecovery(r *http.Request, person, passkey, how string) error {
+	return s.Store.CallOffRecovery(r.Context(), memqlengine.RecoverySignIn{Person: person, Passkey: passkey, How: how, Now: s.now(), SourceIP: clientIP(r), UserAgent: r.UserAgent()})
 }

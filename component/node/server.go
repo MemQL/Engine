@@ -47,19 +47,15 @@ type NodeServer struct {
 	peerManager *PeerManager
 	readyCh     chan struct{}
 	// authInterceptor is the class="node" JWT enforcement interceptor
-	// (#105). Wired at startup from the per-binary verifier;
-	// nil when the verifier isn't configured (single-node dev),
-	// which leaves NodeService.Stream unauthenticated -- the
-	// single-node binary doesn't open inter-node streams either way.
+	// (#105), wired at startup. Nil refuses every stream (prepareForRun).
 	authInterceptor grpc.StreamServerInterceptor
 }
 
 // SetAuthInterceptor installs the class="node" JWT enforcement
 // stream interceptor on NodeService.Stream. Call after construction
 // but BEFORE Start (the interceptor is read once at prepareForRun
-// when the gRPC server is created). Passing nil leaves the
-// interceptor unwired for single-node binaries. See
-// NodeClassStreamInterceptor + #105.
+// when the gRPC server is created). A server that is given none refuses
+// every stream. See NodeClassStreamInterceptor + #105.
 func (s *NodeServer) SetAuthInterceptor(i grpc.StreamServerInterceptor) {
 	if s == nil {
 		return
@@ -155,17 +151,15 @@ func (s *NodeServer) prepareForRun(ctx context.Context) (context.Context, contex
 		grpc.MaxRecvMsgSize(maxNodeMessageSize),
 		grpc.MaxSendMsgSize(maxNodeMessageSize),
 	}
+	// class="node" enforcement (#105). It stands in front of streams, and
+	// every method of this port is one.
+	authInterceptor := s.authInterceptor
+	if authInterceptor == nil {
+		authInterceptor = NodeClassStreamInterceptor(nil, s.logger)
+	}
 	// The drain gate runs FIRST, ahead of the auth chain: see
 	// drainGateStreamInterceptor.
-	interceptors := []grpc.StreamServerInterceptor{drainGateStreamInterceptor(s.peerManager)}
-	if s.authInterceptor != nil {
-		// class="node" enforcement (#105). When unset, the binary
-		// runs single-node mode (no inter-node traffic), so
-		// installing nothing is fine.
-		interceptors = append(interceptors, s.authInterceptor)
-		s.logger.Info("node server: auth interceptor enabled (class=node required)")
-	}
-	serverOpts = append(serverOpts, grpc.ChainStreamInterceptor(interceptors...))
+	serverOpts = append(serverOpts, grpc.ChainStreamInterceptor(drainGateStreamInterceptor(s.peerManager), authInterceptor))
 	s.grpcServer = grpc.NewServer(serverOpts...)
 
 	svc := &nodeService{

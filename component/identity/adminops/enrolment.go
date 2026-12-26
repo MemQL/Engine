@@ -22,9 +22,7 @@ package adminops
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -32,7 +30,6 @@ import (
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/enrolment"
-	"github.com/MemQL/Engine/component/memql"
 )
 
 // EnrolmentLink is the issue request.
@@ -117,35 +114,17 @@ func (s *Service) IssueEnrolmentLink(ctx context.Context, in EnrolmentLink) Resu
 			"identity admin: you cannot issue an enrolment link for "+user.PrimaryEmail+
 				" -- that account is not one your role may act on")
 	}
-	// Rank is the cluster's question. A client account's person is also that
-	// account's: the link opens every client account they are in.
+	// Rank is the cluster's question. The organization's owner is the Instance
+	// Owner's to let in, whatever their role on the instance, and a client account's
+	// person is also that account's: the link opens every client account they are in.
+	if refusal, refused := s.refuseOrganizationOwner(ctx, "enrolment_link_issued", act, user, detail); refused {
+		return refusal
+	}
 	if refusal, refused := s.refuseClientPerson(ctx, "enrolment_link_issued", act, user, detail); refused {
 		return refusal
 	}
-	// A link for YOURSELF adds a passkey to your own account, and is given out as
-	// one is added there: whoever has a passkey asks right after signing in with it
-	// or with a sign-in letter (identity.MayAddAnotherPasskey). The session is the
-	// one the transport verified (ContextWithSessionId, session_id.go).
-	if samePerson(user.ID, act.userID) {
-		if user.AddressNotShown {
-			// Whoever came by the link of an invitation gets none yet, however they signed in
-			// (component/memql, address_not_shown.go). They read that, and not to sign in again.
-			return s.finish(ctx, identity.AuditCategoryAdmin, "enrolment_link_issued", act, userID, user.PrimaryEmail, detail, "", memql.ErrOwnAddressNotShown)
-		}
-		err := (&identity.Store{Engine: s.Engine, Logger: s.Logger}).MayAddAnotherPasskey(ctx, user.ID, sessionIdFrom(ctx), s.Now(), 0)
-		if errors.Is(err, identity.ErrFreshSignInRequired) {
-			return s.refuse(ctx, CodePermissionDenied, "enrolment_link_issued", act, userID, user.PrimaryEmail, detail,
-				identity.AuditOutcomeBlocked, identity.FreshSignInRequiredCode, "identity admin: "+err.Error())
-		}
-		if err != nil {
-			if s.Logger != nil {
-				s.Logger.Warn("identity admin: the caller's session could not be checked; no enrolment link was issued",
-					slog.String("target", userID), slog.String("error", err.Error()))
-			}
-			return s.refuse(ctx, CodeUnavailable, "enrolment_link_issued", act, userID, user.PrimaryEmail, detail,
-				identity.AuditOutcomeFailure, "session_check_unavailable",
-				"identity admin: the session could not be checked just now; try again")
-		}
+	if refusal, refused := s.refuseStaleSignIn(ctx, "enrolment_link_issued", act, user, detail); refused {
+		return refusal
 	}
 
 	ttl := enrolment.ClampTTL(time.Duration(in.TTLSeconds) * time.Second)
@@ -168,7 +147,7 @@ func (s *Service) IssueEnrolmentLink(ctx context.Context, in EnrolmentLink) Resu
 	store := &enrolment.Store{Engine: s.Engine, Logger: s.Logger}
 	// The row names the address the request came from, as its audit event
 	// does (ContextWithSourceIP, source_ip.go).
-	if err := store.Create(ctx, enrolmentID, userID, hash, act.userID, expiresAt, sourceIPFrom(ctx)); err != nil {
+	if err := store.Create(wayInFence(ctx, act, userID), enrolmentID, userID, hash, act.userID, expiresAt, sourceIPFrom(ctx)); err != nil {
 		return s.finish(ctx, identity.AuditCategoryAdmin, "enrolment_link_issued", act, userID,
 			user.PrimaryEmail, detail, "", err)
 	}

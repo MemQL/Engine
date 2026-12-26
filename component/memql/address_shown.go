@@ -44,6 +44,7 @@ package memql
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -130,6 +131,56 @@ func (a accessOfAPerson) goodRows(ctx context.Context, db bun.IDB, userID string
 	return rows, err
 }
 
+// endAccess ends every good row of one kind by which somebody is the person, and answers what
+// those hold now. those narrows it to the rows it says yes to; nil is all of them. A row is
+// read again under its own lock, so that a use of it at the same moment does not bring it back.
+func (w *accountAccessWriter) endAccess(ctx context.Context, access accessOfAPerson, userID, now string, those func(row map[string]any) bool) ([]map[string]any, error) {
+	good := func(ids []string) (rows []memorynodes.MemoryNode, err error) {
+		rows, err = access.goodRows(ctx, w.tx, userID, ids)
+		if those != nil {
+			rows = slices.DeleteFunc(rows, func(row memorynodes.MemoryNode) bool { return !those(accountRowPayload(row)) })
+		}
+		return rows, err
+	}
+	rows, err := good(nil)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	if err := lockVersionsOfRows(ctx, w.tx, ids); err != nil {
+		return nil, err
+	}
+	if rows, err = good(ids); err != nil {
+		return nil, err
+	}
+	return w.changeRows(ctx, access.concept, rows, func(row map[string]any) { access.end(row, now) })
+}
+
+// endAllAccess ends every good row by which somebody is the person, and answers how many keys,
+// sessions and connections were among them.
+func (w *accountAccessWriter) endAllAccess(ctx context.Context, userID, now string) (keys, sessions, connections int, err error) {
+	for _, access := range accessOfPeople {
+		ended, err := w.endAccess(ctx, access, userID, now, nil)
+		if err != nil {
+			return 0, 0, 0, err
+		}
+		for _, row := range ended {
+			switch {
+			case access.concept == conceptIdentityIdentity:
+				keys++
+			case access.concept == conceptIdentityAuthSession && stringFromAny(row["source"]) == "assistant":
+				connections++
+			case access.concept == conceptIdentityAuthSession:
+				sessions++
+			}
+		}
+	}
+	return keys, sessions, connections, nil
+}
+
 // AddressShown is asked at a sign-in by a letter or through the directory, before anything
 // is made for it (the file header). ended says whether the person had the mark. For whoever
 // has none it changes nothing. An error leaves everything as it was, and the sign-in must
@@ -174,39 +225,9 @@ func (e *MemQLEngine) AddressShown(ctx context.Context, userID string, by Addres
 		if err := w.appendRow(ctx, conceptIdentityUser, userID, person); err != nil {
 			return err
 		}
-		keys, sessions, connections := 0, 0, 0
-		for _, access := range accessOfPeople {
-			rows, err := access.goodRows(ctx, tx, userID, nil)
-			if err != nil {
-				return err
-			}
-			if len(rows) == 0 {
-				continue
-			}
-			ids := make([]string, len(rows))
-			for i, row := range rows {
-				ids[i] = row.ID
-			}
-			if err := lockVersionsOfRows(ctx, tx, ids); err != nil {
-				return err
-			}
-			if rows, err = access.goodRows(ctx, tx, userID, ids); err != nil {
-				return err
-			}
-			ended, err := w.changeRows(ctx, access.concept, rows, func(row map[string]any) { access.end(row, now) })
-			if err != nil {
-				return err
-			}
-			for _, row := range ended {
-				switch {
-				case access.concept == conceptIdentityIdentity:
-					keys++
-				case access.concept == conceptIdentityAuthSession && stringFromAny(row["source"]) == "assistant":
-					connections++
-				case access.concept == conceptIdentityAuthSession:
-					sessions++
-				}
-			}
+		keys, sessions, connections, err := w.endAllAccess(ctx, userID, now)
+		if err != nil {
+			return err
 		}
 		if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
 			"occurredAt": now, "category": "identity", "action": "address_shown",

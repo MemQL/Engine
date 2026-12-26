@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/MemQL/Engine/component/auth"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
@@ -76,39 +75,37 @@ func ContextWithPersonAsRead(ctx context.Context, person *UserRow, unread error)
 	return context.WithValue(ctx, personAsReadKey{}, personAsRead{person, unread})
 }
 
-// AsRead writes something that lets somebody in. When ctx has a person who has not shown
-// their address (ContextWithPersonAsRead), it holds the write to that: when they show it
-// at the same moment, or their role changes, nothing is written and the answer is
-// ErrAccessEnded. Nothing is written for a person who could not be read. For everybody else
-// it only writes.
+// AsRead writes something that lets somebody in. It holds the write to the person of ctx as
+// they were read (ContextWithPersonAsRead): when their access ends at the same moment, or their
+// role changes, nothing is written and the answer is ErrAccessEnded. Nothing is written for a
+// person who could not be read. Without a person it only writes.
+//
+// Something else on their row may change meanwhile, their name for one. That is no reason to
+// refuse: the row is read again, and the write goes on while the access is the same.
 func (s *Store) AsRead(ctx context.Context, write func(context.Context) error) error {
 	read, _ := ctx.Value(personAsReadKey{}).(personAsRead)
 	if read.unread != nil {
 		return fmt.Errorf("identity.store: the person could not be read: %w", read.unread)
 	}
 	person := read.UserRow
-	for person.AddressNotShown() {
+	if person == nil {
+		return write(ctx)
+	}
+	for {
 		err := write(memqlengine.ContextWithRowVersionFence(ctx, "v1:identity:user", person.ID, person.version))
-		if !memqlengine.IsRowVersionChanged(err) {
+		if !memqlengine.IsRowVersionChanged(err) && !errors.Is(err, ErrApprovalRequestMoved) {
 			return err
 		}
-		// Something else on their row may have changed: their name, or when they were here.
-		now, err := s.LookupUserById(memqlengine.ContextWithFreshRead(ctx), person.ID)
-		if err != nil {
-			return err
+		now, unread := s.LookupUserById(memqlengine.ContextWithFreshRead(ctx), person.ID)
+		if unread != nil {
+			return unread
 		}
 		if now == nil || now.RevocationEpoch != person.RevocationEpoch {
 			return ErrAccessEnded
 		}
+		if now.version.Equal(person.version) {
+			return err // something else that the write is held to has changed
+		}
 		person = now
 	}
-	return write(ctx)
-}
-
-// letIn runs a statement that lets somebody in, as AsRead.
-func (s *Store) letIn(ctx context.Context, statement string) error {
-	return s.AsRead(ctx, func(ctx context.Context) error {
-		_, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), statement)
-		return err
-	})
 }

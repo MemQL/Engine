@@ -19,8 +19,8 @@ import (
 // with the lower of two. On the instance these are their own role and the terminal's, and in an
 // account their own place and the one that the terminal's role stands for. So it is in what is
 // shown of its records, and in what may be done with them, with its people and with all of it at
-// once. Owning an account, the primary one too, counts like a place in it, and owning the instance
-// for nothing. The same person's own session has the whole of their place, and so has what the
+// once. Owning an account, the primary one too, counts like a place in it, and so does standing
+// over the primary one by owning the instance. The same person's own session has the whole of their place, and so has what the
 // server does for them.
 
 // The records of two apps: a board is one of app:fourth, which of the built-in roles only the
@@ -391,6 +391,14 @@ var placeQuestions = map[string]struct {
 		}
 		return whom
 	}},
+	"for whom of the organization's people they act": {ofStaff: true, yesTo: func(t *testing.T, e *MemQLEngine, ctx context.Context, _ string) (whom []string) {
+		for _, place := range placesGiven {
+			may, err := e.MayManageOrganizationPerson(ctx, "self-"+string(place))
+			require.NoError(t, err)
+			whom = append(whom, yesIf(may, string(place))...)
+		}
+		return whom
+	}},
 }
 
 // accountsOf is every account that whoever asks is in. What counts of a place at a terminal takes
@@ -636,8 +644,12 @@ func TestOwningThePrimaryAccountCountsLikeAPlaceInIt(t *testing.T) {
 				require.Equal(t, answersTo(t, e, ownSession(t, e, of(acts, place), acts), "self", false), is,
 					"at a terminal of the role %q: not what %s is answered", terminal, of(acts, place))
 				if auth.IsClusterOperator(role) {
-					require.Equal(t, answersTo(t, e, ownSession(t, e, of(role, place), role), "self", true), answersTo(t, e, badge(), "self", true),
-						"at a terminal of the role %q: not what %s is answered", terminal, of(role, place))
+					staff := role
+					if tc.separate && role == auth.RoleOwner {
+						staff = auth.RoleDeveloper // owning the instance counts there in one's own session, and not with a badge
+					}
+					require.Equal(t, answersTo(t, e, ownSession(t, e, of(staff, place), staff), "self", true), answersTo(t, e, badge(), "self", true),
+						"at a terminal of the role %q: not what %s is answered", terminal, of(staff, place))
 				}
 				require.Equal(t, accountsOf(e, ownSession(t, e, tc.wearer, role)), accountsOf(e, badge()), "in which accounts they are")
 				// Written out, so that nothing they agree on can hide. In the primary account the role
@@ -659,7 +671,8 @@ func TestOwningThePrimaryAccountCountsLikeAPlaceInIt(t *testing.T) {
 // A FILE IS ITS UPLOADER'S, AND NO APP'S. Somebody who is no operator of the instance stores one of
 // their own in any account that they are in, as its Viewer too. So the primary account's owner does it
 // at every terminal. An operator does it where their place lets them change data, and at a viewer's
-// terminal it counts for a Viewer's, which does not.
+// terminal it counts for a Viewer's, which does not. Whoever owns the instance is no Viewer there in
+// their own session, whatever the account made them.
 func TestThePrimaryAccountsOwnerStoresAFileOfTheirOwn(t *testing.T) {
 	installSeededCatalog(t)
 	e, _ := claimedInstance(t)
@@ -685,7 +698,7 @@ func TestThePrimaryAccountsOwnerStoresAFileOfTheirOwn(t *testing.T) {
 		reader := "a-" + string(role)
 		seedPrincipal(t, e, reader, role)
 		placeStaff(t, e, "self", reader, auth.AccountViewer)
-		require.Equal(t, !operator, stores(ownSession(t, e, reader, role), reader), "%s, whom the account made its Viewer, in their own session", role)
+		require.Equal(t, !operator || role == auth.RoleOwner, stores(ownSession(t, e, reader, role), reader), "%s, whom the account made its Viewer, in their own session", role)
 
 		time.Sleep(2 * time.Millisecond)
 		seedPrincipal(t, e, "recipient", role)

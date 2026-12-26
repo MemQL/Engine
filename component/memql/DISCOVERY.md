@@ -43,10 +43,7 @@ refused the first one with `address_not_shown`.
 
 A mutation over a kind that the cluster's owner alone writes
 (`@rowAuthz(clusterOwner)`) is told to the owner alone, because no row decides
-such a write. Once the two owner roles are separate
-(`component/identity/FIRST_OWNER.md`), the role that a client's account gave the
-cluster's owner decides there too, for a kind that is an account's. The mutation
-is told there all the same, and the call may refuse it.
+such a write.
 
 `OwnershipOffers` reads the locked ownership state through the same policy
 used by Identity. It returns available actions without delivering invitations,

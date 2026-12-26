@@ -17,6 +17,7 @@ import (
 // sessionEngine answers the reads of an ending: the session, the token or the
 // badge, then the person it signs in. A nil row is a row that is not there.
 type sessionEngine struct {
+	clientAnswers
 	session, token, badge, person map[string]any
 	readErr, personErr            error
 	writes                        []string

@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/component/node"
 	"github.com/MemQL/Engine/component/server"
 )
@@ -34,7 +37,7 @@ type nodeTokenRevocationResolver struct {
 // silently admitting traffic on a partial check.
 func (r *nodeTokenRevocationResolver) IsNodeTokenRevoked(ctx context.Context, nodeType, nodeId string) (bool, error) {
 	if r == nil || r.Store == nil {
-		return false, nil
+		return false, errors.New("this node has no engine to read the token's row with")
 	}
 	row, err := r.Store.LookupNodeTokenIdentityByBinding(ctx, identity.NodeTokenBinding{
 		NodeType: nodeType,
@@ -50,6 +53,35 @@ func (r *nodeTokenRevocationResolver) IsNodeTokenRevoked(ctx context.Context, no
 		return false, nil
 	}
 	return !row.Active, nil
+}
+
+// nodeTokens is what this node checks another node's token with: its verifier, or on the
+// sign-in node the keys it signs with. Nil on a node that has neither, whose port for
+// other nodes then refuses every stream.
+func (a *App) nodeTokens() node.BearerVerifier {
+	switch {
+	case a.identityVerifier != nil:
+		return a.identityVerifier
+	case a.identityService != nil:
+		return ownTokens{issuer: a.identityService.Issuer()}
+	}
+	return nil
+}
+
+// ownTokens checks the tokens that the sign-in node signed, with its own keys. It refuses an
+// assistant's as the verifier of the other nodes does.
+type ownTokens struct{ issuer *identity.JWTIssuer }
+
+func (o ownTokens) VerifyBearer(_ context.Context, token string) (*verifier.VerifiedClaims, error) {
+	claims, err := o.issuer.VerifyAccessToken(token, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(claims.Class) == identity.ClassAssistant {
+		return nil, fmt.Errorf("a token of class %q is not accepted here (person %s, session %s): %w",
+			claims.Class, claims.Subject, claims.SessionId, identity.ErrNotAPersonsSession)
+	}
+	return &verifier.VerifiedClaims{UserId: claims.Subject, Class: claims.Class, NodeId: claims.NodeId, NodeType: claims.NodeType, Source: verifier.SourceJWT}, nil
 }
 
 // cluster wires the distributed node components through the node type's
@@ -132,23 +164,19 @@ func (a *App) cluster() {
 	}
 
 	// Install the class="node" JWT enforcement interceptor on
-	// NodeService.Stream, with the revocation gate that rides alongside. With
-	// no verifier the interceptor is not installed; otherwise
+	// NodeService.Stream, with the revocation gate that rides alongside, on
+	// every node (nodeTokens).
 	// NodeService.Stream rejects every bearer that is not of the node class,
 	// and every stream opened by a node whose v1:identity:identity[node_token]
 	// row is Active == false (an operator revoked it). The revocation check
 	// short-circuits to a 5s in-process cache, so a healthy peer pinging every
 	// ~30s costs at most one database read per cache window.
-	if nodeServer != nil && a.identityVerifier != nil {
-		var revCheck *node.NodeRevocationCheck
+	if nodeServer != nil {
+		rows := &nodeTokenRevocationResolver{}
 		if a.engine != nil {
-			revCheck = &node.NodeRevocationCheck{
-				Resolver: &nodeTokenRevocationResolver{
-					Store: &identity.Store{Engine: a.engine, Logger: a.Logger},
-				},
-			}
+			rows.Store = &identity.Store{Engine: a.engine, Logger: a.Logger}
 		}
-		nodeServer.SetAuthInterceptor(node.NodeClassStreamInterceptorWithRevocation(a.identityVerifier, revCheck, a.Logger))
+		nodeServer.SetAuthInterceptor(node.NodeClassStreamInterceptorWithRevocation(a.nodeTokens(), &node.NodeRevocationCheck{Resolver: rows}, a.Logger))
 	}
 
 	// The API node opens one outbound NodeService stream to each dialable peer

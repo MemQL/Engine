@@ -91,12 +91,13 @@ func (*engineErr) Error() string { return "test engine: no database" }
 // for a test: whether the caller manages a named person
 // (MayManageClientPerson) and a client account (MayManageClientAccount), the
 // two of component/memql's client boundary questions (client_boundary.go)
-// this package asks. It records what it was asked.
+// this package asks, and whether a person owns the organization
+// (IsSeparateOrganizationOwner). It records what it was asked.
 //
 // The zero value answers as the engine answers for a caller the client
-// boundary does not judge, or about somebody in no client account: every
-// check passes. An engine double that lacks these methods is an engine that
-// cannot tell, and the service refuses rather than guess.
+// boundary does not judge, or about somebody in no client account who does not
+// own the organization: every check passes. An engine double that lacks these
+// methods is an engine that cannot tell, and the service refuses rather than guess.
 type clientAnswers struct {
 	personNotManaged   bool
 	personErr          error
@@ -704,6 +705,7 @@ func TestAdmittedWritesStampInternalOrigin(t *testing.T) {
 // overwritten and vanish -- the mirror of the "only sees the first" flaw the
 // source scan this replaces had.
 type originRecordingEngine struct {
+	clientAnswers
 	calls []struct {
 		query  string
 		origin auth.CallOrigin

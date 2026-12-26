@@ -801,14 +801,14 @@ mutation authCode createAssistantAuthCode {
 // ===================
 //
 // Persists a v1:identity:connectTicket row once a person's passkey has
-// answered a page that deals with assistants and the page needs one more
-// request of them. The concept says what each purpose holds; a `connections`
-// ticket names no client and no request.
+// answered a page that deals with assistants, or with their passkeys, and the
+// page needs one more request of them. The concept says what each purpose
+// holds; a `connections` or a `passkeys` ticket names no client and no request.
 //
 // Arguments:
 //   ticketId            (string)            - Ticket node ID
 //   ticketHash          (string)            - SHA-256 hex of the plain ticket; primary lookup key
-//   purpose             (string)            - "connect" | "connections"
+//   purpose             (string)            - "connect" | "connections" | "passkeys"
 //   clientId            (string, optional)  - connect: the registered client of the request
 //   redirectURI         (string, optional)  - connect: its callback
 //   state               (string, optional)  - connect: its state value
@@ -820,7 +820,7 @@ mutation authCode createAssistantAuthCode {
 //   expiresAt           (string)            - Absolute expiration (five minutes after creation)
 //
 
-/// Issue a ticket for the next request of a page that deals with assistants.
+/// Issue a ticket for the next request of a page that deals with assistants or passkeys.
 ///
 /// Scoping it to actor.userId is not the fix, for createAssistantAuthCode's reason: the page starts
 /// no session, and the person is the one whose passkey was used.
@@ -829,7 +829,7 @@ mutation connectTicket createConnectTicket {
   args {
     ticketId             string!
     ticketHash           string!
-    purpose              enum("connect", "connections")!
+    purpose              enum("connect", "connections", "passkeys")!
     clientId             string
     redirectURI          string
     state                string
@@ -2948,23 +2948,6 @@ mutation identity renamePasskeyIdentity {
   }
 }
 
-/// Revoke (deactivate) a passkey identity row. Soft-delete via active=false -- the row stays for
-/// audit, and its credential id stays taken so the same authenticator cannot be re-enrolled onto a
-/// fresh row.
-///
-/// @serverOnly, for renamePasskeyIdentity's reason. Scoping it to actor.userId is not the fix, because
-/// it would not ask whether another way to sign in is left.
-@serverOnly
-mutation identity revokePasskeyIdentity {
-  args {
-    identityId  string!
-  }
-  update {
-    id: args.identityId
-    active: false
-  }
-}
-
 /// Persist an enrolment-token row at issue time.
 ///
 /// `invitationId` is the invitation-accept path's attribution.
@@ -3119,60 +3102,14 @@ mutation identity claimRecoveryKey {
   }
 }
 
-// redeemRecoveryKey
-// =================
-//
-// Spends the key. Stamps the redemption and DEACTIVATES the row
-// in the same write.
-//
-// THE `active: false` IS THE SINGLE-USE GUARANTEE AND MUST NOT BE SPLIT OUT.
-// Redemption and deactivation in one mutation means there is no window in
-// which a redeemed key is still resolvable as live -- a second presentation of
-// the same plaintext during that window would enrol a second passkey against
-// an owner who by definition is not watching. Two mutations would also let a
-// caller do the first and forget the second, which is a standing
-// owner-equivalent password created by omission.
-//
-// The successor is minted by the standing invariant rather than here, so the
-// cluster is never left without a break-glass route.
-//
-// @mergeFields("credentials") for the same reason as claimRecoveryKey: the two
-// stamped leaves must not become the whole object.
-
-/// Spend a recovery key: stamp redeemedAt / redeemedFromIP and deactivate the row in one write.
-///
-/// Why actor.userId scoping is not the fix: redemption is PRE-ACTOR by construction -- the whole
-/// point is an owner with no sign-in route, so actor.userId is empty and a self-scoped filter would
-/// refuse every redemption. The row is selected by an id the ceremony resolved ITSELF, from the
-/// keyHash it just verified, never from a caller argument; the caller proves possession of a
-/// 256-bit secret, which is the authorization. @serverOnly bars it from the wire.
-@serverOnly
-@mergeFields("credentials")
-mutation identity redeemRecoveryKey {
-  args {
-    identityId      string!
-    redeemedAt      string!
-    redeemedFromIP  string!
-  }
-  update {
-    id: args.identityId
-    credentials: {
-        redeemedAt: args.redeemedAt,
-        redeemedFromIP: args.redeemedFromIP
-      }
-    active: false
-  }
-}
-
 // deactivateRecoveryKey
 // =====================
 //
 // The rotation path's half of "mint a replacement, retire the predecessor".
-// Distinct from redeemRecoveryKey because the two are different
-// events with different audit meanings: a redeemed key was USED, a
-// deactivated one was REPLACED without ever being used, and collapsing them
-// would make the audit trail unable to tell a break-glass event from
-// routine hygiene.
+// It stamps no redeemedAt, which only a use does (component/memql,
+// recovery_key_use.go, which has no mutation: it ends all that was the person's
+// in the same write). A redeemed key was USED, a deactivated one was REPLACED
+// without ever being used, and the row says which.
 
 /// Retire a recovery key without spending it -- the predecessor half of an owner-driven rotation.
 ///

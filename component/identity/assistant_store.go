@@ -83,7 +83,7 @@ func (s *Store) CreateAssistantAuthCode(ctx context.Context, in NewAssistantAuth
 	writeKVString(&b, "resource", in.Resource, false)
 	writeKVString(&b, "expiresAt", in.ExpiresAt.UTC().Format(time.RFC3339Nano), false)
 	b.WriteString(`)`)
-	if err := s.letIn(ctx, b.String()); err != nil {
+	if err := s.letIn(ctx, in.IdentityId, b.String()); err != nil {
 		return fmt.Errorf("identity.store: create assistant auth code: %w", err)
 	}
 	return nil
@@ -168,7 +168,7 @@ func (s *Store) createAssistantSessionRow(ctx context.Context, in NewAuthSession
 	writeKVString(&b, "account", in.Account, false)
 	writeKVString(&b, "resource", in.Resource, false)
 	b.WriteString(`)`)
-	if err := s.letIn(ctx, b.String()); err != nil {
+	if err := s.letIn(ctx, in.IdentityId, b.String()); err != nil {
 		return fmt.Errorf("identity.store: create assistant session: %w", err)
 	}
 	return nil
@@ -244,7 +244,7 @@ func (s *Store) CreateConnectTicket(ctx context.Context, row ConnectTicketRow) e
 	writeKVString(&b, "identityId", row.IdentityId, false)
 	writeKVString(&b, "expiresAt", row.ExpiresAt.UTC().Format(time.RFC3339Nano), false)
 	b.WriteString(`)`)
-	if err := s.letIn(ctx, b.String()); err != nil {
+	if err := s.letIn(ctx, row.IdentityId, b.String()); err != nil {
 		return fmt.Errorf("identity.store: create connect ticket: %w", err)
 	}
 	return nil

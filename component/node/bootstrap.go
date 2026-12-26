@@ -184,7 +184,7 @@ func discoverParentAddress(ctx context.Context, engine topologyReader, identity 
 		}
 		// NEVER A NODE THAT RELAYS NOTHING (memql#5338). A parent is often
 		// a node's only stream to the mesh, and
-		// identity takes no mesh events, so it relays none: a node parented on
+		// identity relays no mesh events: a node parented on
 		// it would hear identity's own events and nothing else, an island by
 		// construction. Every other node type relays.
 		if !takesMeshEvents(NodeType(fields["nodeType"].GetStringValue())) {

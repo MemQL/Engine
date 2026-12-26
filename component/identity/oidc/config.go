@@ -30,10 +30,12 @@ import (
 //
 //   3. THE BREAK-GLASS PATH IS THE OWNER RECOVERY KEY (memql#3958/#3964), and
 //      it already has exactly the right shape: one active row per cluster,
-//      bound to one owner, redeemed exactly once to register a passkey when
-//      that owner has lost every sign-in route. Federation does not touch it,
-//      cannot disable it, and `recoverykey.EnsureForAllOwners` keeps minting it
-//      on every boot. A cluster that turns exclusive federation on is a cluster
+//      bound to one owner, redeemed exactly once to register a passkey for an
+//      owner who cannot come in any more. Federation cannot disable it, and
+//      `recoverykey.EnsureForAllOwners` keeps minting it on every boot. For an
+//      owner whom the directory lets in it opens a day after it was asked for,
+//      as with every way in that is on record: whether the directory answers is
+//      not known here. A cluster that turns exclusive federation on is a cluster
 //      whose recovery key had better be somewhere the cluster is not -- which
 //      is what the claim path already tells the operator (memql#4628).
 //

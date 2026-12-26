@@ -118,7 +118,8 @@ input {
 	accent-color: var(--text);
 }
 
-/* The number that a person types from their device, digit by digit. */
+/* What a person types: an address, or the number from their device, digit by digit. */
+.field,
 .digits {
 	display: grid;
 	margin-bottom: 1rem;
@@ -129,6 +130,7 @@ input {
 	gap: 0.5rem;
 }
 
+.field input,
 .digits input,
 .link {
 	width: 100%;

@@ -112,9 +112,12 @@ func (s *Server) DefaultOIDCSignIn(
 		if userId == "" {
 			return errors.New("oidc sign-in: link decision named no user")
 		}
-		if err := s.directoryShows(ctx, r, userId, c); err != nil {
+		person, err := s.directoryShows(ctx, r, userId, c)
+		if err != nil {
 			return err
 		}
+		// The session is for the person as they were read for it (identity.Store.AsRead).
+		r = r.WithContext(identity.ContextWithPersonAsRead(r.Context(), person, nil))
 	case oidc.LinkRegister:
 		// ErrAwaitingPlacement returns from here unchanged, before the link
 		// below and before any session: a person who waits is linked to
@@ -161,28 +164,29 @@ func (s *Server) DefaultOIDCSignIn(
 	}, "oidc_sign_in_completed")
 }
 
-// directoryShows says that the address of somebody who is here is theirs, when the
-// directory vouches for it. Before there is a session, all that was before it ends for
-// somebody whom only a link had let in (identity.Store.AddressShown).
-func (s *Server) directoryShows(ctx context.Context, r *http.Request, userId string, c oidc.Claims) error {
-	email := strings.TrimSpace(c.Email)
-	if !c.EmailVerified || email == "" {
-		return nil
-	}
-	person, err := s.Store.LookupUserById(ctx, userId)
+// directoryShows says that somebody who is here came in through the directory, before there is
+// a session. That calls off what waits for a recovery key of theirs. And their address is
+// theirs, when the directory vouches for it: all that was before it ends for somebody whom only
+// a link had let in (identity.Store.AddressShown).
+func (s *Server) directoryShows(ctx context.Context, r *http.Request, userId string, c oidc.Claims) (*identity.UserRow, error) {
+	person, err := s.Store.LookupUserById(memqlengine.ContextWithFreshRead(ctx), userId)
 	if err != nil {
-		return fmt.Errorf("oidc sign-in: read the person: %w", err)
+		return nil, fmt.Errorf("oidc sign-in: read the person: %w", err)
 	}
-	if !person.AddressNotShown() || !strings.EqualFold(email, strings.TrimSpace(person.PrimaryEmail)) {
-		return nil
+	if err := s.callOffRecovery(r, userId, "", "directory"); err != nil {
+		return nil, fmt.Errorf("oidc sign-in: %w", err)
+	}
+	email := strings.TrimSpace(c.Email)
+	if !c.EmailVerified || !person.AddressNotShown() || !strings.EqualFold(email, strings.TrimSpace(person.PrimaryEmail)) {
+		return person, nil
 	}
 	from := arrivalOriginOf(r)
-	if _, err := s.Store.AddressShown(ctx, person, memqlengine.AddressShownBy{
+	if person, err = s.Store.AddressShown(ctx, person, memqlengine.AddressShownBy{
 		Address: email, How: "directory", SourceIP: from.sourceIP, UserAgent: from.userAgent,
 	}); err != nil {
-		return fmt.Errorf("oidc sign-in: %w", err)
+		return nil, fmt.Errorf("oidc sign-in: %w", err)
 	}
-	return nil
+	return person, nil
 }
 
 // provisionOidcUser creates the row for somebody the directory admitted and

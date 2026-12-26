@@ -336,11 +336,12 @@ func TestBadgesAreRegisteredAndEndedOverTheStream(t *testing.T) {
 	assert.Equal(t, "permission_denied", end(n.writer, kind+":link").GetErrorCode())
 	assert.Equal(t, true, stored(kind + ":link")["active"])
 
-	// Each of them left its entry, naming who asked.
+	// Each of them left its entry, naming who asked. The node has entries of its own there, as
+	// for the group of the organization, which it makes when it starts.
 	var actions []string
 	for _, event := range n.stored(t, "v1:identity:auditEvent") {
-		if event["outcome"] == "success" {
-			actions = append(actions, fmt.Sprintf("%s by %s", event["action"], event["actorUserId"]))
+		if action := fmt.Sprint(event["action"]); event["outcome"] == "success" && strings.HasPrefix(action, "badge_") {
+			actions = append(actions, fmt.Sprintf("%s by %s", action, event["actorUserId"]))
 		}
 	}
 	assert.ElementsMatch(t, []string{

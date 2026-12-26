@@ -17,13 +17,14 @@ export const failures = {
 	rate_limited: "There were too many attempts. Please try again later.",
 };
 
-// Told is an error whose words are for the person. It has the node's code when it
-// was the node that refused.
+// Told is an error whose words are for the person. It has the node's code and its
+// answer when it was the node that refused.
 export class Told extends Error {
-	constructor(words, code) {
+	constructor(words, code, answer) {
 		super();
 		this.words = words;
 		this.code = code;
+		this.answer = answer;
 	}
 }
 
@@ -51,7 +52,7 @@ export async function post(path, body, authorization) {
 	if (!answer.success) {
 		// What the node could not read now it may read at the next try.
 		const says = answer.errorCode === "lookup_failed" ? "Something went wrong. Please try again. Reference:" : answer.error;
-		throw new Told(failures[answer.errorCode] ?? `${says} ${answer.errorId}`, answer.errorCode);
+		throw new Told(failures[answer.errorCode] ?? `${says} ${answer.errorId}`, answer.errorCode, answer);
 	}
 	return answer;
 }

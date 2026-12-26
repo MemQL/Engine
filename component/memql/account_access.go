@@ -266,8 +266,9 @@ func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
 
 // placesNewMembers: who may put somebody not yet in this account into it.
 //
-// On the primary account, the cluster owner alone: there a membership change
-// rewrites the person's cluster role, and that stays the owner's.
+// On the primary account, its owner alone, and whoever stands over it (manager). While its
+// ownership is not separate a membership change there rewrites the person's cluster
+// role, and that stays the owner's.
 //
 // On a client account, only one of its own managers (Admin and above by the
 // role the account gave them, inAccount): adding a client account's people is
@@ -282,10 +283,7 @@ func (s *accountAccessState) inAccount(userID string) auth.AccountRole {
 // person, at a role below the actor's (MayManageAccountMember).
 func (s *accountAccessState) placesNewMembers(actor, target string) bool {
 	if BareShortId(s.account.ID) == "self" {
-		if s.split() {
-			return actor == s.owner()
-		}
-		return s.clusterOwner(actor)
+		return s.manager(actor) == auth.AccountOwner
 	}
 	if auth.AccountRoleRank(s.inAccount(actor)) < auth.AccountRoleRank(auth.AccountAdmin) {
 		return false
@@ -331,9 +329,9 @@ func (s *accountAccessState) assignsApps(userID string) bool {
 // is inAccount), so a primary rank adds nothing inside a client account: the
 // cluster owner does not manage a client account as its Owner, nor cluster
 // staff as its Developer. On the primary account the cluster owner is its
-// Owner.
+// Owner, beside one that it has of its own (standsOverOrganization).
 func (s *accountAccessState) manager(userID string) auth.AccountRole {
-	if !s.split() && BareShortId(s.account.ID) == "self" && s.clusterOwner(userID) {
+	if BareShortId(s.account.ID) == "self" && s.clusterOwner(userID) {
 		return auth.AccountOwner
 	}
 	return s.role(userID)
@@ -346,11 +344,15 @@ type accountAsker struct {
 	primary bool                // they are the primary owner
 	in      *accountAccessState // the account that says who they are in it
 	most    auth.AccountRole    // the highest place there that counts for them
+	over    bool                // they stand over it by owning the instance, which their badge does not say
 }
 
 // role is what they manage the account's people with (manager), as it stands now: a change
 // that they made may have given their own place away.
 func (a accountAsker) role() auth.AccountRole {
+	if a.over {
+		return a.most
+	}
 	return placeAtMost(a.in.manager(a.id), a.most)
 }
 
@@ -365,9 +367,10 @@ func (s *accountAccessState) inPerson(actor, primary string) accountAsker {
 // WITH A BADGE IT IS THE LOWER OF TWO THAT ASKS, whoever wears it. For the role in their row
 // stands here the lower of it and the terminal's (badgeRole). Of their place it is what counts
 // everywhere (callerAccountRoles), here by the rows that this transaction holds: no more than
-// the terminal's own role stands for, with owning an account like a place in it, and owning the
-// instance for nothing. So a badge is told of an account what somebody is told in their own
-// session who has that role and, in the account, the place that counts.
+// the terminal's own role stands for, with owning an account like a place in it, and so for
+// whoever stands over the primary account by owning the instance. So a badge is told of an
+// account what somebody is told in their own session who has that role and, in the account, the
+// place that counts.
 //
 // This is about who asks. Of the people who are listed, whoever wears the badge among them,
 // their own rows say what is told.
@@ -380,14 +383,15 @@ func (s *accountAccessState) asker(ctx context.Context, actor, primary string) (
 		// Whether a membership is a place goes by the role in their row: primary staff
 		// need the account's approval at every terminal. On the primary account,
 		// while its ownership is not separate, the role is the place.
-		most = placeAtMost(s.role(actor), most)
+		most = placeAtMost(s.manager(actor), most)
 	}
+	over := s.split() && s.clusterOwner(actor)
 	person["role"] = string(badgeRole(ctx, auth.Role(stringFromAny(person["role"]))))
 	in, err := s.asIfTheirRowSaid(actor, person)
 	if err != nil {
 		return accountAsker{}, err
 	}
-	return accountAsker{id: actor, in: in, most: most}, nil
+	return accountAsker{id: actor, in: in, most: most, over: over}, nil
 }
 
 // badgeRole is the role that the badge on ctx acts with: the one on the call, or its
@@ -762,7 +766,7 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 					}
 				}
 				people = append(people, person)
-			} else if (client || role == auth.AccountOwner) && who.in.placesNewMembers(who.id, uid) {
+			} else if uid != who.id && (client || role == auth.AccountOwner) && who.in.placesNewMembers(who.id, uid) {
 				// Of the primary account they are for its owner, which nobody is with a badge.
 				candidates = append(candidates, person)
 			}
@@ -889,11 +893,14 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, accountAuthorityMutation{}, "accountAccessUpdate")
 	account := accountRowPayload(s.account)
 	// Record the owner attribution, which a self row may lack, on the first
-	// authorized access change.
-	if s.owner() == "" {
+	// authorized access change. An organization that nobody owns yet is run by the
+	// Instance Owner alone, and stays without an owner.
+	switch {
+	case s.owner() != "":
+		account["ownerUserId"] = conceptIdentityUser + ":" + s.owner()
+	case !s.split() || s.manager(actor) != auth.AccountOwner:
 		return nil, errors.New("account_owner_required: this account has no unambiguous owner")
 	}
-	account["ownerUserId"] = conceptIdentityUser + ":" + s.owner()
 	switch op {
 	case "revokeInvitation":
 		iid := BareShortId(stringFromAny(args["invitationId"]))
@@ -945,7 +952,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			return nil, errors.New("account_group_name_required")
 		}
 		groupID := id.NewShortId()
-		if err := w.appendRow(ctx, conceptIdentityGroup, groupID, map[string]any{"ownerUserId": "", "accountId": conceptAccount + ":" + accountID, "name": name, "description": stringFromAny(args["description"]), "kind": "custom", "status": "active"}); err != nil {
+		if err := w.writeGroup(ctx, groupID, "group_created", map[string]any{"ownerUserId": "", "accountId": conceptAccount + ":" + accountID, "name": name, "description": stringFromAny(args["description"]), "kind": "custom", "status": "active"}, map[string]any{"kind": "custom"}); err != nil {
 			return nil, err
 		}
 	case "updateGroup", "archiveGroup":
@@ -954,25 +961,29 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 		if g["status"] != "active" || g["kind"] != "custom" || BareShortId(stringFromAny(g["accountId"])) != accountID {
 			return nil, errors.New("account_group_refused")
 		}
+		action, detail := "group_updated", map[string]any{}
 		if op == "archiveGroup" {
 			g["status"] = "archived"
+			removed := 0
 			for _, row := range s.members {
 				p := accountRowPayload(row)
 				if p["status"] == "active" && BareShortId(stringFromAny(p["groupId"])) == groupID {
 					if err := w.writeMember(ctx, groupID, BareShortId(stringFromAny(p["userId"])), "", true, nil, "added"); err != nil {
 						return nil, err
 					}
+					removed++
 				}
 			}
+			action, detail["membershipsRemoved"] = "group_archived", removed
 		} else {
-			if name, present := args["name"]; present && strings.TrimSpace(stringFromAny(name)) != "" {
-				g["name"] = strings.TrimSpace(stringFromAny(name))
+			if name := strings.TrimSpace(stringFromAny(args["name"])); name != "" && name != g["name"] {
+				detail["oldName"], g["name"] = g["name"], name
 			}
 			if desc, present := args["description"]; present {
 				g["description"] = stringFromAny(desc)
 			}
 		}
-		if err := w.appendRow(ctx, conceptIdentityGroup, groupID, g); err != nil {
+		if err := w.writeGroup(ctx, groupID, action, g, detail); err != nil {
 			return nil, err
 		}
 	case "apps":
@@ -1140,8 +1151,12 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 				return nil, errors.New("account_apps_refused: an app exceeds this account's access")
 			}
 		}
+		detail := map[string]any{"newApps": apps}
+		if had, listed := listedApps(g); listed {
+			detail["oldApps"] = had
+		}
 		g["allowedApps"] = apps
-		if err := w.appendRow(ctx, conceptIdentityGroup, groupID, g); err != nil {
+		if err := w.writeGroup(ctx, groupID, "group_updated", g, detail); err != nil {
 			return nil, err
 		}
 	default:

@@ -233,9 +233,11 @@ func (s *Store) ApproveApprovalRequest(ctx context.Context, read *ApprovalReques
 		return errors.New("identity.store: approve approval request: the reader's value is not a SHA-256 hex digest")
 	}
 	return s.AsRead(ctx, func(ctx context.Context) error {
-		return s.moveApprovalRequest(ctx, read, now, ApprovalWaiting,
-			`mutation approveApprovalRequest(requestId: `+dslJSONString(read.ID)+
-				`, userId: `+dslJSONString(userId)+`, identityId: `+dslJSONString(identityId)+`, readerHash: `+dslJSONString(readerHash)+`)`)
+		return s.WhilePasskeyStands(ctx, identityId, func(ctx context.Context) error {
+			return s.moveApprovalRequest(ctx, read, now, ApprovalWaiting,
+				`mutation approveApprovalRequest(requestId: `+dslJSONString(read.ID)+
+					`, userId: `+dslJSONString(userId)+`, identityId: `+dslJSONString(identityId)+`, readerHash: `+dslJSONString(readerHash)+`)`)
+		})
 	})
 }
 

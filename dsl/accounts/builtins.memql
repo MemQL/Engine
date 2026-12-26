@@ -222,6 +222,13 @@ builtin accountAccess {
 /// sessionAccountId, sessionAccountSetBy}; the two session fields are empty while the connection
 /// has bound no account. Only a person's own signed-in session may ask (person_session_required);
 /// every such person may, whatever their role, because it answers only their own accounts.
+///
+/// recoveryKey is there while a screen has something to tell the person about a recovery key.
+/// {opensAt, own, owns} says that somebody came with one and that it waits: it is told to the
+/// person whose key it is (own) and to both owners. The key opens at opensAt, unless its person
+/// signs in before it is used. owns is what that person owns, "instance", "organization" or "":
+/// nobody is named. {missing: true} says to the Instance Owner that they have fetched no key, or
+/// none since they used one.
 @executor("myAccounts")
 builtin myAccounts { }
 
@@ -244,7 +251,10 @@ builtin accountSwitch {
 /// the instance: both are about people who rank below the caller, and members gives no role
 /// that the caller may not give on the people page. Whoever is put into it with no role named
 /// keeps the role they have. Each role that members changes there is audited as
-/// user_role_changed, as on the people page, and is not changed when that cannot be written.
+/// user_role_changed, as on the people page. Every place that is given, changed or taken away,
+/// in any account, is audited as group_member_added, group_member_changed or
+/// group_member_removed, and what is done to a group as group_created, group_updated or
+/// group_archived. Nothing of it is changed when its entry cannot be written.
 /// transfer hands a client account on. The primary account is refused whoever asks
 /// (ownership_page_required): it is handed on at the ownership page, with the passkey of whoever
 /// gives it and of whoever gets it.

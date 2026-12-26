@@ -235,11 +235,15 @@ type passkeyStubEngine struct {
 	// recovery is the row recoveryKeyByHash returns; nil for none
 	// (memql#3968). Same single-row reasoning as enrolment above.
 	recovery map[string]any
-	// signInRoutes is what signInIdentitiesForUser returns -- the input to the
-	// memql#3967 break-glass gate. Empty means the owner is locked out, which
-	// is the state that ADMITS a redemption. Whether an enrolment by bearer needs
-	// a fresh sign-in goes by the same rows: empty is a person with no passkey.
+	// signInRoutes is what signInIdentitiesForUser returns. Whether an enrolment by
+	// bearer needs a fresh sign-in goes by it: empty is a person with no passkey. A
+	// recovery key opens at once when it is empty, and otherwise waits its day.
 	signInRoutes []map[string]any
+	// asked is what was asked of a recovery key, and registered what it was used for. tell is
+	// who has to hear that its day has begun.
+	asked      []memqlengine.RecoveryKeyUse
+	registered []memqlengine.NewPasskey
+	tell       []memqlengine.ToldOfRecovery
 
 	// sessionRevoked and sessionMissing describe the session row of the
 	// bearer that authorizes an enrolment (passkeyTestSession), as the
@@ -343,6 +347,29 @@ func (e *passkeyStubEngine) Execute(_ context.Context, query string) (*memqlengi
 		return e.nodes()
 	}
 	return e.nodes()
+}
+
+func (e *passkeyStubEngine) AskToUseRecoveryKey(_ context.Context, in memqlengine.RecoveryKeyUse) (memqlengine.RecoveryKeyAsked, error) {
+	e.asked = append(e.asked, in)
+	if len(e.signInRoutes) == 0 {
+		return memqlengine.RecoveryKeyAsked{Opens: true}, nil
+	}
+	if len(e.asked) > 1 {
+		return memqlengine.RecoveryKeyAsked{OpensAt: e.asked[0].Now.Add(24 * time.Hour)}, nil
+	}
+	return memqlengine.RecoveryKeyAsked{OpensAt: in.Now.Add(24 * time.Hour), Tell: e.tell, Owns: "instance"}, nil
+}
+
+func (e *passkeyStubEngine) UseRecoveryKey(_ context.Context, _ memqlengine.RecoveryKeyUse, passkey memqlengine.NewPasskey) error {
+	if len(e.signInRoutes) > 0 {
+		return memqlengine.ErrRecoveryWaits
+	}
+	e.registered = append(e.registered, passkey)
+	return nil
+}
+
+func (e *passkeyStubEngine) CallOffRecovery(context.Context, memqlengine.RecoverySignIn) error {
+	return nil
 }
 
 // signedInWith makes the enroller somebody who has this passkey, and who opened the
@@ -864,7 +891,7 @@ func TestAnotherPasskeyIsNotRegisteredFromAnOldSession(t *testing.T) {
 	refused := func(t *testing.T, a *adding, rec *httptest.ResponseRecorder, action string) {
 		t.Helper()
 		ref := answered(t, rec, http.StatusForbidden, codedShape, "fresh_sign_in_required", "sign in again")
-		line := loggedOnce(t, a.log, ref, "sign in again with a passkey you have, or with a sign-in letter, and add the new one within five minutes")
+		line := loggedOnce(t, a.log, ref, "sign in again with a passkey you have, or with a sign-in letter, and try this again within five minutes")
 		require.Equal(t, []any{passkeyTestUserId, passkeyTestSession}, []any{line["subject"], line["session_id"]})
 		require.NotContains(t, rec.Body.String(), "challengeId")
 		var blocked []identity.AuditEvent

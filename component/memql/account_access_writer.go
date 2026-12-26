@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -34,7 +35,8 @@ type accountAccessWriter struct {
 	actor   string // bare user id recorded as the writer; "" for the engine
 	written []memorynodes.Node
 
-	correlationId string // what the entries of changeRole share, for one change
+	correlationId string // what the entries of one change share
+	by            string // who acts where no person does, or for the person named; "" is the engine
 }
 
 // newAccountAccessWriter returns the context every append must use (it carries
@@ -123,7 +125,7 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 		// The audit row of an operation that records itself in its own
 		// transaction (the change of a client account's owner,
 		// account_owner_change.go; the placement of a person in no account; a
-		// role that the primary account changes, changeRole; the handover of an
+		// changed role, membership or group, record; the handover of an
 		// owner role, ownership.go), so the act and
 		// its record commit together or not at all, which a write through
 		// createAuditEvent on another connection could not promise. The engine
@@ -131,9 +133,12 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 	case conceptIdentityIdentity, conceptIdentityAuthSession, conceptIdentityEnrolmentToken,
 		conceptIdentityAuthCode, conceptIdentityConnectTicket, conceptIdentityDeviceCode, conceptIdentityApproval:
 		// What ends with the mark of a person whose address was never shown
-		// (address_shown.go), and the ways to sign in as whoever takes an owner role
-		// over (endWaysInOthersMade, ownership_ways_in.go), with the change of owner.
-		// Both write a row back as it is, ended.
+		// (address_shown.go), the ways to sign in as whoever takes an owner role
+		// over (endWaysInOthersMade, ownership_ways_in.go), with the change of owner,
+		// and a passkey that is removed, with what was opened with it
+		// (passkey_removal.go). Each writes a row back as it is, ended. And the use of
+		// a recovery key, which stores one passkey in place of all that it ends
+		// (recovery_key_use.go).
 	default:
 		return memorynodes.Node{}, errors.New("account_access_concept_refused")
 	}
@@ -184,8 +189,7 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 
 // changeRole puts a role on a person's row, and records it when it is another one
 // than they had. The entry is the one that the people page leaves of the same change
-// (SetUserRole, component/identity/adminops), and is written in the transaction of the
-// row: a role is not changed without it.
+// (SetUserRole, component/identity/adminops).
 func (w *accountAccessWriter) changeRole(ctx context.Context, userID, role string) error {
 	p := accountRowPayload(w.s.users[userID])
 	had := stringFromAny(p["role"])
@@ -199,20 +203,110 @@ func (w *accountAccessWriter) changeRole(ctx context.Context, userID, role strin
 	if is := roles.CanonicalSlug(role); had == role || is != "" && is == roles.CanonicalSlug(had) {
 		return nil
 	}
-	by := accountRowPayload(w.s.users[w.actor])
+	return w.record(ctx, "user_role_changed", "user", userID, map[string]any{"userId": userID, "oldRole": had, "newRole": role})
+}
+
+// record writes the entry of one change into the log, in the transaction of the change:
+// neither is stored without the other. Of a change that no person makes, or that somebody
+// makes in a person's name (by), the entry says who did.
+func (w *accountAccessWriter) record(ctx context.Context, action, targetType, targetID string, detail map[string]any) error {
+	actorID, by := "", accountRowPayload(w.s.users[w.actor])
+	if w.actor != "" {
+		actorID = conceptIdentityUser + ":" + w.actor
+	}
+	if w.by != "" {
+		detail["actor"] = w.by
+	} else if w.actor == "" {
+		detail["actor"] = "engine"
+	}
+	about := accountRowPayload(w.s.users[BareShortId(stringFromAny(detail["userId"]))])
 	if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
-		"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": "user_role_changed",
-		"actorUserId": conceptIdentityUser + ":" + w.actor, "actorEmail": stringFromAny(by["primaryEmail"]), "actorRole": stringFromAny(by["role"]),
-		"actorIdentityId": "", "targetType": "user", "targetId": userID, "targetEmail": stringFromAny(p["primaryEmail"]),
-		"detail": map[string]any{"userId": userID, "oldRole": had, "newRole": role}, "sourceIP": "", "userAgent": "", "correlationId": w.correlationId,
+		"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": action,
+		"actorUserId": actorID, "actorEmail": stringFromAny(by["primaryEmail"]), "actorRole": stringFromAny(by["role"]),
+		"actorIdentityId": "", "targetType": targetType, "targetId": targetID, "targetEmail": stringFromAny(about["primaryEmail"]),
+		"detail": detail, "sourceIP": "", "userAgent": "", "correlationId": w.correlationId,
 		"outcome": "success", "failureReason": "", "prevEventHash": "",
 	}); err != nil {
-		return fmt.Errorf("account_access: recording a changed role: %w", err)
+		what := map[string]string{"user": "role", "group": "group", "groupMembership": "place"}[targetType]
+		return fmt.Errorf("account_access: recording a changed %s: %w", what, err)
 	}
 	return nil
 }
 
-// writeMember appends one membership version. origin is written as given.
+// writeGroup stores a group of the account and records what was done to it. The entry is
+// the one that the tools for groups leave (integrations/groups/audit.go).
+func (w *accountAccessWriter) writeGroup(ctx context.Context, groupID, action string, group, detail map[string]any) error {
+	if err := w.appendRow(ctx, conceptIdentityGroup, groupID, group); err != nil {
+		return err
+	}
+	detail["name"], detail["accountId"] = group["name"], conceptAccount+":"+BareShortId(w.s.account.ID)
+	return w.record(ctx, action, "group", groupID, detail)
+}
+
+// placeInGroup is what a membership gives somebody, for the log: whether they are in the
+// group, the role that comes with it, and the apps it names. The role is one in the
+// organization, on the account's own group. While the owner roles are one, theirs on the
+// instance is what they are there, and changeRole records it.
+type placeInGroup struct {
+	in     bool
+	role   auth.AccountRole
+	apps   []string
+	listed bool
+}
+
+func (w *accountAccessWriter) placeInGroup(groupID, userID string) (placeInGroup, error) {
+	row := accountRowPayload(w.s.members[groupID+"-"+userID])
+	place := placeInGroup{in: row["status"] == "active"}
+	if !place.in {
+		return place, nil
+	}
+	place.apps, place.listed = listedApps(row)
+	if groupID != "acct-"+BareShortId(w.s.account.ID) || w.s.rolesOfTheCluster() {
+		return place, nil
+	}
+	as, err := w.s.asIfActive(userID)
+	if err != nil {
+		return place, err
+	}
+	place.role = as.role(userID)
+	return place, nil
+}
+
+// recordMember records what changed for somebody in a group, and nothing when a membership
+// is stored again as it was.
+func (w *accountAccessWriter) recordMember(ctx context.Context, groupID, userID string, had, has placeInGroup) error {
+	detail := map[string]any{"groupId": groupID, "userId": userID, "accountId": conceptAccount + ":" + BareShortId(w.s.account.ID)}
+	if had.role != has.role {
+		for name, role := range map[string]auth.AccountRole{"oldRole": had.role, "newRole": has.role} {
+			if role != "" {
+				detail[name] = string(role)
+			}
+		}
+	}
+	if had.listed != has.listed || !slices.Equal(had.apps, has.apps) {
+		for name, place := range map[string]placeInGroup{"oldApps": had, "newApps": has} {
+			if place.listed {
+				detail[name] = place.apps
+			}
+		}
+	}
+	action := "group_member_changed"
+	switch {
+	case !had.in && has.in:
+		action = "group_member_added"
+	case had.in && !has.in:
+		action = "group_member_removed"
+		if w.actor == userID {
+			detail["self"] = true
+		}
+	case len(detail) == 3:
+		return nil
+	}
+	return w.record(ctx, action, "groupMembership", groupID+"-"+userID, detail)
+}
+
+// writeMember appends one membership version and records what it changed. origin is
+// written as given.
 //
 // On the account's own group of a client account it also decides
 // clientApprovedBy, the evidence that places a primary person in that account:
@@ -220,7 +314,8 @@ func (w *accountAccessWriter) changeRole(ctx context.Context, userID, role strin
 //     re-add has to be approved again by whoever re-adds;
 //   - "added" records the writer only when the writer is someone else, in the
 //     account, at Admin or above and strictly above the role given -- judged
-//     by inAccount, the role the ACCOUNT gave them. Account access management
+//     by manager, which in a client account is the role the ACCOUNT gave them,
+//     and in the primary one also whoever stands over it. Account access management
 //     lets only such a manager change a client account's people, so its
 //     members changes are approvals. One write reaches here as "added"
 //     without one: the primary owner's replacement of the
@@ -242,7 +337,12 @@ func (w *accountAccessWriter) changeRole(ctx context.Context, userID, role strin
 func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID string, next auth.AccountRole, remove bool, apps any, origin string) error {
 	s := w.s
 	accountID := BareShortId(s.account.ID)
+	userID = BareShortId(userID)
 	memberID := groupID + "-" + userID
+	had, err := w.placeInGroup(groupID, userID)
+	if err != nil {
+		return err
+	}
 	p := accountRowPayload(s.members[memberID])
 	if p == nil {
 		p = map[string]any{}
@@ -264,7 +364,7 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	if groupID == "acct-"+accountID && (accountID != "self" || s.split()) {
 		stored := accountRowPayload(s.members[memberID])
 		approves := !remove && origin == "added" && w.actor != "" && w.actor != BareShortId(userID) &&
-			auth.MayManageAccountMember(s.inAccount(w.actor), "", next)
+			auth.MayManageAccountMember(s.manager(w.actor), "", next)
 		// keeps: a write the writer cannot approve, over a row the account had
 		// already counted, that does not raise the role. An approval is the
 		// account's decision and lasts until somebody removes the person, so a
@@ -293,7 +393,14 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 			delete(p, "clientApprovedBy")
 		}
 	}
-	return w.appendRow(ctx, conceptIdentityGroupMembership, memberID, p)
+	if err := w.appendRow(ctx, conceptIdentityGroupMembership, memberID, p); err != nil {
+		return err
+	}
+	has, err := w.placeInGroup(groupID, userID)
+	if err != nil {
+		return err
+	}
+	return w.recordMember(ctx, groupID, userID, had, has)
 }
 
 // announceAccountAccessWrites runs after the transaction commits: cache

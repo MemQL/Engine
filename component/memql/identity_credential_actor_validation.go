@@ -54,11 +54,10 @@ const personalTokenIdentityType = "api_key"
 // invariant produced, and redeeming it is exactly the flow the credential
 // exists for.
 //
-// The break-glass gate on redemption (it refuses while the owner still
-// has a usable sign-in route) does not cover this case, and it is worth
-// saying so rather than assuming defence in depth. An actor who can write
-// credential rows can also deactivate the owner's magic-link and passkey
-// identities, which is precisely the state that OPENS that gate.
+// The day that a key waits while the owner has another way in does not cover
+// this case, and it is worth saying so rather than assuming defence in depth.
+// An actor who can write credential rows can also deactivate the owner's
+// passkeys, and with no way in left a key opens at once.
 var machineCredentialIdentityTypes = map[string]bool{
 	"badge":           true,
 	"node_token":      true,

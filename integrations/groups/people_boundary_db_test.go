@@ -14,6 +14,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/component/memql"
 )
@@ -61,13 +62,7 @@ func newBoundaryWorld(t *testing.T) *boundaryWorld {
 	// A second owner-role person, as an older install or a test database holds
 	// one. The engine refuses to write it (account_single_owner), so it is
 	// inserted directly.
-	raw, err := json.Marshal(map[string]any{"displayName": "own2", "primaryEmail": "own2@example.test", "role": "owner", "active": true})
-	require.NoError(t, err)
-	_, err = w.db.ExecContext(context.Background(),
-		`INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES ($1,$2,'test-fixture','v1:identity:user','object','{}',$3,'{"kind":"system","name":"test-fixture"}')`,
-		"v1:identity:user:own2", time.Now().UTC(), string(raw))
-	require.NoError(t, err)
-	w.eng.InvalidateCacheForConcept("v1:identity:user")
+	w.write(t, "v1:identity:user", "own2", map[string]any{"displayName": "own2", "primaryEmail": "own2@example.test", "role": "owner", "active": true})
 	// The primary account names `owner`: the primary owner, the one person
 	// outside a client account its roster shows the people to
 	// (primaryOwnerInTx), and not every owner-role person.
@@ -103,13 +98,19 @@ func (w *boundaryWorld) member(t *testing.T, group, user string, extra map[strin
 	for key, value := range extra {
 		payload[key] = value
 	}
+	w.write(t, "v1:identity:groupMembership", group+"-"+user, payload)
+}
+
+// write stores a version of a row as it is given.
+func (w *boundaryWorld) write(t *testing.T, concept, id string, payload map[string]any) {
+	t.Helper()
 	raw, err := json.Marshal(payload)
 	require.NoError(t, err)
 	_, err = w.db.ExecContext(context.Background(),
-		`INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES ($1,$2,'test-fixture','v1:identity:groupMembership','object','{}',$3,'{"kind":"system","name":"test-fixture"}')`,
-		"v1:identity:groupMembership:"+group+"-"+user, time.Now().UTC(), string(raw))
+		`INSERT INTO "MemoryNodes" (id,"createdAt","createdBy",concept,type,schema,payload,provenance) VALUES ($1,$2,'test-fixture',$3,'object','{}',$4,'{"kind":"system","name":"test-fixture"}')`,
+		concept+":"+id, time.Now().UTC(), concept, string(raw))
 	require.NoError(t, err)
-	w.eng.InvalidateCacheForConcept("v1:identity:groupMembership")
+	w.eng.InvalidateCacheForConcept(concept)
 }
 
 // as is a signed-in person on the request path: their actor and the token the
@@ -286,6 +287,124 @@ func TestGroupDoorsFollowTheAccountsOwnRule(t *testing.T) {
 	ended, err := w.i.store.GroupByID(SystemActorContext(context.Background()), "client-team")
 	require.NoError(t, err)
 	require.Equal(t, StatusArchived, ended.Status, "the group that the client's Developer archived")
+}
+
+// THE ORGANIZATION'S GROUPS AND THE LIST OF ITS PEOPLE ARE ITS MANAGERS' while it has an owner
+// of its own: whoever helps run the instance needs a place in it for both, Admin or above. While
+// one person has both owner roles, the people of the primary account are the instance's, and
+// roles on it keep their meaning.
+func TestTheOrganizationsGroupsAreItsManagers(t *testing.T) {
+	w := newBoundaryWorld(t)
+	seed := SystemActorContext(context.Background())
+	for id, kind := range map[string]string{"acct-self": KindAccount, "self-team": KindCustom} {
+		require.NoError(t, w.i.store.WriteGroup(seed, Group{ID: id, Name: id, Kind: kind, AccountID: "self", Status: StatusActive}))
+	}
+	for id, role := range map[string]string{"self-owner": "viewer", "colleague": "writer", "looks": "developer", "works": "admin", "manages": "developer", "administers": "admin"} {
+		w.write(t, "v1:identity:user", id, map[string]any{"displayName": id, "primaryEmail": id + "@example.test", "role": role, "active": true})
+	}
+	people := []string{"administers", "colleague", "looks", "manages", "self-owner", "works"}
+	for _, id := range people {
+		w.member(t, "acct-self", id, map[string]any{"accountId": "self", "addedBy": "self-owner", "clientApprovedBy": "self-owner", "organizationRole": map[string]string{
+			"looks": "viewer", "works": "member", "manages": "admin", "administers": "admin",
+		}[id]})
+	}
+	lists := func(who string, role auth.Role, may bool) {
+		t.Helper()
+		for how, ctx := range map[string]context.Context{"in person": as(who, role), "with a badge": badgeCtx(who, role, auth.RoleDeveloper)} {
+			if how == "with a badge" && role != auth.RoleOwner && role != auth.RoleDeveloper {
+				continue // a terminal lends no higher role than their own
+			}
+			for _, group := range []string{"acct-self", "self-team"} {
+				got, err := rosterIds(t, w, ctx, group)
+				if may {
+					require.NoError(t, err, "%s, %s", who, how)
+					require.Equal(t, people, got, "%s, %s", who, how)
+					continue
+				}
+				require.Equal(t, CodeCapabilityMissing, RefusalCode(err), "%s, %s, of %s: %v", who, how, group, err)
+			}
+		}
+	}
+	staff := map[string]auth.Role{"owner": auth.RoleOwner, "dev": auth.RoleDeveloper, "looks": auth.RoleDeveloper, "works": auth.RoleAdmin, "manages": auth.RoleDeveloper, "administers": auth.RoleAdmin}
+	for who, role := range staff {
+		lists(who, role, true)
+	}
+
+	w.write(t, "v1:accounts:account", "self", map[string]any{"name": "Primary", "ownerUserId": "self-owner", "separateOwnership": true, "status": "active", "domainStatus": "unverified"})
+	manages := map[string]bool{"owner": true, "manages": true, "administers": true}
+	for who, role := range staff {
+		lists(who, role, manages[who])
+		changes := map[string]func(ctx context.Context) error{
+			"make one": func(ctx context.Context) error {
+				_, err := w.i.handleGroupCreate(ctx, map[string]any{"name": "By " + who, "accountId": "self"}, 0)
+				return err
+			},
+			"rename one": func(ctx context.Context) error {
+				_, err := w.i.handleGroupUpdate(ctx, map[string]any{"groupId": "self-team", "name": "Renamed by " + who}, 0)
+				return err
+			},
+			"put somebody in it": func(ctx context.Context) error {
+				_, err := w.i.handleGroupMemberAdd(ctx, map[string]any{"groupId": "self-team", "userId": "colleague"}, 0)
+				return err
+			},
+			"take them out": func(ctx context.Context) error {
+				_, err := w.i.handleGroupMemberRemove(ctx, map[string]any{"groupId": "self-team", "userId": "colleague"}, 0)
+				return err
+			},
+		}
+		for _, what := range []string{"make one", "rename one", "put somebody in it", "take them out"} {
+			err := changes[what](as(who, role))
+			if manages[who] {
+				require.NoError(t, err, "%s: %s", who, what)
+				continue
+			}
+			require.ErrorContains(t, err, "account_access_refused", "%s: %s", who, what)
+		}
+	}
+
+	// In a group of no account only roles on the instance are compared, and what was given and
+	// denied to it binds whoever is in it, its people of the organization too.
+	w.write(t, "v1:identity:group", "board", map[string]any{"name": "board", "kind": KindCustom, "status": StatusActive})
+	w.write(t, "v1:identity:user", "outside", map[string]any{"displayName": "outside", "primaryEmail": "outside@example.test", "role": "writer", "active": true})
+	may := map[string]func(who string) bool{
+		"self-owner": func(who string) bool { return who == "owner" },
+		"colleague":  func(who string) bool { return manages[who] },
+		"outside":    func(string) bool { return true },
+	}
+	for who, role := range staff {
+		for person, may := range may {
+			for _, move := range []struct {
+				what string
+				do   func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error)
+			}{{"put in", w.i.handleGroupMemberAdd}, {"taken out", w.i.handleGroupMemberRemove}} {
+				_, err := move.do(as(who, role), map[string]any{"groupId": "board", "userId": person}, 0)
+				if may(who) {
+					require.NoError(t, err, "%s, %s by %s", person, move.what, who)
+					continue
+				}
+				require.Equal(t, CodeCapabilityMissing, RefusalCode(err), "%s, %s by %s: %v", person, move.what, who, err)
+			}
+			// Ending such a group takes everybody out of it, so it is theirs to end who may take out each.
+			old := "old-" + who + "-" + person
+			w.write(t, "v1:identity:group", old, map[string]any{"name": old, "kind": KindCustom, "status": StatusActive})
+			for _, in := range []string{"outside", who, person} {
+				w.member(t, old, in, map[string]any{"accountId": ""})
+			}
+			_, err := w.i.handleGroupArchive(as(who, role), map[string]any{"groupId": old}, 0)
+			left, unread := w.i.store.MembersOfGroup(seed, old)
+			require.NoError(t, unread)
+			if may(who) {
+				require.NoError(t, err, "a group with %s in it, ended by %s", person, who)
+				require.Empty(t, left)
+				continue
+			}
+			require.Equal(t, CodeCapabilityMissing, RefusalCode(err), "a group with %s in it, ended by %s: %v", person, who, err)
+			require.Len(t, left, 3)
+			group, unread := w.i.store.GroupByID(seed, old)
+			require.NoError(t, unread)
+			require.Equal(t, StatusActive, group.Status)
+		}
+	}
 }
 
 // TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge: the roster

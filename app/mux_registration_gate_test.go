@@ -39,9 +39,9 @@ import (
 //
 //     It mounts the pages that the node draws itself too (component/identity/web):
 //     /authorize, on which an assistant or a tool on the person's own computer
-//     asks, /assistant/static/ and, where the settings allow an assistant,
-//     /connections. A person who is not signed in opens those pages, so they are
-//     unauthenticated by design. They write nothing and hand out nothing.
+//     asks, /passkeys, /recover, /assistant/static/ and, where the settings allow an
+//     assistant, /connections. A person who is not signed in opens those pages, so they
+//     are unauthenticated by design. They write nothing and hand out nothing.
 var muxHandoffCallees = map[string]bool{
 	"RegisterConceptsEndpoint": true,
 	"RegisterRoutes":           true,

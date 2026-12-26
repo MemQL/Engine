@@ -28,8 +28,9 @@ package memql
 //
 // # Who sets it
 //
-// Only the row move (moveAccountRows), whose second ask of AccountBulkAccess
-// and whose ask of each row's own account (judgeMoveRoot) run under the lock.
+// The row move (moveAccountRows), whose second ask of AccountBulkAccess and
+// whose ask of each row's own account (judgeMoveRoot) run under the lock, and
+// the fence of a way in (mayStoreWayIn), which asks who owns the organization.
 // Everything else that holds the lock reads the loaded account state through
 // its own transaction already (loadAccountAccess). The context lives inside
 // RunInTx's function and is dropped with it, so no read reaches a transaction

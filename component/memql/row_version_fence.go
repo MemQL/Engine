@@ -78,7 +78,8 @@ func rowVersionFences(ctx context.Context) []rowVersionFence {
 }
 
 // lockRowVersions holds the versions of one row still until the transaction is over: a
-// write that is fenced on the row waits, and so does another holder.
+// write that is fenced on the row waits, and so does another holder. Whoever takes the lock of
+// all authority too takes the two in the order that accountAuthorityLock says.
 func lockRowVersions(ctx context.Context, tx bun.Tx, concept, rowID string) error {
 	if !strings.HasPrefix(rowID, concept+":") {
 		rowID = concept + ":" + rowID

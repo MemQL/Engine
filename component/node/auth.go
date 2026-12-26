@@ -47,9 +47,8 @@ func withNodeBinding(ctx context.Context, nodeId, nodeType string) context.Conte
 // NodeType against the token's claims so a node-class token minted
 // for nodeId=A cannot drive a stream that announces nodeId=B.
 //
-// Returns ("", "", false) when the binding isn't on the context
-// (single-node dev / no auth interceptor wired). Callers should
-// skip the cross-check in that case.
+// Returns ("", "", false) when the binding isn't on the context, as
+// in a test that serves the handler without the port's interceptor.
 func NodeBindingFromContext(ctx context.Context) (nodeId, nodeType string, ok bool) {
 	if ctx == nil {
 		return "", "", false
@@ -61,16 +60,21 @@ func NodeBindingFromContext(ctx context.Context) (nodeId, nodeType string, ok bo
 	return b.NodeId, b.NodeType, true
 }
 
+// BearerVerifier says whose a bearer token is, or that it is none. A
+// *verifier.Verifier is one, over the keys that the sign-in node publishes. The
+// sign-in node has one over the keys that it signs with.
+type BearerVerifier interface {
+	VerifyBearer(ctx context.Context, token string) (*verifier.VerifiedClaims, error)
+}
+
 // NodeClassStreamInterceptor returns a gRPC stream interceptor that
 // pins NodeService.Stream to class="node" JWTs minted by the identity
 // service (#105). Every other JWT class (user / pat via the PAT bearer
 // prefix) is rejected with codes.Unauthenticated.
 //
-// `v` is the per-node verifier (the same one every node uses for the
-// user-facing gRPC surface). When nil the returned
-// interceptor is a no-op pass-through; single-node dev binaries
-// without a verifier configured run the mesh unauthenticated
-// (there's no inter-node traffic in that case anyway).
+// `v` is what this node checks a token with. Without one no token can be
+// checked, so every stream is refused. The refusal is Unavailable: it says
+// nothing about the caller's token, and a caller backs off from it.
 //
 // The interceptor stamps the (nodeId, nodeType) binding onto the
 // stream's context via withNodeBinding so the Stream() handler can
@@ -79,13 +83,13 @@ func NodeBindingFromContext(ctx context.Context) (nodeId, nodeType string, ok bo
 //
 // PATs (verifier.SourcePAT) are rejected -- PATs are issued to
 // human users for CLI use, not to cluster nodes.
-func NodeClassStreamInterceptor(v *verifier.Verifier, logger *slog.Logger) grpc.StreamServerInterceptor {
+func NodeClassStreamInterceptor(v BearerVerifier, logger *slog.Logger) grpc.StreamServerInterceptor {
 	if v == nil {
-		// No-op pass-through. Callers haven't wired the verifier
-		// (e.g. single-node dev) -- preserve the legacy "any peer
-		// can NodeHello" behavior.
-		return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-			return handler(srv, ss)
+		if logger != nil {
+			logger.Warn("node auth: nothing on this node checks a node's token; its port for other nodes refuses every stream")
+		}
+		return func(interface{}, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHandler) error {
+			return status.Error(codes.Unavailable, "this node cannot check a node's token")
 		}
 	}
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {

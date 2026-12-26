@@ -104,8 +104,8 @@ type EnsureResult struct {
 	// user id.
 	//
 	// IT IS RETURNED AND NEVER LOGGED, and that asymmetry is the whole point of
-	// returning it at all. The boot path discards it -- the operator claims the
-	// key later through `memql recovery-key claim`, deliberately, so that a
+	// returning it at all. The boot path discards it -- the owner replaces the
+	// key by one that they are shown (RotateRecoveryKey), deliberately, so that a
 	// plaintext owner credential never reaches a pod log, a log aggregator, or
 	// whatever ships those logs off the cluster. A caller that wants the value
 	// (the claim path minting on demand) can have it; the caller that does not
@@ -249,10 +249,9 @@ func ensureOne(ctx context.Context, opts EnsureOptions, ownerId string, at time.
 	}
 
 	if opts.Logger != nil {
-		// The plaintext is NOT logged, here or anywhere. The operator obtains
-		// it through `memql recovery-key claim`, which is the whole reason this
-		// path does not print it.
-		opts.Logger.Info("recovery key minted for the cluster owner; claim it with `memql recovery-key claim` -- the plaintext is revealed once and is not in any log",
+		// The plaintext is NOT logged, here or anywhere. The owner gets one that
+		// they are shown while they can sign in, and it replaces this one.
+		opts.Logger.Info("recovery key minted for the cluster owner; nobody was shown it, so they get their own with `memql-owner recovery-key`",
 			"owner_user_id", ownerId,
 			"identity_id", identityId,
 			"minted_at", at.UTC().Format(time.RFC3339),

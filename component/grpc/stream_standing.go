@@ -65,7 +65,8 @@ import (
 // a counter in its token, which says for whom it runs and lasts for hours. So
 // that person is what is asked about: whether they are active, and, because no
 // counter tells of it, whether their role is still the one that the stream
-// acts with (standingOf).
+// acts with (standingOf). So it is with a personal token, which has a row that
+// says whether somebody ended it, and that is asked first.
 //
 // # A program's stream ends with its token
 //
@@ -109,11 +110,15 @@ import (
 // two reads every five minutes for each open stream, and two for each
 // restricted message and each change of who may do what. An app that runs for
 // somebody may do neither, so for its stream only the timer reads, and both
-// times its person's row.
+// times its person's row. A personal token's stream takes three: the token's
+// row, and its person's twice.
+//
+// A key or a link that somebody makes for themselves takes two reads more, right
+// where it is stored (component/memql/lasting_hold.go).
 //
 // # What survives a retry, a pause or a replica change
 //
-// Nothing is kept here. The verdict is read from the two rows each time, on
+// Nothing is kept here. The verdict is read from the rows each time, on
 // whichever replica holds the stream, so a revocation made through any node
 // reaches a stream held by any other at that stream's next check. A stream
 // that reconnects to another replica is checked at open there.
@@ -205,7 +210,7 @@ func (s *streamSession) standingOf(ctx context.Context, vc *verifier.VerifiedCla
 	if end, ends := endsWithItsToken(vc); ends && !time.Now().Before(end) {
 		return verifier.ErrTokenExpired
 	}
-	if err := s.service.verifier.CheckStanding(ctx, vc); err != nil || ac == nil || vc.Class != verifier.ClassAppSession {
+	if err := s.service.verifier.CheckStanding(ctx, vc); err != nil || ac == nil || !verifier.HasNoCounter(vc) {
 		return err
 	}
 	now, err := s.accessNow(ctx, vc, ac)

@@ -1,15 +1,18 @@
 package memql
 
-// WHO MAKES A WAY IN AS THE ORGANIZATION'S OWNER. Once two people hold the two
-// owner roles, the Organization Owner's role on the instance can be as low as a
-// Viewer's, and everybody who manages people ranks above it. Whoever signs in as
-// them has the whole organization, so a way in as them is the Instance Owner's alone
-// to make. The people page is asked for each here, against one engine, before and
-// after handovers that are made as the ownership page makes them.
+// WHO MAKES A WAY IN AS THE ORGANIZATION'S OWNER, AND WHO CHANGES THEIR ACCOUNT. Once
+// two people hold the two owner roles, the Organization Owner's role on the instance can
+// be as low as a Viewer's, and everybody who manages people ranks above it. Whoever signs
+// in as them has the whole organization, and whoever ends their sign-ins keeps them out of
+// it. So both are the Instance Owner's alone. The people page is asked for each here,
+// against one engine, before and after handovers that are made as the ownership page
+// makes them.
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -72,29 +75,35 @@ func (p *placedPeople) handOn(t *testing.T, role, from, to string) {
 	require.NoError(t, p.accept(to), to)
 }
 
+// asked has everybody who has an act on somebody's account ask for each about the person,
+// and the Instance Owner last.
+func (p *placedPeople) asked(t *testing.T, acts map[string]wayIn, person string, ownsTheOrganization bool) {
+	t.Helper()
+	for name, act := range acts {
+		for _, role := range act.roles {
+			res := act.make(p.page, as("a-"+role, role), "v1:identity:user:"+person)
+			if !ownsTheOrganization {
+				assert.True(t, res.OK, "%s for %s, asked for by the role %s: %s", name, person, role, res.ErrorMessage)
+				continue
+			}
+			assert.False(t, res.OK, "%s for %s, asked for by the role %s: it was made", name, person, role)
+			assert.EqualValues(t, adminops.CodePermissionDenied, res.Code, "%s, asked for by the role %s: %s", name, role, res.ErrorMessage)
+			assert.Equal(t, "organization_owner", res.Reason, "%s, asked for by the role %s", name, role)
+			assert.Empty(t, res.EnrolmentURL+res.RecoveryKey, "%s, asked for by the role %s: something to sign in with came back", name, role)
+		}
+		res := act.make(p.page, as("a-owner", "owner"), "v1:identity:user:"+person)
+		assert.True(t, res.OK, "%s for %s, asked for by the Instance Owner: %s", name, person, res.ErrorMessage)
+	}
+}
+
 func TestOnlyTheInstanceOwnerMakesAWayInAsTheOrganizationsOwner(t *testing.T) {
 	p := newPlacedPeople(t)
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
 
-	// asked has everybody who may let people in ask for each way in as the person.
 	asked := func(t *testing.T, person string, ownsTheOrganization bool) {
 		t.Helper()
-		for name, way := range waysToLetSomebodyIn {
-			for _, role := range way.roles {
-				res := way.make(p.page, as("a-"+role, role), "v1:identity:user:"+person)
-				if !ownsTheOrganization {
-					assert.True(t, res.OK, "%s for %s, asked for by the role %s: %s", name, person, role, res.ErrorMessage)
-					continue
-				}
-				assert.False(t, res.OK, "%s for %s, asked for by the role %s: it was made", name, person, role)
-				assert.EqualValues(t, adminops.CodePermissionDenied, res.Code, "%s, asked for by the role %s: %s", name, role, res.ErrorMessage)
-				assert.Equal(t, "organization_owner", res.Reason, "%s, asked for by the role %s", name, role)
-				assert.Empty(t, res.EnrolmentURL+res.RecoveryKey, "%s, asked for by the role %s: something to sign in with came back", name, role)
-			}
-			res := way.make(p.page, as("a-owner", "owner"), "v1:identity:user:"+person)
-			assert.True(t, res.OK, "%s for %s, asked for by the Instance Owner: %s", name, person, res.ErrorMessage)
-		}
+		p.asked(t, waysToLetSomebodyIn, person, ownsTheOrganization)
 	}
 
 	t.Run("while the two owner roles are one", func(t *testing.T) { asked(t, "a-viewer", false) })
@@ -120,4 +129,52 @@ func TestOnlyTheInstanceOwnerMakesAWayInAsTheOrganizationsOwner(t *testing.T) {
 	}
 	res := p.page.IssueEnrolmentLink(as("a-developer", "developer"), adminops.EnrolmentLink{UserId: "v1:identity:user:a-admin"})
 	assert.Equal(t, "organization_owner", res.Reason, "a Developer asks for a link for an Admin who owns the organization: %+v", res)
+}
+
+func TestOnlyTheInstanceOwnerChangesTheAccountOfTheOrganizationsOwner(t *testing.T) {
+	p := newPlacedPeople(t)
+	p.place(t, "another-owner", "owner", false) // the instance has one owner
+	theirs := func(user, field string) string { return p.stored(t, user, field) }
+	sessions := 0
+	acts := map[string]wayIn{
+		"another role on the instance": {[]string{"developer", "admin"}, func(page *adminops.Service, ctx context.Context, user string) adminops.Result {
+			had, to := theirs(user, "role"), "user"
+			if had == "user" {
+				to = "viewer"
+			}
+			res := page.SetUserRole(ctx, user, to)
+			assert.Equal(t, res.OK, theirs(user, "role") != had, "%+v", res)
+			return res
+		}},
+		"another name": {[]string{"developer", "admin"}, func(page *adminops.Service, ctx context.Context, user string) adminops.Result {
+			had := theirs(user, "displayName")
+			res := page.UpdateUserProfile(ctx, adminops.UserProfile{UserId: user, DisplayName: had + " again"})
+			assert.Equal(t, res.OK, theirs(user, "displayName") != had, "%+v", res)
+			return res
+		}},
+		"the end of a sign-in": {[]string{"developer", "admin"}, func(page *adminops.Service, ctx context.Context, user string) adminops.Result {
+			sessions++
+			session := fmt.Sprintf("session-%d", sessions)
+			p.write(t, "v1:identity:authSession", session, map[string]any{
+				"userId": user, "subject": user, "tokenHash": session, "source": "oidc_cookie", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+			})
+			res := page.RevokeUserSession(ctx, "v1:identity:authSession:"+session)
+			assert.Equal(t, res.OK, theirs("v1:identity:authSession:"+session, "revokedAt") != "", "%+v", res)
+			return res
+		}},
+	}
+
+	t.Run("while the two owner roles are one", func(t *testing.T) { p.asked(t, acts, "a-viewer", false) })
+	require.NoError(t, p.engine.StartOwnership(context.Background(), "a-owner", ""))
+	p.handOn(t, "organization", "a-owner", "a-viewer")
+	t.Run("whoever owns the organization", func(t *testing.T) { p.asked(t, acts, "a-viewer", true) })
+	// The organization is handed on before its owner is suspended, whoever asks.
+	for _, role := range []string{"developer", "admin", "owner"} {
+		res := p.page.SetUserSuspended(as("a-"+role, role), "v1:identity:user:a-viewer", true, "policy")
+		assert.False(t, res.OK, role)
+		assert.Equal(t, role != "owner", res.Reason == "organization_owner", "%s: %+v", role, res)
+	}
+	t.Run("somebody else", func(t *testing.T) { p.asked(t, acts, "another-viewer", false) })
+	p.handOn(t, "organization", "a-viewer", "a-user")
+	t.Run("whoever handed it on", func(t *testing.T) { p.asked(t, acts, "a-viewer", false) })
 }

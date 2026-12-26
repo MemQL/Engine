@@ -93,7 +93,7 @@ func badgeErrorCode(res adminops.Result) string {
 		return "not_found"
 	case adminops.CodeAlreadyExists:
 		return "already_registered"
-	case adminops.CodeFailedPrecondition:
+	case adminops.CodeFailedPrecondition, adminops.CodeUnavailable:
 		if res.Reason == memqlengine.ErrOwnAddressNotShown.Code {
 			return res.Reason // they came in by a link, and sign in by email or through the directory first
 		}

@@ -31,7 +31,8 @@ package memql
 //
 // # Where, and at which role
 //
-//   - The primary account: Developer, Admin, Member or Viewer. The two writes
+//   - The primary account: Developer, Admin, Member or Viewer. Where it has an owner of
+//     its own a place there is a membership and nothing else. Otherwise the two writes
 //     account access management's members operation makes on the primary
 //     account: the person's cluster role becomes developer, admin, user or
 //     viewer (whatever role they held before, a role an operator authored
@@ -58,6 +59,7 @@ package memql
 // the one active owner-role person (and refuses the row when there is not
 // exactly one): placing somebody would then make the primary owner the
 // account's owner on the side, unannounced and with no audit row of its own.
+// An organization that waits for an owner of its own is filled with nobody.
 // Who owns an account is changed by its own operations (the transfer and the
 // owner's replacement), never by a place.
 //
@@ -220,7 +222,7 @@ func (e *MemQLEngine) writePlacement(ctx context.Context, tx bun.Tx, s *accountA
 	// Before the role checks, so the Developer refusal below never answers for
 	// an account whose real trouble is that it names nobody.
 	accountOwner := s.owner()
-	if accountOwner == "" {
+	if accountOwner == "" && !s.split() {
 		return nil, errPlacementNoOwner
 	}
 	person := accountRowPayload(s.users[userID])
@@ -234,7 +236,7 @@ func (e *MemQLEngine) writePlacement(ctx context.Context, tx bun.Tx, s *accountA
 	}
 
 	wctx, w := e.newAccountAccessWriter(ctx, tx, s, owner, accountAuthorityMutation{}, "accountlessPlace")
-	if !client {
+	if s.rolesOfTheCluster() {
 		// The members operation's own mapping of an account role to the
 		// cluster role it means on the primary account (account_access.go).
 		p := accountRowPayload(s.users[userID])

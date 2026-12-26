@@ -56,6 +56,11 @@ var (
 	// anyway.
 	ErrCredentialRevoked = errors.New("webauthn: this passkey has been revoked")
 
+	// ErrCredentialUnread is returned when the row of the asserted
+	// credential could not be read. It says nothing of the passkey: the
+	// same touch may be accepted at the next try.
+	ErrCredentialUnread = errors.New("webauthn: credential lookup failed")
+
 	// ErrSignCountRegression is the spec's cloned-authenticator signal:
 	// the counter in this assertion is not greater than the one stored
 	// from the last one. A credential's counter only ever moves forward
@@ -285,7 +290,7 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 	credentialId := base64.RawURLEncoding.EncodeToString(parsed.RawID)
 	row, err := resolve(credentialId)
 	if err != nil {
-		return nil, fmt.Errorf("webauthn: credential lookup failed: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrCredentialUnread, err)
 	}
 	if row == nil {
 		return nil, ErrCredentialUnknown

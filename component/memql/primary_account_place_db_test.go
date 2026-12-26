@@ -212,7 +212,7 @@ func TestEveryRoleThatAnAccountChangesIsInTheLog(t *testing.T) {
 }
 
 // TestNoRoleIsChangedWithoutItsEntry: while the log takes no entry, an account changes
-// nobody's role and says why. What changes no role goes on.
+// nobody's role and says why. What changes nothing goes on.
 func TestNoRoleIsChangedWithoutItsEntry(t *testing.T) {
 	e := ownedByAnOwner(t)
 	seedPrincipal(t, e, "a-lead", "lead")
@@ -242,7 +242,7 @@ func TestNoRoleIsChangedWithoutItsEntry(t *testing.T) {
 		require.Equal(t, versions, allRowVersions(t, e), "%s: something of it was written", what)
 		require.Equal(t, "lead", storedVersionOf(t, e, conceptIdentityUser, "a-lead")["role"], what)
 	}
-	require.NoError(t, asks(map[string]any{"operation": "groupMembers", "groupId": "team", "userIds": []string{"a-lead"}}))
+	require.NoError(t, asks(map[string]any{"operation": "members", "userIds": []string{"a-lead"}}))
 
 	database(`DROP FUNCTION no_entry() CASCADE`)
 	require.NoError(t, asks(place()))

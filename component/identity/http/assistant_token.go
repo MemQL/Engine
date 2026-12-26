@@ -207,8 +207,12 @@ func codeRefused(reason, diagnosis string) *connectRefusal {
 
 var codeUsed = codeRefused("code_replay", "auth code has already been used")
 
-// exchangeFailed is this node's own failure, which refuses nobody.
+// exchangeFailed is this node's own failure, which refuses nobody. A code whose passkey has
+// ended is over (connectFailed).
 func exchangeFailed(diagnosis string, err error) *connectRefusal {
+	if errors.Is(err, identity.ErrAccessEnded) {
+		return codeRefused("access_ended", diagnosis+": the passkey that approved it has ended")
+	}
 	return connectFailed("internal_error", diagnosis, err)
 }
 

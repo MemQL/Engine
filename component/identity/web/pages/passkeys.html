@@ -1,0 +1,18 @@
+{{define "passkeys"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/passkeys.js" type="module"></script>
+</head>
+<body>
+<main id="passkeys">
+<h1>{{.Instance}}</h1>
+<p class="ask">Passkeys that let you in here.</p>
+<p>Remove one that you no longer have, and it opens nothing any more.</p>
+<p class="actions">
+<button type="button">Show my passkeys with one of them</button>
+</p>
+</main>
+</body>
+</html>
+{{end}}

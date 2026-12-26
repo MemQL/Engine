@@ -3,6 +3,7 @@ package memql
 // primary_viewer.go -- WHO ONLY LOOKS. The primary account can have an owner of its own
 // (separateOwnership). A place in it is then the organization's to give, whatever somebody's role
 // on the instance is, and whoever it made a Viewer reads its records and changes none but their own.
+// The Instance Owner alone is no Viewer there, whatever it made them (standsOverOrganization).
 //
 // WHAT COUNTS FOR A VIEWER. Of the role on the instance no more than a viewer's role holds too,
 // but for reading, which stays what their role gives. So a Viewer votes, where a viewer's role

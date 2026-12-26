@@ -4,9 +4,16 @@ package groups
 //
 // Five actions on v1:identity:auditEvent, the DECISIONS log: creating,
 // editing and archiving a group, and placing or removing a person. Every one
-// is a human decision about who reaches a client's work, which is exactly what
+// decides who reaches a client's work, which is exactly what
 // that log is for -- as opposed to v1:identity:authActivity, which records
 // routine mechanics two orders of magnitude more numerous.
+//
+// # Not everybody is placed by hand
+//
+// Somebody comes by the domain of an account, or by an invitation. An account
+// begins with a group of its own that has its owner in it (ensure.go), and all its
+// groups end with it. The entry names whoever sent the invitation. For the rest
+// it names nobody, and its detail says that the engine did it.
 //
 // # The target type is the group, not the user
 //
@@ -46,14 +53,33 @@ const (
 //
 // `targetId` decides the target TYPE: a membership id carries the pair, a
 // group id does not, so the two are told apart by which call site is writing
-// rather than by parsing the id.
+// rather than by parsing the id. A caller who is nobody is the engine.
 func (i *Integration) log(ctx context.Context, c caller, action, targetID string, detail map[string]any) {
+	if c.userID == "" {
+		detail["actor"] = "engine"
+	}
 	targetType := auditTargetGroup
 	switch action {
 	case "group_member_added", "group_member_removed":
 		targetType = auditTargetMembership
 	}
 	i.writeAudit(ctx, c, action, targetType, targetID, detail)
+}
+
+// logPlace records that somebody came into a group of an account, or that their place there
+// ended with it.
+func (i *Integration) logPlace(ctx context.Context, c caller, action string, m Membership, accountID string) {
+	i.log(ctx, c, action, m.ID, map[string]any{
+		"groupId": m.GroupID, "userId": m.UserID, "accountId": accountRef(accountID), "origin": m.Origin,
+	})
+}
+
+// accountRef is an account as an entry names it, "" for none.
+func accountRef(accountID string) string {
+	if accountID == "" {
+		return ""
+	}
+	return "v1:accounts:account:" + accountID
 }
 
 func (i *Integration) writeAudit(ctx context.Context, c caller, action, targetType, targetID string, detail map[string]any) {

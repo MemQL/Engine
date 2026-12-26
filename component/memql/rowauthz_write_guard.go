@@ -254,6 +254,12 @@ func guardRowAuthzWrite(ctx context.Context, conceptName, id string, prior map[s
 		return nil
 	}
 
+	// The organization's own record is its managers' to change, while it has an
+	// owner of its own.
+	if err := contentEngine(ctx).organizationRecordRefusal(ctx, conceptName, id); err != nil {
+		return err
+	}
+
 	payload, err := json.Marshal(prior)
 	if err != nil {
 		// Unreachable for a payload that came out of the store as JSON,

@@ -24,6 +24,11 @@ an adapter that offers `OwnerInvitationDelivery` beside its
 `BrowserSignInDelivery`. An adapter without it is never handed one, and the
 claim mailbox sends them instead ([FIRST_OWNER.md](../FIRST_OWNER.md)).
 
+Letters about a recovery key that waits go the same way, with owner
+invitations on or off. An adapter takes them with `OwnerLetterDelivery`: a
+sender, a recipient, a subject and a text without a private link. An instance
+that has no mailbox and no such adapter sends none.
+
 ## Opening the link in another browser
 
 After applying the email transfer migration, discovery can also report `transfer` and the presence of a local pending cookie. This says nothing about delivery or account eligibility. When the mailbox opens elsewhere, the user can explicitly ask for a code. A POST to `/auth/email/generate` with the link token gives that browser an eight-digit code for up to five minutes, bounded by the original link lifetime. It grants no session. Never forward a code or enter one on behalf of someone else.

@@ -463,6 +463,9 @@ func TestEveryAnswerHasTheHeadersOfAPage(t *testing.T) {
 		"a tool, on to the issuer":        {doorHost, authorizeTool(t, ""), 302, nowhere},
 		"the connections":                 {issuerHost, "/connections", 200, nowhere},
 		"the connections, else":           {"id.memql.ghost.test", "/connections", 404, nowhere},
+		"the passkeys":                    {issuerHost, "/passkeys", 200, nowhere},
+		"the recovery key":                {issuerHost, "/recover", 200, nowhere},
+		"the recovery key, else":          {doorHost, "/recover", 404, nowhere},
 		"a request":                       {issuerHost, "/approve?request=r1", 200, nowhere},
 		"no request":                      {issuerHost, "/approve?request=r2", 404, nowhere},
 		"a request, else":                 {"id.memql.ghost.test", "/approve?request=r1", 404, nowhere},
@@ -502,6 +505,8 @@ func TestPagesHoldNothingInline(t *testing.T) {
 		"the page for a tool":  authorizeTool(t, ""),
 		"a refusal":            authorize(t, "client_id=x"),
 		"the connections page": "/connections",
+		"the passkeys page":    "/passkeys",
+		"the recovery page":    "/recover",
 		"a request":            "/approve?request=r1",
 		"no request":           "/approve?request=r2",
 	} {
@@ -533,6 +538,8 @@ func TestStaticFilesHaveTheirTypes(t *testing.T) {
 		"connections.js": "text/javascript; charset=utf-8",
 		"page.js":        "text/javascript; charset=utf-8",
 		"tool.js":        "text/javascript; charset=utf-8",
+		"passkeys.js":    "text/javascript; charset=utf-8",
+		"recover.js":     "text/javascript; charset=utf-8",
 		"approve.js":     "text/javascript; charset=utf-8",
 		"pages.css":      "text/css; charset=utf-8",
 	} {

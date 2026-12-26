@@ -230,12 +230,13 @@ func TestAHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
 	require.NotEqual(t, atFirst, again)
 
 	proof = offers(first, "instance", next)
-	while(`NEW.payload->>'identityType' = 'recovery_key'`, func() {
+	while(`NEW.payload->>'identityType' = 'recovery_key' AND NEW.payload->>'active' = 'true'`, func() {
 		status, _ := accepts(next, proof)
-		require.Equal(t, http.StatusOK, status, "the handover is over, whatever becomes of the key")
+		require.Equal(t, http.StatusOK, status, "the handover is over, whatever becomes of the next key")
 	})
 	require.True(t, owns(next).Instance)
 	require.Empty(t, recoveryKeys(next))
+	require.Empty(t, recoveryKeys(first), "whoever hands the instance on has none left")
 	require.NotEmpty(t, log.linesWith("recovery-key invariant did not complete"))
 
 	proof = offers(next, "instance", first)

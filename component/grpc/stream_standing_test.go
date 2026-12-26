@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -26,7 +27,7 @@ import (
 // by whether the credential still stands.
 //
 // These drive the stream's own handler and loop with a real verifier over a
-// real signing key; only the two rows are stand-ins, so each state can be set
+// real signing key; only the rows are stand-ins, so each state can be set
 // exactly.
 
 const (
@@ -34,11 +35,12 @@ const (
 	streamStandingSession = "stream-session-1"
 )
 
-// streamRows is the two rows the standing check reads, and the role on the person's.
+// streamRows is the rows the standing check reads, and the role on the person's.
 type streamRows struct {
 	mu         sync.Mutex
 	revoked    map[string]bool
 	epochs     map[string]int64
+	tokenEnded bool // the personal token's row
 	role       string
 	unreadable error
 	// failNext makes exactly that many of the next session reads fail, so a
@@ -81,6 +83,14 @@ func (r *streamRows) PersonStanding(_ context.Context, userId string) (bool, int
 	}
 	epoch, found := r.epochs[userId]
 	return found, epoch, nil
+}
+
+// PersonalTokenStands counts as a session's read: it is asked in its place.
+func (r *streamRows) PersonalTokenStands(context.Context, string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sessionReads++
+	return !r.tokenEnded, r.unreadable
 }
 
 func (r *streamRows) set(change func(*streamRows)) {
@@ -345,6 +355,59 @@ func TestAnOpenStreamEndsWhenItsCredentialNoLongerStands(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.message)
 		})
 	}
+}
+
+// onAPersonalToken is the context of a stream that the fixture's person opened with a token
+// that they made for a program of theirs.
+func onAPersonalToken(ctx context.Context) context.Context {
+	return verifier.AttachToContext(ctx, &verifier.VerifiedClaims{
+		UserId: streamStandingUser, PATID: "v1:identity:identity:pat-1", Source: verifier.SourcePAT,
+		ClaimsMap: map[string]any{"sub": streamStandingUser},
+	})
+}
+
+// A PERSONAL TOKEN'S STREAM IS ASKED IN THE SAME RHYTHM and ends in the same ways: with the
+// token, and with rows that nobody can read for three checks.
+func TestAPersonalTokensStreamIsAskedAgainLikeASessions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*streamRows)
+		code   codes.Code
+		reads  int // how many it still takes at least. One may be under way at the change.
+	}{
+		{"somebody ended it", func(r *streamRows) { r.tokenEnded = true }, codes.Unauthenticated, 1},
+		{"its person is deactivated", func(r *streamRows) { delete(r.epochs, streamStandingUser) }, codes.Unauthenticated, 0},
+		{"its row cannot be read", func(r *streamRows) { r.unreadable = errors.New("statement timeout") }, codes.Unavailable, standingUncheckedLimit - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStreamStandingFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := runStream(&service{verifier: f.v, standingInterval: 20 * time.Millisecond}, &captureStream{ctx: onAPersonalToken(ctx)})
+			staysOpenUntilRead(t, f.rows, 3, done)
+
+			before := 0
+			f.rows.set(func(r *streamRows) { tc.change(r); before = r.sessionReads })
+			assert.Equal(t, tc.code, status.Code(awaitEnd(t, done, generous)))
+			assert.GreaterOrEqual(t, f.rows.reads()-before, tc.reads)
+		})
+	}
+}
+
+// It says at no counter that it was made, so the role that its stream acts with is compared
+// with the one that its person has now.
+func TestAPersonalTokenActsWithTheRoleItsPersonHas(t *testing.T) {
+	f := newStreamStandingFixture(t)
+	role := any("admin")
+	sess, sent := newSessionForRotate(&service{verifier: f.v, identityResolver: whatTheirRowSays(t, &role)})
+	sent.ctx = onAPersonalToken(context.Background())
+	require.Equal(t, auth.RoleAdmin, sess.ensureAccess(sent.Context()).Role)
+	require.NoError(t, sess.standingOfCurrentCredential(sent.Context()))
+	role = "reader"
+	require.ErrorIs(t, sess.standingOfCurrentCredential(sent.Context()), verifier.ErrTokenSuperseded)
+	role = errors.New("statement timeout")
+	err := sess.standingOfCurrentCredential(sent.Context())
+	require.Equal(t, codes.Unavailable, status.Code(verifier.StandingStatus(err)), "%v", err)
 }
 
 // A CHECK THAT CANNOT BE MADE DOES NOT END THE STREAM AT ONCE, AND DOES IN THE

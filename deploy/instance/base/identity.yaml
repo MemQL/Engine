@@ -49,6 +49,12 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: MEMQL_NODE_ADDRESS
+              value: "[$(POD_IP)]:9090"
             - name: MEMQL_SERVER_ADDRESS
               value: ":8080"
             - name: MEMQL_GRPC_ADDRESS

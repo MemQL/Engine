@@ -16,6 +16,9 @@ package http
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -25,7 +28,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // recordingAudit captures every event a handler emits.
@@ -190,9 +195,8 @@ func TestEveryRecoveryRejectionIsAudited(t *testing.T) {
 	}
 }
 
-// TestTheBreakGlassRefusalIsAudited covers the memql#3967 gate, which is a
-// refusal of the REQUEST rather than of the row and so is not in the State
-// enumeration above.
+// While a way in is on record, a good key opens nothing yet. Whoever brought it is told when it
+// will, and the trail says that somebody was turned away with it.
 func TestTheBreakGlassRefusalIsAudited(t *testing.T) {
 	plain, hash, err := recoverykey.Mint()
 	require.NoError(t, err)
@@ -200,39 +204,114 @@ func TestTheBreakGlassRefusalIsAudited(t *testing.T) {
 	engine := &passkeyStubEngine{
 		user:     map[string]any{"id": passkeyTestUserId, "primaryEmail": "owner@example.test"},
 		recovery: recoveryRow(hash, true, nil),
-		// The owner still holds a sign-in route, so the gate must refuse.
+		// The owner still has a passkey on record, so the key waits.
 		signInRoutes: []map[string]any{
-			{"id": "v1:identity:identity:ml-1", "userId": passkeyTestUserId, "identityType": "magic_link"},
+			{"id": "v1:identity:identity:pk-1", "userId": passkeyTestUserId, "identityType": "passkey"},
 		},
 	}
 	s, audit := newRecoveryTestServer(t, engine)
+	now := time.Date(2026, 5, 4, 9, 30, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
 
 	rec := driveWithScheme(t, s, "/auth/webauthn/register/begin", "Recovery "+plain,
 		WebAuthnRegisterBeginRequest{}, s.handleWebAuthnRegisterBegin)
 
 	require.Equal(t, http.StatusForbidden, rec.Code, "body=%s", rec.Body.String())
-	require.Equal(t, "recovery_not_needed", decodeBegin(t, rec).ErrorCode,
-		"a key presented while the owner can still sign in must be refused: otherwise it is a "+
+	var answer recoveryWaitsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+	require.Equal(t, "recovery_waits", answer.ErrorCode,
+		"a key presented while the owner may still sign in must not open at once: otherwise it is a "+
 			"second password rather than a break-glass credential")
-	require.Empty(t, engine.mutations, "a refused redemption must write nothing at all")
+	require.Equal(t, "2026-05-05T09:30:00Z", answer.OpensAt)
+	require.NotEmpty(t, answer.ErrorId)
+	require.NotContains(t, rec.Body.String(), "creationOptions", "a key that waits begins no passkey")
+	require.Empty(t, engine.mutations, "a refused redemption must write nothing itself")
+	require.Len(t, engine.asked, 1)
+	require.Equal(t, now, engine.asked[0].Now, "the day begins by the node's clock")
 
 	events := audit.snapshot()
 	require.NotEmpty(t, events, "the break-glass refusal returned without an audit row")
 	var reasons []string
 	for _, ev := range events {
 		reasons = append(reasons, ev.FailureReason)
+		require.NotEmpty(t, ev.SourceIP)
 	}
-	require.Contains(t, strings.Join(reasons, ","), "recovery_owner_still_has_sign_in_route")
+	require.Contains(t, strings.Join(reasons, ","), "recovery_waits")
+}
+
+// logged is a log whose lines a test takes one by one, whoever wrote them.
+type logged chan string
+
+func (l logged) Write(line []byte) (int, error) {
+	l <- string(line)
+	return len(line), nil
+}
+
+// WHEN THE DAY OF A KEY BEGINS, its person and the owners are written to, each once. Nobody
+// waits for the letters: one that hangs holds up neither the answer nor the others, and one that
+// does not go leaves a line on the log, which names nobody. Whoever comes again while the key
+// waits sends none.
+func TestWhoeverHasToHearOfARecoveryIsWrittenTo(t *testing.T) {
+	plain, hash, err := recoverykey.Mint()
+	require.NoError(t, err)
+	s, _ := newRecoveryTestServer(t, &passkeyStubEngine{
+		user:         map[string]any{"id": passkeyTestUserId, "primaryEmail": "owner@example.test"},
+		recovery:     recoveryRow(hash, true, nil),
+		signInRoutes: []map[string]any{{"id": "v1:identity:identity:pk-1", "userId": passkeyTestUserId, "identityType": "passkey"}},
+		tell:         []memqlengine.ToldOfRecovery{{Address: "owner@example.test", Own: true}, {Address: "other@example.test"}},
+	})
+	log := make(logged, 16)
+	s.Logger = slog.New(slog.NewTextHandler(log, nil))
+	now := time.Date(2026, 5, 4, 9, 30, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
+	letters, goes, went := make(chan magiclink.RecoveryLetter, 4), make(chan struct{}), make(chan error, 1)
+	s.RecoveryLetters = func(ctx context.Context, letter magiclink.RecoveryLetter) error {
+		letters <- letter
+		if !letter.Own {
+			return errors.New("mail not delivered")
+		}
+		select {
+		case <-goes:
+			went <- ctx.Err()
+		case <-time.After(5 * time.Second):
+			went <- errors.New("whoever brought the key waited for this letter")
+		}
+		return nil
+	}
+	for range 3 {
+		rec := driveWithScheme(t, s, "/auth/webauthn/register/begin", "Recovery "+plain, WebAuthnRegisterBeginRequest{}, s.handleWebAuthnRegisterBegin)
+		require.Equal(t, "recovery_waits", decodeBegin(t, rec).ErrorCode)
+	}
+	opens := now.Add(24 * time.Hour)
+	require.ElementsMatch(t, []magiclink.RecoveryLetter{
+		{To: "owner@example.test", Own: true, Owns: "instance", OpensAt: opens},
+		{To: "other@example.test", Owns: "instance", OpensAt: opens},
+	}, []magiclink.RecoveryLetter{comes(t, letters), comes(t, letters)})
+	close(goes)
+	require.NoError(t, comes(t, went), "a letter holds up no request, and outlives it")
+	require.Empty(t, letters)
+	for line := ""; !strings.Contains(line, "a letter about a key that waits was not sent"); {
+		line = comes(t, log)
+		require.NotContains(t, line, "other@example.test")
+		require.NotContains(t, line, plain)
+	}
+}
+
+// comes is the next of what a test waits for, which has to come soon.
+func comes[T any](t *testing.T, from <-chan T) (next T) {
+	t.Helper()
+	select {
+	case next = <-from:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("no %T came", next)
+	}
+	return next
 }
 
 // TestTheBreakGlassGateAdmitsAnOwnerWithNoRoute is the other half, and the one
 // that stops the gate from being "always refuse".
 //
-// It also pins the trap the issue names: the gate must use the NAMED-USER
-// query. With the self-scoped variant every account reports zero routes and
-// the gate fails OPEN -- which this test would still pass. So its sibling
-// above, which must REFUSE, is what actually detects that; they are only
-// meaningful as a pair.
+// Its sibling above must REFUSE: they are only meaningful as a pair.
 func TestTheBreakGlassGateAdmitsAnOwnerWithNoRoute(t *testing.T) {
 	plain, hash, err := recoverykey.Mint()
 	require.NoError(t, err)

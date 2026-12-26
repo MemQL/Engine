@@ -248,14 +248,15 @@ func TestWhatAsksNoAccountIsToldAsItRuns(t *testing.T) {
 	engine := r.app.engine
 	require.NoError(t, engine.RegisterIntegration(catalogue{engine}))
 
-	// Whose the organization is has not been said yet, so the cluster's owner has
-	// no place in the instance's own account.
+	// Whose the organization is has not been said yet, so nobody but the cluster's owner
+	// has a place in the instance's own account.
 	require.NoError(t, engine.StartOwnership(t.Context(), r.owner.user, ""))
 	r.owner.oneRow(t, `builtin accountSwitch(accountId: "self")`)
 	owner := r.connect(t, "owner", r.owner.user)
 	in, as := owner.isIn(t)
 	require.Equal(t, []string{"self", "instance-owner"}, []string{in, as})
-	require.False(t, engine.MayAccessAccountContent(auth.ContextWithAccess(t.Context(), &auth.AccessContext{UserId: owner.user, Role: auth.RoleOwner}), in))
+	require.True(t, engine.MayAccessAccountContent(auth.ContextWithAccess(t.Context(), &auth.AccessContext{UserId: owner.user, Role: auth.RoleOwner}), in))
+	require.False(t, engine.MayAccessAccountContent(auth.ContextWithAccess(t.Context(), &auth.AccessContext{UserId: r.developer.user, Role: auth.RoleDeveloper}), in))
 
 	// What the cluster's owner alone writes: new rows and a change of one.
 	owners := []string{"catalogue.addSetting", "cluster.createNode", "cluster.updateNodeHealth", "platform.setGlobalSecret"}
@@ -267,8 +268,8 @@ func TestWhatAsksNoAccountIsToldAsItRuns(t *testing.T) {
 		// looks says whether their account lets them look at what is its own.
 		looks bool
 	}{
-		{"the cluster's owner, who has no place in the instance's account", owner,
-			append(owners, "identity.auditEventsBrowse", "identity.createPATIdentity", "identity.invitationById", "identity.nodeTokenIdentitiesAdmin", "identity.pendingUserInvitations"), nil, false},
+		{"the cluster's owner, who has every right in the instance's account", owner,
+			append(owners, "identity.auditEventsBrowse", "identity.createPATIdentity", "identity.invitationById", "identity.nodeTokenIdentitiesAdmin", "identity.pendingUserInvitations"), nil, true},
 		{"a developer, who has no place in the instance's account", r.connect(t, "developer", r.developer.user),
 			[]string{"identity.auditEventsBrowse", "identity.createPATIdentity"}, owners, false},
 		{"an admin, who has no place in the instance's account", r.connect(t, "admin", r.admin.user),
@@ -314,24 +315,29 @@ func TestWhatAsksNoAccountIsToldAsItRuns(t *testing.T) {
 // A WRITE ASKS THE ACCOUNT, also where the queries over its kind ask none. The
 // account that a new row names judges it. So whoever has no place in the account
 // they are in is told of the query and not of the mutation, and that is how
-// their calls go.
+// their calls go. The cluster's owner has every right there, whosever it is.
 func TestAWriteOverAnAccountsKindAsksTheAccount(t *testing.T) {
 	declareCatalogue(t)
 	n := startRuleNode(t)
 	engine := n.app.engine
 	require.NoError(t, engine.RegisterIntegration(catalogue{engine}))
-	asks := func(note string) (told map[string]bool, refused string) {
-		told = n.owner.mayDo(t)
+	asks := func(p *rulePerson, note string) (told map[string]bool, refused string) {
+		told = p.mayDo(t)
 		assert.True(t, told["catalogue.notesAll"])
-		assert.Empty(t, n.owner.overTheStream(t, "query catalogue.notesAll()").refused)
-		return told, n.owner.overTheStream(t, rendered("mutation", "catalogue.addNote", map[string]any{"noteId": note, "accountId": "self", "text": note})).refused
+		assert.Empty(t, p.overTheStream(t, "query catalogue.notesAll()").refused)
+		return told, p.overTheStream(t, rendered("mutation", "catalogue.addNote", map[string]any{"noteId": note, "accountId": "self", "text": note})).refused
 	}
-	told, refused := asks("theirs")
-	assert.True(t, told["catalogue.addNote"])
-	assert.Empty(t, refused)
+	for _, p := range []*rulePerson{n.owner, n.developer} {
+		told, refused := asks(p, "by the "+p.role)
+		assert.True(t, told["catalogue.addNote"], p.role)
+		assert.Empty(t, refused, p.role)
+	}
 
 	require.NoError(t, engine.StartOwnership(t.Context(), n.owner.user, ""))
-	told, refused = asks("not theirs")
+	told, refused := asks(n.owner, "by the owner again")
+	assert.True(t, told["catalogue.addNote"])
+	assert.Empty(t, refused)
+	told, refused = asks(n.developer, "by the developer again")
 	assert.False(t, told["catalogue.addNote"])
 	assert.Contains(t, refused, "organization_forbidden")
 }

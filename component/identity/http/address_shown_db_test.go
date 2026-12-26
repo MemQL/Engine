@@ -204,18 +204,21 @@ func TestASignInThatCannotEndWhatWasBeforeItIsRefused(t *testing.T) {
 type withoutTheStep struct{ identity.EngineExecutor }
 
 // showsMeanwhile is an engine on which somebody shows the person's address, on another node,
-// right before the first statement that has a word in it.
+// right before the first statement that has a word in it, or after as many of them as skips says.
 type showsMeanwhile struct {
 	identity.EngineExecutor
-	word string
-	show func()
+	word  string
+	skips int
+	show  func()
 }
 
 func (e *showsMeanwhile) Execute(ctx context.Context, statement string) (*memqlengine.ExecuteResult, error) {
 	if e.show != nil && strings.Contains(statement, e.word) {
-		show := e.show
-		e.show = nil
-		show()
+		if e.skips--; e.skips < 0 {
+			show := e.show
+			e.show = nil
+			show()
+		}
 	}
 	return e.EngineExecutor.Execute(ctx, statement)
 }
@@ -318,6 +321,21 @@ func TestATouchFromBeforeTheAddressWasShownApprovesNothing(t *testing.T) {
 	}
 }
 
+// approvedDevice is a device that the person let in, and returns its next question for the session.
+func approvedDevice(t *testing.T, f *limitFixture) (goesOn func() *httptest.ResponseRecorder) {
+	t.Helper()
+	ctx := auth.ContextWithInternalOrigin(identity.ContextWithSystemActor(context.Background()))
+	plain, device := "device-"+id.NewShortId(), id.NewShortId()
+	require.NoError(t, f.servers[1].DeviceCodes.Create(ctx, devicecode.CreateInput{Id: device, ClientId: f.client,
+		DeviceCodeHash: devicecode.HashDeviceCode(plain), UserCodeHash: "user-" + device, ExpiresAt: time.Now().Add(time.Minute)}))
+	_, err := f.db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || jsonb_build_object('status', 'approved', 'approvedByUserId', ?::text) WHERE id = ?`,
+		f.person, devicecode.CanonicalId(device))
+	require.NoError(t, err)
+	return func() *httptest.ResponseRecorder {
+		return postMountedToken(t, f.servers[0], url.Values{"client_id": {f.client}, "grant_type": {DeviceGrantType}, "device_code": {plain}})
+	}
+}
+
 // NO CODE FROM BEFORE GIVES A SESSION, whether it is exchanged for one of the person's own
 // or a device waits for it.
 func TestNoCodeFromBeforeTheAddressWasShownGivesASession(t *testing.T) {
@@ -332,25 +350,14 @@ func TestNoCodeFromBeforeTheAddressWasShownGivesASession(t *testing.T) {
 					return
 				}
 				cameInByALink(t, f.db, f.person)
-				form := url.Values{"client_id": {f.client}}
+				goesOn := approvedDevice(t, f)
 				if name == "a code" {
 					code, verifier := f.code(t)
-					form["grant_type"], form["code"], form["redirect_uri"], form["code_verifier"] =
-						[]string{"authorization_code"}, []string{code}, []string{limitRedirectURI}, []string{verifier}
-				} else {
-					ctx := auth.ContextWithInternalOrigin(identity.ContextWithSystemActor(context.Background()))
-					plain, device := "device-"+id.NewShortId(), id.NewShortId()
-					devices := f.servers[1].DeviceCodes
-					require.NoError(t, devices.Create(ctx, devicecode.CreateInput{Id: device, ClientId: f.client,
-						DeviceCodeHash: devicecode.HashDeviceCode(plain), UserCodeHash: "user-" + device, ExpiresAt: time.Now().Add(time.Minute)}))
-					_, err := f.db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || jsonb_build_object('status', 'approved', 'approvedByUserId', ?::text) WHERE id = ?`,
-						f.person, devicecode.CanonicalId(device))
-					require.NoError(t, err)
-					form["grant_type"], form["device_code"] = []string{DeviceGrantType}, []string{plain}
+					goesOn = func() *httptest.ResponseRecorder { return f.redeem(t, f.servers[0], code, verifier) }
 				}
 				engine := showing(t, f.servers[0], f.servers[1], f.person, word)
 				f.servers[0].DeviceCodes = &devicecode.Store{Engine: engine}
-				rec := postMountedToken(t, f.servers[0], form)
+				rec := goesOn()
 				require.Nil(t, engine.show)
 				require.NotEqual(t, http.StatusOK, rec.Code)
 				require.Empty(t, rec.Header().Values("Set-Cookie"))

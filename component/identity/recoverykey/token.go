@@ -1,6 +1,7 @@
 // Package recoverykey implements the owner recovery key -- the break-glass
-// credential that makes a cluster whose owner has lost every sign-in route
+// credential that makes a cluster whose owner cannot come in any more
 // recoverable without a second bearer that also decrypts config (memql#3964).
+// What it opens, and when, is the engine's (component/memql, recovery_key_use.go).
 //
 // It is what remains after the sealed genesis envelope is deleted (epic
 // memql#3958). The envelope's tooling wrote `export MEMQL_MASTER_KEY=` into a
@@ -34,9 +35,10 @@
 // operator's year. A key that had quietly expired in the interim would be
 // indistinguishable from one that never worked.
 //
-// What bounds it instead is that it is SINGLE-USE and REVOCABLE. Redemption
-// spends it and deactivates the row in one write, and the standing mint
-// invariant (memql#3965) then produces a fresh unclaimed successor -- so a
+// What bounds it instead is that it is SINGLE-USE and REVOCABLE, and that it
+// waits a day while its person has another way in. Redemption spends it and
+// deactivates the row in one write, and the standing mint invariant
+// (memql#3965) then produces a fresh unclaimed successor -- so a
 // leaked key is worth exactly one passkey registration, and the cluster is
 // never left with no break-glass route.
 package recoverykey

@@ -60,10 +60,10 @@ const grantedOriginReadTimeout = 3 * time.Second
 //     (app/transport.go), deliberately -- so an admin's grant may execute on
 //     `bff` while cors() runs on `identity`. In-process invalidation cannot
 //     help.
-//   - The identity node is filtered OUT of every mesh broadcast target list
-//     (component/node/eventbridge.go's meshEventParticipants, added by
-//     memql#3380 when the bff started dialing identity for deploy control), so
-//     a cross-node invalidation could not reach this node either.
+//   - An event of another node reaches this one only while the two are linked,
+//     and what was sent meanwhile is lost (component/node/eventbridge.go), so a
+//     cache that only an event empties would go on admitting an origin that was
+//     taken back.
 //
 // A CDC-invalidated cache would pass a single-node test and silently fail in the
 // 2-replica mesh -- the bug class multi-node-by-default exists to prevent. So

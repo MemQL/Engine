@@ -627,16 +627,30 @@ var usesOfAKey = map[string]bool{
 // again and written then. A use of the key that somebody came before is dropped, with
 // ErrRowVersionChanged: the next one says the same. And a caller who holds the write to a
 // version they read (ContextWithRowVersionFence) decides for themselves.
+//
+// What lasts is held to the row of whoever makes it as well (lasting_hold.go), and that one is
+// read again in the same way.
 func (e *MemQLEngine) writeHeld(ctx context.Context, mutation MutationNode, requirePrior bool) (*ExecuteResult, writeMeta, error) {
 	id := strings.TrimSpace(mutation.ID)
 	if !strings.HasPrefix(id, conceptIdentityIdentity+":") {
 		id = conceptIdentityIdentity + ":" + id
 	}
-	again := !usesOfAKey[mutation.Construct] && !HasRowVersionFence(ctx, conceptIdentityIdentity, id)
+	maker := makerOfWhatLasts(ctx, mutation)
+	again := map[string]bool{
+		id:    !usesOfAKey[mutation.Construct] && !HasRowVersionFence(ctx, conceptIdentityIdentity, id),
+		maker: !HasRowVersionFence(ctx, conceptIdentityUser, maker),
+	}
 	for until := time.Now().Add(keyRereadFor); ; {
-		result, meta, err := e.executeWrite(ctx, mutation, requirePrior)
+		held := ctx
+		if maker != "" {
+			var err error
+			if held, err = e.heldToMaker(ctx, maker, mutation); err != nil {
+				return nil, writeMeta{}, err
+			}
+		}
+		result, meta, err := e.executeWrite(held, mutation, requirePrior)
 		var lost *rowVersionLost
-		if !again || !errors.As(err, &lost) || lost.id != id || ctx.Err() != nil || time.Now().After(until) {
+		if !errors.As(err, &lost) || !again[lost.id] || ctx.Err() != nil || time.Now().After(until) {
 			return result, meta, err
 		}
 	}
@@ -1222,7 +1236,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// when the replacement process's clock is behind its predecessor's.
 	fenceWriteClock(ctx, conceptMeta.Name, id, &createParams)
 
-	// A write carrying a row-version fence, or one that owes an account
+	// A write carrying a fence (fencedWrite), or one that owes an account
 	// change record, runs in one transaction: the fence check, the row and
 	// the record commit together or not at all. Other writes keep the
 	// single-statement path below.
@@ -1236,7 +1250,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// carries the list of accounts and a kind's own mutation; the governed move
 	// writes its own (account_move.go).
 	follow := accountChangeFor(e, conceptMeta, organizationPrior, payload, accountDeltaBefore.namedList, actingPerson(ctx))
-	if len(rowVersionFences(ctx)) > 0 || follow != nil {
+	if fencedWrite(ctx) || follow != nil {
 		txErr := e.runInWriteTx(ctx, func(txStore memorynodes.Store) error {
 			created, createErr := conceptMeta.Create(ctx, txStore, createParams)
 			if createErr != nil {

@@ -39,6 +39,9 @@ import (
 type standingCluster struct {
 	issuer  *identity.JWTIssuer
 	feedURL string
+	// personalTokens is what its nodes check a personal token with. A node
+	// without one takes none.
+	personalTokens verifier.PATVerifier
 }
 
 func newStandingCluster(t *testing.T) *standingCluster {
@@ -72,7 +75,7 @@ func (c *standingCluster) verifierFor(t *testing.T, logger *slog.Logger) *verifi
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := verifier.New(config, cache, nil, logger)
+	v, err := verifier.New(config, cache, c.personalTokens, logger)
 	if err != nil {
 		t.Fatal(err)
 	}

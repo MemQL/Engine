@@ -17,6 +17,8 @@
 //	POST /auth/webauthn/login/finish    -- verify the assertion and mint an OAuth auth code (unauthenticated; memql#3407)
 //	POST /authorize/approve             -- finish an assistant's approval in the account the person picked (by its ticket)
 //	POST /connections/end               -- end one of a person's assistant connections (by the ticket of the page that lists them)
+//	POST /passkeys/find                 -- show the owner of the instance somebody's passkeys (by the ticket of the page that lists them)
+//	POST /passkeys/remove               -- remove a passkey (by the same ticket)
 //	POST /approve/decline               -- decline what an app asks a person to approve (by the id in its page's address)
 //	POST /invitation/accept             -- let the person in whom an invitation is for (by the code in its link)
 //	POST /device/code      -- RFC 8628 device authorization request (memql#3410)
@@ -94,6 +96,10 @@ type Server struct {
 	// accepted calls it too, on the same terms: it ends the key that the program
 	// had made for whoever took the role over.
 	OnOwnerClaimed func(ctx context.Context)
+
+	// RecoveryLetters sends a letter that somebody came with a recovery key which waits
+	// (tellOfRecovery). Nil where this instance has nothing to send letters with.
+	RecoveryLetters func(context.Context, magiclink.RecoveryLetter) error
 
 	// Access resolves the revision of a person's access that the standing
 	// read answers for a sign-in that stands (standing_read.go). The node
@@ -440,6 +446,12 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("OPTIONS /auth/webauthn/login/begin", wrap(s.cors(s.handleOptions)))
 	mux.HandleFunc("POST /auth/webauthn/login/finish", wrap(s.cors(s.handleWebAuthnLoginFinish)))
 	mux.HandleFunc("OPTIONS /auth/webauthn/login/finish", wrap(s.cors(s.handleOptions)))
+
+	// The page on which a person removes a passkey (passkeys.go). As for the ones below,
+	// only that page sends these, from this node's own origin, so they have no CORS. Every
+	// instance has them.
+	mux.HandleFunc("POST /passkeys/find", wrap(s.handleFindPasskeys))
+	mux.HandleFunc("POST /passkeys/remove", wrap(s.handleRemovePasskey))
 
 	// The connect page's last request, from a person in several accounts
 	// (assistant_connect.go), the one that ends a connection

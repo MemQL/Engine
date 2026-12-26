@@ -99,7 +99,8 @@ func (e *MemQLEngine) clientAccountRoles(ctx context.Context, userID string) map
 //
 // role is the place that the organization approved, which is what counts for somebody the boundary
 // judges. written is the one that is written down for them, however they came to it
-// (writtenPrimaryRole), and counts for everybody else. Whoever is suspended has neither, but that
+// (writtenPrimaryRole), and counts for everybody else. Both are the Owner's for whoever stands
+// over the account (standsOverOrganization). Whoever is suspended has neither, but that
 // they are a Viewer: their session may still be open, and they only look in it as before.
 type primaryAccess struct {
 	split         bool
@@ -135,8 +136,9 @@ func (e *MemQLEngine) accountRolesForBoundary(ctx context.Context, userID string
 // terminal's, and in an account the wearer's is the place that they have there.
 // Their own role on the instance says how high the role on the call is, and does
 // not limit the place, as it does not in their own session. Owning an account
-// counts like a place in it, the primary account too, and owning the instance for
-// nothing: no terminal lends an owner's role (auth.UsableBadgeCeiling).
+// counts like a place in it, and so does standing over the primary account. Beside that
+// owning the instance counts for nothing: no terminal lends an owner's role
+// (auth.UsableBadgeCeiling).
 //
 // Every role stands for a Viewer's place at least, so this takes nobody out of an
 // account. One that the instance made for itself stands for no higher place,
@@ -269,7 +271,7 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		p := accountRowPayload(row)
 		if id == "self" && primary != nil && boolFromAny(p["separateOwnership"]) {
 			primary.split, organization = true, p
-			if found && p["status"] == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), userID) {
+			if found && p["status"] == "active" && standsOverOrganization(p, userPayload, userID) {
 				primary.role, primary.written = auth.AccountOwner, auth.AccountOwner
 			}
 		}

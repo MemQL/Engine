@@ -44,13 +44,11 @@ func (s *nodeService) Stream(stream nodev1.NodeService_StreamServer) error {
 	peerType := hello.NodeType
 
 	// Cross-check NodeHello against the verified node-class token's
-	// binding (#105). When the auth interceptor is installed, every
-	// stream carries a (node id, node type) binding extracted
+	// binding (#105). Every stream that the port's interceptor admits
+	// carries a (node id, node type) binding extracted
 	// from the JWT's `node_id` / `node_type` claims; the NodeHello
 	// the peer announces must match. A token minted for nodeId=A
-	// cannot drive a stream that NodeHello's as nodeId=B. When the
-	// interceptor isn't wired the binding is absent and we accept
-	// whatever the peer claims (legacy behavior).
+	// cannot drive a stream that NodeHello's as nodeId=B.
 	if boundId, boundType, ok := NodeBindingFromContext(stream.Context()); ok {
 		if peerId != boundId || peerType != boundType {
 			s.logger.Warn("node hello rejected: token binding mismatch",

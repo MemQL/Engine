@@ -10,8 +10,8 @@ import (
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
-// session_standing.go -- the two reads behind "does this credential still
-// stand" (component/identity/verifier/standing.go holds the decision).
+// session_standing.go -- the reads behind "does this credential still stand"
+// (component/identity/verifier/standing.go holds the decision).
 //
 // # Why they are keyed by id
 //
@@ -27,17 +27,20 @@ import (
 // through memql_latest_node and plans no chunk of the hypertable), which
 // matters because every verified request makes both.
 //
+// A personal token has no session. Its own row is read in the session's place,
+// by its id too.
+//
 // # Why they read the database, on whichever node is asking
 //
 // A session is revoked, or a person's role changed, through ONE node. The
 // request that must be refused may arrive at any other. Nothing carries that
 // change between nodes: the row is the only shared state, so each node reads
-// it. Both reads ask for a fresh answer, so this node's result cache can
+// it. Each read asks for a fresh answer, so this node's result cache can
 // neither serve nor fill one; identity concepts are off the default cache
 // already (component/memql/result_cache_policy.go), and saying it here means
 // the property does not depend on that list.
 //
-// *Store satisfies verifier.StandingSource with these two methods. The match
+// *Store satisfies verifier.StandingSource with these methods. The match
 // is structural: this package cannot import the verifier (the verifier
 // imports pat, which imports this package).
 
@@ -111,6 +114,22 @@ func (s *Store) PersonStanding(ctx context.Context, userId string) (active bool,
 		return false, 0, nil
 	}
 	return true, user.RevocationEpoch, nil
+}
+
+// PersonalTokenStands reports whether the personal token whose row has this id is
+// there and nobody has ended it. An id that no row has, or an empty one, is a token
+// that does not stand.
+func (s *Store) PersonalTokenStands(ctx context.Context, tokenId string) (bool, error) {
+	if strings.TrimSpace(tokenId) == "" {
+		return false, nil
+	}
+	query := fmt.Sprintf(`query patIdentityByIdSystem(identityId: %s)`, dslJSONString(tokenId))
+	// Internal origin, stamped here for the reason LookupAuthSessionById gives.
+	nodes, err := s.executeAndExtract(auth.ContextWithInternalOrigin(memqlengine.ContextWithFreshRead(ctx)), query)
+	if err != nil {
+		return false, fmt.Errorf("identity.store: lookup personal token by id: %w", err)
+	}
+	return len(nodes) > 0 && nodes[0] != nil && newFieldGetter(nodes[0]).boolField("active"), nil
 }
 
 // authSessionRowFromNode projects a session node onto AuthSessionRow. Shared

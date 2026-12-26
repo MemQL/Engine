@@ -1,7 +1,8 @@
 package webauthn
 
-// Passkey MANAGEMENT operations (memql#3409): rename, revoke, and the
-// sign-in-route count that stands between a revoke and a lockout.
+// Passkey MANAGEMENT operations (memql#3409): rename, and the count of
+// sign-in routes. A passkey is removed by the engine, which ends what was
+// opened with it in the same write (component/memql, passkey_removal.go).
 //
 // Split from store.go on purpose. store.go is what the CEREMONIES need
 // -- create a row, resolve one by credential id, list a user's
@@ -13,9 +14,9 @@ package webauthn
 //
 // That split is the reason for the ONE rule this file repeats: the
 // caller resolves the target out of ListForSelf (userId==actor.userId)
-// and passes an id it has already seen there. Neither Rename nor Revoke
-// re-checks ownership, and they deliberately cannot -- both write under
-// the system credential actor, which is precisely the actor for whom
+// and passes an id it has already seen there. Rename does not re-check
+// ownership, and it deliberately cannot -- it writes under the system
+// credential actor, which is precisely the actor for whom
 // `actor.userId` names nobody.
 
 import (
@@ -80,37 +81,6 @@ func (s *Store) Rename(ctx context.Context, identityId, label string) error {
 		dslString(bareSlug(identityId)), dslString(label))
 	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(ctx)), q); err != nil {
 		return fmt.Errorf("webauthn.Store.Rename: %w", err)
-	}
-	return nil
-}
-
-// Revoke deactivates a passkey by flipping active=false.
-//
-// SOFT, and the softness is load-bearing rather than a convention
-// inherited from the sibling credential stores. Revoking a row does not
-// make the authenticator forget its private key, so the credential id
-// must stay taken: register/finish refuses an id that already exists
-// ANYWHERE, revoked rows included, and a hard delete would free the id
-// for a second enrolment that quietly re-points a still-live
-// authenticator at a fresh row.
-//
-// Same ownership obligation as Rename, for the same reason.
-//
-// What this function does NOT do is decide whether the revoke is safe.
-// The last-credential question is answered one layer up, where there is
-// a user to warn; a store method that refused on its own would leave the
-// caller unable to say what the user would be left with.
-func (s *Store) Revoke(ctx context.Context, identityId string) error {
-	if s == nil || s.Engine == nil {
-		return errors.New("webauthn.Store: engine not wired")
-	}
-	identityId = strings.TrimSpace(identityId)
-	if identityId == "" {
-		return errors.New("webauthn.Store.Revoke: identityId is required")
-	}
-	q := fmt.Sprintf(`mutation revokePasskeyIdentity(identityId:%s)`, dslString(bareSlug(identityId)))
-	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(ctx)), q); err != nil {
-		return fmt.Errorf("webauthn.Store.Revoke: %w", err)
 	}
 	return nil
 }

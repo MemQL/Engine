@@ -221,11 +221,11 @@ whoever used no passkey to ask an administrator for a link that adds one
 
 Whoever has a passkey adds another one within five minutes of signing in with
 it, or with a sign-in letter (`identity.MayAddAnotherPasskey`). From any other
-session the registration routes answer `fresh_sign_in_required`, and so does
-`IssueEnrolmentLink` when a person asks for a link for themselves. A first
-passkey is added from any session, and so is a new one after the sign-in that
-shows an address, because the passkeys from before have ended with it. A link
-from an administrator needs none.
+session the registration routes answer `fresh_sign_in_required`, and so do
+`IssueEnrolmentLink` and `RotateRecoveryKey` when a person asks for a link or a
+recovery key for themselves. A first passkey is added from any session, and so is
+a new one after the sign-in that shows an address, because the passkeys from
+before have ended with it. A link from an administrator needs none.
 
 What else is refused, by the code the page gets:
 
@@ -461,8 +461,12 @@ when the person closes the page right after "End". One that had ended already
 stays as it ended, with when and why. Each of these refusals is there as
 `assistant_connections_refused`, with its reason.
 
-The requests of this page and of the connect page count as passkey sign-ins:
-one address has 240 of them an hour, or `MEMQL_IDENTITY_PASSKEY_LOGIN_PER_HOUR`.
+Removing a passkey ends every connection that was made with it
+([FIRST_OWNER.md](FIRST_OWNER.md)). `passkey_removed` says how many.
+
+The requests of this page, of `/passkeys` and of the connect page count as passkey
+sign-ins: one address has 240 of them an hour, or
+`MEMQL_IDENTITY_PASSKEY_LOGIN_PER_HOUR`.
 After that the page says that there were too many attempts, and to try again
 later. The node goes by the first address in `X-Forwarded-For`. So the count
 holds behind a front that writes the caller's address there itself, in place of

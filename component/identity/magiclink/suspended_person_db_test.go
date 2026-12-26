@@ -3,11 +3,13 @@ package magiclink
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
+	"github.com/MemQL/Engine/component/identity/recoverykey"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
@@ -116,4 +118,33 @@ func TestALetterForAClientEndsTheAccessFromBeforeIt(t *testing.T) {
 	require.NoError(t, c.db.QueryRowContext(c.system, `SELECT payload->'detail'->>'by', payload->>'sourceIP', payload->>'userAgent' FROM "MemoryNodes"
 		WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = 'address_shown' AND payload->>'targetId' = ?`, person).Scan(&by, &ip, &agent))
 	require.Equal(t, []string{"letter", "203.0.113.7", "a browser"}, []string{by, ip, agent})
+}
+
+// It is a sign-in like any other, so it calls off what waits for a recovery key of the person.
+func TestALetterForAClientCallsARecoveryOff(t *testing.T) {
+	c := newStepUpCast(t)
+	person := "recovers-" + c.stamp
+	address := person + "@example.test"
+	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", address, "viewer", false, identity.UserProfileSeed{}))
+	system := identity.ContextWithSystemCredentialActor(c.system)
+	keys := &recoverykey.Store{Engine: c.store.Engine}
+	require.NoError(t, keys.Create(system, "key-of-"+person, person, "hash-"+c.stamp, "system:identity-svc", "", recoverykey.DefaultLabel))
+	t.Cleanup(func() {
+		_, err := c.db.ExecContext(c.system, `DELETE FROM "MemoryNodes" WHERE concept = 'v1:identity:identity' AND payload->>'userId' = ?`, person)
+		require.NoError(t, err)
+	})
+	use := memqlengine.RecoveryKeyUse{KeyID: "key-of-" + person, Ways: memqlengine.WaysIn{Letters: true}, Now: time.Now()}
+	asked, err := c.eng.AskToUseRecoveryKey(c.system, use)
+	require.NoError(t, err)
+	require.False(t, asked.Opens)
+	link, err := c.issuer.Issue(c.system, IssueInput{Email: address, AdminSession: true, ExistingUser: true})
+	require.NoError(t, err)
+
+	signedIn, err := c.verifier.Finish(c.system, FinishInput{RequestId: link.RequestId})
+	require.NoError(t, err)
+	require.NotEmpty(t, signedIn.UserId)
+	use.Now = use.Now.Add(time.Hour)
+	asked, err = c.eng.AskToUseRecoveryKey(c.system, use)
+	require.NoError(t, err)
+	require.False(t, asked.CalledOffAt.IsZero(), "the recovery waits on")
 }

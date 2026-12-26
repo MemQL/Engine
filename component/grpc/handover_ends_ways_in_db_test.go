@@ -51,25 +51,31 @@ func newHandedOver(t *testing.T) *handedOver {
 	return h
 }
 
-// makes has the people page make a way in for somebody, and returns what it is used with.
-func (h *handedOver) makes(t *testing.T, what, by, role, user string) string {
-	t.Helper()
-	page, ctx, user := h.placedPeople.page, as(by, role), "v1:identity:user:"+user
+// asks has the people page make a way in for somebody, and returns what it is used with and
+// what the page answers.
+func (h *handedOver) asks(ctx context.Context, what, user string) (string, adminops.Result) {
+	page := h.placedPeople.page
+	user = "v1:identity:user:" + user
 	switch what {
 	case aLink:
 		res := page.IssueEnrolmentLink(ctx, adminops.EnrolmentLink{UserId: user})
-		require.True(t, res.OK, "%s for %s by %s: %s", what, user, by, res.ErrorMessage)
 		_, code, _ := strings.Cut(res.EnrolmentURL, "#code=")
-		return code
+		return code, res
 	case aKey:
 		res := page.RotateRecoveryKey(ctx, user)
-		require.True(t, res.OK, "%s for %s by %s: %s", what, user, by, res.ErrorMessage)
-		return res.RecoveryKey
+		return res.RecoveryKey, res
 	}
 	number := id.NewShortId()
 	_, res := page.RegisterBadge(ctx, adminops.BadgeRegistration{BadgeId: number, Label: "floor", OwnerUserId: user})
+	return number, res
+}
+
+// makes is asks by somebody who may.
+func (h *handedOver) makes(t *testing.T, what, by, role, user string) string {
+	t.Helper()
+	with, res := h.asks(as(by, role), what, user)
 	require.True(t, res.OK, "%s for %s by %s: %s", what, user, by, res.ErrorMessage)
-	return number
+	return with
 }
 
 // refused uses a way in, and is what the sign-in node refuses it with, "" when it works.

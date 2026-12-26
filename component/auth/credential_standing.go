@@ -42,6 +42,13 @@ func CredentialHasStanding(ctx context.Context) bool {
 	return ok && came.actor == bareActorId(ctx)
 }
 
+// CredentialOf is whose credential ctx came with, by their bare id, and the question whether
+// it still stands, whoever the actor is by now. asks is nil where it came with none.
+func CredentialOf(ctx context.Context) (person string, asks func() error) {
+	came, _ := ctx.Value(credentialStandingKey).(credentialStanding)
+	return came.actor, came.asks
+}
+
 // CredentialStands asks whether the credential that the actor on ctx came with still
 // stands. Nothing is wrong where they came without one that has a standing.
 func CredentialStands(ctx context.Context) error {

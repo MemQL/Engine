@@ -88,7 +88,7 @@ func TestALinkForOneselfGoesByTheSessionOfTheStream(t *testing.T) {
 		t.Helper()
 		assert.Equal(t, []any{codes.PermissionDenied, "fresh_sign_in_required", publicerror.Message, ""},
 			[]any{codes.Code(answer.GetErrorCode()), answer.GetErrorReason(), answer.GetErrorMessage(), answer.GetEnrolmentUrl()})
-		loggedOnce(t, log, answer.GetErrorId(), "INFO", "sign in again with a passkey you have, or with a sign-in letter, and add the new one within five minutes")
+		loggedOnce(t, log, answer.GetErrorId(), "INFO", "sign in again with a passkey you have, or with a sign-in letter, and try this again within five minutes")
 		assert.Empty(t, engine.tokenRow())
 	}
 

@@ -190,8 +190,9 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // place they have (placeOnCall): with a badge no more than the terminal's own role
 // stands for. A badge of a judged person that acts with a lower role than an
 // operator's is bound like a client's own person. Whoever owns the primary
-// account holds its data, its groups and the lists of its people in their own
-// session, and of those lists only the reading. While it could not be read who
+// account or stands over it (standsOverOrganization) holds its data, its groups
+// and the lists of its people in their own session, and of those lists only the
+// reading. While it could not be read who
 // owns it, that may be the caller, so they do not hold more of those lists. With
 // a badge the role on the call decides there, as for everybody else who is in it
 // and does more than look (organizationCapabilityDecision, looksOnly).
@@ -216,7 +217,7 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 			owners := d.Resource == auth.ResourceData || d.Resource == auth.ResourceGroup || d.Verb == auth.VerbRead
 			if err != nil {
 				d.Held = d.Held && (owners || errors.Is(err, errAccountUnavailable))
-			} else if s.split() && s.owner() == BareShortId(subject.UserId) && !d.Barred && (d.Held || d.Source != auth.SourceUser && d.Source != auth.SourceGroup) {
+			} else if s.split() && s.manager(subject.UserId) == auth.AccountOwner && !d.Barred && (d.Held || d.Source != auth.SourceUser && d.Source != auth.SourceGroup) {
 				d.Held = owners
 			}
 		}

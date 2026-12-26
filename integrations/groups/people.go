@@ -143,27 +143,36 @@ func (i *Integration) groupPeople(ctx context.Context, groupID string) ([]memory
 //
 // For a judged person a refusal from the roster is returned as the account
 // gave it, as the other doors return theirs: a person below Admin in the
-// account, and somebody it has not added who sets none of its apps. The
-// primary account's group is listed as before: there the people are the
-// cluster's, and cluster roles keep their meaning. A client asks this read
-// only for a person who is not a cluster operator, to pick the people a group
-// may add.
+// account, and somebody it has not added who sets none of its apps. A client asks
+// this read only for a person who is not a cluster operator, to pick the people a
+// group may add.
+//
+// THE PRIMARY ACCOUNT'S PEOPLE ARE ITS MANAGERS' TO SEE AS WELL while the organization
+// has an owner of its own, and the engine says who manages it
+// (memql.MayManageClientAccount). While one person has both owner roles its people are the
+// cluster's, cluster roles keep their meaning, and the engine's answer is yes.
 //
 // AN ENGINE THAT CANNOT SAY WHOM THE BOUNDARY JUDGES JUDGES EVERYBODY, and A
-// NODE WITHOUT THE ACCOUNT ADAPTER LISTS NO JUDGED PERSON A CLIENT'S PEOPLE.
+// NODE WITHOUT THE ACCOUNT ADAPTER LISTS NO JUDGED PERSON AN ACCOUNT'S PEOPLE.
 // Production always has both (plugin.go wires engineAdapter, and the engine
 // answers); without them the rule would fall back to the capability alone,
 // the rule it replaces, so it fails toward listing nobody.
 // Regressions: TestGroupPeopleOfAClientAccount,
-// TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge
-// (people_boundary_db_test.go); TestGroupPeopleOfAClientAccountAsksTheAccountsRoster
-// (people_test.go).
+// TestGroupPeopleIsAsBeforeForPeopleTheBoundaryDoesNotJudge,
+// TestTheOrganizationsGroupsAreItsManagers (people_boundary_db_test.go);
+// TestGroupPeopleOfAClientAccountAsksTheAccountsRoster (people_test.go).
 func (i *Integration) requireClientPeopleSeen(ctx context.Context, accountID string) error {
 	account := memql.BareShortId(strings.TrimSpace(accountID))
-	if account == "" || account == "self" {
+	if account == "" {
 		return nil
 	}
 	if judge, ok := i.store.engine.(clientBoundaryJudge); ok && !judge.ClientBoundaryJudges(ctx) {
+		return nil
+	}
+	if account == "self" {
+		if managers, ok := i.store.engine.(accountManagers); !ok || !managers.MayManageClientAccount(ctx, account) {
+			return refusal(CodeCapabilityMissing, "only a manager of the organization sees its people")
+		}
 		return nil
 	}
 	native, ok := i.store.engine.(accountAccessEngine)
@@ -194,4 +203,55 @@ type clientBoundaryJudge interface {
 func (a engineAdapter) ClientBoundaryJudges(ctx context.Context) bool {
 	judge, ok := a.engine.(clientBoundaryJudge)
 	return !ok || judge.ClientBoundaryJudges(ctx)
+}
+
+// accountManagers is the engine's answer to who manages an account
+// (memql.MemQLEngine.MayManageClientAccount), declared here for the same reason.
+type accountManagers interface {
+	MayManageClientAccount(ctx context.Context, accountID string) bool
+}
+
+// MayManageClientAccount asks the engine the adapter wraps. One that does not answer has
+// shown nobody to be a manager.
+func (a engineAdapter) MayManageClientAccount(ctx context.Context, accountID string) bool {
+	managers, ok := a.engine.(accountManagers)
+	return ok && managers.MayManageClientAccount(ctx, accountID)
+}
+
+// organizationPeople is the engine's answer to who decides about one of the organization's
+// people (memql.MemQLEngine.MayManageOrganizationPerson).
+type organizationPeople interface {
+	MayManageOrganizationPerson(ctx context.Context, userID string) (bool, error)
+}
+
+// MayManageOrganizationPerson asks the engine the adapter wraps, as above.
+func (a engineAdapter) MayManageOrganizationPerson(ctx context.Context, userID string) (bool, error) {
+	people, ok := a.engine.(organizationPeople)
+	if !ok {
+		return false, nil
+	}
+	return people.MayManageOrganizationPerson(ctx, userID)
+}
+
+// requireOrganizationPerson refuses to put one of the organization's people in a group of no
+// account, or to take them out, to whoever does not decide about them in the organization:
+// what such a group was given and denied binds everybody in it. An account's own groups are
+// changed by its rules (memql.MemQLEngine.ManageAccount).
+// Regression: TestTheOrganizationsGroupsAreItsManagers.
+func (i *Integration) requireOrganizationPerson(ctx context.Context, userID string) error {
+	may, err := false, error(nil)
+	if people, ok := i.store.engine.(organizationPeople); ok {
+		may, err = people.MayManageOrganizationPerson(ctx, userID)
+	}
+	if err != nil {
+		return &memql.BuiltinRefusal{
+			Status:   14, // Unavailable
+			Code:     CodeCheckUnavailable,
+			Sentence: "who decides about this person could not be checked just now; try again: " + err.Error(),
+		}
+	}
+	if !may {
+		return refusal(CodeCapabilityMissing, "only somebody above them in the organization places or removes one of its people")
+	}
+	return nil
 }

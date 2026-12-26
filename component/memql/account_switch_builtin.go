@@ -5,7 +5,8 @@ package memql
 //
 //   - myAccounts answers the caller's accounts and the account (and how it was
 //     set) their connection's session acts in, for a screen's list of the
-//     person's accounts.
+//     person's accounts, and what that screen has to tell them about recovery
+//     keys (recoveryNews).
 //   - accountSwitch moves the caller's own sign-in session to another account
 //     the person is in.
 //
@@ -15,7 +16,8 @@ package memql
 // name the session. Every such person may call both, whatever their role: a
 // role scoped to one account and a client account's Viewer included, because
 // each call is about the caller's own session and nothing else. So neither
-// declares a capability: each exposes only the verified caller's own answers.
+// declares a capability: each exposes only the verified caller's own answers,
+// and to an owner that somebody else's recovery key waits, without whose.
 //
 // THE RECORD OF A SWITCH. A success attempts one
 // v1:identity:authActivity row, account_chosen when the session had no account
@@ -79,7 +81,8 @@ func accountBuiltinRow(key string, payload map[string]any) ([]memorynodes.Memory
 
 // myAccountsBuiltin answers {accounts, sessionAccountId, sessionAccountSetBy}.
 // The two session fields are empty while the connection binds no account,
-// which is an answer and not a failure.
+// which is an answer and not a failure. recoveryKey is there as well while
+// there is something to tell about one (recoveryNews).
 func (e *MemQLEngine) myAccountsBuiltin(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	user, _, err := personSessionWithSid(ctx)
 	if err != nil {
@@ -92,12 +95,20 @@ func (e *MemQLEngine) myAccountsBuiltin(ctx context.Context, _ map[string]any, _
 	if accounts == nil {
 		accounts = []PersonAccount{}
 	}
+	news, err := e.recoveryNews(ctx, user)
+	if err != nil {
+		return nil, err
+	}
 	session, _ := auth.SessionAccountFromContext(ctx)
-	return accountBuiltinRow("my-accounts:"+user, map[string]any{
+	answer := map[string]any{
 		"accounts":            accounts,
 		"sessionAccountId":    session.Account,
 		"sessionAccountSetBy": session.SetBy,
-	})
+	}
+	if news != nil {
+		answer["recoveryKey"] = news
+	}
+	return accountBuiltinRow("my-accounts:"+user, answer)
 }
 
 // accountSwitchBuiltin moves the caller's session to args.accountId and records

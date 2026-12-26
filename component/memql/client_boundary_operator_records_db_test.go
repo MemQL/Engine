@@ -151,9 +151,11 @@ func TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace(t *testin
 	changesOperatorRecords(t, e, owner, "the primary owner, not placed", "third", "Renamed by the primary owner", "sent")
 
 	// A second owner-role person is the owner role too.
-	own2 := func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }
-	require.Equal(t, allOf(rows), readsOf(t, e, own2, "own2", rows))
-	changesOperatorRecords(t, e, own2, "own2", "third", "Renamed by own2", "queued")
+	if !castHasTwoOwners {
+		own2 := func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }
+		require.Equal(t, allOf(rows), readsOf(t, e, own2, "own2", rows))
+		changesOperatorRecords(t, e, own2, "own2", "third", "Renamed by own2", "queued")
+	}
 
 	// Only these kinds: a member's private bin in the same account is still
 	// behind the boundary, for reading and for changing.

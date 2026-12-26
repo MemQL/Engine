@@ -17,8 +17,22 @@ import (
 
 // The user with the cluster owner role operates the instance. The primary
 // account's ownerUserId controls its business. A blank assignment is meaningful.
+//
+// THE INSTANCE OWNER STANDS OVER THE ORGANIZATION. Where it has an owner of its own,
+// whoever owns the instance counts there as its owner too, whatever place they were
+// given in it, if any. standsOverOrganization says who does, for whatever a caller may
+// do there. Their place stays what the organization gave them (accountAccessState.role):
+// it is what the list of its people shows. It ends when they hand the instance on.
 func (s *accountAccessState) split() bool {
 	return BareShortId(s.account.ID) == "self" && boolFromAny(accountRowPayload(s.account)["separateOwnership"])
+}
+
+// standsOverOrganization reports whether somebody counts as the owner of an organization that
+// has one of its own: whom the primary account names, or whoever owns the instance. account and
+// user are the two rows as they are stored. Whether the person is active is the caller's to ask.
+func standsOverOrganization(account, user map[string]any, userID string) bool {
+	return boolFromAny(account["separateOwnership"]) &&
+		(sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), userID) || stringFromAny(user["role"]) == string(auth.RoleOwner))
 }
 
 // rolesOfTheCluster is whether the roles that the account's people have are those they
@@ -89,26 +103,99 @@ func cameWithARole(account, membership map[string]any, user string) bool {
 
 // IsSeparateOrganizationOwner reports whether a person owns the organization while the
 // two owner roles are separate. Their role on the instance can be any, and
-// MayManageClientPerson speaks of client accounts alone, so whoever is about to make a
-// way to sign in as somebody asks this as well.
+// MayManageClientPerson speaks of client accounts alone, so whoever is about to act on
+// somebody's account asks this as well.
+func (e *MemQLEngine) IsSeparateOrganizationOwner(ctx context.Context, userID string) (bool, error) {
+	owner, err := e.SeparateOrganizationOwner(ctx)
+	return err == nil && sameRowAuthzOwner(owner, userID), err
+}
+
+// SeparateOrganizationOwner is the bare id of whoever owns the organization while the two
+// owner roles are separate, and "" while one person has both, or nobody owns it yet.
 //
 // It says what the primary account's row says as it stands, whoever asks, and of
 // somebody who is suspended too. A read that failed is an error, as is a row that cannot
-// be read and no database to ask: none of them says that the person is not the owner.
-func (e *MemQLEngine) IsSeparateOrganizationOwner(ctx context.Context, userID string) (bool, error) {
+// be read and no database to ask: none of them says that there is no such owner.
+func (e *MemQLEngine) SeparateOrganizationOwner(ctx context.Context) (string, error) {
 	db := e.authorityReader(ctx)
 	if db == nil {
-		return false, errors.New("the primary account is not available")
+		return "", errors.New("the primary account is not available")
 	}
 	row, found, err := authorityRow(ctx, db, conceptAccount, primaryAccountBareId())
 	if err != nil || !found {
-		return false, err
+		return "", err
 	}
 	account := accountRowPayload(row)
 	if account == nil {
-		return false, errors.New("the primary account's row cannot be read")
+		return "", errors.New("the primary account's row cannot be read")
 	}
-	return boolFromAny(account["separateOwnership"]) && sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), userID), nil
+	if !boolFromAny(account["separateOwnership"]) {
+		return "", nil
+	}
+	return BareShortId(strings.TrimSpace(stringFromAny(account["ownerUserId"]))), nil
+}
+
+// MayManageOrganizationPerson reports whether the caller may decide about a person as
+// somebody who looks after the organization's people: give them a right by name, or deny
+// them one.
+//
+// While one person has both owner roles it is true for everybody, and the rules that bind
+// the caller already decide. While they are separate:
+//
+//   - whoever owns the instance, by the role on the call, decides about anybody, and about
+//     the organization's owner nobody else does;
+//   - somebody with no place in the organization is not one of its people: true;
+//   - about one of its people whoever the boundary judges needs a place there of Admin or
+//     above, and strictly above theirs, as in a client account (MayManageClientPerson). To
+//     anybody else it is true, as above.
+//
+// Of the caller it is the place that counts on the call (callerAccountRoles), of the person
+// the one that is written down for them (primaryAccess), also while they are suspended.
+//
+// A FAILED READ ANSWERS FALSE WITH THE ERROR, as MayManageClientPerson does, and so does a
+// blank id without one.
+func (e *MemQLEngine) MayManageOrganizationPerson(ctx context.Context, userID string) (bool, error) {
+	ac, _ := auth.AccessFromContext(ctx)
+	if ac.IsClusterOwner() {
+		return true, nil
+	}
+	userID = BareShortId(strings.TrimSpace(userID))
+	if userID == "" {
+		return false, nil
+	}
+	if owns, err := e.IsSeparateOrganizationOwner(ctx, userID); err != nil || owns {
+		return false, err
+	}
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	judged := e.humanContentOperator(asking)
+	if err := failures.Err(); err != nil || !judged {
+		return err == nil, err
+	}
+	var theirs primaryAccess
+	if _, err := e.readAccountRoles(ctx, userID, &theirs, true); err != nil || theirs.written == "" {
+		return err == nil, err
+	}
+	_, mine, err := e.callerAccountRoles(ctx)
+	own := auth.AccountRoleRank(mine.role)
+	return err == nil && own >= auth.AccountRoleRank(auth.AccountAdmin) && own > auth.AccountRoleRank(theirs.written), err
+}
+
+// organizationRecordRefusal refuses a change of the organization's own record, which has its
+// name, its addresses and its contact, to whoever helps run the instance and does not manage
+// the organization (MayManageClientAccount). Whoever owns the instance is not asked.
+func (e *MemQLEngine) organizationRecordRefusal(ctx context.Context, concept, id string) error {
+	if concept != conceptAccountsAccount || BareShortId(id) != primaryAccountBareId() {
+		return nil
+	}
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	if e.MayManageClientAccount(asking, id) {
+		return nil
+	}
+	if unread := failures.Err(); unread != nil {
+		auth.NoteReadFailure(ctx, unread)
+		return unreadRefusal(ctx, "organization_unavailable", "who manages this organization", unread)
+	}
+	return ErrOrganizationRowForbidden
 }
 
 // placeOwner makes the organization's owner a member of it, if they are none.
@@ -175,6 +262,7 @@ func (p *ownershipPreference) show(now time.Time) bool {
 
 type ownerInvitation struct {
 	Scope, Issuer, Email, Subject, Digest string
+	Passkey                               string `json:",omitempty"` // that its issuer touched for it
 	Expires                               time.Time
 }
 type ownerSettings struct {
@@ -191,6 +279,7 @@ type ownerSettings struct {
 type OwnershipRequest struct {
 	Session, Expected, Intent                    string
 	Actor, Action, Scope, Email, Subject, Digest string
+	Passkey                                      string // that the actor touched to invite or to accept
 }
 
 type OwnershipView struct {
@@ -209,6 +298,32 @@ type OwnershipView struct {
 	Recipient        string    `json:"recipient,omitempty"`
 	// Available to Identity only after proof. Never sent to a browser.
 	Subject string `json:"-"`
+}
+
+// cancelOwnerInvitation cancels the open invitation to an owner role that somebody sent with a
+// passkey, and answers to which of the two roles it was, "" for none. Without a passkey it is
+// whichever they sent, and one that names no passkey ends with any of theirs. The caller holds
+// the lock of all authority.
+func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person, passkey string) (scope string, err error) {
+	var stored []byte
+	var state ownerSettings
+	err = w.tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id='self' FOR UPDATE").Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err == nil {
+		err = json.Unmarshal(stored, &state)
+	}
+	sent := state.Pending
+	if err != nil || sent.Scope == "" || sent.Issuer != person || !time.Now().Before(sent.Expires) ||
+		passkey != "" && sent.Passkey != "" && sent.Passkey != passkey {
+		return "", err
+	}
+	state.Pending, state.Revision = ownerInvitation{}, id.NewShortId()
+	if stored, err = json.Marshal(state); err == nil {
+		_, err = w.tx.ExecContext(ctx, "UPDATE identity_ownership SET state=?::jsonb WHERE account_id='self'", string(stored))
+	}
+	return sent.Scope, err
 }
 
 // StartOwnership runs inside first-owner setup before login is enabled.
@@ -292,7 +407,8 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return false
 		}
 		proof := func() bool {
-			return open && r.Digest != "" && r.Digest == pending.Digest && mayInvite(pending.Scope, pending.Issuer)
+			return open && r.Digest != "" && r.Digest == pending.Digest && mayInvite(pending.Scope, pending.Issuer) &&
+				activeAuthorityUser(accountRowPayload(s.users[pending.Issuer]))
 		}
 		if r.Action == "inspect" {
 			if !proof() {
@@ -304,6 +420,17 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		person := accountRowPayload(s.users[r.Actor])
 		if !activeAuthorityUser(person) || (!ownInstance && !ownOrg && r.Action != "accept") {
 			return errOwnership
+		}
+		// The passkey may have been removed since it was touched, and then it hands nothing on.
+		// Whoever removes one holds this lock too, and ends what was sent with it.
+		if r.Passkey != "" {
+			touched, _, err := authorityRow(ctx, tx, conceptIdentityIdentity, r.Passkey)
+			if err != nil {
+				return err
+			}
+			if row := accountRowPayload(touched); !boolFromAny(row["active"]) || BareShortId(stringFromAny(row["userId"])) != r.Actor {
+				return errOwnership
+			}
 		}
 		canChoose := ownInstance && business == ""
 		canClaim := canChoose && state.Client == "" && !open
@@ -422,7 +549,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if addressNotShown(accountRowPayload(s.users[BareShortId(r.Subject)])) {
 				return ErrAddressNotShown
 			}
-			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Expires: now.Add(24 * time.Hour)}
+			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Passkey: BareShortId(r.Passkey), Expires: now.Add(24 * time.Hour)}
 			state.LastSent = now
 		case "cancel", "deliveryFailure":
 			if !open || pending.Issuer != r.Actor || r.Action == "deliveryFailure" && !proof() {
@@ -490,6 +617,11 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if r.Action == "accept" {
 				if err := w.endWaysInOthersMade(ctx, r.Actor, person, now); err != nil {
 					return err
+				}
+				if previousTech != tech {
+					if err := w.endRecoveryKeysOf(ctx, previousTech, tech, now); err != nil {
+						return err
+					}
 				}
 			}
 			if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{

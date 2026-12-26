@@ -155,9 +155,9 @@ func (s *Store) Create(ctx context.Context, identityId, ownerUserId, keyHash, mi
 		langparser.QuoteString(label),
 		langparser.QuoteString(keyHash),
 		// boundOwnerUserId is the SAME value as userId for every row that
-		// exists, and is written explicitly anyway: the break-glass gate reads
-		// it pre-actor, and a field the gate depends on should not be a
-		// derivation somebody could later change the meaning of.
+		// exists, and is written explicitly anyway: a use goes by it before
+		// there is an actor, and a field that says whom the key lets in should
+		// not be a derivation somebody could later change the meaning of.
 		langparser.QuoteString(ownerUserId),
 		langparser.QuoteString(mintedBy),
 		langparser.QuoteString(rotatedFrom),
@@ -189,39 +189,11 @@ func (s *Store) Claim(ctx context.Context, identityId, claimedFromIP string, at 
 	return nil
 }
 
-// Redeem spends the key: stamps the redemption AND deactivates the row, in one
-// engine call because the mutation does both in one write.
-//
-// The caller is responsible for having checked State first; this persists the
-// transition. It does NOT mint the successor -- that is the standing invariant
-// (memql#3965), so there is exactly one place in the tree that decides a
-// recovery key should exist.
-func (s *Store) Redeem(ctx context.Context, identityId, redeemedFromIP string, at time.Time) error {
-	if s == nil || s.Engine == nil {
-		return errors.New("recoverykey.Store: engine not wired")
-	}
-	if strings.TrimSpace(identityId) == "" {
-		return errors.New("recoverykey.Store.Redeem: identityId required")
-	}
-	q := fmt.Sprintf(
-		`mutation redeemRecoveryKey(identityId:%s,redeemedAt:%s,redeemedFromIP:%s)`,
-		langparser.QuoteString(BareSlug(identityId)),
-		langparser.QuoteString(at.UTC().Format(time.RFC3339Nano)),
-		langparser.QuoteString(redeemedFromIP),
-	)
-	if _, err := s.executeServerOnly(ctx, q); err != nil {
-		return fmt.Errorf("recoverykey.Store.Redeem: %w", err)
-	}
-	return nil
-}
-
 // Deactivate retires a key WITHOUT spending it -- the predecessor half of an
 // owner-driven rotation (memql#3970).
 //
-// Distinct from Redeem because the two are different events with different
-// audit meanings: a redeemed key was USED, a deactivated one was REPLACED
-// having never been used, and an audit trail that could not tell them apart
-// could not tell a break-glass event from routine hygiene.
+// It leaves no redeemedAt, as a use does (memql.UseRecoveryKey): a redeemed key
+// was USED, a deactivated one was REPLACED having never been used.
 func (s *Store) Deactivate(ctx context.Context, identityId string) error {
 	if s == nil || s.Engine == nil {
 		return errors.New("recoverykey.Store: engine not wired")
@@ -310,12 +282,11 @@ func (s *Store) Resolve(ctx context.Context, plain string) (*Row, State, error) 
 // executeServerOnly runs one construct on a context stamped server-initiated.
 //
 // EVERY construct this store issues is @serverOnly -- both reads
-// (activeRecoveryKeys, recoveryKeyByHash) and all four writes
-// (createRecoveryKeyIdentity, claimRecoveryKey, redeemRecoveryKey,
-// deactivateRecoveryKey). The engine refuses a @serverOnly construct unless
-// auth.OriginFromContext says the call is server-initiated
-// (component/memql/engine.go), so this is the one thing standing between the
-// annotation and a feature that cannot run at all.
+// (activeRecoveryKeys, recoveryKeyByHash) and all three writes
+// (createRecoveryKeyIdentity, claimRecoveryKey, deactivateRecoveryKey). The
+// engine refuses a @serverOnly construct unless auth.OriginFromContext says the
+// call is server-initiated (component/memql/engine.go), so this is the one thing
+// standing between the annotation and a feature that cannot run at all.
 //
 // It was missing, and the cost was the whole credential rather than one call:
 // the boot invariant could not take its read, so no cluster minted an owner
@@ -324,7 +295,7 @@ func (s *Store) Resolve(ctx context.Context, plain string) (*Row, State, error) 
 // cluster booted with no break-glass route for its owner, degraded to a WARN
 // that nothing surfaces.
 //
-// # Why a helper rather than six inline stamps
+// # Why a helper rather than five inline stamps
 //
 // call_origin.go prefers the stamp INLINE at the one Execute that needs it, so
 // the marked context dies at that call. This keeps that property and adds
@@ -334,8 +305,8 @@ func (s *Store) Resolve(ctx context.Context, plain string) (*Row, State, error) 
 // counts it as that). This cannot be used that way, because there is nothing to
 // hold.
 //
-// It also makes a partial stamp unrepresentable. Six copies of the stamp is
-// six chances for the seventh operation to be written without one, which is
+// It also makes a partial stamp unrepresentable. Five copies of the stamp is
+// five chances for the sixth operation to be written without one, which is
 // the failure mode that arrives later and reads as a typo.
 //
 // # Why this store may stamp at all, including from the wire
@@ -360,7 +331,7 @@ func (s *Store) Resolve(ctx context.Context, plain string) (*Row, State, error) 
 // directory PII -- a recovery-key row is a hash, a binding and some
 // timestamps, and never the plaintext, which this package has nowhere to put.
 //
-// Pinned by store_internal_origin_test.go, which drives all six operations
+// Pinned by store_internal_origin_test.go, which drives all five operations
 // with a client-origin context and asserts the engine saw internal.
 func (s *Store) executeServerOnly(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
 	return s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), q)

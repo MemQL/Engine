@@ -235,19 +235,15 @@ trait identityIsOidc = row => row.identityType == "oidc"
 // Concept-targeted trait for v1:identity:identity rows whose
 // identityType field is "recovery_key" -- the owner break-glass
 // credential. One active row per cluster, bound to one owner,
-// redeemed exactly once to register a passkey for an owner who has
-// lost every sign-in route.
+// redeemed exactly once to register a passkey for an owner who
+// cannot come in any more.
 //
 // IT SITS BESIDE identityIsMagicLink AND identityIsPasskey AND IS
 // DELIBERATELY NOT USED WHERE THEY ARE. Those two are the sign-in
-// ROUTES: signInIdentitiesForUser matches them, and the break-glass
-// gate refuses redemption whenever that query returns a row. A
-// recovery key is not a route -- it is what you reach for when you
-// have none -- so adding it to that query's filter would make the key
-// permanently refuse itself. That is the single likeliest way to
-// break this feature while every individual edit looks reasonable, so
-// it is written down in three places: here, on the concept's
-// identityType description, and on the query itself.
+// ROUTES, which signInIdentitiesForUser matches. A recovery key is
+// not a route -- it is what you reach for when you have none. In that
+// query's filter it would say of an owner who never signed in that
+// they have, because every owner gets one with the instance.
 
 /// Matches v1:identity:identity rows whose identityType is "recovery_key".
 trait identityIsRecoveryKey = row => row.identityType == "recovery_key"

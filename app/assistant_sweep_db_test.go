@@ -7,7 +7,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -261,8 +260,10 @@ func TestAnAssistantTokenIsWorthNothingAwayFromItsDoor(t *testing.T) {
 			}
 		}
 	}
-	// The channel between nodes, which the API node serves. It started last.
-	refused(os.Getenv("MEMQL_NODE_SERVICE_ADDRESS"), nodev1.NodeService_Stream_FullMethodName)
+	// The channel between nodes.
+	for node := range streams {
+		refused(nodePort(t, node), nodev1.NodeService_Stream_FullMethodName)
+	}
 
 	// THE OPERATIONS AT THE DOOR ITSELF. The app hands on every one it is asked
 	// for, and the person may have most of them run. The door runs the one that the

@@ -48,6 +48,31 @@ func handOn(t *testing.T, e *MemQLEngine, scope, from, to string) {
 	}
 }
 
+// AN INVITATION OF SOMEBODY WHO IS SUSPENDED HANDS NOTHING ON. It is good again with their
+// sign-in, for as long as it was open anyway.
+func TestAnOwnerInvitationWaitsWhileItsSenderIsSuspended(t *testing.T) {
+	e, _ := ownerFixture(t, "")
+	ctx := context.Background()
+	handOn(t, e, "organization", "operator", "recipient")
+	invited, sender := storedVersionOf(t, e, conceptIdentityUser, "staff"), storedVersionOf(t, e, conceptIdentityUser, "recipient")
+	_, err := e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "invite", Scope: "organization", Email: stringFromAny(invited["primaryEmail"]), Subject: "staff", Digest: "proof"})
+	require.NoError(t, err)
+	accept := OwnershipRequest{Actor: "staff", Action: "accept", Digest: "proof"}
+	is := func(active bool) {
+		t.Helper()
+		sender["active"] = active
+		seedAuthorityFixture(t, e, conceptIdentityUser, "recipient", sender)
+	}
+	is(false)
+	for _, asks := range []OwnershipRequest{{Action: "inspect", Digest: "proof"}, accept} {
+		_, err = e.Ownership(ctx, asks)
+		require.ErrorIs(t, err, errOwnership, asks.Action)
+	}
+	is(true)
+	_, err = e.Ownership(ctx, accept)
+	require.NoError(t, err)
+}
+
 func TestIndependentOwnership(t *testing.T) {
 	e, other := ownerFixture(t, "")
 	ctx := context.Background()
@@ -58,8 +83,8 @@ func TestIndependentOwnership(t *testing.T) {
 		return v
 	}
 	require.True(t, check("operator", "home").Choose)
-	require.False(t, e.MayAccessAccountContent(op, "self"))
-	require.False(t, e.OrganizationCapable(op, "self", auth.VerbRead, auth.ResourceData))
+	require.True(t, e.MayAccessAccountContent(op, "self"), "an organization that nobody owns yet")
+	require.True(t, e.OrganizationCapable(op, "self", auth.VerbRead, auth.ResourceData))
 	require.True(t, check("operator", "claim").Reminder)
 	require.True(t, e.MayAccessAccountContent(op, "self"))
 	require.False(t, check("operator", "home").Reminder)
@@ -82,8 +107,8 @@ func TestIndependentOwnership(t *testing.T) {
 	require.False(t, v.Instance)
 	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
 	require.Error(t, err)
-	require.False(t, e.MayAccessAccountContent(op, "self"))
-	require.False(t, e.OrganizationCapable(op, "self", "execute", "app:deployables/sales"))
+	require.True(t, e.MayAccessAccountContent(op, "self"))
+	require.True(t, e.OrganizationCapable(op, "self", auth.VerbDelete, auth.ResourceData))
 	require.False(t, e.MayAccessAccountContent(rankActorCtx("staff", auth.RoleDeveloper), "self"))
 	a, err := e.PersonAccounts(ctx, "operator")
 	require.NoError(t, err)
@@ -200,23 +225,20 @@ func TestOrganizationApprovalIsIndependentOfClusterRole(t *testing.T) {
 		require.NoError(t, err)
 	}
 	invite("operator", "recipient")
-	op := rankActorCtx("operator", auth.RoleOwner)
+	dev := rankActorCtx("staff", auth.RoleDeveloper)
 	business := rankActorCtx("recipient", auth.Role("viewer"))
 	require.True(t, e.OrganizationCapable(business, "self", "update", auth.ResourceData))
-	require.False(t, e.MayAccessAccountContent(op, "self"))
-	_, err := hierarchyCall(t, e, "operator", auth.RoleOwner, "self", nil)
+	require.False(t, e.MayAccessAccountContent(dev, "self"))
+	_, err := hierarchyCall(t, e, "staff", auth.RoleDeveloper, "self", nil)
 	require.Error(t, err)
 	roster, err := hierarchyCall(t, e, "recipient", auth.Role("viewer"), "self", nil)
 	require.NoError(t, err)
 	for _, remove := range []bool{false, true} {
-		roster, err = hierarchyCall(t, e, "recipient", auth.Role("viewer"), "self", map[string]any{"operation": "members", "role": "viewer", "userIds": []string{"operator"}, "revision": roster["revision"], "remove": remove})
+		roster, err = hierarchyCall(t, e, "recipient", auth.Role("viewer"), "self", map[string]any{"operation": "members", "role": "viewer", "userIds": []string{"staff"}, "revision": roster["revision"], "remove": remove})
 		require.NoError(t, err)
-		require.Equal(t, !remove, other.MayAccessAccountContent(op, "self"))
-		require.False(t, other.OrganizationCapable(op, "self", "update", auth.ResourceData))
-		require.False(t, other.OrganizationCapable(op, "self", "execute", "app:deployables/sales"))
-		v, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
-		require.NoError(t, err)
-		require.True(t, v.Instance && !v.Organization)
+		require.Equal(t, !remove, other.MayAccessAccountContent(dev, "self"))
+		require.False(t, other.OrganizationCapable(dev, "self", "update", auth.ResourceData))
+		require.False(t, other.OrganizationCapable(dev, "self", "execute", "app:deployables/sales"))
 	}
 	seedPrincipal(t, e, "next", auth.Role("viewer"))
 	invite("recipient", "next")
@@ -226,7 +248,8 @@ func TestOrganizationApprovalIsIndependentOfClusterRole(t *testing.T) {
 
 // A role in the organization stops being an instance role once the two owner
 // roles are separate, so a Developer who becomes the Organization Owner can
-// give the Instance Owner any role there, and take it back.
+// give the Instance Owner any role there, and take it back. The Instance Owner
+// opens the organization with it and without.
 func TestADeveloperWhoOwnsTheOrganizationPlacesTheInstanceOwner(t *testing.T) {
 	e, other := ownerFixture(t, "")
 	ctx := context.Background()
@@ -245,7 +268,9 @@ func TestADeveloperWhoOwnsTheOrganizationPlacesTheInstanceOwner(t *testing.T) {
 		for _, remove := range []bool{false, true} {
 			roster, err = hierarchyCall(t, e, "staff", auth.RoleDeveloper, "self", map[string]any{"operation": "members", "role": role, "userIds": []string{"operator"}, "revision": roster["revision"], "remove": remove})
 			require.NoError(t, err, role)
-			require.Equal(t, !remove, other.MayAccessAccountContent(op, "self"), role)
+			require.Equal(t, !remove, membershipRow(t, other, "acct-self", "operator")["status"] == "active", role)
+			require.True(t, other.MayAccessAccountContent(op, "self"), role)
+			require.True(t, other.OrganizationCapable(op, "self", auth.VerbUpdate, auth.ResourceData), role)
 			v, err := other.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
 			require.NoError(t, err)
 			require.True(t, v.Instance, "the Instance Owner keeps their role in the instance")
@@ -403,29 +428,37 @@ func TestUnmigratedInstallationsCannotOptInFromTheBrowser(t *testing.T) {
 	require.Equal(t, "owner", a[0].Role)
 }
 
+// TestOwnershipPrimaryRowBoundary: a record of the organization's that the instance keeps for
+// itself is the Instance Owner's, whoever owns the organization. A developer of the instance
+// reads none of it, unless the organization took them in.
 func TestOwnershipPrimaryRowBoundary(t *testing.T) {
 	mountCatalogKinds(t)
 	e, replica := ownerFixture(t, "")
 	ctx := context.Background()
 	seedRowIn(t, e, catalogBin, "sensitive", "ownerUserId", "recipient", "self", nil)
-	check := func(want bool) {
+	check := func(person string, role auth.Role, want bool) {
 		t.Helper()
 		ids := []string{"sensitive"}
-		for _, call := range []context.Context{ownSession(t, replica, "operator", auth.RoleOwner), borrowedRequest(replica, "operator")} {
-			require.Equal(t, want, boundaryRowsSelectedBySQL(t, replica, call, catalogBin, ids)["sensitive"])
-			require.Equal(t, want, boundaryRowsAdmittedByTheGate(t, replica, call, catalogBin, ids)["sensitive"])
+		for how, call := range map[string]context.Context{"in person": ownSession(t, replica, person, role), "for them": borrowedRequest(replica, person)} {
+			require.Equal(t, want, boundaryRowsSelectedBySQL(t, replica, call, catalogBin, ids)["sensitive"], "%s, %s", person, how)
+			require.Equal(t, want, boundaryRowsAdmittedByTheGate(t, replica, call, catalogBin, ids)["sensitive"], "%s, %s", person, how)
 		}
 	}
-	check(false)
+	owners := func() {
+		t.Helper()
+		check("operator", auth.RoleOwner, true)
+		check("staff", auth.RoleDeveloper, false)
+	}
+	owners()
 	_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "claim"})
 	require.NoError(t, err)
-	check(true)
+	owners()
 	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "organization", Subject: "recipient", Email: "recipient@example.test", Digest: "proof"})
 	require.NoError(t, err)
-	check(true)
+	owners()
 	_, err = e.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
 	require.NoError(t, err)
-	check(false)
+	owners()
 }
 
 // asked is each way to write an account's id: as it is, and with its kind before it.
@@ -464,13 +497,16 @@ func TestTheAccountHandsThePrimaryAccountOnToNobody(t *testing.T) {
 	}
 }
 
-// TestAnOrganizationIsTheSameHoweverItsIdIsWritten: the instance's owner, whom the
-// organization has not taken in, reads nothing of it.
+// TestAnOrganizationIsTheSameHoweverItsIdIsWritten: the instance's owner reads its people, and
+// a developer of the instance, whom the organization has not taken in, reads nothing of it.
 func TestAnOrganizationIsTheSameHoweverItsIdIsWritten(t *testing.T) {
 	e, _ := ownerFixture(t, "recipient@example.test")
 	handOn(t, e, "organization", "operator", "recipient")
 	for _, id := range asked("self") {
-		_, err := hierarchyCall(t, e, "operator", auth.RoleOwner, id, nil)
+		roster, err := hierarchyCall(t, e, "operator", auth.RoleOwner, id, nil)
+		require.NoError(t, err, id)
+		require.Equal(t, []any{"owner", true}, []any{roster["actorRole"], roster["canManageMembers"]}, id)
+		_, err = hierarchyCall(t, e, "staff", auth.RoleDeveloper, id, nil)
 		require.ErrorContains(t, err, "account_access_refused: this account requires an owner, developer or admin", id)
 	}
 }

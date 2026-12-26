@@ -388,13 +388,19 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 	var userId string
 	if user != nil && user.ID != "" {
 		userId = user.ID
-		// Whoever followed the letter has shown the address. Before there is a code, all
-		// that was before it ends for somebody whom only a link had let in.
-		if _, err := v.Store.AddressShown(ctx, user, memqlengine.AddressShownBy{
-			Address: row.Email, How: "letter", SourceIP: in.SourceIP, UserAgent: in.UserAgent,
-		}); err != nil {
+		if err := v.callOffRecovery(ctx, user, in.SourceIP, in.UserAgent); err != nil {
 			return nil, fmt.Errorf("magiclink: %w", err)
 		}
+		// Whoever followed the letter has shown the address. Before there is a code, all
+		// that was before it ends for somebody whom only a link had let in.
+		shown, err := v.Store.AddressShown(ctx, user, memqlengine.AddressShownBy{
+			Address: row.Email, How: "letter", SourceIP: in.SourceIP, UserAgent: in.UserAgent,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("magiclink: %w", err)
+		}
+		// The code is for the person as the letter found them (identity.Store.AsRead).
+		ctx = identity.ContextWithPersonAsRead(ctx, shown, nil)
 	} else {
 		// First login: create the user.
 		newUser = true

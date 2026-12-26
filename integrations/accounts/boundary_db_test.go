@@ -473,13 +473,15 @@ func TestRowsInNoAccountAreListedAndPlacedAsBefore(t *testing.T) {
 }
 
 // With an owner of its own the primary account is handled at once by whoever it gave more than a
-// Viewer's place, and so are the rows in no account, which count as its. Only how many there are,
-// and which of them wait for a decision, is said to whoever holds the part.
+// Viewer's place, and by whoever owns the instance, with any place or none. So are the rows in no
+// account, which count as its. Only how many there are, and which of them wait for a decision, is
+// said to whoever holds the part.
 func TestAnOrganizationWithAnOwnerOfItsOwnIsHandledByItsMembers(t *testing.T) {
 	h := newBulkTools(t)
 	c := newBulkCast(t, h.db)
-	member, approver := userPrefix+"b5member-"+c.s, bareUser(c.clientOwner)
+	member, looker, approver := userPrefix+"b5member-"+c.s, userPrefix+"b5looker-"+c.s, bareUser(c.clientOwner)
 	seedPerson(t, h.db, member, "developer")
+	seedPerson(t, h.db, looker, "developer")
 	loose := c.voyageIn(t, h.db, "loose", "")
 	insertConflict(t, h.db, loose, "several_accounts", ruleDetail, "{}")
 	t.Cleanup(func() {
@@ -494,10 +496,10 @@ func TestAnOrganizationWithAnOwnerOfItsOwnIsHandledByItsMembers(t *testing.T) {
 		_, err := h.m.handleConflictLeaveOut(ctx, map[string]any{"concept": harborVoyage, "rowId": loose, "conflict": "several_accounts"}, 0)
 		return err
 	}
-	everybody := []string{member, c.dev, c.viewerStaff, c.owner}
-	for _, person := range everybody {
+	everybody := map[string]string{member: "developer", looker: "developer", c.dev: "developer", c.viewerStaff: "owner", c.owner: "owner"}
+	for person, role := range everybody {
 		for name, call := range tools {
-			require.NoError(t, call(ownSessionOf(t, person, "developer")), "one person owns both: %s for %s", name, person)
+			require.NoError(t, call(ownSessionOf(t, person, role)), "one person owns both: %s for %s", name, person)
 		}
 	}
 
@@ -508,8 +510,9 @@ func TestAnOrganizationWithAnOwnerOfItsOwnIsHandledByItsMembers(t *testing.T) {
 		"name": "Primary", "kind": "account", "status": "active", "accountId": canonicalPrefix + primaryAccount,
 	})
 	seedPlace(t, h.db, primaryAccount, member, "member", approver)
+	seedPlace(t, h.db, primaryAccount, looker, "viewer", approver)
 	seedPlace(t, h.db, primaryAccount, c.viewerStaff, "viewer", approver)
-	for _, person := range []string{c.dev, c.viewerStaff, c.owner} {
+	for _, person := range []string{c.dev, looker} {
 		ctx := ownSessionOf(t, person, "developer")
 		for name, call := range tools {
 			before := h.reads.Load()
@@ -519,15 +522,20 @@ func TestAnOrganizationWithAnOwnerOfItsOwnIsHandledByItsMembers(t *testing.T) {
 		require.EqualError(t, leavesOut(ctx), errPrimaryAccess.Error(), person)
 	}
 	require.Empty(t, h.exec.audits(auditConflictLeftOut))
-	for _, person := range everybody {
-		_, err := h.m.handleUnplaced(ownSessionOf(t, person, "developer"), nil, 0)
+	for person, role := range everybody {
+		_, err := h.m.handleUnplaced(ownSessionOf(t, person, role), nil, 0)
 		require.NoError(t, err, person)
 	}
-	ctx := ownSessionOf(t, member, "developer")
-	for name, call := range tools {
-		require.NoError(t, call(ctx), "%s for a Member", name)
+	for who, ctx := range map[string]context.Context{
+		"a Member":                               ownSessionOf(t, member, "developer"),
+		"whoever owns the instance":              ownSessionOf(t, c.owner, "owner"),
+		"whoever owns the instance, as a Viewer": ownSessionOf(t, c.viewerStaff, "owner"),
+	} {
+		for name, call := range tools {
+			require.NoError(t, call(ctx), "%s for %s", name, who)
+		}
 	}
-	require.NoError(t, leavesOut(ctx))
+	require.NoError(t, leavesOut(ownSessionOf(t, member, "developer")))
 	require.Len(t, h.exec.audits(auditConflictLeftOut), 1)
 }
 

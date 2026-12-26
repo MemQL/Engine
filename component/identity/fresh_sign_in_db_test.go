@@ -79,10 +79,12 @@ func (p *signingIn) passkey() string {
 	return passkey
 }
 
-// loses ends a passkey of the person.
+// loses is the person removing a passkey, which may be the last one: the letters let them in.
 func (p *signingIn) loses(passkey string) {
 	p.t.Helper()
-	require.NoError(p.t, (&webauthn.Store{Engine: p.node.Engine}).Revoke(theServer(), passkey))
+	_, err := p.node.RemovePasskey(context.Background(),
+		memqlengine.PasskeyRemoval{PasskeyID: passkey, Person: p.person, By: p.person, Ways: memqlengine.WaysIn{Letters: true}})
+	require.NoError(p.t, err)
 }
 
 // letter is the person's address as a way in, and returns its id.
@@ -222,7 +224,7 @@ func TestOnlyATouchOrALetterOfTheirOwnIsAFreshSignIn(t *testing.T) {
 	colleague := p.somebody()
 	theirs := colleague.passkey()
 
-	withLost, over := p.signedIn(lost), p.signedIn(passkey)
+	over := p.signedIn(passkey)
 	p.loses(lost)
 	ended, err := p.node.RevokeAuthSession(theServer(), over, "user_action")
 	require.NoError(t, err)
@@ -240,7 +242,7 @@ func TestOnlyATouchOrALetterOfTheirOwnIsAFreshSignIn(t *testing.T) {
 		"a sign-in that names no way in, as on a device":  p.signedIn(""),
 		"a sign-in through a directory":                   p.signedIn(p.directory()),
 		"a sign-in with something that no row has":        p.signedIn("no-such-identity"),
-		"a passkey that has ended since":                  withLost,
+		"a passkey that has ended":                        p.session(map[string]any{"userId": p.person, "identityId": lost, "firstAuthenticatedAt": now.Format(time.RFC3339Nano)}),
 		"a session that has ended":                        over,
 		"an assistant that the passkey connected":         assistants,
 		"a colleague's session":                           colleague.signedIn(theirs),

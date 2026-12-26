@@ -191,9 +191,6 @@ func TestStoreRefusesUnwiredEngine(t *testing.T) {
 	if err := s.Claim(t.Context(), "i", "ip", time.Now()); err == nil {
 		t.Error("Claim on a nil store must error")
 	}
-	if err := s.Redeem(t.Context(), "i", "ip", time.Now()); err == nil {
-		t.Error("Redeem on a nil store must error")
-	}
 	if err := s.Deactivate(t.Context(), "i"); err == nil {
 		t.Error("Deactivate on a nil store must error")
 	}

@@ -15,9 +15,9 @@ import (
 // @serverOnly contract.
 //
 // EVERY construct this store issues is @serverOnly: the two reads
-// (activeRecoveryKeys, recoveryKeyByHash) and all four writes
-// (createRecoveryKeyIdentity, claimRecoveryKey, redeemRecoveryKey,
-// deactivateRecoveryKey). The engine refuses a @serverOnly construct unless
+// (activeRecoveryKeys, recoveryKeyByHash) and all three writes
+// (createRecoveryKeyIdentity, claimRecoveryKey, deactivateRecoveryKey). The
+// engine refuses a @serverOnly construct unless
 // auth.OriginFromContext says the call is server-initiated, and the only place
 // this package can say so is inside the store.
 //
@@ -74,16 +74,16 @@ func (f *originRecordingEngine) Execute(ctx context.Context, q string) (*memqlen
 	}, nil
 }
 
-// TestEveryStoreOperationStampsInternalOriginItself drives all six operations
+// TestEveryStoreOperationStampsInternalOriginItself drives all five operations
 // with a CLIENT-origin context -- the shape the redeem path really passes,
 // since component/identity/http/webauthn_recovery.go calls Resolve on
 // r.Context() from an unauthenticated HTTP request -- and asserts the engine
 // saw internal every time.
 //
-// Table-driven over all six rather than spot-checking one: they became
+// Table-driven over all five rather than spot-checking one: they became
 // @serverOnly together (memql#3964/#3965/#3970) and a partial stamp is the
 // failure mode most likely to be introduced later, when someone adds a
-// seventh operation by copying a neighbour that happens to be the one without
+// sixth operation by copying a neighbour that happens to be the one without
 // the stamp.
 func TestEveryStoreOperationStampsInternalOriginItself(t *testing.T) {
 	at := time.Date(2026, 8, 17, 12, 0, 0, 0, time.UTC)
@@ -109,9 +109,6 @@ func TestEveryStoreOperationStampsInternalOriginItself(t *testing.T) {
 		}},
 		{"Claim", "claimRecoveryKey", func(ctx context.Context, s *Store) error {
 			return s.Claim(ctx, "rk-a", "", at)
-		}},
-		{"Redeem", "redeemRecoveryKey", func(ctx context.Context, s *Store) error {
-			return s.Redeem(ctx, "rk-a", "203.0.113.7", at)
 		}},
 		{"Deactivate", "deactivateRecoveryKey", func(ctx context.Context, s *Store) error {
 			return s.Deactivate(ctx, "rk-a")

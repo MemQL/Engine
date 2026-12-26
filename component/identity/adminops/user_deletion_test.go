@@ -22,6 +22,7 @@ import (
 // whose address contains it, and a write that names the version it was decided on
 // is refused once the row has changed.
 type personEngine struct {
+	clientAnswers
 	person    map[string]any
 	readErr   error
 	others    []map[string]any

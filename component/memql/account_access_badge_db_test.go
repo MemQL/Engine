@@ -15,7 +15,8 @@ import (
 // WHAT A BADGE IS SHOWN OF THE ACCOUNTS. Whoever holds their badge to a shared terminal acts
 // with the lower of two: on the instance of their own role and the terminal's, and in an account
 // of their own place and the one that the terminal's role stands for. Owning the account counts
-// like a place in it, the primary account too, and owning the instance for nothing.
+// like a place in it, the primary account too, and so does standing over that one by owning the
+// instance.
 // accountAccess and the preview of an owner change answer them as they answer somebody who has
 // that role and that place. The same person's own session is judged by all that they are.
 // (accountAsker, account_access.go.)

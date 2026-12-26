@@ -9,8 +9,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/MemQL/Engine/component/identity/verifier"
 )
 
 // node_token_revocation.go closes the last operational gap memql#343
@@ -105,7 +103,7 @@ const DefaultNodeRevocationCacheTTL = 5 * time.Second
 // is (nodeType, nodeId); cache value is "revoked-or-not at time of
 // last lookup". The cache does NOT memoise errors -- a failed
 // resolver call always retries on the next stream open.
-func NodeClassStreamInterceptorWithRevocation(v *verifier.Verifier, check *NodeRevocationCheck, logger *slog.Logger) grpc.StreamServerInterceptor {
+func NodeClassStreamInterceptorWithRevocation(v BearerVerifier, check *NodeRevocationCheck, logger *slog.Logger) grpc.StreamServerInterceptor {
 	base := NodeClassStreamInterceptor(v, logger)
 	if check == nil || check.Resolver == nil {
 		// No revocation gate wired -- fall back to base behaviour.

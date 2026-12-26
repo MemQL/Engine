@@ -13,7 +13,8 @@ import (
 // that writes a session or a code, or finds one by what a request presents, and
 // looks at what it sends: one statement, from the server, for a construct that
 // is @serverOnly, with arguments that construct declares. An undeclared
-// argument is dropped without an error, and the row never holds it.
+// argument is dropped without an error, and the row never holds it. What names
+// a passkey is held to that passkey, whose row is read first (passkey_hold.go).
 //
 // Whether the statements also do what they say is tested over a real database,
 // beside each method.
@@ -57,30 +58,39 @@ func TestTheStoreAsksForSessionsAndCodesAsTheServer(t *testing.T) {
 			if err := send(&Store{Engine: engine}); err != nil {
 				t.Fatal(err)
 			}
-			if len(engine.queries) != 1 || !strings.Contains(engine.queries[0], " "+construct+"(") {
-				t.Fatalf("the store sent %q, want one %s", engine.queries, construct)
+			sent := []string{construct}
+			if construct == "createAuthCode" || construct == "createAuthSession" {
+				sent = []string{"passkeyById", construct}
 			}
-			if engine.origins[0] != auth.OriginInternal {
-				t.Error("the statement does not say that the server sends it")
+			if len(engine.queries) != len(sent) {
+				t.Fatalf("the store sent %q, want one each of %q", engine.queries, sent)
 			}
-			fn, err := shipped.Get(construct)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !fn.ServerOnly {
-				t.Error("the construct is not @serverOnly")
-			}
-			var declared []string
-			for _, field := range fn.ArgsSchema.Fields {
-				declared = append(declared, field.Name)
-			}
-			names := argNamesIn(engine.queries[0])
-			if len(names) == 0 {
-				t.Fatalf("no argument was read from %s", engine.queries[0])
-			}
-			for _, name := range names {
-				if !slices.Contains(declared, name) {
-					t.Errorf("the store sends %s, which the construct does not declare", name)
+			for at, construct := range sent {
+				if !strings.Contains(engine.queries[at], " "+construct+"(") {
+					t.Fatalf("the store sent %q, want one each of %q", engine.queries, sent)
+				}
+				if engine.origins[at] != auth.OriginInternal {
+					t.Errorf("%s does not say that the server sends it", construct)
+				}
+				fn, err := shipped.Get(construct)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !fn.ServerOnly {
+					t.Errorf("%s is not @serverOnly", construct)
+				}
+				var declared []string
+				for _, field := range fn.ArgsSchema.Fields {
+					declared = append(declared, field.Name)
+				}
+				names := argNamesIn(engine.queries[at])
+				if len(names) == 0 {
+					t.Fatalf("no argument was read from %s", engine.queries[at])
+				}
+				for _, name := range names {
+					if !slices.Contains(declared, name) {
+						t.Errorf("the store sends %s, which %s does not declare", name, construct)
+					}
 				}
 			}
 		})

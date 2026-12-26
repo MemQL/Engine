@@ -58,7 +58,10 @@ administrators, can open a query of the program so, and the log names that query
 
 `account="accountId"`, beside `owner=` and `@belongsTo(account)`, opens a row to the
 people of its account: they read it, and those who may write data change it, whosever it
-is. In the instance's own account its administrators and above are among them.
+is. In the instance's own account its administrators and above are among them. Once that
+account has an owner of its own
+([Independent ownership](../identity/FIRST_OWNER.md#independent-ownership)), of these only
+the owner of the instance is, and whom that account took in.
 
 In an app's folder `notes`, beside its `memql.toml`:
 

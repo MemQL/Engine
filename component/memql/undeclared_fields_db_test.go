@@ -209,7 +209,7 @@ concept book {
 	}
 }
 
-// A credential is used, claimed and spent by a write that merges into the block of its
+// A credential is used and claimed by a write that merges into the block of its
 // kind. What else that block holds stays: a field no kind of credential has, and one that
 // only another kind has.
 func TestACredentialIsStampedWhateverElseItHolds(t *testing.T) {
@@ -239,12 +239,6 @@ func TestACredentialIsStampedWhateverElseItHolds(t *testing.T) {
 			more:   map[string]any{"printed": []any{"once", nil}, "nodeId": "n1"},
 			args:   map[string]any{"claimedAt": at, "claimedFromIP": "10.0.0.1"},
 			stamps: `{"claimedAt":"` + at + `","claimedFromIP":"10.0.0.1"}`, active: true,
-		},
-		"redeemRecoveryKey": {
-			kind: "recovery_key", holds: `{"keyHash":"h2","boundOwnerUserId":"v1:identity:user:ana","mintedBy":"system","claimedAt":"` + at + `"}`,
-			more:   map[string]any{"printed": true, "nodeId": "n1"},
-			args:   map[string]any{"redeemedAt": at, "redeemedFromIP": "10.0.0.2"},
-			stamps: `{"redeemedAt":"` + at + `","redeemedFromIP":"10.0.0.2"}`, active: false,
 		},
 	} {
 		t.Run(mutation, func(t *testing.T) {

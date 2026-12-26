@@ -207,14 +207,16 @@ concept authCode {
 }
 
 /// A ticket that keeps a page's place between two of its requests, when a person deals with an
-/// assistant. The person's passkey answered the first request. The ticket carries that answer to the
-/// next, so the browser only has to name an account or a session.
+/// assistant or with their passkeys. The person's passkey answered the first request. The ticket
+/// carries that answer to the next, so the browser only has to name an account, a session or a
+/// passkey.
 ///
-/// Its purpose is one of two. A `connect` ticket holds an authorization request that still needs the
-/// person's choice of account. It holds all the request asked for, so nothing the browser sends back
-/// can change it, and it is used up (consumedAt) when the code is issued. A `connections` ticket
-/// lets the person end their connections for as long as it lives, and is never used up. Either lives
-/// five minutes. The page holds the plain ticket; only its SHA-256 hex digest lands here.
+/// Its purpose is one of three. A `connect` ticket holds an authorization request that still needs
+/// the person's choice of account. It holds all the request asked for, so nothing the browser sends
+/// back can change it, and it is used up (consumedAt) when the code is issued. A `connections` ticket
+/// lets the person end their connections for as long as it lives, and a `passkeys` ticket remove
+/// passkeys. Neither is ever used up. Each lives five minutes. The page holds the plain ticket; only
+/// its SHA-256 hex digest lands here.
 //
 // @serverWritten: a ticket names the person it acts for, so making one is approving in their name.
 // The annotation refuses a bare insert as well as the mutations, whatever the caller's role.
@@ -230,7 +232,7 @@ concept authCode {
 @belongsTo(cluster)
 concept connectTicket {
   ticketHash          string!  @description("SHA-256 hex digest of the plain ticket, and the key it is looked up by. The plain ticket is in the page's memory and nowhere else.")
-  purpose             enum("connect", "connections")!  @description("What the ticket is good for. connect = finishing one authorization request, once an account is picked. connections = ending the person's own connections. A request that needs one kind refuses the other.")
+  purpose             enum("connect", "connections", "passkeys")!  @description("What the ticket is good for. connect = finishing one authorization request, once an account is picked. connections = ending the person's own connections. passkeys = removing a passkey. A request that needs one kind refuses the others.")
   clientId            string  @description("connect: the registered client the request came from.")
   redirectURI         string  @description("connect: the callback the code goes to, already matched against the client's own.")
   state               string  @description("connect: the client's state value, echoed back to it on the callback. Empty when it sent none.")
@@ -523,7 +525,7 @@ concept clusterSettings {
 concept identity {
   active          bool  @description("Soft-delete flag. Revoked credentials stay around for audit but are inactive.")
   userId          string!  @description("Owning v1:identity:user. Every identity must belong to exactly one user; a user can own many identities.")
-  identityType    enum("oauth", "api_key", "service_account", "magic_link", "node_token", "badge", "account_token", "passkey", "recovery_key", "oidc")!  @description("Which credential family this identity belongs to. Determines the shape of the credentials object: see the credentials field below. The 'node_token' variant authenticates a cluster-internal node binary on the node stream; the interceptor pins this surface to node-class JWTs and rejects every other class. The 'account_token' variant is a credential ISSUED TO THIS USER ON BEHALF OF a v1:identity:account -- the subject is still userId, never the account, because nothing authenticates AS an account; it is admitted by NO verifier and NO interceptor, so it grants nothing until the actor envelope carries a tenancy dimension. The 'passkey' variant is the only family here whose stored material is PUBLIC (a COSE public key) rather than a digest of a secret -- possession is proved by a signature the authenticator produces and the server verifies, so a leaked passkey row authenticates nobody. The 'oidc' variant is the LINK to an upstream identity provider: it stores no secret at all, only the (issuer, subject) pair the provider asserted, because the credential lives at the provider and this cluster never sees it. That pair is what makes federation land an existing person on their EXISTING row -- it is the stable identity, and the only one the provider guarantees, so it survives a rename or an address being reassigned where an email match would not. The 'recovery_key' variant is the OWNER BREAK-GLASS credential: one active row per cluster, bound to one owner, redeemed exactly once to register a passkey when that owner has lost every sign-in route. It is NOT a sign-in route itself and must never be counted as one -- signInIdentitiesForUser deliberately does not match it, because a key that counted itself would refuse itself forever.")
+  identityType    enum("oauth", "api_key", "service_account", "magic_link", "node_token", "badge", "account_token", "passkey", "recovery_key", "oidc")!  @description("Which credential family this identity belongs to. Determines the shape of the credentials object: see the credentials field below. The 'node_token' variant authenticates a cluster-internal node binary on the node stream; the interceptor pins this surface to node-class JWTs and rejects every other class. The 'account_token' variant is a credential ISSUED TO THIS USER ON BEHALF OF a v1:identity:account -- the subject is still userId, never the account, because nothing authenticates AS an account; it is admitted by NO verifier and NO interceptor, so it grants nothing until the actor envelope carries a tenancy dimension. The 'passkey' variant is the only family here whose stored material is PUBLIC (a COSE public key) rather than a digest of a secret -- possession is proved by a signature the authenticator produces and the server verifies, so a leaked passkey row authenticates nobody. The 'oidc' variant is the LINK to an upstream identity provider: it stores no secret at all, only the (issuer, subject) pair the provider asserted, because the credential lives at the provider and this cluster never sees it. That pair is what makes federation land an existing person on their EXISTING row -- it is the stable identity, and the only one the provider guarantees, so it survives a rename or an address being reassigned where an email match would not. The 'recovery_key' variant is the OWNER BREAK-GLASS credential: one active row per cluster, bound to one owner, redeemed exactly once to register a passkey for an owner who cannot come in any more: at once when nothing else lets them in, and a day after it was asked for while something does. It is NOT a sign-in route itself and must never be counted as one -- signInIdentitiesForUser deliberately does not match it, and a key that counted itself would always wait.")
   credentials     object!  @description("Type-specific credential material. Shape is a oneOf picked by identityType: see the @variant block below. Raw OAuth tokens and API-key plaintext never live here.")  @variant(discriminator="identityType") {
     oauth {
       provider         string!  @description("External app identifier, e.g. \"acme-crm\".")
@@ -574,12 +576,15 @@ concept identity {
     }
     recovery_key {
       keyHash          string!  @description("SHA-256 hex digest of the mql_rec_<43> key. The plaintext is revealed exactly ONCE, at claim time, and is never persisted, never logged and never re-derivable -- the same convention as pat / node_token / enrolmentToken. This IS an authentication index: the redeem path hashes the presented bearer and looks the row up by this digest, which is why the lookup query recoveryKeyByHash runs pre-actor and declares no @rowAuthz tier.")
-      boundOwnerUserId string!  @description("The v1:identity:user this key recovers -- always a cluster owner, and always equal to the enclosing identity's userId. Carried explicitly rather than inferred because the break-glass gate reads it BEFORE any actor exists: redemption asks 'does THIS user still have a usable sign-in route', and it asks with actor.userId empty. Never taken from a caller argument on the redeem path; the owner comes from the row.")
+      boundOwnerUserId string!  @description("The v1:identity:user this key recovers -- always a cluster owner, and always equal to the enclosing identity's userId. Carried explicitly rather than inferred because the break-glass gate reads it BEFORE any actor exists: a use asks 'does anything still let THIS user in', and it asks with actor.userId empty. Never taken from a caller argument on the redeem path; the owner comes from the row.")
       mintedBy         string!  @description("Who minted the row: the system actor on the first-boot invariant mint, or the v1:identity:user.id of the owner who rotated. Audit attribution for a credential whose whole purpose is to be used when nobody can sign in.")
       claimedAt        string   @description("When the plaintext was revealed to an operator (RFC3339Nano). Empty = never claimed, and while unclaimed the key stays RE-MINTABLE: nobody holds it, so replacing it costs nothing and losing the claim output is not a lockout. Stored as a string so empty is a legal 'not set' encoding, matching node_token / badge.")
       claimedFromIP    string   @description("Source IP of the claim. Audit signal: a claim is the one moment this credential exists in plaintext outside the minting process.")
       redeemedAt       string   @description("When the key was spent registering a passkey (RFC3339Nano). Empty = unspent. REDEMPTION IS SINGLE-USE: a stamped value permanently ends this row, and the standing mint invariant then produces a fresh unclaimed successor, so the cluster is never left without a break-glass route. Single-use is what bounds a leaked key to exactly one use instead of leaving a standing owner-equivalent password.")
       redeemedFromIP   string   @description("Source IP of the redemption. The single highest-value line in the audit trail for this credential family.")
+      askedAt          string   @description("When somebody asked to use the key while its person still had a way in (RFC3339Nano). Empty = nobody has. Such a key opens a day later and not at once.")
+      opensAt          string   @description("When the key opens for whoever asked at askedAt. A request WAITS WHILE THIS IS SET on an active row, and it is set once: asking again does not move it. Empty = nobody waits, because nobody asked or the request was called off.")
+      calledOffAt      string   @description("When a sign-in of the key's person last called a request off (RFC3339Nano). It clears opensAt in the same write. The key stays good, and somebody can ask with it again.")
       rotatedFrom      string   @description("The v1:identity:identity.id of the row this one replaced, when it was produced by an owner rotation or by the post-redemption successor mint. Empty on the very first mint. Records lineage so an operator can follow the chain of custody without reconstructing it from timestamps.")
     }
   }

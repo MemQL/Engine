@@ -109,6 +109,10 @@ var credentialReadInventory = map[string]struct {
 			"and at login a discoverable assertion carries no user hint at all, so " +
 			"there is no actor in existence -- the credential id is the only thing in the " +
 			"message that names a row."},
+	"passkeyById": {classPreActor,
+		"Whether a passkey still stands, asked by the server between its touch and what the " +
+			"touch opens. At a sign-in there is no actor yet, and the row is one that the " +
+			"lookup by credential id has just found."},
 
 	"oidcIdentityBySubject": {classPreActor,
 		"Upstream-provider link lookup. Pre-actor in the " +
@@ -138,7 +142,9 @@ var credentialReadInventory = map[string]struct {
 		"filter identityIsRecoveryKey && userId==args.userId && isActiveRecord " +
 			"(@serverOnly). Backs the mint invariant -- \"if a cluster owner exists and there is no " +
 			"active recovery key, mint one\" -- evaluated at identity boot under the system actor, " +
-			"in the same actorless window as activeUsers and signInIdentitiesForUser. NOT " +
+			"in the same actorless window as activeUsers and signInIdentitiesForUser. Every sign-in " +
+			"asks it too, once it is known whose it is and before they have a session: whether one " +
+			"of their keys waits, which the sign-in calls off. NOT " +
 			"classPreActor for the same reason signInIdentitiesForUser is not: it resolves nobody " +
 			"and authenticates nothing, it answers a yes/no question about a named user. The " +
 			"userId is caller-supplied and @serverOnly is what keeps that off the wire, where it " +
@@ -369,6 +375,8 @@ func TestCredentialPreActorReadsAreNamed(t *testing.T) {
 		// here at all.
 		"oidcIdentityBySubject",
 		"passkeyByCredentialId",
+		// It names nobody anew: it says whether what the one above found still stands.
+		"passkeyById",
 		"patIdentityByKeyHash",
 		// The one whose failure mode is the least visible: the others brick a
 		// login somebody retries, this one bricks the recovery of a

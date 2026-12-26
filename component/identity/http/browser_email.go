@@ -19,6 +19,18 @@ func browserCookie(w http.ResponseWriter, nonce string) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: emailBinding, Value: nonce, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: age})
 }
+
+// browserEmailOn is whether people of this instance sign in by a letter in the browser. It
+// takes everything that such a sign-in needs, a sender among it.
+func (s *Server) browserEmailOn() bool {
+	return s.BrowserOrigin != "" && s.BrowserIssuer != nil && s.BrowserIssuer.Sender != nil && s.MLVerifier != nil && s.Issuer != nil && s.Store != nil && s.Abuse != nil && !s.Cfg.LocalPasskeyOnly()
+}
+
+// sendsSignInEmails is whether a letter that signs somebody in would really go out from here.
+func (s *Server) sendsSignInEmails() bool {
+	return s.browserEmailOn() || s.MLIssuer != nil && s.MLIssuer.Sender != nil && !s.Cfg.LocalPasskeyOnly()
+}
+
 func (s *Server) mountBrowserEmail(m *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc) {
 	for _, op := range []string{"methods", "request", "cancel", "complete", "generate", "redeem"} {
 		path := "/auth/email/" + op
@@ -30,7 +42,7 @@ func (s *Server) mountBrowserEmail(m *http.ServeMux, wrap func(http.HandlerFunc)
 		m.HandleFunc("OPTIONS "+path, wrap(s.cors(s.handleOptions)))
 		m.HandleFunc("POST "+path, wrap(s.cors(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			on := s.BrowserOrigin != "" && r.Header.Get("Origin") == s.BrowserOrigin && s.BrowserIssuer != nil && s.BrowserIssuer.Sender != nil && s.MLVerifier != nil && s.Issuer != nil && s.Store != nil && s.Abuse != nil && !s.Cfg.LocalPasskeyOnly()
+			on := s.browserEmailOn() && r.Header.Get("Origin") == s.BrowserOrigin
 			if op == "methods" {
 				c, _ := r.Cookie(emailBinding)
 				transfer := on && s.MLVerifier.TransferEnabled()
@@ -117,6 +129,8 @@ func (s *Server) browserEmail(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unavailable", 401)
 			return
 		}
+		// The session is for the person as the letter found them (identity.Store.AsRead).
+		r = r.WithContext(identity.ContextWithPersonAsRead(r.Context(), user, nil))
 		subject := browserSessionSubject{UserId: user.ID, Email: user.PrimaryEmail, IdentityId: s.MLVerifier.LetterIdentity(r.Context(), user.ID, user.PrimaryEmail),
 			lookup: func(context.Context) (*identity.UserRow, error) { return user, nil }}
 		if err = s.startBrowserSession(w, r, subject, action); err != nil {

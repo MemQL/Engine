@@ -982,6 +982,78 @@ func TestAGroupThatDoesNotBindASubjectDecidesNothingForThem(t *testing.T) {
 	}
 }
 
+// denialSource is a counting source that says of whom nothing that was denied binds. It stands for
+// the engine's, which says it of whoever owns the instance beside an owner of the organization.
+type denialSource struct {
+	countingGrantSource
+	free   map[string]bool
+	unread error
+	asked  int
+}
+
+func (s *denialSource) DenialsBind(ctx context.Context, subject Subject) bool {
+	s.asked++
+	NoteReadFailure(ctx, s.unread)
+	return !s.free[subject.UserId]
+}
+
+var _ DenialBindingSource = (*denialSource)(nil)
+
+// WHERE NOTHING THAT WAS DENIED BINDS SOMEBODY, neither a denial by name nor one of their groups
+// takes anything from them, and what they were given they keep.
+func TestADenialThatDoesNotBindASubjectTakesNothingFromThem(t *testing.T) {
+	grantTestCatalog(t)
+	const app, part = "app:first", "app:first/publish"
+	ctx := context.Background()
+	of := func(effect, resource string, verb string) Grant {
+		return Grant{Verb: verb, Resource: resource, Effect: effect}
+	}
+	for name, tc := range map[string]struct {
+		user, group []Grant
+		resource    string
+		verb        string
+		source      string // of what they hold
+	}{
+		"by name":                                {user: []Grant{of(GrantDeny, app, VerbRead)}, resource: app, verb: VerbRead, source: SourceRole},
+		"to a group":                             {group: []Grant{of(GrantDeny, app, VerbRead)}, resource: app, verb: VerbRead, source: SourceRole},
+		"by name, and a group was given it":      {user: []Grant{of(GrantDeny, part, VerbExecute)}, group: []Grant{of(GrantAllow, part, VerbExecute)}, resource: part, verb: VerbExecute, source: SourceGroup},
+		"to one group, and another was given it": {group: []Grant{of(GrantDeny, part, VerbExecute), of(GrantAllow, part, VerbExecute)}, resource: part, verb: VerbExecute, source: SourceGroup},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := &denialSource{free: map[string]bool{"free": true}, countingGrantSource: countingGrantSource{
+				user: map[string][]Grant{"free": tc.user, "bound": tc.user}, group: map[string][]Grant{"g": tc.group}}}
+			installGrantFake(t, src)
+			ask := func(ctx context.Context, who string) (Decision, bool) {
+				subject := Subject{Role: "user", UserId: who, GroupIds: []string{"g"}}
+				listed := false
+				for _, d := range EffectiveCapabilities(ctx, subject) {
+					listed = listed || d.Held && d.Verb == tc.verb && d.Resource == tc.resource
+				}
+				return DecideFor(ctx, subject, tc.verb, tc.resource), listed
+			}
+			if d, listed := ask(ctx, "free"); !d.Held || d.Source != tc.source || !listed {
+				t.Errorf("whom it does not bind: %+v, and in their whole set: %v; want it held by the %s", d, listed, tc.source)
+			}
+			if d, listed := ask(ctx, "bound"); d.Held || listed {
+				t.Errorf("whom it binds: %+v, and in their whole set: %v", d, listed)
+			}
+			// While that cannot be read it stands, and whoever listens hears why.
+			src.unread = errors.New("no such table")
+			src.free = nil
+			listening, failures := ContextWithReadFailures(ContextWithGrantMemo(ctx))
+			if d, listed := ask(listening, "free"); d.Held || listed || !errors.Is(failures.Err(), src.unread) {
+				t.Errorf("not read: %+v, in their whole set: %v, heard %v", d, listed, failures.Err())
+			}
+		})
+	}
+	// It is a question only where something was denied.
+	src := &denialSource{countingGrantSource: countingGrantSource{user: map[string][]Grant{"u": {of(GrantAllow, part, VerbExecute)}}}}
+	installGrantFake(t, src)
+	if !CapableFor(ctx, Subject{Role: "user", UserId: "u"}, VerbExecute, part) || src.asked != 0 {
+		t.Errorf("asked %d times where nothing was denied", src.asked)
+	}
+}
+
 // TestADecisionAboutAnAccountBindsEveryGroupItCarries: which groups bind is a
 // question about the cluster. A subject whose decision is about an account
 // (Subject.Account) carries the groups of that account, and every one of them

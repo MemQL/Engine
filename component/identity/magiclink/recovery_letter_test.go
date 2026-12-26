@@ -1,0 +1,93 @@
+package magiclink
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// Whoever has to hear of a recovery key reads when it opens, and what stops it before that. The
+// letter goes the way of every letter to an owner, and an instance that has none of them sends
+// none.
+func TestALetterAboutARecoveryKey(t *testing.T) {
+	ctx := context.Background()
+	cfg := mailingInstance()
+	opens := time.Date(2026, 5, 6, 9, 8, 7, 0, time.FixedZone("", 2*60*60))
+	own := RecoveryLetter{To: "owner@example.test", Own: true, Owns: "instance", OpensAt: opens}
+
+	t.Run("by an adapter", func(t *testing.T) {
+		mailSettings(t, "BOOTSTRAP", nil)
+		type letter struct{ from, to, subject, text string }
+		var got []letter
+		var answer error
+		send, err := RecoveryLetters(cfg, signInAdapter(t), func(_ context.Context, from, to, subject, text string) error {
+			got = append(got, letter{from, to, subject, text})
+			return answer
+		})
+		require.NoError(t, err)
+		require.NoError(t, send(ctx, own))
+		require.NoError(t, send(ctx, RecoveryLetter{To: "other@example.test", Owns: "organization", OpensAt: opens}))
+		require.NoError(t, send(ctx, RecoveryLetter{To: "other@example.test", OpensAt: opens}))
+		require.Equal(t, []letter{
+			{"signin@example.test", "owner@example.test", "Somebody used your recovery key",
+				`Somebody came to https://identity.example.test/recover with your recovery key. As far as this instance knows, you can still sign in without it. So the key opens nothing before 6 May 2026, 07:08 UTC.
+
+If it was you, come back with the same key after that. It adds a new passkey for you, and ends everything that you are signed in with.
+
+If it was not you, sign in before that time, at https://identity.example.test/passkeys or where you always do. That calls it off. Then make a new recovery key, which ends this one.
+`},
+			{"signin@example.test", "other@example.test", "Somebody used the recovery key of the Organization Owner",
+				`Somebody came to https://identity.example.test/recover with the recovery key of the Organization Owner. As far as this instance knows, that person can still sign in without it. So the key opens nothing before 6 May 2026, 07:08 UTC. After that it signs in whoever has it as that person.
+
+Ask them now whether it was them. If it was not, they sign in before that time, which calls it off.
+`},
+			{"signin@example.test", "other@example.test", "Somebody used the recovery key of somebody who signs in there",
+				`Somebody came to https://identity.example.test/recover with the recovery key of somebody who signs in there. As far as this instance knows, that person can still sign in without it. So the key opens nothing before 6 May 2026, 07:08 UTC. After that it signs in whoever has it as that person.
+
+The audit log says who it is. Ask them now whether it was them. If it was not, they sign in before that time, which calls it off.
+`},
+		}, got)
+		require.Error(t, send(ctx, RecoveryLetter{To: "Owner <owner@example.test>", OpensAt: opens}))
+		require.Len(t, got, 3)
+		answer = errors.New("no such mailbox: owner@example.test")
+		err = send(ctx, own)
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "@", "what a provider answers stays with its adapter")
+	})
+	t.Run("from the sign-in mailbox", func(t *testing.T) {
+		mailSettings(t, "BOOTSTRAP", nil)
+		sender, took := signInMailboxHere(t)
+		send, err := RecoveryLetters(cfg, sender, nil)
+		require.NoError(t, err)
+		require.NoError(t, send(ctx, own))
+		mail := takeMail(t, took)
+		require.Equal(t, []string{"<signin@example.test>", "<owner@example.test>"}, []string{mail.from, mail.to})
+		require.Contains(t, mail.message, "Subject: Somebody used your recovery key\n")
+		require.Contains(t, mail.message, "nothing before 6 May 2026, 07:08 UTC.")
+	})
+	for name, signIn := range map[string]func(*testing.T) Sender{
+		"with an adapter that takes none": signInAdapter,
+		"with no sign-in sender":          func(*testing.T) Sender { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			took := claimMailboxHere(t)
+			send, err := RecoveryLetters(cfg, signIn(t), nil)
+			require.NoError(t, err)
+			require.NoError(t, send(ctx, own))
+			mail := takeMail(t, took)
+			require.Equal(t, []string{"<claims@example.test>", "<owner@example.test>"}, []string{mail.from, mail.to})
+			require.Contains(t, mail.message, "Subject: Somebody used your recovery key\n")
+
+			mailSettings(t, "BOOTSTRAP", nil)
+			send, err = RecoveryLetters(cfg, signIn(t), nil)
+			require.NoError(t, err)
+			require.Nil(t, send)
+			t.Setenv("MEMQL_IDENTITY_BOOTSTRAP_SMTP_FROM", "claims@example.test")
+			_, err = RecoveryLetters(cfg, signIn(t), nil)
+			require.Error(t, err, "half a mailbox is a mistake")
+		})
+	}
+}

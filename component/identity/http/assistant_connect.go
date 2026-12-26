@@ -482,8 +482,14 @@ func ticketRefused(reason string) *connectRefusal {
 		diagnosis: "the ticket is not one that works here now"}
 }
 
-// connectFailed is a refusal that is the node's own failure.
+// connectFailed is a refusal that is the node's own failure. What the store did not write
+// because the passkey, or the person's access, had ended by then is none: the page is told
+// what refuseEndedTouch tells one.
 func connectFailed(code, diagnosis string, err error) *connectRefusal {
+	if errors.Is(err, identity.ErrAccessEnded) {
+		status, code := passkeyLoginErrorCode(webauthn.ErrCredentialRevoked)
+		return &connectRefusal{status: status, code: code, reason: "access_ended", diagnosis: diagnosis + ": the passkey has ended"}
+	}
 	return &connectRefusal{status: http.StatusInternalServerError, code: code, diagnosis: diagnosis, err: err}
 }
 

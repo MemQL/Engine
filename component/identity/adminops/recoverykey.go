@@ -2,29 +2,30 @@ package adminops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // recoverykey.go -- rotating the owner recovery key as a signed-in owner
 // (memql#3970).
 //
-// # WHY THIS EXISTS BESIDE THE CLI
+// # THE ONE WAY TO A KEY THAT SOMEBODY HOLDS
 //
-// `memql recovery-key claim` (memql#3969) already rotates, from inside the
-// pod. That path is for the operator who CANNOT sign in. This one is for the
-// operator who can, and the two are not redundant:
+// The key that an instance makes by itself is shown to nobody (recoverykey.Ensure). So its
+// owner gets one here, while they can sign in:
 //
 //   - Rotating on suspicion of a leak is urgent, and the person who notices is
-//     usually signed in. Making them find a kubeconfig first is the difference
-//     between rotating now and rotating later.
-//   - An install that ended without the key being claimed leaves a live
-//     credential nobody holds. That is not a lockout, but it is a break-glass
-//     route that will not work when it is reached for, and the fix should be a
-//     button rather than a runbook.
+//     usually signed in.
+//   - A key that nobody was shown is a break-glass route that will not work when
+//     it is reached for.
+//
+// A key lets its person in for good, as a link for another passkey does. So whoever has a
+// passkey asks for their own right after signing in, as for the link (refuseStaleSignIn).
 //
 // # THE PREDECESSOR IS RETIRED, NOT DELETED
 //
@@ -94,6 +95,9 @@ func (s *Service) RotateRecoveryKey(ctx context.Context, userId string) Result {
 	if refusal, refused := s.refuseClientPerson(ctx, "recovery_key_rotated", act, user, detail); refused {
 		return refusal
 	}
+	if refusal, refused := s.refuseStaleSignIn(ctx, "recovery_key_rotated", act, user, detail); refused {
+		return refusal
+	}
 
 	recStore := &recoverykey.Store{Engine: s.Engine, Logger: s.Logger}
 
@@ -114,7 +118,7 @@ func (s *Service) RotateRecoveryKey(ctx context.Context, userId string) Result {
 	// caller's own context and in the row's `mintedBy`, which is passed
 	// act.userID below. Nothing is lost by the row's createdBy naming the
 	// credential service, which is what every other machine credential does.
-	writeCtx := identity.ContextWithSystemCredentialActor(ctx)
+	writeCtx := identity.ContextWithSystemCredentialActor(wayInFence(ctx, act, target))
 
 	live, err := recStore.ActiveForUser(ctx, target)
 	if err != nil {
@@ -160,9 +164,13 @@ func (s *Service) RotateRecoveryKey(ctx context.Context, userId string) Result {
 			// whole call here would tell the caller the rotation did not
 			// happen when it did, and they would rotate again -- so this is
 			// reported as an error on a result that still carries the key.
+			// It is over if its person has become an owner meanwhile: the
+			// handover ended it, and left them their own.
 			res := s.finish(ctx, identity.AuditCategoryAdmin, "recovery_key_rotated", act, target,
 				user.PrimaryEmail, detail, "", fmt.Errorf("retire previous key %s: %w", old.ID, err))
-			res.RecoveryKey = plain
+			if !errors.Is(err, memqlengine.ErrBecameOwner) {
+				res.RecoveryKey = plain
+			}
 			return res
 		}
 	}

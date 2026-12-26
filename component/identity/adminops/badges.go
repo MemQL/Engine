@@ -85,7 +85,7 @@ func (s *Service) RegisterBadge(ctx context.Context, in BadgeRegistration) (Regi
 	// A badge row is a machine credential, which the engine takes from a
 	// system actor only (validateIdentityCredentialActorScope). Who asked is in
 	// the audit event and in the row's registeredBy.
-	writeCtx := identity.ContextWithSystemCredentialActor(ctx)
+	writeCtx := identity.ContextWithSystemCredentialActor(wayInFence(ctx, act, owner))
 
 	// One number is one person's: the exchange reads a single row by it.
 	existing, err := store.LookupByKeyHash(writeCtx, keyHash)

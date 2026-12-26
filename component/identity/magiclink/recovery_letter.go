@@ -1,0 +1,85 @@
+package magiclink
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/MemQL/Engine/component/identity"
+)
+
+// RecoveryLetter tells somebody that a recovery key was used and opens nothing before OpensAt.
+type RecoveryLetter struct {
+	To string
+	// Own says that the key is the reader's. Otherwise the reader is an owner, and Owns is what
+	// the key's person owns: the "instance", its "organization", or "".
+	Own     bool
+	Owns    string
+	OpensAt time.Time
+}
+
+// OwnerLetterDelivery sends an owner words alone, with no private link. A mail adapter offers
+// one beside its sign-in Delivery, and one that does not is never handed such a letter.
+type OwnerLetterDelivery = func(ctx context.Context, from, to, subject, text string) error
+
+// RecoveryLetters sends letters about a recovery key the way that the invitations to the owner
+// roles go: from the mailbox of the sign-in emails, or by the adapter behind it when that takes
+// them, and otherwise from the claim mailbox. It returns nil where nothing sends any.
+func RecoveryLetters(cfg identity.Config, signIn Sender, adapter OwnerLetterDelivery) (func(context.Context, RecoveryLetter) error, error) {
+	from := func(m *mailer) OwnerLetterDelivery {
+		return func(ctx context.Context, _, to, subject, text string) error {
+			return m.send(ctx, to, subject, strings.ReplaceAll(text, "\n", "\r\n"))
+		}
+	}
+	var sender string
+	var send OwnerLetterDelivery
+	switch browser, _ := signIn.(*browserMailer); {
+	case browser != nil && browser.delivery == nil:
+		send = from(&browser.mailer)
+	case browser != nil && adapter != nil:
+		sender, send = browser.from, adapter
+	default:
+		claims, err := firstOwnerMailbox(cfg)
+		if errors.Is(err, ErrNoOwnerMailbox) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		send = from(&claims.mailer)
+	}
+	return func(ctx context.Context, in RecoveryLetter) error {
+		if !mailbox(in.To) {
+			return errOwnerMail
+		}
+		subject, text := in.words(strings.TrimRight(cfg.BaseURL, "/"))
+		if send(ctx, sender, in.To, subject, text) != nil {
+			return errOwnerMail
+		}
+		return nil
+	}, nil
+}
+
+// words are what the letter says. at is where people sign in. It names nobody: an owner is told
+// which role the key's person has.
+func (in RecoveryLetter) words(at string) (subject, text string) {
+	opens := in.OpensAt.UTC().Format("2 January 2006, 15:04 MST")
+	if in.Own {
+		return "Somebody used your recovery key", fmt.Sprintf(`Somebody came to %[1]s/recover with your recovery key. As far as this instance knows, you can still sign in without it. So the key opens nothing before %[2]s.
+
+If it was you, come back with the same key after that. It adds a new passkey for you, and ends everything that you are signed in with.
+
+If it was not you, sign in before that time, at %[1]s/passkeys or where you always do. That calls it off. Then make a new recovery key, which ends this one.
+`, at, opens)
+	}
+	whose, ask := "the "+ownerRoles[in.Owns], "Ask them now whether it was them."
+	if ownerRoles[in.Owns] == "" {
+		whose, ask = "somebody who signs in there", "The audit log says who it is. Ask them now whether it was them."
+	}
+	return "Somebody used the recovery key of " + whose, fmt.Sprintf(`Somebody came to %s/recover with the recovery key of %s. As far as this instance knows, that person can still sign in without it. So the key opens nothing before %s. After that it signs in whoever has it as that person.
+
+%s If it was not, they sign in before that time, which calls it off.
+`, at, whose, opens, ask)
+}

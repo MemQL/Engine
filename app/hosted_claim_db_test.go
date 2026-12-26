@@ -243,6 +243,10 @@ func TestHostedOwnerRequiresTheProvisionedMailboxAndAPasskey(t *testing.T) {
 	require.Contains(t, asks, "<bdi>example-client</bdi> on this computer wants to sign in as you.")
 	status, _ = page("/connections")
 	require.Equal(t, http.StatusNotFound, status, "there is no assistant whose connection a person could end")
+	for _, theirs := range []string{"/passkeys", "/recover"} {
+		status, _ = page(theirs)
+		require.Equal(t, http.StatusOK, status, "%s is there all the same", theirs)
+	}
 	t.Run("no reissue after claim", func(t *testing.T) {
 		t.Setenv("MEMQL_IDENTITY_BOOTSTRAP_CLAIM_REVISION", "3")
 		restart(t)

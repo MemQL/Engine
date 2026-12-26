@@ -855,9 +855,10 @@ func (c *calling) holdsTo(t *testing.T, p *rulePerson, statement string, one cha
 // isAbout says whether an entry in the trail is about what the statement names, the person
 // whose session that is, or a row that the call has written. An address in it is that
 // person's, or where it is not about a person, somebody's whom the statement names, or one
-// that is written in it, as whom somebody invites has no row yet. An entry that names
-// nothing is about nothing, and the one about a conflict that somebody left out names the
-// row in its detail.
+// that is written in it, as whom somebody invites has no row yet. In an entry about a place
+// that the call has written it is the address of whoever has that place, and of nobody
+// else. An entry that names nothing is about nothing, and the one about a conflict that
+// somebody left out names the row in its detail.
 func (c *calling) isAbout(statement string, entry change, all []change) bool {
 	named := func(id string) bool {
 		id = memqlengine.BareShortId(id)
@@ -881,6 +882,12 @@ func (c *calling) isAbout(statement string, entry change, all []change) bool {
 			about = about || row.whose == who && named(id)
 		case personKind:
 			theirs = theirs || c.held[who] == nil && row.at("primaryEmail") == email && named(id)
+		}
+	}
+	for _, one := range all {
+		if one.kind == membershipKind && memqlengine.BareShortId(one.id) == memqlengine.BareShortId(target) {
+			has := c.held[c.behind(fmt.Sprint(one.is["userId"]))]
+			theirs = has != nil && has.at("primaryEmail") == email
 		}
 	}
 	return about && theirs

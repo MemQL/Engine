@@ -56,6 +56,7 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		}
 
 		ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{primaryOwner: owner, ownership: true}, "ownership")
+		w.by = "installer"
 		roles := map[string]auth.AccountRole{}
 		account := accountRowPayload(s.account)
 		account["ownerUserId"], account["accessRevision"] = conceptIdentityUser+":"+owner, id.NewShortId()
@@ -100,8 +101,8 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		}
 		if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
 			"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": action,
-			"targetType": "account", "targetId": "self", "outcome": "success",
-			"detail": map[string]any{"actor": "installer", "instance": owner, "organization": owner},
+			"targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
+			"detail": map[string]any{"actor": w.by, "instance": owner, "organization": owner},
 		}); err != nil {
 			return err
 		}

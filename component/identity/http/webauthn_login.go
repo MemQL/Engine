@@ -124,8 +124,9 @@ type WebAuthnLoginBeginRequest struct {
 
 	// Purpose names what the touch is for when it is not a sign-in for a
 	// client. "connections" shows the person what their assistants hold
-	// (assistant_connections.go), and "approve" approves a request
-	// (approvals.go). Any other is refused.
+	// (assistant_connections.go), "passkeys" the passkeys that let them in
+	// (passkeys.go), and "approve" approves a request (approvals.go). Any
+	// other is refused.
 	Purpose string `json:"purpose,omitempty"`
 
 	// Request is the id of the request to approve, from the address of its page.
@@ -190,6 +191,14 @@ type WebAuthnLoginFinishResponse struct {
 	// any of them (POST /connections/end).
 	Connections []ConnectionView `json:"connections,omitzero"`
 
+	// Passkeys comes instead when it was begun for those: the person's own that let them
+	// in, the latest added first, or whose they asked for. Ticket then removes one (POST
+	// /passkeys/remove). AnybodysPasskeys says that they may ask for somebody else's, and
+	// EverySignInEnded that the removal ended every sign-in of whose it was.
+	Passkeys         []PasskeyView `json:"passkeys,omitzero"`
+	AnybodysPasskeys bool          `json:"anybodysPasskeys,omitempty"`
+	EverySignInEnded bool          `json:"everySignInEnded,omitempty"`
+
 	// Approved comes instead when the touch was begun for a request, and approved
 	// it. A node that does not know that purpose never says so.
 	Approved bool `json:"approved,omitempty"`
@@ -253,7 +262,7 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 		CodeChallengeMethod: strings.TrimSpace(body.CodeChallengeMethod),
 	}
 
-	if body.Purpose != "" && ((body.Purpose != forConnections && body.Purpose != forApproval) || !s.Cfg.AssistantsOn()) {
+	if body.Purpose != "" && body.Purpose != forPasskeys && ((body.Purpose != forConnections && body.Purpose != forApproval) || !s.Cfg.AssistantsOn()) {
 		// Refused and not ignored: a page that asked for something else than a
 		// sign-in must not be handed one.
 		s.auditPasskey(r, "passkey_login_challenge_denied", "", "", identity.AuditOutcomeBlocked, "unknown_purpose", nil)
@@ -280,9 +289,9 @@ func (s *Server) handleWebAuthnLoginBegin(w http.ResponseWriter, r *http.Request
 	//  3. An ASSISTANT's, for a client the settings call one. It is held to
 	//     more than arm 1 and ends in an approval, not in a sign-in:
 	//     assistant_connect.go.
-	//  4. A person's CONNECTIONS, asked for by its purpose. It is for no
-	//     client and ends in a list, with neither code nor session:
-	//     assistant_connections.go.
+	//  4. A person's CONNECTIONS, or their PASSKEYS, asked for by its
+	//     purpose. It is for no client and ends in a list, with neither code
+	//     nor session: assistant_connections.go, passkeys.go.
 	//  5. The answer to one REQUEST, asked for by its purpose and the
 	//     request's id. It is for no client either and ends in that request's
 	//     approval, with neither code nor session: approvals.go.
@@ -460,15 +469,21 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// A touch that was begun for the person's connections shows them those, one that
-	// was begun for a request approves it, and neither is ever the sign-in below. A
-	// node of another release may have begun one for
+	// A touch that was begun for the person's connections or passkeys shows them those,
+	// one that was begun for a request approves it, and none is ever the sign-in below.
+	// A node of another release may have begun one for
 	// a purpose that this node does not know. That is refused: whatever it was
 	// taken for here, the page told the person something else.
 	switch asserted.OAuth.Purpose {
 	case "":
 	case forConnections:
 		s.finishConnections(w, r, store, asserted)
+		return
+	case forPasskeys:
+		s.finishForPage(w, r, store, asserted, s.refusePasskeys,
+			func(ctx context.Context, by identity.ConnectTicketRow, answer *WebAuthnLoginFinishResponse) *connectRefusal {
+				return s.showPasskeys(ctx, by, "", answer)
+			})
 		return
 	case forApproval:
 		s.finishApproval(w, r, store, asserted)
@@ -551,7 +566,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx = r.Context()
-	now := time.Now().UTC()
+	now := s.now()
 
 	// WHICH ARM THIS CEREMONY WAS BEGUN AS is read off the CHALLENGE, never
 	// off this request (memql#4610). asserted.OAuth is what the begin handler
@@ -610,7 +625,10 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			asserted.Row.ID,
 			"",
 			now.Add(authCodeTTL).Format(time.RFC3339Nano),
-		); err != nil {
+		); errors.Is(err, identity.ErrAccessEnded) {
+			s.refuseEndedTouch(w, r, userId, asserted.Row.ID)
+			return
+		} else if err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "auth_code_persist_failed", nil)
 			s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", err.Error())
 			return
@@ -669,6 +687,10 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 				return s.Store.LookupUserById(ctx, userId)
 			},
 		}, "passkey_session_started"); err != nil {
+			if firstParty && errors.Is(err, identity.ErrAccessEnded) {
+				s.refuseEndedTouch(w, r, userId, asserted.Row.ID)
+				return
+			}
 			if firstParty {
 				s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID,
 					identity.AuditOutcomeFailure, "session_start_failed", nil)
@@ -701,7 +723,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 // has the person as they were read (identity.ContextWithPersonAsRead). It answers the
 // request itself when there is none to go on with: the passkey names nobody, it is a
 // first owner's whose claim of the instance could not be finished, or it ended while it
-// was touched.
+// was touched. Whatever waits for a recovery key of the person is over with the touch.
 func (s *Server) personOfTouch(w http.ResponseWriter, r *http.Request, store *webauthn.Store, asserted *webauthn.AssertedLogin) (with *http.Request, userId string, ok bool) {
 	userId = strings.TrimSpace(asserted.Row.UserId)
 	if userId == "" {
@@ -720,13 +742,29 @@ func (s *Server) personOfTouch(w http.ResponseWriter, r *http.Request, store *we
 		// (identity.Store.AddressShown), and may have done so since this one was found.
 		passkey, err = store.LookupByCredentialId(memqlengine.ContextWithFreshRead(r.Context()), asserted.Row.CredentialId)
 		if err == nil && (passkey == nil || !passkey.Active) {
-			status, code := passkeyLoginErrorCode(webauthn.ErrCredentialRevoked)
-			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeBlocked, code, nil)
-			s.writeCodedError(w, r, status, code, "the passkey ended while it was touched")
+			s.refuseEndedTouch(w, r, userId, asserted.Row.ID)
 			return r, "", false
 		}
 	}
+	if err := s.callOffRecovery(r, userId, asserted.Row.ID, "passkey"); errors.Is(err, identity.ErrAccessEnded) {
+		s.refuseEndedTouch(w, r, userId, asserted.Row.ID)
+		return r, "", false
+	} else if err != nil {
+		s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "recovery_not_called_off", nil)
+		w.Header().Set("Retry-After", "1")
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "lookup_failed", "whether a recovery key waits could not be read or changed; try again", "error", err.Error())
+		return r, "", false
+	}
 	return r.WithContext(identity.ContextWithPersonAsRead(r.Context(), person, err)), userId, true
+}
+
+// refuseEndedTouch answers a touch whose passkey was removed, or whose person's access ended,
+// before anything was made of it (identity.ErrAccessEnded). It is told what any passkey is
+// that is not accepted here.
+func (s *Server) refuseEndedTouch(w http.ResponseWriter, r *http.Request, userId, passkey string) {
+	status, code := passkeyLoginErrorCode(webauthn.ErrCredentialRevoked)
+	s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeBlocked, code, nil)
+	s.writeCodedError(w, r, status, code, "the passkey ended while it was touched")
 }
 
 // recordTouch is best-effort bookkeeping, AFTER the code is minted so a
@@ -853,10 +891,15 @@ func newPasskeyAuthCode() (plain, hash string, err error) {
 // is enrolled here, or enrolled-and-revoked, is an oracle over a value
 // that travels in the clear. The audit trail keeps the distinction,
 // which is where it is useful.
+//
+// A credential that could not be read is neither: the answer is to try
+// again, and it says nothing of the passkey.
 func passkeyLoginErrorCode(err error) (int, string) {
 	switch {
 	case errors.Is(err, webauthn.ErrChallengeStorage):
 		return http.StatusServiceUnavailable, "challenge_unavailable"
+	case errors.Is(err, webauthn.ErrCredentialUnread):
+		return http.StatusServiceUnavailable, "lookup_failed"
 	case errors.Is(err, webauthn.ErrChallengeNotFound):
 		return http.StatusBadRequest, "challenge_not_found"
 	case errors.Is(err, webauthn.ErrChallengeExpired):

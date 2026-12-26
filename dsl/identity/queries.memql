@@ -2133,6 +2133,20 @@ query identity passkeyByCredentialId {
   shape   identityFull
 }
 
+/// One passkey by the id of its row, removed or not. What a touch opens is written only while the
+/// passkey stands, and this is how the server finds out that it does, a moment before it writes
+/// (component/identity, passkey_hold.go).
+///
+/// Scoping it to actor.userId is not the fix: at a sign-in there is no caller yet.
+@serverOnly
+query identity passkeyById {
+  args {
+    identityId  string!
+  }
+  filter  row => identityIsPasskey(row) && row.id == args.identityId
+  shape   identityFull
+}
+
 // ---- oidcIdentityBySubject ----
 //
 // The lookup that makes federation land a returning person on their EXISTING
@@ -2258,8 +2272,6 @@ query identity signInIdentitiesForSelf {
 //     during identity boot -- the same first-run window as `activeUsers`, where
 //     nobody is signed in. Every claimed cluster would be reported as unclaimed.
 //     The setup of an owner asks the same of the past (includeHistory).
-//   - A recovery key works only while its owner has no other way in. Whoever
-//     presents one is not signed in, and every key would work.
 //   - The rule for adding another passkey (component/identity/fresh_sign_in.go) asks
 //     about the person whose credential was verified. While a passkey is registered
 //     that person is not the actor yet, and everybody would pass for somebody without
@@ -2285,19 +2297,18 @@ query identity signInIdentitiesForSelf {
 // auth.ContextWithInternalOrigin.
 
 /// List a NAMED user's ACTIVE sign-in routes -- magic-link and passkey credentials only.
-/// Backs the identity service's checks of whether the cluster's owner has ever authenticated and
-/// whether the owner of a recovery key can still sign in, and its rule for when a person who has a
-/// passkey may add another one.
+/// Backs the identity service's check of whether the cluster's owner has ever authenticated, and its
+/// rule for when a person who has a passkey may add another one.
 /// Projection is identitySummary: the type and the label, no credential material.
 ///
 /// Why actor.userId scoping is not the fix: the person asked about is not the actor yet. Nobody is
-/// signed in during identity boot -- the same first-run window as activeUsers -- or where a recovery
-/// key is presented, and whoever registers a passkey is known by a credential the identity service
-/// has just verified. So `row.userId == actor.userId` would match zero rows, and report every claimed
-/// cluster as unclaimed and every person as one without a passkey. That is the same circularity that
-/// keeps activeUsers and userByEmail server-only, and the reason the self-scoped twin
-/// signInIdentitiesForSelf cannot serve these callers. An enrolment link for oneself does have the
-/// person as its actor, and goes by the same rule for another passkey.
+/// signed in during identity boot -- the same first-run window as activeUsers -- and whoever
+/// registers a passkey is known by a credential the identity service has just verified. So
+/// `row.userId == actor.userId` would match zero rows, and report every claimed cluster as unclaimed
+/// and every person as one without a passkey. That is the same circularity that keeps activeUsers
+/// and userByEmail server-only, and the reason the self-scoped twin signInIdentitiesForSelf cannot
+/// serve these callers. An enrolment link for oneself does have the person as its actor, and goes by
+/// the same rule for another passkey.
 /// includeHistory also admits revoked routes and OIDC credentials for first-passkey
 /// recovery. The identity service reads the recorded owner before issuing any grant;
 /// a previous sign-in credential must never reopen ownership setup.
@@ -2575,7 +2586,8 @@ query identity recoveryKeyByHash {
 // Backs the standing mint INVARIANT: "if a cluster owner exists
 // and there is no active recovery key, mint one". This is the read half of
 // that check, taken under the advisory lock so two identity replicas cannot
-// both conclude "none exists" and both mint.
+// both conclude "none exists" and both mint. Every sign-in asks it as well,
+// whether somebody waits for a key of the person (component/identity, recovery.go).
 //
 // Pre-actor for the same reason its sibling is: the invariant is evaluated
 // during identity boot, in the same first-run window as activeUsers and
@@ -2585,14 +2597,16 @@ query identity recoveryKeyByHash {
 // rather than a history query: a redeemed key is deactivated, so it does not
 // count, which is exactly what causes the successor to be minted.
 
-/// Every active recovery key. Backs the first-boot mint invariant -- a non-empty result means the
-/// cluster already has a live break-glass route and nothing should be minted.
+/// Every active recovery key of a person. Backs the first-boot mint invariant -- a non-empty result
+/// means the cluster already has a live break-glass route and nothing should be minted -- and every
+/// sign-in, which calls off what waits for one.
 ///
-/// Why actor.userId scoping is not the fix: the sole caller is the identity node's own boot-time
-/// invariant, running under the system actor in the same first-run window as activeUsers and
-/// signInIdentitiesForUser, so actor.userId is empty and a self-scoped filter would report every
-/// cluster as having no recovery key -- and the invariant would mint a duplicate on every boot.
-/// The userId it does filter on is passed by the caller, which resolved the cluster owner itself.
+/// Why actor.userId scoping is not the fix: both callers are the identity node's own. Its boot-time
+/// invariant runs under the system actor in the same first-run window as activeUsers and
+/// signInIdentitiesForUser, and a sign-in asks before there is an actor. So actor.userId is empty and
+/// a self-scoped filter would report every cluster as having no recovery key -- the invariant would
+/// mint a duplicate on every boot, and nobody's sign-in would call anything off. The userId it does
+/// filter on is one that the caller resolved itself.
 @serverOnly
 query identity activeRecoveryKeys {
   args {

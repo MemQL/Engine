@@ -294,10 +294,18 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			deny()
 			return
 		}
-		if err := store.RecordAssertion(identity.ContextWithSystemCredentialActor(ctx), &asserted.Row, asserted.SignCount, asserted.BackupState, time.Now().UTC()); err != nil {
+		if err := s.callOffRecovery(r, actor, asserted.Row.ID, "passkey"); errors.Is(err, identity.ErrAccessEnded) {
+			deny()
+			return
+		} else if err != nil {
 			failed(err)
 			return
 		}
+		if err := store.RecordAssertion(identity.ContextWithSystemCredentialActor(ctx), &asserted.Row, asserted.SignCount, asserted.BackupState, s.now()); err != nil {
+			failed(err)
+			return
+		}
+		cmd.Passkey = asserted.Row.ID
 	}
 	if accepting {
 		cmd.Actor = target

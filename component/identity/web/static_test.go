@@ -44,9 +44,11 @@ func TestThePageScriptWritesTextOnly(t *testing.T) {
 	for name, parts := range map[string][]string{
 		"connect.js":     {"textContent", "/authorize/approve"},
 		"connections.js": {"textContent", "/connections/end"},
+		"passkeys.js":    {"textContent", "/passkeys/remove", "/passkeys/find"},
 		"approve.js":     {"textContent", "/approve/decline"},
 		"link.js":        {"append(", "/approve/link"},
 		"invitation.js":  {"textContent", "/invitation/accept"},
+		"recover.js":     {"textContent", "addPasskey("},
 	} {
 		for _, part := range parts {
 			if !strings.Contains(scripts[name], part) {
@@ -71,6 +73,7 @@ func TestNoScriptWritesANameIntoASentence(t *testing.T) {
 		"page.js":        {`createElement("bdi")`, "append(named(name))"},
 		"connect.js":     {"named(person)", "named(asked.assistant)", "accountName("},
 		"connections.js": {"named(assistant)", "accountName("},
+		"passkeys.js":    {"named(label)", "named(person)", "named(address)"},
 		"link.js":        {`"Send this to ", named(whom), ". It works until "`},
 		"invitation.js":  {`"Now add a passkey for ", named(accepted.email), ". `},
 	} {
@@ -102,6 +105,20 @@ func TestWhoeverIsRefusedReadsWhichItWas(t *testing.T) {
 			"not_in_account":  "You are not in this account.",
 		},
 		"connections.js": {"person_inactive": "You no longer have access here."},
+		"passkeys.js": {
+			"person_inactive":         "You no longer have access here.",
+			"last_way_in":             "This is your only way in, so it was not removed. Add another passkey first, and then remove this one.",
+			"unknown_person":          "Nobody here has this address.",
+			"instance_owner_required": "Only the owner of this instance can remove the passkey of somebody else.",
+		},
+		"recover.js": {
+			"recovery_invalid":          "This is not a recovery key of this instance. Please check that you have all of it.",
+			"recovery_already_redeemed": "This recovery key is used up. Each one works once. If you have just made a passkey with it, sign in with that one.",
+			"recovery_deactivated":      "This recovery key is over, because a newer one took its place or the instance has another owner.",
+			"recovery_called_off":       "Somebody signed in as you just now, which called this off. Nothing was changed.",
+			"account_not_active":        "You no longer have access here.",
+			"persist_failed":            "Your new passkey could not be stored. Please try again.",
+		},
 		"invitation.js": {
 			"account_not_active": "You no longer have access here.",
 			"enrolment_revoked":  "Somebody went on with this link somewhere else. Please try again.",
@@ -141,6 +158,21 @@ func TestTheConnectionsPageShowsNoListItWasNotGiven(t *testing.T) {
 	}
 	if made := regexp.MustCompile(`connections\s*(=|\?\?|\|\|)\s*\[`).FindString(script); made != "" {
 		t.Errorf("connections.js makes up a list: %s", made)
+	}
+}
+
+// The same of the page that shows passkeys: it would tell a person that none lets them in.
+func TestThePasskeysPageShowsNoListItWasNotGiven(t *testing.T) {
+	script := scripts(t)["passkeys.js"]
+	if want := "if (!ticket || !passkeys) {\n\t\tthrow "; !strings.Contains(script, want) {
+		t.Errorf("passkeys.js does not hold %q", want)
+	}
+	if made := regexp.MustCompile(`passkeys\s*(=|\?\?|\|\|)\s*\[`).FindString(script); made != "" {
+		t.Errorf("passkeys.js makes up a list: %s", made)
+	}
+	// Whether more has ended than what was opened with the passkey is the node's to say.
+	if want := `answer.everySignInEnded ? "Every sign-in has ended, `; !strings.Contains(script, want) {
+		t.Errorf("passkeys.js does not hold %q", want)
 	}
 }
 

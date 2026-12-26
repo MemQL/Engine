@@ -1,0 +1,22 @@
+{{define "recover"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/recover.js" type="module"></script>
+</head>
+<body>
+<main id="recover">
+<h1>{{.Instance}}</h1>
+<p class="ask">Come back in with your recovery key.</p>
+<p>It adds a new passkey for you, and ends every passkey and every sign-in that you had before.</p>
+<p class="hint">If something else can still sign you in, the key waits for a day, and the owners are told. Any sign-in of yours calls that off.</p>
+<div class="actions">
+<label class="field">Recovery key
+<input type="text" name="recovery-key" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+<button type="button">Add a passkey</button>
+</div>
+<p id="sign-in" hidden>{{if .SignIn}}Sign in with it at <a href="{{.SignIn}}">{{.SignInHost}}</a>.{{else}}Sign in with it from now on.{{end}} Then get a new recovery key: this one is used up.</p>
+</main>
+</body>
+</html>
+{{end}}

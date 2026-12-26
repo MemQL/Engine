@@ -3,6 +3,8 @@
 //	GET /authorize               -- the connect page: an assistant asks to act as a person;
 //	                                and the sign-in page: a tool on the person's own computer
 //	                                asks to sign in as them
+//	GET /passkeys                -- the passkeys that let a person in, who may remove each
+//	GET /recover                 -- a new passkey for somebody who has only their recovery key left
 //	GET /connections             -- the assistants that can act as a person, who may end each
 //	GET /approve                 -- what an app asks a person to approve or decline (by its id)
 //	GET /invitation              -- who invites a person, into which account (by the code in its link)
@@ -48,19 +50,22 @@ type Server struct {
 // On says whether an instance has the pages for its assistants and what goes with them:
 // a person's connections, what an app or a device asks them to approve, and their
 // invitation. It has none when it accepts no assistant, or its settings give people no
-// web address to sign in at. The sign-in page for a tool is not one of them (Mount).
+// web address to sign in at. The sign-in page for a tool and the pages of a person's
+// passkeys and of their recovery key are not among them (Mount).
 func On(cfg identity.Config) bool {
 	return cfg.AssistantsOn() && webauthn.SignInOrigin(cfg.BaseURL, "") != ""
 }
 
 // Mount registers the pages, and nothing when the settings give people no web
-// address to sign in at. A tool may ask on every instance that has one. The rest is
-// there while the instance accepts an assistant (On).
+// address to sign in at. A tool may ask on every instance that has one, and people
+// have passkeys there. The rest is there while the instance accepts an assistant (On).
 func (s *Server) Mount(mux *http.ServeMux) {
 	if s == nil || mux == nil || webauthn.SignInOrigin(s.Cfg.BaseURL, "") == "" {
 		return
 	}
 	mux.HandleFunc("GET /authorize", withPageHeaders(s.handleAuthorize))
+	mux.HandleFunc("GET /passkeys", withPageHeaders(s.handlePasskeys))
+	mux.HandleFunc("GET /recover", withPageHeaders(s.handleRecover))
 	mux.HandleFunc("GET /assistant/static/{file}", withPageHeaders(handleStatic))
 	if !On(s.Cfg) {
 		// A program asks for this script to learn whether requests are answered here,

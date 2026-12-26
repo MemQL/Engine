@@ -87,6 +87,7 @@ func (i *Integration) ApplyDomainJoin(ctx context.Context, userID, email string,
 	if err := i.store.WriteMembership(ctx, m, "", ""); err != nil {
 		return "", err
 	}
+	i.logPlace(ctx, caller{}, "group_member_added", m, account)
 	return groupID, nil
 }
 
@@ -200,13 +201,19 @@ func (i *Integration) PlaceInvitedMember(ctx context.Context, groupID, userID, i
 	if been, err := i.store.HasBeenIn(ctx, groupID, userID); err != nil || been {
 		return err
 	}
-	return i.store.WriteMembership(ctx, Membership{
+	m := Membership{
 		ID:      MembershipID(groupID, userID),
 		GroupID: groupID,
 		UserID:  userID,
 		Origin:  OriginInvitation,
 		Status:  StatusActive,
-	}, memql.BareShortId(strings.TrimSpace(issuedBy)), "")
+	}
+	issuedBy = memql.BareShortId(strings.TrimSpace(issuedBy))
+	if err := i.store.WriteMembership(ctx, m, issuedBy, ""); err != nil {
+		return err
+	}
+	i.logPlace(ctx, caller{userID: issuedBy}, "group_member_added", m, group.AccountID)
+	return nil
 }
 
 // GroupJoinsOrganization reports whether a membership of `groupID` makes a

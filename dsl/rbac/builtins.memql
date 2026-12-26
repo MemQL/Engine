@@ -98,8 +98,9 @@ builtin roleDeactivate {
 // capability being granted, resolved for THEMSELVES through the same rule
 // every gate uses; the subject ranks no higher than the caller (a group ranks
 // as its highest-ranked member, active or suspended, and an empty group ranks
-// zero); never yourself; and a subject that belongs to a client account is that
-// account's managers' to grant to. An unresolvable rank denies.
+// zero); never yourself; and a subject that belongs to a client account, or to an
+// organization with an owner of its own, is its managers' to grant to. An
+// unresolvable rank denies.
 //
 // The write builtins return { ok, grantId, code, message }; `code` is empty on
 // success and otherwise one of grant_caller_not_permitted,
@@ -111,10 +112,10 @@ builtin roleDeactivate {
 //
 // While the caller's own rights could not be read, each of the three fails with
 // access_unavailable: ask again. So do the two that write while it could not be
-// read whether the caller manages the subject's client account. The read gives
-// the whole set or none.
+// read whom the grant is for, or whether the caller manages their account. The
+// read gives the whole set or none.
 
-@description("Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. A subject that is not an active user or group is grant_unknown_subject. Where it could not be read whether the caller holds a capability or manages an account, nothing is written and the call fails with access_unavailable: try again. Audited as grant_set. Returns {ok, grantId, code, message}.")
+@description("Write one grant: a person's or a group's allow or deny over one (verb, resourceType), as a new version at the derived row id -- re-granting the same subject the same pair never mints a second row. Guards, in order: the caller holds `update` on `principal` (grant_caller_not_permitted); the caller holds the capability being granted, resolved for themselves (grant_capability_not_held); the subject ranks no higher than the caller -- a user as their role, a group as its highest-ranked member, active or suspended, an empty group as zero, and an unresolvable rank refuses (grant_subject_outranks_caller); the subject is not the caller (grant_self); a subject that belongs to a client account -- a group tied to one, or a person in one -- is written only by a manager of that account, somebody it made an Admin or above, and for a person a manager in every client account they are in (grant_client_not_managed), asked after the rank rule and never in its place. The groups and people of an organization with an owner of its own are held to the same, for a person by a manager above them in it, and only whoever owns the instance denies its owner anything, by name or through a group that they are in. A subject that is not an active user or group is grant_unknown_subject. Where it could not be read whether the caller holds a capability or manages an account, nothing is written and the call fails with access_unavailable: try again. Audited as grant_set. Returns {ok, grantId, code, message}.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.grantSet")

@@ -513,8 +513,9 @@ func byToken(user string, role auth.Role) context.Context {
 }
 
 // The primary account has an owner of its own here, and a record that names no account counts as
-// one of that account. So whoever owns the instance is not shown it and does not change it,
-// whichever read behind the answer fails. By a token one of them is the read of their own role.
+// one of that account. So whoever owns the instance is shown it and changes it as that owner does.
+// Whoever handed both on is not and does not, though their token still says owner, whichever read
+// behind the answer fails. By a token one of them is the read of their own role.
 func TestAPrimaryAccountWithAnOwnerOfItsOwnStaysClosedWhileAReadFails(t *testing.T) {
 	mountCatalogKinds(t)
 	e, _ := claimedInstance(t)
@@ -548,14 +549,20 @@ func TestAPrimaryAccountWithAnOwnerOfItsOwnStaysClosedWhileAReadFails(t *testing
 		return context.WithValue(byToken("operator", auth.RoleOwner), readThatFailsKey{}, failing)
 	}
 
-	// One person owns both.
-	for kind := range kinds {
-		require.Equal(t, kind != catalogSheet, listed(owner(nil), kind), kind)
-		require.True(t, changes(owner(nil), kind), kind)
+	// One person owns both, and then the instance alone.
+	for _, handsOn := range []bool{false, true} {
+		if handsOn {
+			require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
+			handOn(t, e, "organization", "operator", "recipient")
+		}
+		for kind := range kinds {
+			require.Equal(t, kind != catalogSheet, listed(owner(nil), kind), kind)
+			require.True(t, changes(owner(nil), kind), kind)
+		}
 	}
 
-	require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
-	handOn(t, e, "organization", "operator", "recipient")
+	seedPrincipal(t, e, "next", clientOwnerRole)
+	handOn(t, e, "instance", "operator", "next")
 	for kind := range kinds {
 		for what, opens := range map[string]func(context.Context, string) bool{"a list": listed, "a change": changes} {
 			counted := &readThatFails{}

@@ -24,6 +24,9 @@ package auth
 //  3. Overlay the actor's own USER grants. An active user grant replaces
 //     whatever the previous levels said.
 //
+// For an actor whom no denial binds (DenialBindingSource), 2 and 3 go by what was
+// allowed alone.
+//
 // Most specific wins ACROSS levels, deny wins WITHIN a level (decisions D1,
 // D2). The alternative -- deny anywhere wins -- was rejected because it makes
 // "give this one person access" fail silently whenever any group they are in
@@ -88,6 +91,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -215,6 +219,23 @@ type GrantSource interface {
 // the groups it returns a deny then decides, and an allow does not.
 type GroupBindingSource interface {
 	GroupsBinding(ctx context.Context, subject Subject) []string
+}
+
+// DenialBindingSource is an OPTIONAL answer a GrantSource gives: whether what was
+// denied binds a subject at all, by name or through one of their groups. Where it does
+// not, no denial takes part in their decisions, and what they were given does.
+//
+// WHY THE QUESTION EXISTS. The grant writer lets nobody deny anything to whoever ranks
+// above them, and it is asked when the grant is written. Somebody can rise above it
+// afterwards, or be put in a group that was denied something by people who go by other
+// ranks than the instance's. For whoever owns the instance the engine says that none binds
+// (component/memql, DenialsBind).
+//
+// It is asked only where something was denied. A source that cannot read what it needs
+// answers yes and notes the failure (NoteReadFailure). One that does not implement the
+// interface lets every denial bind.
+type DenialBindingSource interface {
+	DenialsBind(ctx context.Context, subject Subject) bool
 }
 
 // MembershipSource answers a person's ACTIVE group ids. Implemented by
@@ -589,7 +610,8 @@ func grantsFor(ctx context.Context, src GrantSource, subject Subject) grantLevel
 
 // readGrants reads the two levels. The group level is read when the subject's
 // groups were, which of them bind was, and those groups' grants were: it
-// listens to all three, and passes on what it hears.
+// listens to all three, and passes on what it hears. Of whom no denial binds it
+// leaves the denials out (DenialBindingSource).
 func readGrants(ctx context.Context, src GrantSource, subject Subject) grantLevels {
 	var read grantLevels
 	user, err := src.ActiveGrantsForUser(ctx, subject.UserId)
@@ -615,6 +637,13 @@ func readGrants(ctx context.Context, src GrantSource, subject Subject) grantLeve
 	if err := failures.Err(); err != nil {
 		read.groupUnread = true
 		NoteReadFailure(ctx, err)
+	}
+
+	denies := func(g Grant) bool { return g.Effect == GrantDeny }
+	if binding, ok := src.(DenialBindingSource); ok && (slices.ContainsFunc(read.user, denies) || slices.ContainsFunc(read.group, denies)) &&
+		!binding.DenialsBind(ctx, subject) {
+		read.user = slices.DeleteFunc(slices.Clone(read.user), denies)
+		read.group = slices.DeleteFunc(slices.Clone(read.group), denies)
 	}
 	return read
 }

@@ -61,13 +61,26 @@ type EndConnectionRequest struct {
 // that was begun for connections. It answers with the person's, and with the
 // ticket that ends one.
 func (s *Server) finishConnections(w http.ResponseWriter, r *http.Request, store *webauthn.Store, asserted *webauthn.AssertedLogin) {
-	by := identity.ConnectTicketRow{Purpose: forConnections, UserId: asserted.Row.UserId, IdentityId: asserted.Row.ID}
+	s.finishForPage(w, r, store, asserted, s.refuseConnections,
+		func(ctx context.Context, by identity.ConnectTicketRow, answer *WebAuthnLoginFinishResponse) (refused *connectRefusal) {
+			answer.Connections, refused = s.connectionsOf(ctx, by.UserId)
+			return refused
+		})
+}
+
+// finishForPage answers a verified touch that opened a page on which a person ends something
+// of theirs: with what shows fills in, and with the ticket for what the page asks next. refuse
+// answers when there is nothing to show.
+func (s *Server) finishForPage(w http.ResponseWriter, r *http.Request, store *webauthn.Store, asserted *webauthn.AssertedLogin,
+	refuse func(http.ResponseWriter, *http.Request, identity.ConnectTicketRow, *connectRefusal),
+	shows func(context.Context, identity.ConnectTicketRow, *WebAuthnLoginFinishResponse) *connectRefusal) {
+	by := identity.ConnectTicketRow{Purpose: asserted.OAuth.Purpose, UserId: asserted.Row.UserId, IdentityId: asserted.Row.ID}
 	page, refused := s.signInPage(r)
 	if refused == nil {
 		refused = touchedElsewhere(asserted, page)
 	}
 	if refused != nil {
-		s.refuseConnections(w, r, by, refused)
+		refuse(w, r, by, refused)
 		return
 	}
 	var ok bool
@@ -77,13 +90,13 @@ func (s *Server) finishConnections(w http.ResponseWriter, r *http.Request, store
 	answer := WebAuthnLoginFinishResponse{Success: true}
 	refused = s.stillActive(r.Context(), by.UserId)
 	if refused == nil {
-		answer.Connections, refused = s.connectionsOf(r.Context(), by.UserId)
+		refused = shows(r.Context(), by, &answer)
 	}
 	if refused == nil {
 		answer.Ticket, refused = s.newTicket(r, by)
 	}
 	if refused != nil {
-		s.refuseConnections(w, r, by, refused)
+		refuse(w, r, by, refused)
 		return
 	}
 	s.recordTouch(r, store, asserted, s.now())
@@ -172,9 +185,13 @@ func (s *Server) stillActive(ctx context.Context, person string) *connectRefusal
 	case err != nil:
 		return connectFailed("lookup_failed", "the person cannot be read", err)
 	case !active:
-		return &connectRefusal{status: http.StatusForbidden, code: "person_inactive", diagnosis: "the person is not active"}
+		return personInactive()
 	}
 	return nil
+}
+
+func personInactive() *connectRefusal {
+	return &connectRefusal{status: http.StatusForbidden, code: "person_inactive", diagnosis: "the person is not active"}
 }
 
 // connectionsOf is what the person's assistants hold now, the latest connected

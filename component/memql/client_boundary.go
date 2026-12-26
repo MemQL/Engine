@@ -1465,15 +1465,15 @@ func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
 	return e.humanContentOperator(ctx)
 }
 
-// MayManageClientAccount reports whether the caller may decide about a client
-// account's people and groups: an invitation into its groups, a grant to its
-// group.
+// MayManageClientAccount reports whether the caller may decide about an account's
+// people and groups: an invitation into a client account's groups, a grant to one of
+// its groups, and of the primary account its own record.
 //
 // A caller the boundary does not judge is answered true: the rules that
-// already bind them decide, and this adds nothing. So are the primary account
-// and no account, which are not a client's. A judged person needs the role
-// the account gave them, as it counts on the call (callerAccountRoles), to be
-// Admin or above.
+// already bind them decide, and this adds nothing. So are no account, and the
+// primary account while it has no owner of its own, which are nobody's but the
+// instance's. A judged person needs the role the account gave them, as it counts on
+// the call (callerAccountRoles), to be Admin or above.
 //
 // FALSE AFTER A FAILED READ says nothing of who manages the account, and the
 // failure is noted (auth.NoteReadFailure). So a caller that refuses on false
@@ -1481,11 +1481,18 @@ func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
 // be read.
 func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID string) bool {
 	account := BareShortId(strings.TrimSpace(accountID))
-	if account == "" || account == primaryAccountBareId() || !e.humanContentOperator(ctx) {
+	if account == "" || !e.humanContentOperator(ctx) {
 		return true
 	}
-	places, _, _ := e.callerAccountRoles(ctx)
-	return auth.AccountRoleRank(places[account]) >= auth.AccountRoleRank(auth.AccountAdmin)
+	places, primary, _ := e.callerAccountRoles(ctx)
+	place := places[account]
+	if account == primaryAccountBareId() {
+		if !primary.split {
+			return true
+		}
+		place = primary.role
+	}
+	return auth.AccountRoleRank(place) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 
 // AccountBulkAccess reports whether the caller may handle account's rows in

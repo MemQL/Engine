@@ -241,10 +241,10 @@ func TestNodeClassStreamInterceptor_RejectsExpiredNodeToken(t *testing.T) {
 	assert.Equal(t, codes.Unauthenticated, st.Code())
 }
 
-// TestNodeClassStreamInterceptor_NoopWhenVerifierNil confirms the
-// single-node-binary path: when no verifier is configured the
-// interceptor is a pass-through and every stream admits unchanged.
-func TestNodeClassStreamInterceptor_NoopWhenVerifierNil(t *testing.T) {
+// TestNodeClassStreamInterceptor_RefusesWhenVerifierNil: with nothing to
+// check a token with, no stream is admitted, whatever it carries. The code is
+// the one a node backs off from, and not the one it mints a new token for.
+func TestNodeClassStreamInterceptor_RefusesWhenVerifierNil(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	interceptor := node.NodeClassStreamInterceptor(nil, logger)
 
@@ -256,8 +256,8 @@ func TestNodeClassStreamInterceptor_NoopWhenVerifierNil(t *testing.T) {
 		called = true
 		return nil
 	})
-	require.NoError(t, err)
-	assert.True(t, called, "handler not invoked on no-op path")
+	assert.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+	assert.False(t, called, "a stream was admitted that nothing had checked")
 }
 
 // fakeServerStream is a minimal grpc.ServerStream implementation

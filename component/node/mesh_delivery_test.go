@@ -247,8 +247,8 @@ func (m *wireMesh) broadcastFromEach(topic string) map[string]string {
 	return probes
 }
 
-// participant reports whether a node takes mesh events. Identity is the one
-// node type that does not (meshEventParticipants), and it must stay that way.
+// participant reports whether a node hears the probes. Identity is the one node
+// type that does not (hearsTopic), and it must stay that way.
 func participant(n *wireNode) bool { return n.identity.Type != NodeTypeIdentity }
 
 // missingDeliveries lists, per receiver, the origins whose probe it has not

@@ -31,6 +31,7 @@ import (
 const (
 	standingUser    = "v1:identity:user:harry"
 	standingSession = "sess-1"
+	standingToken   = "v1:identity:identity:pat-1"
 )
 
 // standingRows is a StandingSource over two maps, counting what it is asked.
@@ -39,8 +40,10 @@ type standingRows struct {
 
 	revoked    map[string]bool  // session id -> revoked; absent = no such row
 	epochs     map[string]int64 // user id -> counter; absent = no active person
+	tokens     map[string]bool  // a personal token's row -> active; absent = no such row
 	sessionErr error
 	personErr  error
+	tokenErr   error
 
 	sessionReads int
 	personReads  int
@@ -50,7 +53,14 @@ func liveRows() *standingRows {
 	return &standingRows{
 		revoked: map[string]bool{standingSession: false},
 		epochs:  map[string]int64{standingUser: 0},
+		tokens:  map[string]bool{standingToken: true},
 	}
+}
+
+func (r *standingRows) PersonalTokenStands(_ context.Context, tokenId string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tokens[tokenId], r.tokenErr
 }
 
 func (r *standingRows) SessionRevocation(_ context.Context, sessionId string) (bool, bool, string, error) {
@@ -165,11 +175,47 @@ func TestTheStandingDecision(t *testing.T) {
 	})
 }
 
+// A PERSONAL TOKEN has a row of its own in the place of a session, and is asked about like
+// one: its row, then its person's.
+func TestAPersonalTokenStandsWithItsRowAndItsPerson(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		arrange func(*standingRows)
+		want    error // nil = stands
+		code    codes.Code
+		reason  string
+	}{
+		{"its row and its person are active", func(*standingRows) {}, nil, codes.OK, ""},
+		{"somebody ended it", func(r *standingRows) { r.tokens[standingToken] = false }, verifier.ErrPersonalTokenEnded, codes.Unauthenticated, "token_revoked"},
+		{"no row has its id", func(r *standingRows) { delete(r.tokens, standingToken) }, verifier.ErrPersonalTokenEnded, codes.Unauthenticated, "token_revoked"},
+		{"its person is not active", func(r *standingRows) { delete(r.epochs, standingUser) }, verifier.ErrPersonInactive, codes.Unauthenticated, "account_not_active"},
+		{"its row cannot be read", func(r *standingRows) { r.tokenErr = errTimeout }, errTimeout, codes.Unavailable, "session_check_unavailable"},
+		{"its person's row cannot be read", func(r *standingRows) { r.personErr = errTimeout }, errTimeout, codes.Unavailable, "session_check_unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := liveRows()
+			tc.arrange(rows)
+			token := &verifier.VerifiedClaims{UserId: standingUser, PATID: standingToken, Source: verifier.SourcePAT}
+			err := verifier.SessionStanding{Source: rows}.CheckStanding(context.Background(), token)
+			require.ErrorIs(t, err, tc.want)
+			assert.Equal(t, tc.code, status.Code(verifier.StandingStatus(err)))
+			assert.Equal(t, tc.code == codes.Unauthenticated, verifier.StandingRefused(err))
+			if tc.want != nil {
+				assert.Equal(t, tc.reason, verifier.StandingCode(err))
+			}
+			sessions, _ := rows.reads()
+			assert.Zero(t, sessions, "it has no session")
+		})
+	}
+}
+
+var errTimeout = errors.New("statement timeout")
+
 // A status a client can act on: a refusal tells it the credential is gone, an
 // unreadable row tells it to try again. The two must never be confused, in
 // either direction.
 func TestAFailedCheckMapsToTwoDifferentAnswers(t *testing.T) {
-	for _, refusal := range []error{verifier.ErrSessionRevoked, verifier.ErrSessionUnknown, verifier.ErrPersonInactive, verifier.ErrTokenSuperseded} {
+	for _, refusal := range []error{verifier.ErrSessionRevoked, verifier.ErrSessionUnknown, verifier.ErrPersonInactive, verifier.ErrTokenSuperseded, verifier.ErrPersonalTokenEnded} {
 		assert.Equal(t, codes.Unauthenticated, status.Code(verifier.StandingStatus(refusal)), "%v", refusal)
 		assert.Contains(t, verifier.StandingStatus(refusal).Error(), refusal.Error())
 		code, body := verifier.StandingHTTPStatus(refusal)

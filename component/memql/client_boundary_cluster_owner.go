@@ -43,8 +43,8 @@ package memql
 // file's rule (clusterOwnerArmPredicate, so clusterOwnerArmAdmitsRow and
 // clusterOwnerEscapeHeld too): inside and outside client accounts, whether or
 // not a client placed them, at whatever role it gave them. The tier then
-// decides, as on the primary account's rows. The exemption is the primary
-// owner's alone, never an account owner's.
+// decides, as on the primary account's rows. The exemption is the Instance
+// Owner's alone, whoever owns the organization, and never an account owner's.
 //
 // NOTHING ELSE MOVES. The owned tier with the cluster-owner second arm (a
 // client's people's own rows) keeps the boundary and this rule for the owner
@@ -188,8 +188,8 @@ func treeHasClusterOwnerArm(expr ExpressionNode) bool {
 // context, whose arm is false whatever this answers, for a caller the
 // boundary does not judge, and on an operator record for a caller who acts in
 // the owner role by their stored role (ownerKeepsOperatorRecord);
-// the constant false for a caller to whom the primary account is somebody
-// else's (allowedSet.primary), or for whom that could not be read;
+// the constant false for a caller who does not stand over the primary account
+// (allowedSet.primary), or for whom that could not be read;
 // otherwise "the row records no client account". It reads nothing the
 // boundary has not read for the request, and nothing at all for a caller who
 // is not a cluster owner, but the owner role's stored role on an operator
@@ -220,7 +220,9 @@ func operatorRecordConcept(concept string) bool {
 
 // ownerKeepsOperatorRecord is the operator-record exemption for one kind and
 // one caller: the kind is an operator record and the caller acts in the owner
-// role by their stored role (primaryOwnerActs). When it holds, the boundary's
+// role by their stored role (primaryOwnerActs). Where the organization has an owner
+// of its own, they also have to be known to stand over it (allowedSet.primary), which
+// a failed read does not say. When it holds, the boundary's
 // read half (contentPredicate), its write half (contentWriteAllowed), its
 // placement (validateContentPlacement, and the stamp's check of an account a
 // write names, callerMayWriteAccount) and the hold of the tier's cluster-owner
@@ -232,7 +234,7 @@ func (e *MemQLEngine) ownerKeepsOperatorRecord(ctx context.Context, concept stri
 		return false
 	}
 	a, _ := e.allowedSetFor(ctx)
-	return !a.primary.split
+	return !a.primary.split || a.primary.role == auth.AccountOwner
 }
 
 // primaryOwnerActs reports whether the actor on ctx acts in the OWNER ROLE BY

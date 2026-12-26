@@ -97,9 +97,18 @@ func (v *Verifier) finishBrowserRequest(ctx context.Context, row *identity.Magic
 	if err != nil || !browserAllowed(row, user, origin, nonce) {
 		return nil, ErrInvalidToken
 	}
+	if err := v.callOffRecovery(ctx, user, ip, ""); err != nil {
+		return nil, err
+	}
 	// Whoever followed the letter has shown the address. Before there is a session, all
 	// that was before it ends for somebody whom only a link had let in.
 	return v.Store.AddressShown(ctx, user, memqlengine.AddressShownBy{Address: row.Email, How: "letter", SourceIP: ip})
+}
+
+// callOffRecovery stops what waits for a recovery key of somebody who comes in by a letter
+// (identity.Store.CallOffRecovery).
+func (v *Verifier) callOffRecovery(ctx context.Context, user *identity.UserRow, ip, agent string) error {
+	return v.Store.CallOffRecovery(ctx, memqlengine.RecoverySignIn{Person: user.ID, How: "letter", Now: time.Now(), SourceIP: ip, UserAgent: agent})
 }
 
 // The entire cookie is bound to the request. Knowing the public request

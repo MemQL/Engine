@@ -18,6 +18,12 @@ import (
 // append. A process dying loses both the lock and its uncommitted changes.
 // This is shared by ordinary identity writes and atomic account management;
 // guarding only the UI or the role-assignment builtin would leave other writers.
+//
+// THE ORDER OF THE LOCKS, for whoever takes more than one of them. First come the versions of
+// the rows that this one guards: a person's, an account's, a group's, a membership's
+// (row_version_fence.go). Then comes this one. The versions of the rows that people sign in
+// with come last, by id. Whoever uses a badge or a key may take those alone, and asks for none
+// of the others while they have them. So nobody waits in a circle.
 const accountAuthorityLock = `SELECT pg_advisory_xact_lock(1297173610, 0)`
 
 // CodeAccountOwnerRequired is what a write is refused with that would leave an

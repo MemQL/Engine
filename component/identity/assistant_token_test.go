@@ -261,7 +261,7 @@ func TestWhoeverTakesATokenIsNamed(t *testing.T) {
 	const signOut, refresh = "component/identity/http/logout.go handleLogout", "component/identity/refresh/rotate.go Rotate"
 	named := map[string][]string{
 		// Any token this instance signed.
-		"VerifyAccessToken": {"component/identity/http/request_checks.go requireBearer", "component/identity/pat/verifier.go verifyJWT"},
+		"VerifyAccessToken": {"app/cluster.go VerifyBearer", "component/identity/http/request_checks.go requireBearer", "component/identity/pat/verifier.go verifyJWT"},
 		// An assistant's and no other: at the door, and on the line behind it.
 		"VerifyAssistant": {"component/grpc/assistant_stream_interceptor.go admitAssistant", "component/identity/verifier/middleware.go assistantDoor"},
 		// The session a token belongs to, by the token's digest.
