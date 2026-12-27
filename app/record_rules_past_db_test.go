@@ -73,10 +73,10 @@ type pastRules struct {
 // newPastRules starts one. The rows of a kind have changed hands in every way that
 // its rule knows. Where its queries are asked, the ways are fewer and there are rows
 // for each query to find.
-func newPastRules(t *testing.T, itsQueriesAreAsked bool) *pastRules {
+func newPastRules(t *testing.T, apart, itsQueriesAreAsked bool) *pastRules {
 	t.Helper()
 	r := &pastRules{began: time.Now().Add(-35 * time.Minute), pasts: map[string][]*aPast{}, of: map[*madeRow]*aPast{}}
-	r.recordRules = newRecordRules(t)
+	r.recordRules = newRecordRulesOf(t, apart)
 	r.client, _ = r.aClient(t)
 	r.takeStock(t)
 	for _, c := range r.kinds {
@@ -149,20 +149,29 @@ func (r *pastRules) stories(c *concept.Concept) [][3]aHolder {
 	one, other, nobody := aHolder{person: r.others[0]}, aHolder{person: r.others[1]}, aHolder{}
 	stories = [][3]aHolder{{one, one, one}, {one, other, other}}
 	if personField(c) != "" {
-		for i, p := range r.everyone() {
+		for i, p := range r.asking() {
 			theirs, others := aHolder{person: p}, []aHolder{one, other}[i%2]
-			stories = append(stories,
-				[3]aHolder{theirs, theirs, theirs},
-				[3]aHolder{theirs, others, others},
-				[3]aHolder{others, theirs, theirs},
-				[3]aHolder{theirs, others, theirs},
-				[3]aHolder{theirs, nobody, nobody},
-				[3]aHolder{nobody, theirs, theirs},
-			)
+			theirStories := [][3]aHolder{
+				{theirs, theirs, theirs},
+				{theirs, others, others},
+				{others, theirs, theirs},
+				{theirs, others, theirs},
+				{theirs, nobody, nobody},
+				{nobody, theirs, theirs},
+			}
+			if i >= len(r.everyone()) {
+				theirStories = theirStories[:2] // one answer holds the rows of all of them
+			}
+			stories = append(stories, theirStories...)
 		}
 	}
 	if hasAnAccount(c) {
 		primary, client := aHolder{account: primaryAccount}, aHolder{account: r.ofAClient(r.client.user)}
+		if r.apart { // a row comes to the organization, and one leaves it
+			theirs := aHolder{person: r.admin}
+			its := aHolder{person: r.admin, account: primaryAccount}
+			stories = append(stories, [3]aHolder{theirs, its, its}, [3]aHolder{primary, nobody, nobody})
+		}
 		stories = append(stories,
 			[3]aHolder{primary, primary, primary},
 			[3]aHolder{client, client, client},
@@ -180,7 +189,7 @@ func (r *pastRules) storiesInShort(c *concept.Concept) [][3]aHolder {
 	one, other := aHolder{person: r.others[0]}, aHolder{person: r.others[1]}
 	stories := [][3]aHolder{{one, other, other}}
 	if personField(c) != "" {
-		for _, p := range r.everyone() {
+		for _, p := range r.asking() {
 			theirs := aHolder{person: p}
 			stories = append(stories, [3]aHolder{theirs, theirs, theirs}, [3]aHolder{theirs, other, other})
 		}
@@ -270,7 +279,7 @@ func (r *pastRules) writePast(t *testing.T) {
 // what its kind says of that and of what it holds now. An administrator who has a
 // place in an account is shown its row for that, whatever the row holds.
 func (r *pastRules) readsThen(p *rulePerson, past *aPast, n int) bool {
-	inIt := past.row.kind.Name == clientAccount && p == r.admin && past.held[2].whose == p.user
+	inIt := past.row.kind.Name == clientAccount && p.role == "admin" && past.held[2].whose == p.user
 	return r.reads(p, past.held[2]) && (inIt || r.reads(p, past.held[n]))
 }
 
@@ -282,7 +291,7 @@ func (r *pastRules) everybodyAsks(asks func(p *rulePerson)) {
 // repeatsARole says whether the person's role is another name of one that asks the
 // same.
 func (r *pastRules) repeatsARole(p *rulePerson) bool {
-	return slices.Index(r.askers, p) >= len(r.everyone())
+	return slices.Index(r.askers, p) >= len(r.asking())
 }
 
 // pastsIn is which rows an answer shows, with their versions.
@@ -322,9 +331,13 @@ func (r *pastRules) judgeThen(t *testing.T, p *rulePerson, what string, with *me
 }
 
 func TestAnEarlierVersionIsReadByWhomItsKindNamesThenAndNow(t *testing.T) {
-	r := newPastRules(t, false)
+	anEarlierVersionIsReadByWhomItsKindNamesThenAndNow(t, ownedByOne)
+}
+
+func anEarlierVersionIsReadByWhomItsKindNamesThenAndNow(t *testing.T, apart bool) {
+	r := newPastRules(t, apart, false)
 	saw := newTally() // what showed somebody something
-	for at, c := range r.kinds {
+	for at, c := range r.itsKinds() {
 		t.Run(c.Name, func(t *testing.T) {
 			pasts := r.pasts[c.Name]
 			var rows []*madeRow
@@ -373,13 +386,13 @@ func TestAnEarlierVersionIsReadByWhomItsKindNamesThenAndNow(t *testing.T) {
 	}
 	saw.want(t, "a row that went to somebody else")
 	for _, form := range forms {
-		if !saysATime(form.says) && (!form.leadsOn() || r.leads(form)) {
+		if !saysATime(form.says) && (!form.leadsOn() || r.leads(form) && !r.apart) { // the few kinds that are asked about there lead to little
 			saw.want(t, form.name)
 		}
 	}
 	t.Run("a row that is handed on", func(t *testing.T) {
 		server, handed := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "test")), 0
-		for _, c := range r.kinds {
+		for _, c := range r.itsKinds() {
 			if c.RowAuthz.Tier != langparser.RowAuthzOwned || c.Name == personKind || c.Name == clientAccount {
 				continue // whoever is given an account is connected anew
 			}
@@ -407,7 +420,7 @@ func TestAnEarlierVersionIsReadByWhomItsKindNamesThenAndNow(t *testing.T) {
 			asks(past)
 			handed++
 		}
-		require.Greater(t, handed, 5)
+		require.True(t, handed > 5 || r.apart && handed > 2, "%d", handed)
 	})
 }
 
@@ -491,10 +504,17 @@ func (r *pastRules) asTheServer(t *testing.T, statement string) asked {
 // is held to its kind, and so is one that takes a time itself and says nothing of who
 // may call it. What the server asks for is left to the query.
 func TestAQueryAskedForAnEarlierTimeKeepsToItsKind(t *testing.T) {
+	aQueryAskedForAnEarlierTimeKeepsToItsKind(t, ownedByOne)
+}
+
+func aQueryAskedForAnEarlierTimeKeepsToItsKind(t *testing.T, apart bool) {
+	if apart {
+		takesOrders(t) // before a query is added for every kind
+	}
 	mountQueriesOfATime(t)
-	r := newPastRules(t, true)
-	saw := newTally()
-	for _, c := range r.kinds {
+	r := newPastRules(t, apart, true)
+	saw, kinds := newTally(), r.itsKinds()
+	for _, c := range kinds {
 		t.Run(c.Name, func(t *testing.T) {
 			for at, fn := range r.queriesOf(c) {
 				if strings.HasPrefix(callName(fn), ofATime) {
@@ -506,6 +526,9 @@ func TestAQueryAskedForAnEarlierTimeKeepsToItsKind(t *testing.T) {
 		})
 	}
 	for _, fn := range r.calls {
+		if r.apart && !slices.ContainsFunc(kinds, func(c *concept.Concept) bool { return c.Name == fn.BoundConcept }) {
+			continue
+		}
 		if name := callName(fn); fn.FunctionKind == "query" && !fn.ServerOnly && !saysATime(fn.ExprSource) {
 			if gated(fn) {
 				name += ", asked by the server"
@@ -513,7 +536,7 @@ func TestAQueryAskedForAnEarlierTimeKeepsToItsKind(t *testing.T) {
 			saw.want(t, name)
 		}
 	}
-	for _, c := range r.kinds {
+	for _, c := range kinds {
 		if c.RowAuthz.Tier != langparser.RowAuthzGatedQueries { // of those a query with no gate shows none
 			saw.want(t, "a query with a time of "+c.Name)
 		}
@@ -571,7 +594,9 @@ func (r *pastRules) askedForATime(t *testing.T, fn *memqlengine.Function, at int
 		theirs := len(r.theirsThen(p, pasts, 0))
 		asks := func(statement string) (got asked, shown map[*aPast]bool) {
 			got = r.ask(t, p, statement)
-			if !strings.Contains(got.refused, "directives are not supported") { // the query has such a one itself
+			itsOwn := strings.Contains(got.refused, "directives are not supported") || // the query has such a one itself
+				r.apart && strings.Contains(got.refused, "refine cannot be combined with count") // or it counts
+			if !itsOwn {
 				assert.Empty(t, got.refused, "%s, as the %s over %s: %s", name, p.who(), got.route, statement)
 			}
 			shown = r.judgeThen(t, p, name, fn, got, 0, nil)
@@ -644,7 +669,11 @@ func (r *pastRules) askedForItsOwnTime(t *testing.T, fn *memqlengine.Function, s
 // What the node held of a person before they changed their name is theirs to read. What
 // it held of somebody who was erased stays in the store, and no client is told it.
 func TestWhatWasHeldOfAPersonIsTheirsWhileTheyAreThere(t *testing.T) {
-	r := newRecordRules(t)
+	whatWasHeldOfAPersonIsTheirsWhileTheyAreThere(t, ownedByOne)
+}
+
+func whatWasHeldOfAPersonIsTheirsWhileTheyAreThere(t *testing.T, apart bool) {
+	r := newRecordRulesOf(t, apart)
 	renamed, erased := r.someone(t, "writer"), r.someone(t, "writer")
 	r.askers = append(r.askers, r.someone(t, "writer"))
 	was := map[*rulePerson]string{renamed: "held90001x", erased: "held90002x"}

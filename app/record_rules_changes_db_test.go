@@ -111,16 +111,16 @@ func (p *rulePerson) listens(t *testing.T, way aWayToListen) *listener {
 		require.NoError(t, err)
 		said := reply.GetEvent().GetPayload().AsMap()
 		if !l.isTold() {
-			assert.Equal(t, "PermissionDenied", said["code"], "%s, as the %s: %v", way.name, p.role, said)
+			assert.Equal(t, "PermissionDenied", said["code"], "%s, as the %s: %v", way.name, p.who(), said)
 			continue
 		}
-		require.Equal(t, "subscribed", said["status"], "%s, as the %s: %v", way.name, p.role, said)
+		require.Equal(t, "subscribed", said["status"], "%s, as the %s: %v", way.name, p.who(), said)
 		patterns, _ := said["patterns"].([]any)
 		l.ofRows = l.ofRows || slices.ContainsFunc(patterns, func(pattern any) bool {
 			return events.Match(fmt.Sprint(pattern), events.TopicNodeCreated(cmp.Or(ask.GetConcept(), personKind)))
 		})
 	}
-	require.True(t, l.ofRows || way.ofTheNode, "%s, as the %s: this is for rows, and the node sends none", way.name, p.role)
+	require.True(t, l.ofRows || way.ofTheNode, "%s, as the %s: this is for rows, and the node sends none", way.name, p.who())
 	return l
 }
 
@@ -153,7 +153,7 @@ func (l *listener) misses(rows due) string {
 		for _, what := range words {
 			name := fmt.Sprintf("%s %s:%s", what, row.kind.Name, memqlengine.BareShortId(row.id))
 			if !l.lost && !l.names[name] {
-				return fmt.Sprintf("%s: the %s was not told %s", l.way.name, l.role, name)
+				return fmt.Sprintf("%s: the %s was not told %s", l.way.name, l.who(), name)
 			}
 		}
 	}
@@ -208,23 +208,27 @@ func (l *listener) ofNews(t *testing.T, told []map[string]any) asked {
 func (r *recordRules) judgeNews(t *testing.T, l *listener, what string, news map[string]any, saw *tally) {
 	t.Helper()
 	at := slices.IndexFunc(r.kinds, func(c *concept.Concept) bool { return c.Name == news["concept"] })
-	if !assert.GreaterOrEqual(t, at, 0, "%s: the %s was told that a row was %s, and not of what kind: %v", l.way.name, l.role, what, news) {
+	if !assert.GreaterOrEqual(t, at, 0, "%s: the %s was told that a row was %s, and not of what kind: %v", l.way.name, l.who(), what, news) {
 		return
 	}
 	kind := r.kinds[at]
 	_, whole := news["payload"].(map[string]any)
-	assert.Equal(t, !l.way.namesAlone, whole, "%s: whether the %s, who was told that a %s was %s, was sent all of it: %v", l.way.name, l.role, kind.Name, what, news)
+	assert.Equal(t, !l.way.namesAlone, whole, "%s: whether the %s, who was told that a %s was %s, was sent all of it: %v", l.way.name, l.who(), kind.Name, what, news)
 	for _, name := range []string{"actor", itsMaker} {
 		if _, said := news[name]; !said {
 			continue
 		}
-		assert.True(t, whole && r.toldWhoMade(l.rulePerson, &madeRow{kind: kind}), "%s: the %s was told who made a %s that was %s: %v", l.way.name, l.role, kind.Name, what, news)
+		assert.True(t, whole && r.toldWhoMade(l.rulePerson, &madeRow{kind: kind}), "%s: the %s was told who made a %s that was %s: %v", l.way.name, l.who(), kind.Name, what, news)
 		saw.note("who made a change to " + kind.Name)
 	}
 }
 
 func TestAChangeIsToldToWhomItsKindNames(t *testing.T) {
-	r := newRecordRules(t)
+	aChangeIsToldToWhomItsKindNames(t, ownedByOne)
+}
+
+func aChangeIsToldToWhomItsKindNames(t *testing.T, apart bool) {
+	r := newRecordRulesOf(t, apart)
 	client, ofTheClient := r.aClient(t)
 	r.takeStock(t)
 	r.held[ofTheClient.id] = ofTheClient
@@ -325,9 +329,9 @@ func TestAChangeIsToldToWhomItsKindNames(t *testing.T) {
 				waits(t, func() string { return l.misses(theirs) })
 			}
 			heard, lost := l.take()
-			require.False(t, lost, "%s: the connection of the %s ended, or something was dropped on it, so this says nothing", l.way.name, l.role)
+			require.False(t, lost, "%s: the connection of the %s ended, or something was dropped on it, so this says nothing", l.way.name, l.who())
 			if !l.isTold() {
-				assert.Empty(t, heard, "%s: the %s was sent something", l.way.name, l.role)
+				assert.Empty(t, heard, "%s: the %s was sent something", l.way.name, l.who())
 				continue
 			}
 			for what, told := range heard {

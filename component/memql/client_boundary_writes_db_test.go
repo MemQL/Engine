@@ -279,8 +279,16 @@ func TestTheBoundaryLeavesRowsWithNoRecordedAccountAlone(t *testing.T) {
 	seedRowIn(t, e, catalogBin, "bin-none", "ownerUserId", userRef("member"), "", map[string]any{"name": "Untied"})
 
 	// The cluster owner's escape.
-	require.NoError(t, writeOn(e, ownSession(t, e, "own2", auth.RoleOwner), renameBinCall(t, "bin-none", "Renamed by own2")))
-	require.Equal(t, "Renamed by own2", storedVersionOf(t, e, catalogBin, "bin-none")["name"])
+	owner := "own2"
+	if castHasTwoOwners {
+		// Where the organization has an owner of its own it is the Instance Owner's alone: a
+		// session of own2, a developer, that still says owner has none.
+		require.ErrorIs(t, writeOn(e, ownSession(t, e, "own2", auth.RoleOwner), renameBinCall(t, "bin-none", "Renamed by own2")), ErrClientAccountRoleBinds)
+		require.Equal(t, "Untied", storedVersionOf(t, e, catalogBin, "bin-none")["name"])
+		owner = "primary-owner"
+	}
+	require.NoError(t, writeOn(e, ownSession(t, e, owner, auth.RoleOwner), renameBinCall(t, "bin-none", "Renamed by "+owner)))
+	require.Equal(t, "Renamed by "+owner, storedVersionOf(t, e, catalogBin, "bin-none")["name"])
 
 	// A row created with no account by a primary person in their own session
 	// is filed under the primary account.

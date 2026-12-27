@@ -153,7 +153,8 @@ or a secret (`TestNoAnswerToAClientShowsADigestOrASecret`), and a public kind wi
 `requiresIdentity` (`TestAPublicKindIsReadByNobodyWhoHasNotSignedIn`).
 
 **At the image build** `make images` runs `make test` first, which asks a started node
-for every kind, query, mutation, logic and builtin, as each role.
+for every kind, query, mutation, logic and builtin, as each role. It asks another whose
+organization has an owner of its own, as people with a role there and without one.
 
 ## 4. What to extend when you add something
 
@@ -168,6 +169,7 @@ for every kind, query, mutation, logic and builtin, as each role.
 | a logic or a builtin that does not answer everybody who may call it by what stands above it (a logic that says nothing is one), or not a badge, or that answers about anybody | `answersOnly`, `notWithABadge` and `asksOfAnybody` in `app/record_rules_calls_db_test.go` | `TestWhatElseAClientCallsKeepsToTheRules` |
 | one that shows more of a row than its kind does | `toldBesides` in `app/record_rules_accounts_test.go` | the same |
 | one that changes a field which is not listed, or writes a kind that has no rule there | `mayChange` and `notTheirs` in `app/record_rules_effects_test.go` | the same |
+| one that answers others where the organization has an owner of its own | `answersWithTwoOwners` in `app/record_rules_two_owners_db_test.go` | `TestWhatElseAClientCallsKeepsToTheRulesWithTwoOwners` |
 | a Go function that goes by somebody's place in an account. With a badge the caller's own counts for no more than the terminal's own role stands for, which is a Viewer's for one that the instance made for itself | `whosePlace`, or for the caller's own `answersByTheCallers`, in `component/memql/account_place_gate_test.go`, and then the question that it answers in `placeQuestions` in `component/memql/account_place_badge_db_test.go` | `TestWhoeverReadsAPlaceInAnAccountSaysWhose` says "read it through callerAccountRoles" |
 | a Go package that speaks for the server | `speaksForTheServer` in `tests/repo/call_origin_conformance_test.go` | `TestOnlyTheseSpeakForTheServer` |
 

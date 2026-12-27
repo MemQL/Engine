@@ -18,15 +18,12 @@ import (
 )
 
 // seedsAnOrganizationOwner gives the primary account an owner of its own, org-owner, who has no
-// role of the instance's. Each of these people is a Developer there with their approval.
-func seedsAnOrganizationOwner(t *testing.T, e *MemQLEngine, developers ...string) {
+// role of the instance's.
+func seedsAnOrganizationOwner(t *testing.T, e *MemQLEngine) {
 	t.Helper()
 	seedPrincipal(t, e, "org-owner", clientOwnerRole)
-	admitToAccount(t, e, "self", "org-owner", auth.AccountMember)
-	for _, who := range developers {
-		admitToAccount(t, e, "self", who, auth.AccountDeveloper)
-	}
 	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"ownerUserId": userRef("org-owner"), "name": "Primary", "status": "active", "domainStatus": "unverified", "separateOwnership": true})
+	admitToAccount(t, e, "self", "org-owner", auth.AccountMember)
 }
 
 // ownedByTwo is ownedByAnOwner's engine with the two owner roles separate: an-owner has

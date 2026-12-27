@@ -26,6 +26,24 @@ func boundaryCast(t *testing.T) *MemQLEngine {
 // (TestTheWallStandsWithTwoOwners).
 var castHasTwoOwners bool
 
+// castsWithTwoOwners is the instances that a test makes while it is on (twoReplicaEngines), each
+// of which is to have one.
+var castsWithTwoOwners []*MemQLEngine
+
+// seedCastOwner gives the cast's organization its own owner, org-owner, if it is to have one.
+// Each of the staff gets the place there that their role on the instance stands for, so that what
+// a test says of these people holds both times.
+func seedCastOwner(t *testing.T, e *MemQLEngine, staff ...string) {
+	t.Helper()
+	if !castHasTwoOwners {
+		return
+	}
+	seedsAnOrganizationOwner(t, e)
+	for _, who := range staff {
+		admitToAccount(t, e, "self", who, accountRoleForClusterRole(string(storedRole(t, e, who))))
+	}
+}
+
 // seedBoundaryCast writes boundaryCast's additions through e. It is separate so
 // a test over two engines can seed through one and read through the other.
 func seedBoundaryCast(t *testing.T, e *MemQLEngine) {
@@ -39,8 +57,8 @@ func seedBoundaryCast(t *testing.T, e *MemQLEngine) {
 	if castHasTwoOwners {
 		// Such an instance has one Instance Owner, and own2 is a developer of it.
 		seedPrincipal(t, e, "own2", auth.RoleDeveloper)
-		seedsAnOrganizationOwner(t, e, "dev", "adm")
 	}
+	seedCastOwner(t, e, "dev", "adm")
 }
 
 // rootsVisibleTo is the bare ids of the rows a read returns as its own, its
@@ -708,11 +726,11 @@ func TestBeingAddedOpensTheClientsRowsOnAnotherReplica(t *testing.T) {
 func TestAClientsDenyOnItsOwnGroupBindsAPlacedPrimaryPersonsReads(t *testing.T) {
 	mountBoundaryReads(t)
 	a, b, _, _, _ := twoReplicaEngines(t)
+	seedAccountOwnedBy(t, a, "primary-owner", auth.RoleOwner, "self", "Primary")
 	seedHierarchy(t, a)
 	previousGrants, previousMembers := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
 	b.InstallGrantResolution()
 	t.Cleanup(func() { auth.SetGrantSource(previousGrants); auth.SetMembershipSource(previousMembers) })
-	seedAccountOwnedBy(t, a, "primary-owner", auth.RoleOwner, "self", "Primary")
 	// Names alternate between the two accounts in cachedGroups's order.
 	self := map[string]bool{}
 	for i := 0; i < 15; i++ {

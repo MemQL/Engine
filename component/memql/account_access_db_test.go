@@ -92,6 +92,7 @@ func seedHierarchy(t *testing.T, e *MemQLEngine) (string, string) {
 	change(map[string]any{"operation": "transfer", "userId": "client-owner"})
 	_, err = e.database().ExecContext(context.Background(), `DELETE FROM account_notice`)
 	require.NoError(t, err)
+	seedCastOwner(t, e)
 	return "client", fmt.Sprint(state["revision"])
 }
 

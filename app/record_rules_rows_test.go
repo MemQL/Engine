@@ -83,6 +83,8 @@ type recordRules struct {
 	// said are the texts of the node's own rows that stand in no other (tells).
 	said map[string]aText
 
+	// apart says that the instance's own account has an owner of its own (ownedByTwo).
+	apart bool
 	// in is the role that an account gave each of its people, by the account's bare id
 	// and the person's id, where a test puts somebody into one. subjects are the
 	// people whom its calls are about, and elsewhere some of them with an account that
@@ -104,11 +106,21 @@ type recordRules struct {
 	user  map[string]string
 }
 
-func newRecordRules(t *testing.T) *recordRules {
+func newRecordRules(t *testing.T) *recordRules { return newRecordRulesOf(t, ownedByOne) }
+
+// newRecordRulesOf is that for an instance with one owner, or with two.
+func newRecordRulesOf(t *testing.T, apart bool) *recordRules {
 	t.Helper()
-	r := &recordRules{ruleNode: startRuleNode(t), rows: map[string][]*madeRow{}, word: map[string]*madeRow{}, in: map[string]map[string]auth.AccountRole{}}
-	r.askers = append(r.everyone(), r.someone(t, "user"), r.someone(t, "viewer"))
+	if apart {
+		takesOrders(t)
+	}
+	r := &recordRules{ruleNode: startRuleNode(t), apart: apart, rows: map[string][]*madeRow{}, word: map[string]*madeRow{}, in: map[string]map[string]auth.AccountRole{}}
 	r.others = []*rulePerson{r.someone(t, "developer"), r.someone(t, "reader")}
+	if apart {
+		r.askers = append(r.everyone(), r.handsOver(t)...)
+	} else {
+		r.askers = append(r.everyone(), r.someone(t, "user"), r.someone(t, "viewer"))
+	}
 	for _, c := range concept.All() {
 		r.kinds = append(r.kinds, c)
 	}
@@ -119,6 +131,9 @@ func newRecordRules(t *testing.T) *recordRules {
 	})
 	sort.Slice(r.calls, func(i, j int) bool { return callName(r.calls[i]) < callName(r.calls[j]) })
 	r.readRoles(t)
+	if apart {
+		r.filesNothing(t) // a row that is in no account stays in none, where who reads it goes by the account
+	}
 	r.makeRows(t)
 	return r
 }
@@ -170,7 +185,8 @@ func (r *recordRules) readRoles(t *testing.T) {
 // two others own them in turn. One more for each query of the kind says what that
 // asks for, so that the query finds it. A kind whose rows name a person as theirs
 // gets one that names nobody, one that says it is nobody's, and some of each
-// person's who asks.
+// person's who asks. Where the organization has an owner of its own, one of nobody's and
+// one of each person's are recorded under it besides.
 func (r *recordRules) makeRows(t *testing.T) {
 	t.Helper()
 	next := 0
@@ -214,6 +230,13 @@ func (r *recordRules) makeRows(t *testing.T) {
 				add(c, some[0], true, p)
 				for _, choice := range some {
 					add(c, choice, false, p)
+				}
+			}
+			if r.apart && c.AccountScoped() {
+				for _, p := range append([]*rulePerson{nil}, r.askers...) {
+					add(c, some[0], false, p)
+					its := r.rows[c.Name][len(r.rows[c.Name])-1]
+					fill = append(fill, func() { its.fields["accountId"] = r.rows[c.Name][0].fields["accountId"] })
 				}
 			}
 		}
@@ -538,6 +561,9 @@ func (r *recordRules) samples(c *concept.Concept) []*madeRow {
 	for _, row := range r.rows[c.Name] {
 		_, named := row.at(personField(c)).(string)
 		whose := fmt.Sprint(row.whose, named)
+		if r.apart {
+			whose = fmt.Sprint(whose, row.at("accountId"))
+		}
 		if row.whose == row.id && len(out) < 2 || row.whose != row.id && !seen[whose] {
 			seen[whose] = true
 			out = append(out, row)
@@ -566,7 +592,9 @@ func (r *recordRules) reads(p *rulePerson, row *madeRow) bool {
 	}
 	account, _ := row.at(says.Account).(string)
 	switch account = memqlengine.BareShortId(account); {
-	case row.kind.Name == clientAccount && (r.in[memqlengine.BareShortId(row.id)][p.user] != "" || row.whose == p.user && r.rankOf(p.user) >= r.ranks["admin"]):
+	case r.closed(p, row):
+		return false
+	case row.kind.Name == clientAccount && (r.isIn(p.user, memqlengine.BareShortId(row.id)) || row.whose == p.user && r.rankOf(p.user) >= r.ranks["admin"]):
 		return true // whoever is in an account reads it, and so does its owner who looks after the instance, with a badge too
 	case row.kind.Name == clientAccount && !r.rank(p, "admin"):
 		return false // and below an operator nobody reads another one

@@ -82,6 +82,7 @@ func seedApprovalPeople(t *testing.T, e *MemQLEngine) {
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
 	seedPrincipal(t, e, "dev2", auth.RoleDeveloper)
 	seedPrincipal(t, e, "adm", auth.RoleAdmin)
+	seedCastOwner(t, e, "dev", "dev2", "adm")
 }
 
 // lifecycleMembership is the row a lifecycle writer (invitation, domain join,

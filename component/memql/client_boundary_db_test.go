@@ -167,6 +167,7 @@ func TestTheBoundarySqlMatchesTheRowGate(t *testing.T) {
 	mountCatalogKinds(t)
 	e, _, _ := hierarchyFixture(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedCastOwner(t, e, "dev")
 	// primary-owner is a Developer of "client" and the owner of "other". "third"
 	// is a client account nobody from the primary side is in.
 	seedAccountOwnedBy(t, e, "client-owner", clientOwnerRole, "third", "Third")
@@ -386,6 +387,7 @@ func TestAPersonAddedIsInTheAllowedSetOnTheNextRequest(t *testing.T) {
 	a, b, _, _, _ := twoReplicaEngines(t)
 	seedHierarchy(t, a)
 	seedPrincipal(t, a, "dev", auth.RoleDeveloper)
+	seedCastOwner(t, a, "dev")
 
 	before := ownSession(t, b, "dev", auth.RoleDeveloper)
 	require.Equal(t, []string{"self"}, b.approvedOperatorAccounts(before))
@@ -848,6 +850,7 @@ func TestBothSpellingsOfAnIdAreOnePlace(t *testing.T) {
 func TestAnAuthorsWriterContextIsJudgedByTheirStoredRole(t *testing.T) {
 	e, _, _ := hierarchyFixture(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedCastOwner(t, e, "dev")
 
 	// A durable write builds its writer on whatever context it is handed: here
 	// one that carries nobody's sign-in.
@@ -944,11 +947,17 @@ func TestAStaleOperatorRoleIsJudgedAgainstTheRealRow(t *testing.T) {
 		return contextWithAccountScopeMemo(auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), claims), auth.FallbackFromClaims(claims)), e)
 	}
 
+	// The primary account is open to them besides, unless it has an owner of its own, who took
+	// neither of them in.
+	placed, unplaced := []string{"client", "self"}, []string{"self"}
+	if castHasTwoOwners {
+		placed, unplaced = []string{"client"}, []string{}
+	}
 	require.True(t, e.humanContentOperator(tokenActor("member", auth.RoleDeveloper)), "a viewer whose token still says developer")
-	require.Equal(t, []string{"client", "self"}, e.approvedOperatorAccounts(tokenActor("member", auth.RoleDeveloper)), "held to the account their row places them in")
+	require.Equal(t, placed, e.approvedOperatorAccounts(tokenActor("member", auth.RoleDeveloper)), "held to the account their row places them in")
 	require.False(t, e.MayAccessAccountContent(tokenActor("member", auth.RoleDeveloper), "other"))
 	require.True(t, e.humanContentOperator(tokenActor("newcomer", auth.RoleOwner)), "a first sign-in with no user row whose token says owner")
-	require.Equal(t, []string{"self"}, e.approvedOperatorAccounts(tokenActor("newcomer", auth.RoleOwner)))
+	require.Equal(t, unplaced, e.approvedOperatorAccounts(tokenActor("newcomer", auth.RoleOwner)))
 
 	require.False(t, e.humanContentOperator(tokenActor("member", clientOwnerRole)), "a viewer whose token says viewer")
 	require.False(t, e.humanContentOperator(tokenActor("newcomer", auth.RoleWriter)), "a first sign-in whose token says writer")
@@ -958,6 +967,7 @@ func TestAStaleOperatorRoleIsJudgedAgainstTheRealRow(t *testing.T) {
 func TestSeedClientAccountPlacesItsOwner(t *testing.T) {
 	e := hierarchyTestEngine(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
+	seedCastOwner(t, e)
 	account := uniqueSuffix("acme")
 	dbtest.SeedClientAccount(t, e.database().DB, account, "Acme", "dev", "app:first")
 

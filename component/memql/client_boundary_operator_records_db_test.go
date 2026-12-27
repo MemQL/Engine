@@ -40,9 +40,12 @@ import (
 // (callerMayWriteAccount); on an operator record it gives the owner role the
 // answer placement gives.
 func TestTheStampLetsTheOwnerRoleNameAClientAccountOnAnOperatorRecord(t *testing.T) {
-	f := newCatalogStampFixture(t, "stamp-operator-record")
+	mountCatalogKinds(t)
+	e, _, db, _, _ := twoReplicaEngines(t)
+	f := stampFixtureOn(t, e, db, "stamp-operator-record")
 	owner := "stamp-oprec-owner-" + f.suffix
 	seedPrincipal(t, f.engine, owner, auth.RoleOwner)
+	seedCastOwner(t, e)
 	offer := func() map[string]any {
 		return map[string]any{"supplierId": "stamp-oprec-supplier-" + f.suffix, "number": "Q-1", "status": "draft", "accountId": f.beta}
 	}
@@ -150,9 +153,13 @@ func TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace(t *testin
 	// cluster owner applying.
 	changesOperatorRecords(t, e, owner, "the primary owner, not placed", "third", "Renamed by the primary owner", "sent")
 
-	// A second owner-role person is the owner role too.
-	if !castHasTwoOwners {
-		own2 := func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }
+	// A second owner-role person is the owner role too. Where the organization has an owner of its
+	// own nobody is that: own2 is a developer there, whatever their session still says.
+	own2 := func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }
+	if castHasTwoOwners {
+		require.Empty(t, readsOf(t, e, own2, "own2", rows))
+		refusedOperatorRecords(t, e, own2, "own2", "third")
+	} else {
 		require.Equal(t, allOf(rows), readsOf(t, e, own2, "own2", rows))
 		changesOperatorRecords(t, e, own2, "own2", "third", "Renamed by own2", "queued")
 	}

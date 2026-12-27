@@ -6,6 +6,10 @@ package memql
 
 import (
 	"context"
+	"fmt"
+	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -17,7 +21,7 @@ import (
 // organization to recipient. staff is a developer of the instance, and appointed an admin of it.
 func twoOwnersOnTwo(t *testing.T) (*MemQLEngine, *MemQLEngine) {
 	t.Helper()
-	mountCatalogKinds(t)
+	mountBoundaryReads(t)
 	installSeededCatalog(t)
 	e, other := claimedInstance(t)
 	require.NoError(t, e.StartOwnership(context.Background(), "operator", "recipient@example.test"))
@@ -97,6 +101,98 @@ func TestTheInstanceOwnerDoesWhatTheOrganizationsOwnerDoes(t *testing.T) {
 	require.True(t, other.MayAccessAccountContent(ownSession(t, other, "next", auth.RoleOwner), "self"))
 }
 
+// TestARoleOnTheInstanceReachesNoRecordOfTheOrganization: of every kind whose rows are part of an
+// account, a Developer and an Admin of the instance read none of the organization's, alone or in a
+// list, and change, archive and add none. Once it takes them in, their place there decides. The
+// Instance Owner needs none.
+func TestARoleOnTheInstanceReachesNoRecordOfTheOrganization(t *testing.T) {
+	e, other := twoOwnersOnTwo(t)
+	type record struct{ concept, id string }
+	records := []record{}
+	for _, concept := range sortedConceptNames() {
+		if !accountContentConcept(concept) {
+			continue
+		}
+		owner, _ := ownRowField(concept)
+		seedRowIn(t, e, concept, "theirs", owner, userRef("recipient"), "self", nil)
+		records = append(records, record{concept, "theirs"})
+		// A row of some kinds names in another field the accounts that it is shared with.
+		if decl := rowAuthzDeclFor(concept); decl != nil && decl.Account != "" && decl.Account != accountField {
+			seedRowIn(t, e, concept, "shared", owner, userRef("recipient"), "", map[string]any{decl.Account: []string{"self"}})
+			records = append(records, record{concept, "shared"})
+		}
+	}
+	require.Greater(t, len(records), 15, "the engine's own kinds and the catalog's")
+
+	for _, place := range []string{"none", "viewer", "member"} {
+		if place != "none" {
+			givesPlace(t, e, auth.AccountRole(place), "operator", "staff", "appointed")
+		}
+		for who, role := range map[string]auth.Role{"operator": auth.RoleOwner, "staff": auth.RoleDeveloper, "appointed": auth.RoleAdmin} {
+			opens := who == "operator" || place != "none"
+			var change, add error // what each is refused with
+			switch {
+			case !opens:
+				change, add = ErrOrganizationRowForbidden, ErrClientAccountNotJoined
+			case who != "operator" && place == "viewer":
+				change, add = ErrClientAccountViewer, ErrClientAccountViewer
+			}
+			own := ownSession(t, other, who, role)
+			calls := map[string]context.Context{"in person": own, "for them": borrowedRequest(other, who)}
+			// writes stores a record as the server does for them, so that the kinds no client writes
+			// are asked too. What the wall lets through can still be no whole record of its kind.
+			writes := func(what string, r record, payload map[string]any, refusal error) {
+				t.Helper()
+				before := storedVersionOf(t, other, r.concept, r.id)
+				err := writeOn(other, auth.ContextWithInternalOrigin(own), rawInsertOf(t, r.concept, r.id, payload))
+				if refusal != nil {
+					require.ErrorIs(t, err, refusal, what)
+					require.Equal(t, before, storedVersionOf(t, other, r.concept, r.id), what)
+				} else if err != nil {
+					require.NotContains(t, err.Error(), "organization_forbidden", what)
+				}
+			}
+			for _, r := range records {
+				what := fmt.Sprintf("%s, %s: %s %s", place, who, r.concept, r.id)
+				for how, ctx := range calls {
+					require.Equal(t, opens, boundaryRowsSelectedBySQL(t, other, ctx, r.concept, []string{r.id})[r.id], "%s, %s", what, how)
+					require.Equal(t, opens, boundaryRowsAdmittedByTheGate(t, other, ctx, r.concept, []string{r.id})[r.id], "%s, %s", what, how)
+					if !opens {
+						require.False(t, rootsVisibleTo(t, other, ctx, rawRead(r.concept))[r.id], "%s, %s", what, how)
+						require.False(t, rootsVisibleTo(t, other, ctx, byIdRead(r.concept, r.id))[r.id], "%s, %s", what, how)
+					}
+				}
+				writes(what, r, map[string]any{"status": "archived"}, change)
+				writes(what+", a new one", record{r.concept, "new-" + who + "-" + place}, map[string]any{accountField: "self"}, add)
+			}
+			// Whatever asks first whether they may is told the same.
+			for verb, may := range map[string]bool{auth.VerbRead: opens, auth.VerbCreate: add == nil, auth.VerbUpdate: change == nil, auth.VerbDelete: change == nil} {
+				require.Equal(t, may, other.OrganizationCapable(own, "self", verb, auth.ResourceData), "%s, %s: %s", place, who, verb)
+			}
+			// The kind decides about the rest: a board is the organization's, and a sheet one person's.
+			require.Equal(t, opens, rootsVisibleTo(t, other, own, rawRead(catalogBoard))["theirs"], "%s, %s", place, who)
+			require.False(t, rootsVisibleTo(t, other, own, rawRead(catalogSheet))["theirs"], "%s, %s", place, who)
+		}
+	}
+}
+
+// TestAnAnswerKeptForSomebodyEndsWithTheirPlace: what a query answered is kept for a while, and
+// taken out of the organization they are not shown it, though nothing else has changed.
+func TestAnAnswerKeptForSomebodyEndsWithTheirPlace(t *testing.T) {
+	e, _ := twoOwnersOnTwo(t)
+	seedRowIn(t, e, catalogSupplier, "theirs", "", "", "self", map[string]any{"name": "Theirs"})
+	shown := func() bool {
+		t.Helper()
+		return rootsVisibleTo(t, e, ownSession(t, e, "staff", auth.RoleDeveloper), `query suppliersBrowseAll()`)["theirs"]
+	}
+	require.False(t, shown(), "before they have a place")
+	givesPlace(t, e, auth.AccountMember, "staff")
+	require.True(t, shown(), "with a place")
+	_, err := accessChange(t, e, "recipient", "viewer", "self", map[string]any{"operation": "members", "remove": true, "userIds": []string{"staff"}})
+	require.NoError(t, err)
+	require.False(t, shown(), "after it has ended")
+}
+
 // TestAnOrganizationWithoutAnOwnerIsRunByTheInstanceOwner: nobody owns it before it was handed on
 // or claimed. They take somebody in, and own it no more than before.
 func TestAnOrganizationWithoutAnOwnerIsRunByTheInstanceOwner(t *testing.T) {
@@ -149,31 +245,127 @@ func TestSomebodyInNoAccountIsPlacedByTheInstanceOwner(t *testing.T) {
 	require.Equal(t, "admin", membershipRow(t, e, "acct-self", "waits")["organizationRole"])
 }
 
+// wallTests is every test of the wall between accounts that asks an instance, by the file it is in
+// (TestEachTestOfTheWallIsRunWithTwoOwners).
+var wallTests = []func(*testing.T){
+	// client_boundary_db_test.go
+	TestTheBoundarySqlMatchesTheRowGate,
+	TestABlankAccountIsNoAccountToEveryPartOfTheBoundary,
+	TestABorrowedPrimaryPersonIsJudgedByTheirStoredRole,
+	TestAPersonAddedIsInTheAllowedSetOnTheNextRequest,
+	TestTheBoundaryLeavesAnAccountsOwnPeopleTheirAccessToItsContent,
+	TestManagingAClientsPerson,
+	TestASuspendedPersonIsManagedByWhomAnActiveOneIs,
+	TestManagingAClientAccount,
+	TestTheBoundarysExportedQuestionsAnswerFromTheResolver,
+	TestWouldTheBoundaryLetThisPersonReadThisRow,
+	TestTheResolverStillAgreesAfterItReadsLess,
+	TestBothSpellingsOfAnIdAreOnePlace,
+	TestAnAuthorsWriterContextIsJudgedByTheirStoredRole,
+	TestAPersonsOwnSessionReadsNoStoredRole,
+	TestAStaleOperatorRoleIsJudgedAgainstTheRealRow,
+	TestSeedClientAccountPlacesItsOwner,
+	// client_boundary_cluster_owner_db_test.go
+	TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads,
+	TestAPlacedPrimaryPersonChangesWhatAClientsOwnMemberAtTheSameRoleChanges,
+	TestTheClusterOwnerArmsKeyMovesWithTheJudgedAnswer,
+	TestAReadFloorStillReachesInsideAClientAccount,
+	// client_boundary_invitation_db_test.go
+	TestAnOldInvitationFromOutsideTheAccountPlacesNobody,
+	TestTheOwnerRemovingAnIssuerEndsTheirPendingInvitations,
+	// client_boundary_operator_records_db_test.go
+	TestTheStampLetsTheOwnerRoleNameAClientAccountOnAnOperatorRecord,
+	TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace,
+	TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem,
+	TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace,
+	TestAnOwnersBadgeReachesNoOperatorRecordOfAnAccountTheyAreNotIn,
+	TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow,
+	TestAPrimaryDeveloperWithNoPlaceStillReadsNoClientStore,
+	TestAClientsOwnOwnerReachesNoOperatorRecord,
+	TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing,
+	TestTheClusterAndTheOperatorCredentialStillReachEveryOperatorRecord,
+	TestTwoReplicasAgreeOnTheOwnerRolesOperatorRecords,
+	// client_boundary_reads_db_test.go
+	TestAPrimaryPersonsScopeIsThePrimaryAccountAndTheAccountsTheyAreIn,
+	TestTheClusterActingKeepsEveryAccount,
+	TestUnattendedWorkReachesItsOwnAccount,
+	TestAMarkAddedInsideARequestIsSeenByItsScope,
+	TestANestedBorrowInsideMarkedWorkInheritsTheFirstPersonsScope,
+	TestTheClusterOwnerEscapeDoesNotOpenAClientsRows,
+	TestRankDoesNotOpenAClientsRows,
+	TestTheAccountGrantDoesNotOpenAClientsRows,
+	TestTheBoundaryLeavesReadsOfRowsWithNoRecordedAccountAlone,
+	TestTheBoundaryLeavesReadsOfPrimaryAccountRowsAlone,
+	TestAPageOfAKindWithAClientsRowsComesBackFull,
+	TestAPersonsOwnRowStaysTheirsWhateverAccountItRecords,
+	TestARecordAPersonMadeInAClientAccountIsNotTheirOwnRow,
+	TestAnUndeclaredKindIsCutForAJudgedReaderOnly,
+	TestAPageOfAnUndeclaredKindWithAClientsRowsComesBackFull,
+	TestBeingAddedOpensTheClientsRowsOnAnotherReplica,
+	TestAClientsDenyOnItsOwnGroupBindsAPlacedPrimaryPersonsReads,
+	TestAnExpansionNamesNoRowOfAClientThePersonIsNotIn,
+	TestAnArchivedClientAccountsRowsAreReadByNobodyFromThePrimarySide,
+	TestAOneRowReadByIdOfAClientsRowIsRefusedOutsideTheAccount,
+	TestAnInvitationRecordedUnderAnAccountIsReadThroughBothHalves,
+	// client_boundary_role_db_test.go
+	TestThePrimaryOwnerAddedAsAViewerCannotWriteInThatAccount,
+	TestAPrimaryDeveloperOutsideAnAccountCannotAddItsPeople,
+	TestThePrimaryOwnerStillSeesAClientAccountsPeople,
+	TestPrimaryStaffStillEditAndArchiveAClientAccount,
+	TestAPlacedPrimaryDeveloperOpensWhatTheirClusterRoleHolds,
+	TestAPrimaryPersonOutsideIsBarredFromEveryDecisionOfThatAccount,
+	TestUnattendedWorkIsDecidedByTheBorrowedOwnersRoleAlone,
+	TestARoleGivenOnOneReplicaDecidesOnTheOther,
+	TestTheClusterActingKeepsItsDecisionsAboutAClientAccount,
+	TestAPrimaryPersonInThreeAccountsReadsNoMoreThanInOne,
+	TestTheRosterSaysHowEachPrimaryPersonCameIn,
+	TestAnOperatorWhoseMembershipDoesNotCountIsNotListedAsAMember,
+	TestAnOutsidersEditOfAMembersAppsIsRefused,
+	TestARoleInOneClientAccountIsNoRoleInAnother,
+	// client_boundary_stream_db_test.go
+	TestAnOpenStreamGoesByWhereItsReaderIsNow,
+	TestAReadThatFailsBindsAnOpenStreamForOneWindow,
+	TestARankThatCouldNotBeReadBindsAnOpenStreamForOneWindow,
+	TestAnOpenStreamGoesByWhomItsReaderOutranksNow,
+	TestTheEventsOfAWindowShareWhomTheirReaderOutranks,
+	TestTheEventsOfAWindowShareWhatOneOfThemRead,
+	TestAStreamsAccountDirectoryIsReadAgainWithinTheWindow,
+	// client_boundary_writes_db_test.go
+	TestAPrimaryPersonCannotCreateARowInAClientAccountTheyAreNotIn,
+	TestAPrimaryPersonCannotMoveARowIntoOne,
+	TestAPrimaryPersonCannotEditAClientsRowThroughTheClusterOwnerEscape,
+	TestAViewerOfAClientAccountCannotChangeAnyOfItsRows,
+	TestAPersonEditsTheirOwnRowWhereverItIsRecorded,
+	TestTheBoundaryLeavesRowsWithNoRecordedAccountAlone,
+	TestTheClusterActingStillWritesAClientsRows,
+	TestABuiltRowsOwnerOutsideTheAccountIsRefusedInTheirOwnName,
+	TestAnOrganizationActionIsBarredOutsideTheAccount,
+	TestClientBoundaryWriteRefusalIsWhatTheWriteReturns,
+	TestRecordedAccountOfRowIsTheEnginesOwnRead,
+	TestWorkStartedInAClientAccountStopsAfterItsOwnerLeaves,
+}
+
+// testName is the name that a test is declared with.
+func testName(test func(*testing.T)) string {
+	name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+	return name[strings.LastIndex(name, ".")+1:]
+}
+
 // TestTheWallStandsWithTwoOwners runs the tests of the wall between accounts once more on an
 // instance whose organization has an owner of its own.
 func TestTheWallStandsWithTwoOwners(t *testing.T) {
 	castHasTwoOwners = true
-	defer func() { castHasTwoOwners = false }()
-	for name, test := range map[string]func(*testing.T){
-		"the two halves agree":                TestTheBoundarySqlMatchesTheRowGate,
-		"a borrowed person":                   TestABorrowedPrimaryPersonIsJudgedByTheirStoredRole,
-		"somebody is added":                   TestAPersonAddedIsInTheAllowedSetOnTheNextRequest,
-		"an account's own people":             TestTheBoundaryLeavesAnAccountsOwnPeopleTheirAccessToItsContent,
-		"a client's person":                   TestManagingAClientsPerson,
-		"a client's account":                  TestManagingAClientAccount,
-		"records of the instance's, no place": TestTheOwnerRoleReadsAndChangesAClientsOperatorRecordsWithNoPlace,
-		"records of the instance's, a Viewer": TestTheOwnerRolePlacedAsAViewerStillReadsAndChangesThem,
-		"a new record of the instance's":      TestTheOwnerRoleFilesANewOperatorRecordInAClientAccountWithNoPlace,
-		"their badge":                         TestAnOwnersBadgeReachesNoOperatorRecordOfAnAccountTheyAreNotIn,
-		"a member's own rows":                 TestAtEveryPlaceTheOwnerHoldsOnlyItsRoleOnAMembersPrivateRow,
-		"a developer of the instance":         TestAPrimaryDeveloperWithNoPlaceStillReadsNoClientStore,
-		"a client's own owner":                TestAClientsOwnOwnerReachesNoOperatorRecord,
-		"somebody who was the owner":          TestADemotedOwnerWhoseSessionStillSaysOwnerGetsNothing,
-		"the instance itself":                 TestTheClusterAndTheOperatorCredentialStillReachEveryOperatorRecord,
-		"two replicas":                        TestTwoReplicasAgreeOnTheOwnerRolesOperatorRecords,
-		"an owner added as a Viewer":          TestThePrimaryOwnerAddedAsAViewerCannotWriteInThatAccount,
-	} {
-		t.Run(name, test)
+	defer func() { castHasTwoOwners, castsWithTwoOwners = false, nil }()
+	for _, test := range wallTests {
+		t.Run(testName(test), func(t *testing.T) {
+			castsWithTwoOwners = nil
+			test(t)
+			// A test that has made no such instance has only asked again what the first run asks.
+			require.NotEmpty(t, castsWithTwoOwners, "it makes no instance of its own (twoReplicaEngines)")
+			for _, e := range castsWithTwoOwners {
+				require.Equal(t, true, storedVersionOf(t, e, conceptAccount, "self")["separateOwnership"], "the organization has no owner of its own: give it one with seedCastOwner, after anything else that stores the organization")
+			}
+		})
 	}
 }
 

@@ -184,6 +184,12 @@ func TestAPlacedPrimaryPersonReadsWhatAClientsOwnMemberAtTheSameRoleReads(t *tes
 	// client's people's rows, and the arm still opens the primary account's.
 	// The account's offer is the owner role's, theirs too.
 	own2 := readsOf(t, e, func() context.Context { return ownSession(t, e, "own2", auth.RoleOwner) }, "own2", rows)
+	if castHasTwoOwners {
+		// Stored as a developer, and with no role in an organization that has an owner of its own,
+		// they read none of its rows, none that record no account, and no offer of a client's.
+		require.Empty(t, own2, "a session that still says owner opens a row")
+		return
+	}
 	require.Equal(t, map[string]bool{"offer-client": true}, clientRecorded(own2))
 	for id := range wantPrimary {
 		require.True(t, own2[id], "own2 reads %s", id)

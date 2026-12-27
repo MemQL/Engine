@@ -94,10 +94,17 @@ func (r *recordRules) aGroup(t *testing.T, account string) *madeRow {
 // places puts somebody into an account, and into these of its groups.
 func (r *recordRules) places(t *testing.T, account, user string, as auth.AccountRole, more ...*madeRow) {
 	t.Helper()
-	for _, group := range append([]string{groups.AccountGroupID(account)}, shortIdsOf(more)...) {
+	into, named := shortIdsOf(more), as
+	if r.in[account][user] != as { // else the account has taken them in already
+		into = append([]string{groups.AccountGroupID(account)}, into...)
+	}
+	if as == auth.AccountOwner { // the account names its owner, and no membership does
+		named = auth.AccountDeveloper
+	}
+	for _, group := range into {
 		r.add(t, membershipKind, group+"-"+memqlengine.BareShortId(user), map[string]any{
 			"groupId": groupKind + ":" + group, "userId": user, "accountId": clientAccount + ":" + account, "ownerUserId": "",
-			"origin": "added", "status": "active", "organizationRole": string(as), "allowedApps": []any{anApp},
+			"origin": "added", "status": "active", "organizationRole": string(named), "allowedApps": []any{anApp},
 		})
 	}
 	if r.in[account] == nil {
@@ -158,7 +165,8 @@ func (r *recordRules) about(s *aSubject, kind string) string {
 // that nobody holds stands below everybody who asks, so that only the right to change it
 // is between them and it, and another above a developer. And whoever asks is denied
 // something. The owner asks once more with their badge, at the terminal of a viewer and at
-// an administrator's.
+// an administrator's. Where the organization has an owner of its own, calls are about that person
+// too and about an administrator of the organization, and both are in that group as well.
 func (r *recordRules) arrange(t *testing.T) {
 	t.Helper()
 	r.filesNothing(t)
@@ -169,7 +177,9 @@ func (r *recordRules) arrange(t *testing.T) {
 	ours, colleague := r.aGroup(t, primaryAccount), r.someone(t, "writer")
 	r.places(t, primaryAccount, asks.user, auth.AccountMember, ours)
 	r.places(t, primaryAccount, colleague.user, auth.AccountMember, ours)
+	called := asks.as
 	*asks = *r.connect(t, asks.role, asks.user) // whoever is put into an account acts in it from the next sign-in on
+	asks.as = called
 
 	for _, leaves := range []*rulePerson{colleague, r.others[0]} { // one below an administrator and one above
 		r.change(t, leaves.user, map[string]any{"deletionScheduledAt": aTime, "signInPolicy": identity.SignInPolicyPasskeyOnly})
@@ -224,7 +234,16 @@ func (r *recordRules) arrange(t *testing.T) {
 			clientAccount: clientAccount + ":" + one.account, groupKind: one.group.id,
 		}})
 	}
-	for _, p := range append([]*rulePerson{r.owner}, r.others...) {
+	alsoAbout := append([]*rulePerson{r.owner}, r.others...)
+	for _, p := range r.askers {
+		if r.ownsIt(p.user) {
+			manager := r.someone(t, "writer")
+			r.places(t, primaryAccount, manager.user, auth.AccountAdmin, ours)
+			r.places(t, primaryAccount, p.user, auth.AccountOwner, ours)
+			alsoAbout = append(alsoAbout, p, manager)
+		}
+	}
+	for _, p := range alsoAbout {
 		r.subjects = append(r.subjects, &aSubject{rulePerson: p, rows: map[string]string{
 			clientAccount: clientAccount + ":" + primaryAccount, groupKind: ours.id, attachmentKind: r.add(t, attachmentKind, "", map[string]any{"uploadedBy": p.user}).id,
 		}})
@@ -267,8 +286,8 @@ func (r *recordRules) arrange(t *testing.T) {
 func (r *recordRules) filesNothing(t *testing.T) {
 	t.Helper()
 	for _, statement := range []string{
-		`CREATE FUNCTION stays_unmarked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$`,
-		`CREATE TRIGGER stays_unmarked BEFORE UPDATE ON account_follow_tasks FOR EACH ROW EXECUTE FUNCTION stays_unmarked()`,
+		`CREATE OR REPLACE FUNCTION stays_unmarked() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$`,
+		`CREATE OR REPLACE TRIGGER stays_unmarked BEFORE UPDATE ON account_follow_tasks FOR EACH ROW EXECUTE FUNCTION stays_unmarked()`,
 	} {
 		_, err := r.db.ExecContext(context.Background(), statement)
 		require.NoError(t, err)
@@ -301,12 +320,24 @@ func (r *recordRules) filesPlaces(t *testing.T) {
 }
 
 // place is how high somebody stands in an account: by the role that it gave them, and in
-// the instance's own by the role that they have here if they look after the instance.
+// the instance's own by the role that they have here if they look after the instance. Where
+// that account has an owner of its own, the instance's owner alone stands in it without a
+// role that it gave them, as high as its owner.
 func (r *recordRules) place(user, account string) int {
-	if is := r.rankOf(user); account == primaryAccount && is >= r.ranks["admin"] {
+	switch is := r.rankOf(user); {
+	case account != primaryAccount:
+	case !r.apart && is >= r.ranks["admin"]:
 		return is
+	case r.apart && user == r.owner.user:
+		return auth.AccountRoleRank(auth.AccountOwner)
 	}
 	return auth.AccountRoleRank(r.in[account][user])
+}
+
+// isIn says whether an account has somebody among its people. Where the instance has one owner for
+// everything, whoever looks after it is in its own account by their role, and is not listed there.
+func (r *recordRules) isIn(user, account string) bool {
+	return r.in[account][user] != "" || r.apart && account == primaryAccount && r.place(user, account) > 0
 }
 
 // rankOf is how high somebody stands here, by the role on their row.
@@ -318,11 +349,20 @@ func (r *recordRules) rankOf(user string) int {
 // the managers that it has, and of a client's account the owner of the instance too. With
 // a badge they stand in it no higher than the terminal's role does.
 func (r *recordRules) manages(p *rulePerson, account string) bool {
-	stands := r.place(p.user, account)
+	return p.role == "owner" || r.stands(p, account) >= auth.AccountRoleRank(auth.AccountAdmin)
+}
+
+// stands is how high somebody stands in an account while they ask, with a badge or without.
+func (r *recordRules) stands(p *rulePerson, account string) int {
 	if p.badge {
-		stands = min(stands, r.ranks[p.role])
+		return min(r.place(p.user, account), r.ranks[p.role])
 	}
-	return p.role == "owner" || stands >= auth.AccountRoleRank(auth.AccountAdmin)
+	return r.place(p.user, account)
+}
+
+// ownsIt says whether somebody owns the organization and not the instance.
+func (r *recordRules) ownsIt(user string) bool {
+	return r.in[primaryAccount][user] == auth.AccountOwner
 }
 
 // ofAClient is the client's account that somebody is in, if they are in one.
@@ -338,17 +378,18 @@ func (r *recordRules) ofAClient(user string) string {
 // decides says whether somebody holds a right over other people, here or in an account.
 func (r *recordRules) decides(p *rulePerson) bool {
 	client := r.ofAClient(p.user)
-	return r.holds[p.role+"/read/principal"] || client != "" && r.manages(p, client)
+	return r.holds[p.role+"/read/principal"] || client != "" && r.manages(p, client) || r.ownsIt(p.user)
 }
 
 // knows says whether somebody may be told who a person is by a call that has a rule of
 // its own for that: whoever reads people here, and whoever manages a client's account of
 // its people and of those who look after the instance, whom it may let in. The people of
-// a client's account are known to its managers and to the owner of the instance alone.
+// a client's account are known to its managers and to the owner of the instance alone, and
+// to an owner of the organization, who may let in anybody.
 func (r *recordRules) knows(p *rulePerson, user string) bool {
 	theirs := r.ofAClient(user)
 	switch client := r.ofAClient(p.user); {
-	case p.user == user, p.role == "owner":
+	case p.user == user, p.role == "owner", r.ownsIt(p.user):
 		return true
 	case client != "":
 		return r.manages(p, client) && (theirs == client || r.rankOf(user) >= r.ranks["admin"])
@@ -359,13 +400,14 @@ func (r *recordRules) knows(p *rulePerson, user string) bool {
 // stranger is the person, the group or the client's account that a statement asks about
 // although it is not this person's to know of, if there is one: somebody who stands above
 // them or whom they do not know, and a group and an account that they are neither in nor
-// decide about.
+// decide about. Nobody stands above an owner of the organization, and what answers one at all
+// goes by that (answersWithTwoOwners).
 func (r *recordRules) stranger(p *rulePerson, statement string) string {
 	names := func(id string) bool { return strings.Contains(statement, `"`+id+`"`) }
 	for _, s := range r.subjects {
 		account := memqlengine.BareShortId(r.about(s, clientAccount))
 		switch {
-		case s.user != p.user && names(s.user) && (!r.knows(p, s.user) || r.rankOf(s.user) > r.ranks[p.role]):
+		case s.user != p.user && names(s.user) && (!r.knows(p, s.user) || r.rankOf(s.user) > r.ranks[p.role] && !r.ownsIt(p.user)):
 			return s.user
 		case r.manages(p, account), r.place(p.user, account) > 0:
 		case names(r.about(s, groupKind)):
@@ -396,7 +438,7 @@ func (r *recordRules) toldBesides(p *rulePerson, row *madeRow) []string {
 	case row.kind.Name == invitationKind && account != "" && r.manages(p, account):
 		fields = []string{"inviteeEmail"}
 	}
-	moves := r.holds[p.role+"/execute/app:accounts/move"] && row.kind.AccountScoped() && (account == "" || account == primaryAccount)
+	moves := row.kind.AccountScoped() && (account == "" || account == primaryAccount) && r.filesIn(p, account)
 	if card := row.kind.DisplayCard; moves && card != nil {
 		fields = append(fields, card.Primary, card.Secondary, card.Tertiary, card.Status, personField(row.kind))
 	}

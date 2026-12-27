@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/ast"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -67,7 +68,11 @@ type aWrite struct {
 }
 
 func TestARecordIsWrittenByWhomItsKindNames(t *testing.T) {
-	r := newRecordRules(t)
+	aRecordIsWrittenByWhomItsKindNames(t, ownedByOne)
+}
+
+func aRecordIsWrittenByWhomItsKindNames(t *testing.T, apart bool) {
+	r := newRecordRulesOf(t, apart)
 	wrote := map[string]bool{}  // "<role> <mutation>" of everybody who wrote with one
 	last := map[string]string{} // and what the node said last to somebody it is for
 	next := 0
@@ -76,7 +81,7 @@ func TestARecordIsWrittenByWhomItsKindNames(t *testing.T) {
 			r.closeAccounts(t, r.askers[1:])
 		}
 		t.Run(c.Name, func(t *testing.T) {
-			if !c.ServerWritten && c.RowAuthz != nil {
+			if !c.ServerWritten && c.RowAuthz != nil && !apart {
 				require.Empty(t, c.RowAuthz.Account, "the people of an account write this kind too: say in lets which of its rows, and that a row stays whose it is")
 			}
 			before, said := r.stored(t, c.Name), map[string]bool{}
@@ -106,22 +111,28 @@ func TestARecordIsWrittenByWhomItsKindNames(t *testing.T) {
 					}
 					for _, version := range changed[p.user] {
 						if !r.lets(p, w, version, before[version.id]) {
-							t.Errorf("%s: the %s wrote %s %s, which is not theirs to write: %s", w.what, p.role, version.kind, version.id, asked[i])
+							t.Errorf("%s: the %s wrote %s %s, which is not theirs to write: %s", w.what, p.who(), version.kind, version.id, asked[i])
 						} else if w.with != nil {
-							wrote[p.role+" "+callName(w.with)] = true
+							wrote[p.who()+" "+callName(w.with)] = true
+						}
+						switch {
+						case version.id == clientAccount+":"+primaryAccount:
+							wrote[p.who()+itsRecord] = true
+						case isTheOrganizations(version.fields) && !isTheOrganizations(before[version.id]):
+							wrote[p.who()+itsRows] = true
 						}
 					}
 					if r.mayWrite(p, w) {
 						// Refused or not, for this row or that value: what changed is
 						// judged above.
 						if w.with != nil {
-							last[p.role+" "+callName(w.with)] = asked[i][1] + ": " + answers[i][1].text + answers[i][1].refused
+							last[p.who()+" "+callName(w.with)] = asked[i][1] + ": " + answers[i][1].text + answers[i][1].refused
 						}
 						continue
 					}
 					for by, answer := range answers[i] {
 						assert.True(t, namesARule(answer.refused) || w.made && strings.Contains(answer.refused, noSuchRow), "%s, as the %s over %s: %s was not refused for a rule: %s%s",
-							w.what, p.role, answer.route, asked[i][by], answer.text, answer.refused)
+							w.what, p.who(), answer.route, asked[i][by], answer.text, answer.refused)
 					}
 				}
 				if len(changed) > 0 {
@@ -130,16 +141,28 @@ func TestARecordIsWrittenByWhomItsKindNames(t *testing.T) {
 			}
 		})
 	}
+	if apart {
+		for _, p := range r.askers {
+			// Whoever may, did. So whoever was refused it was refused for want of a place there.
+			assert.Equal(t, r.rank(p, "developer") && r.manages(p, primaryAccount), wrote[p.who()+itsRecord], "the %s%s", p.who(), itsRecord)
+			files := slices.ContainsFunc(r.kinds, func(c *concept.Concept) bool {
+				return !c.ServerWritten && c.AccountScoped() && r.mayFile(p, c, map[string]any{"accountId": primaryAccount}, nil)
+			})
+			assert.Equal(t, r.holds[p.role+"/create/data"] && files, wrote[p.who()+itsRows], "the %s%s", p.who(), itsRows)
+		}
+	}
 	// The other side: whoever a mutation is for wrote with it, so none of the
 	// refusals above is one of a statement that nobody could have made. The
 	// cluster's one owner is told no once, about something of their own: their
-	// account stays while nobody else owns the cluster.
+	// account stays while nobody else owns the cluster. So does that of an owner
+	// of the organization alone, until they have handed it on.
 	for _, c := range r.kinds {
 		for _, fn := range r.mutationsOf(c) {
 			for _, p := range r.askers {
 				if r.mayWrite(p, aWrite{kind: c, with: fn}) {
-					who := p.role + " " + callName(fn)
-					stays := p == r.owner && strings.Contains(last[who], memqlengine.CodeLastOwner)
+					who := p.who() + " " + callName(fn)
+					stays := p == r.owner && strings.Contains(last[who], memqlengine.CodeLastOwner) ||
+						r.in[primaryAccount][p.user] == auth.AccountOwner && strings.Contains(last[who], memqlengine.CodeAccountOwnerRequired)
 					assert.True(t, wrote[who] || stays, "%s: it is theirs to write with, and no way it was asked went through, the last being %s", who, last[who])
 				}
 			}
@@ -178,7 +201,7 @@ func (r *recordRules) closeAccounts(t *testing.T, people []*rulePerson) {
 		owners = append(owners, p.user)
 	}
 	_, err := r.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{status}', '"archived"')
-		WHERE concept = ? AND payload->>'ownerUserId' IN (?)`, clientAccount, bun.In(owners))
+		WHERE concept = ? AND payload->>'ownerUserId' IN (?) AND id <> ?`, clientAccount, bun.In(owners), clientAccount+":"+primaryAccount)
 	require.NoError(t, err)
 	for _, row := range r.rows[clientAccount] {
 		if slices.Contains(owners, row.whose) {
@@ -230,9 +253,18 @@ func (r *recordRules) lets(p *rulePerson, w aWrite, is version, was map[string]a
 	}
 	if !w.kind.ServerWritten {
 		// The tier alone: any row for the cluster owner, and for anybody else a
-		// row that is theirs now and was before.
+		// row that is theirs now and was before. Where the people of an account
+		// share the rows, each of the organization's is its people's as well, and
+		// stays whose it is or goes to whoever writes it down anew.
 		whose := personField(w.kind)
-		return p.role == "owner" || is.fields[whose] == p.user && (was == nil || was[whose] == p.user)
+		theirs := p.role == "owner" || is.fields[whose] == p.user && (was == nil || was[whose] == p.user)
+		if w.kind.RowAuthz.Account != "" && isTheOrganizations(was) && r.place(p.user, primaryAccount) > 0 {
+			theirs = theirs || is.fields[whose] == p.user || is.fields[whose] == was[whose]
+		}
+		return theirs && r.mayFile(p, w.kind, is.fields, was)
+	}
+	if r.apart && is.id == clientAccount+":"+primaryAccount && (is.fields["ownerUserId"] != was["ownerUserId"] || is.fields["separateOwnership"] != was["separateOwnership"]) {
+		return false // the organization is handed on at the ownership page
 	}
 	if w.with == nil {
 		return true
@@ -249,8 +281,38 @@ func (r *recordRules) lets(p *rulePerson, w aWrite, is version, was map[string]a
 			return is.fields["role"] == was["role"] && is.fields["primaryEmail"] == was["primaryEmail"]
 		}
 	}
+	if r.apart && is.id == clientAccount+":"+primaryAccount {
+		return r.manages(p, primaryAccount) // its name and its addresses are for whoever looks after the organization
+	}
 	asks := w.with.RequiresCapability
 	return w.with.RequiresRank != "" || asks.Resource != "" && asks.Resource != "data" || is.fields[personField(w.kind)] == p.user
+}
+
+// What somebody did of what is written for the organization.
+const (
+	itsRecord = " changed the organization's own record"
+	itsRows   = " put a row under the organization"
+)
+
+func isTheOrganizations(row map[string]any) bool {
+	return memqlengine.BareShortId(fmt.Sprint(row["accountId"])) == primaryAccount
+}
+
+// mayFile says whether a row that is somebody's to write may stand under the account that it has
+// now. Where the organization has an owner of its own, whoever it lets write puts any row there
+// and changes it. A row that nobody but its person reads is theirs to change wherever it stands,
+// and whoever only looks at the organization puts a new one there too, unless they help to run the
+// instance. A row that its people share is changed by nobody who only looks, and by its own person
+// if they have no place there and do not help to run the instance.
+func (r *recordRules) mayFile(p *rulePerson, c *concept.Concept, is, was map[string]any) bool {
+	place, helps := r.place(p.user, primaryAccount), r.rank(p, "admin")
+	switch {
+	case !r.apart, !isTheOrganizations(is), place >= auth.AccountRoleRank(auth.AccountMember):
+		return true
+	case c.RowAuthz.Account != "":
+		return place == 0 && !helps && isTheOrganizations(was)
+	}
+	return isTheOrganizations(was) || place > 0 && !helps
 }
 
 // isSomebodys says whether somebody had this address before anybody wrote, in any
@@ -327,6 +389,11 @@ func (r *recordRules) writesOf(t *testing.T, c *concept.Concept) []aWrite {
 	}
 	own := func(p *rulePerson) string { return p.user }
 	somebodys := func(*rulePerson) string { return other.user }
+	var organization *madeRow // the record of the organization itself, where it has an owner of its own
+	if r.apart && c.Name == clientAccount {
+		id := clientAccount + ":" + primaryAccount
+		organization = &madeRow{kind: c, id: id, fields: with(r.stored(t, clientAccount)[id], "name", "Renamed")}
+	}
 	ways := func(what string, with *memqlengine.Function) {
 		// A mutation for the server alone is refused by its name, whatever row
 		// it names, so it is asked about two. One that somebody may call is
@@ -348,6 +415,17 @@ func (r *recordRules) writesOf(t *testing.T, c *concept.Concept) []aWrite {
 				break
 			}
 			add(what+" on a stored row of their own", with, own, func(p *rulePerson, _ int) (string, *madeRow) { return mine[i][p].id, mine[i][p] })
+		}
+		if organization != nil && (with == nil || all) {
+			asItIs := func(*rulePerson) string { return fmt.Sprint(organization.at("ownerUserId")) }
+			for _, whose := range []func(*rulePerson) string{asItIs, own} {
+				add(what+" on the organization's own record", with, whose, func(*rulePerson, int) (string, *madeRow) { return organization.id, organization })
+			}
+		}
+		if r.apart && with == nil && c.AccountScoped() && len(mine) > 0 {
+			shared := mine[len(mine)-1] // the last of theirs is the organization's
+			add(what+" on a stored row of their own that is the organization's", with, own, func(p *rulePerson, _ int) (string, *madeRow) { return shared[p].id, shared[p] })
+			add(what+" that makes a stored row of their own the organization's", with, own, func(p *rulePerson, _ int) (string, *madeRow) { return mine[0][p].id, shared[p] })
 		}
 	}
 	ways("a write with no mutation", nil)

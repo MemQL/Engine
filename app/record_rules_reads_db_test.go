@@ -83,7 +83,11 @@ var around = []string{
 var whatOneSignsInWith = regexp.MustCompile(`(?i)(token|code|key|binding)hash$`)
 
 func TestARecordIsReadByWhomItsKindNames(t *testing.T) {
-	r := newRecordRules(t)
+	aRecordIsReadByWhomItsKindNames(t, ownedByOne)
+}
+
+func aRecordIsReadByWhomItsKindNames(t *testing.T, apart bool) {
+	r := newRecordRulesOf(t, apart)
 	r.takeStock(t)
 	saw := newTally() // what showed somebody something
 	for _, c := range r.kinds {
@@ -103,8 +107,8 @@ func TestARecordIsReadByWhomItsKindNames(t *testing.T) {
 						saw.note("who made a row of " + c.Name)
 					}
 				}
-				if slices.Index(r.askers, p) >= len(r.everyone()) {
-					return // another name of a role that asks the rest
+				if r.anotherAsks(p, c) {
+					return // the whole kind is what they ask for
 				}
 				for _, form := range forms {
 					if r.judgeForm(t, p, form, r.ask(t, p, form.over(c.Name, some)), some) {
@@ -173,7 +177,7 @@ func TestARecordIsReadByWhomItsKindNames(t *testing.T) {
 		}
 		for _, p := range r.askers {
 			if r.mayCall(p, fn) {
-				saw.want(t, name+" as the "+p.role)
+				saw.want(t, name+" as the "+p.who())
 			}
 		}
 	}
@@ -241,7 +245,7 @@ func (r *recordRules) askedWith(t *testing.T, fn *memqlengine.Function, at int, 
 	r.everybody(func(p *rulePerson) {
 		if !r.mayCall(p, fn) {
 			got := r.ask(t, p, callFor(fn, some[0]))
-			assert.True(t, namesARule(got.refused), "%s, as the %s over %s: %s was not refused for a rule: %s%s", name, p.role, got.route, got.statement, got.text, got.refused)
+			assert.True(t, namesARule(got.refused), "%s, as the %s over %s: %s was not refused for a rule: %s%s", name, p.who(), got.route, got.statement, got.text, got.refused)
 			return
 		}
 		about, showed := some[0], false
@@ -255,11 +259,11 @@ func (r *recordRules) askedWith(t *testing.T, fn *memqlengine.Function, at int, 
 		}
 		if showed {
 			saw.note(name)
-			saw.note(name + " as the " + p.role)
+			saw.note(name + " as the " + p.who())
 		}
 		for _, statement := range withoutAnId(fn, about) {
 			got := r.ask(t, p, statement)
-			assert.True(t, len(r.shown(t, got, fn)) == 0 && aCount(got) == 0, "%s, as the %s over %s: %s: without an id it finds nothing: %.300s", name, p.role, got.route, got.statement, got.text)
+			assert.True(t, len(r.shown(t, got, fn)) == 0 && aCount(got) == 0, "%s, as the %s over %s: %s: without an id it finds nothing: %.300s", name, p.who(), got.route, got.statement, got.text)
 		}
 	})
 	for _, statement := range withoutAnId(fn, some[0]) {
@@ -287,11 +291,14 @@ func (r *recordRules) askedWith(t *testing.T, fn *memqlengine.Function, at int, 
 			// Refused for the rule, or as a statement where the query has such
 			// a directive of its own.
 			got := r.ask(t, p, wrapped)
-			assert.NotEmpty(t, got.refused, "%s, as the %s over %s: %s: %s", name, p.role, got.route, got.statement, got.text)
+			assert.NotEmpty(t, got.refused, "%s, as the %s over %s: %s: %s", name, p.who(), got.route, got.statement, got.text)
 			return
 		}
 		for _, statement := range found {
 			ask(p, rows[statement])
+		}
+		if len(found) > 0 && !slices.ContainsFunc(found, func(statement string) bool { return !r.closed(p, rows[statement]) }) {
+			saw.note(name + " as the " + p.who()) // all that it finds is the organization's, and none of it theirs to see
 		}
 		got := r.ask(t, p, wrapped)
 		shown := r.judge(t, p, name+", called with more around it", fn, got, nil)
@@ -312,7 +319,7 @@ func showsWhatItAsksFor(t *testing.T, p *rulePerson, fn *memqlengine.Function, a
 		}
 	}
 	slices.Sort(others)
-	assert.Empty(t, others, "%s, as the %s over %s: %s shows rows that it does not ask for", callName(fn), p.role, got.route, got.statement)
+	assert.Empty(t, others, "%s, as the %s over %s: %s shows rows that it does not ask for", callName(fn), p.who(), got.route, got.statement)
 }
 
 // inTurn is the sample rows, then the others that the query may show the
@@ -438,7 +445,7 @@ func (r *recordRules) judgeForm(t *testing.T, p *rulePerson, form aForm, got ask
 		told := func(row *madeRow) bool { return r.toldWhoMade(p, row) }
 		shown := r.judge(t, p, form.name, nil, got, slices.DeleteFunc(slices.Clone(some), func(row *madeRow) bool { return !told(row) }))
 		for row := range shown {
-			assert.True(t, told(row), "%s: the %s, who is not told who made %s, found it by that over %s: %s", form.name, p.role, row.id, got.route, got.statement)
+			assert.True(t, told(row), "%s: the %s, who is not told who made %s, found it by that over %s: %s", form.name, p.who(), row.id, got.route, got.statement)
 		}
 		return len(shown) > 0
 	case theNumber:
@@ -448,7 +455,7 @@ func (r *recordRules) judgeForm(t *testing.T, p *rulePerson, form aForm, got ask
 				want++
 			}
 		}
-		assert.EqualValues(t, want, aCount(got), "%s, as the %s over %s: %s: %s%s", form.name, p.role, got.route, got.statement, got.text, got.refused)
+		assert.EqualValues(t, want, aCount(got), "%s, as the %s over %s: %s: %s%s", form.name, p.who(), got.route, got.statement, got.text, got.refused)
 		return want > 0
 	}
 	return len(r.judge(t, p, form.name, nil, got, nil)) > 0
@@ -479,7 +486,7 @@ func (r *recordRules) judge(t *testing.T, p *rulePerson, what string, with *memq
 	}
 	for row, fields := range shown {
 		theirs := r.reads(p, row)
-		byQuery := !theirs && with != nil && row.kind.Name == with.BoundConcept && r.leftToItsGate(with)
+		byQuery := !theirs && with != nil && row.kind.Name == with.BoundConcept && r.leftToItsGate(with) && !r.closed(p, row)
 		var besides []string
 		if !theirs && !byQuery && with != nil && with.FunctionKind != "query" {
 			besides = r.toldBesides(p, row)

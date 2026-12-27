@@ -115,6 +115,8 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 			return "the instance is handed on at the ownership page"
 		case p.role == "owner":
 			return ""
+		case one.id != p.user && r.ownsIt(one.id):
+			return "whoever owns the organization is looked after by the owner of the instance alone"
 		case one.id == p.user && r.ranks[text(is, "role")] > r.ranks[text(was, "role")]:
 			return "nobody raises themselves"
 		case one.id != p.user && !r.above(p, r.ranks[text(was, "role")], r.ranks[text(is, "role")]):
@@ -126,7 +128,7 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 		switch {
 		case was == nil:
 			return "nobody is signed in this way"
-		case person(was, "userId") != p.user && p.role != "owner" && !r.above(p, r.rankOf(person(was, "userId"))):
+		case person(was, "userId") != p.user && p.role != "owner" && (r.ownsIt(person(was, "userId")) || !r.above(p, r.rankOf(person(was, "userId")))):
 			return "that is the session of somebody who is not below them"
 		}
 		return ""
@@ -141,6 +143,9 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 			switch field {
 			case "accessRevision": // it says that something else has changed
 				theirs = r.manages(p, account) || r.place(p.user, account) > 0 || r.rank(p, "developer")
+				if r.apart && account == primaryAccount { // which their own place there may be too, whatever it gives them
+					theirs = r.manages(p, account) || slices.ContainsFunc(all, func(one change) bool { return one.kind == membershipKind && person(one.is, "userId") == p.user })
+				}
 			case "ownerUserId":
 				theirs = p.role == "owner" || person(was, field) == p.user
 				if account == primaryAccount { // its first change says whose it is, and it is handed on elsewhere
@@ -178,17 +183,30 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 		})) {
 			return "how somebody came to a place is said anew only of an owner whose account goes to somebody else"
 		}
-		mine := r.place(p.user, account)
-		comes := text(is, "status") == "active" && text(was, "status") != "active" && r.place(user, account) == 0
+		mine, theirs := r.place(p.user, account), r.place(user, account)
+		comes := text(is, "status") == "active" && text(was, "status") != "active" && theirs == 0
+		if r.apart && account == primaryAccount { // which goes by the place that it gave somebody, and has whoever came with a role in it already
+			theirs = auth.AccountRoleRank(r.in[account][user])
+			comes = text(is, "status") == "active" && theirs == 0 && (was == nil || len(differ(was, is, "ownerUserId")) > 0)
+		}
+		itself := memqlengine.BareShortId(text(is, "groupId")) == groups.AccountGroupID(account)
 		switch {
-		case comes && memqlengine.BareShortId(text(is, "groupId")) != groups.AccountGroupID(account):
+		case comes && !itself:
 			return "a group is for the people of its account"
+		case account == primaryAccount && r.ownsIt(user) && itself && after != before:
+			return "whoever owns the organization has no other place in it"
 		case p.role == "owner", r.handsOn(p, account, user, all):
 			return ""
+		case r.apart && decides && after == 0 && slices.ContainsFunc(all, func(one change) bool {
+			return one.kind == groupKind && one.is["kind"] == "custom" && one.is["status"] == "archived" && memqlengine.BareShortId(one.id) == memqlengine.BareShortId(text(is, "groupId"))
+		}):
+			return "" // whoever looks after an account closes its groups, whoever is in one
 		case user == p.user && after > max(before, mine):
 			return "nobody raises themselves"
-		case user != p.user && (!decides || max(before, r.place(user, account)) >= mine || after >= mine):
+		case user != p.user && (!decides || max(before, theirs) >= mine || after >= mine):
 			return "that place is not below theirs"
+		case comes && account == primaryAccount && r.ownsIt(p.user):
+			return "" // they take in whom they want
 		case comes && (account == primaryAccount || r.rankOf(user) < r.ranks["admin"]):
 			return "somebody new comes into that account by an invitation"
 		}
@@ -206,7 +224,7 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 				return "nobody becomes the owner of an account this way"
 			case !r.manages(p, account):
 				return "they do not manage that account"
-			case p.role != "owner" && as >= r.place(p.user, account) && account != primaryAccount:
+			case p.role != "owner" && as >= r.place(p.user, account) && (account != primaryAccount || r.apart):
 				return "that place is not below theirs"
 			case account != primaryAccount && text(is, "inviteeRole") != "viewer":
 				return "a client's person only looks here"
@@ -249,6 +267,11 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 		switch text(is, "subjectKind") {
 		case "group":
 			account = memqlengine.BareShortId(fmt.Sprint(r.held[groupKind+":"+subject].at("accountId")))
+			if text(is, "effect") == "deny" && is["active"] == true && p.role != "owner" && slices.ContainsFunc(r.rows[membershipKind], func(row *madeRow) bool {
+				return row.at("groupId") == groupKind+":"+subject && r.ownsIt(fmt.Sprint(row.at("userId")))
+			}) {
+				return "only the owner of the instance denies anything to a group that has the owner of the organization in it"
+			}
 		default:
 			account = r.ofAClient(r.behind(subject))
 			if r.behind(subject) == p.user {
@@ -257,6 +280,12 @@ func (r *recordRules) notTheirs(p *rulePerson, fn *memqlengine.Function, one cha
 			if r.rankOf(r.behind(subject)) > r.ranks[p.role] {
 				return "that is for somebody above them"
 			}
+			if place := auth.AccountRoleRank(r.in[primaryAccount][r.behind(subject)]); r.apart && place > 0 && p.role != "owner" && place >= r.stands(p, primaryAccount) {
+				return "that is for somebody who is not below them in the organization"
+			}
+		}
+		if r.apart && account == primaryAccount && !r.manages(p, account) {
+			return "that is for a group of the organization, which they do not manage"
 		}
 		switch {
 		case r.in[account] != nil && account != primaryAccount && !r.manages(p, account), !r.rank(p, "admin"):
@@ -306,7 +335,9 @@ func (r *recordRules) notTheirsBeside(p *rulePerson, one change, all []change) s
 			if line != nil && r.behind(fmt.Sprint(line["user_id"])) != p.user {
 				return "the account that somebody else acts in"
 			}
-			if account, _ := one.is["account_id"].(string); account != "" && r.place(p.user, memqlengine.BareShortId(account)) == 0 {
+			// Whoever helps to run the instance acts in its own account, also without a place there.
+			if account, _ := one.is["account_id"].(string); account != "" && r.place(p.user, memqlengine.BareShortId(account)) == 0 &&
+				!(r.apart && memqlengine.BareShortId(account) == primaryAccount && r.rankOf(p.user) >= r.ranks["admin"]) {
 				return "they have no place in the account that they act in now"
 			}
 		case "account_notice":
@@ -322,7 +353,7 @@ func (r *recordRules) notTheirsBeside(p *rulePerson, one change, all []change) s
 				return "they have moved no row that others follow"
 			}
 		case "account_assignment_conflict", "account_row_moves":
-			if !r.rank(p, "developer") {
+			if !r.rank(p, "developer") || r.apart && !r.filesIn(p, "") {
 				return "they do not file rows under accounts"
 			}
 			for at, by := range map[string]string{"moved_at": "moved_by", "left_out_at": "left_out_by"} {
@@ -361,11 +392,12 @@ func (r *recordRules) handsOn(p *rulePerson, account, user string, all []change)
 
 // filesIn says whether somebody handles the rows of an account all at once: of the
 // instance's own and of none whoever may move rows here, and of a client's its owner and
-// its developers.
+// its developers. Where the instance's own has an owner of its own, they need a higher place
+// in it than a viewer's too.
 func (r *recordRules) filesIn(p *rulePerson, account string) bool {
 	account = memqlengine.BareShortId(account)
 	if account == "" || account == primaryAccount {
-		return r.holds[p.role+"/execute/app:accounts/move"]
+		return r.holds[p.role+"/execute/app:accounts/move"] && (!r.apart || r.stands(p, primaryAccount) >= auth.AccountRoleRank(auth.AccountMember))
 	}
 	return r.place(p.user, account) >= auth.AccountRoleRank(auth.AccountDeveloper)
 }

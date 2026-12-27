@@ -66,7 +66,11 @@ func twoReplicaEngines(t *testing.T) (*MemQLEngine, *MemQLEngine, *bun.DB, *bun.
 		require.NoError(t, bootPrivateEngine(e, memorynodes.DefaultRegistry()))
 		return e
 	}
-	return engine(db), engine(other), db, other, clusterOwnerCtx("replica-owner")
+	a, b := engine(db), engine(other)
+	if castHasTwoOwners {
+		castsWithTwoOwners = append(castsWithTwoOwners, a)
+	}
+	return a, b, db, other, clusterOwnerCtx("replica-owner")
 }
 
 // THE ACCOUNT FIXTURES the account and client-boundary tests share, over the two
@@ -99,6 +103,7 @@ func boundaryFixture(t *testing.T) (*MemQLEngine, *MemQLEngine, string) {
 	t.Helper()
 	e, other, revision := hierarchyOnTwoEngines(t)
 	seedSelfAccount(t, e, "primary-owner")
+	seedCastOwner(t, e)
 	return e, other, revision
 }
 

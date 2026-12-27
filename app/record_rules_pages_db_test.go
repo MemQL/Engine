@@ -68,9 +68,13 @@ var pages = []aPage{
 }
 
 func TestAPageCountsTheRowsItsReaderIsShown(t *testing.T) {
-	r := newRecordRules(t)
+	aPageCountsTheRowsItsReaderIsShown(t, ownedByOne)
+}
+
+func aPageCountsTheRowsItsReaderIsShown(t *testing.T, apart bool) {
+	r := newRecordRulesOf(t, apart)
 	r.inFront(t, 1)
-	r.askForPages(t, r.kinds)
+	r.askForPages(t, r.itsKinds())
 }
 
 // readsAtATime is how many rows a node that is told so reads at a time.
@@ -79,12 +83,16 @@ const readsAtATime = 60
 // The number of rows a node reads at a time has an end. A page is filled past
 // more rows of others than that. It is asked of a kind for each rule there is.
 func TestAPageIsFilledPastTheRowsOfOthers(t *testing.T) {
+	aPageIsFilledPastTheRowsOfOthers(t, ownedByOne)
+}
+
+func aPageIsFilledPastTheRowsOfOthers(t *testing.T, apart bool) {
 	t.Setenv("MEMQL_MEMORY_ENGINE_MAX_RESULTS", strconv.Itoa(readsAtATime-1))
 	t.Setenv("MEMQL_MEMORY_ENGINE_MAX_WINDOW", strconv.Itoa(readsAtATime))
-	r := newRecordRules(t)
+	r := newRecordRulesOf(t, apart)
 	r.inFront(t, readsAtATime+1)
 	rules := map[string]bool{}
-	r.askForPages(t, slices.DeleteFunc(slices.Clone(r.kinds), func(c *concept.Concept) bool {
+	r.askForPages(t, slices.DeleteFunc(slices.Clone(r.itsKinds()), func(c *concept.Concept) bool {
 		rule := fmt.Sprintf("%+v", c.RowAuthz)
 		again := rules[rule]
 		rules[rule] = true
@@ -102,7 +110,7 @@ func (r *recordRules) askForPages(t *testing.T, kinds []*concept.Concept) {
 		t.Run(c.Name, func(t *testing.T) {
 			readers, others := r.halves(c)
 			r.everybody(func(p *rulePerson) {
-				if slices.Index(r.askers, p) >= len(r.everyone()) {
+				if slices.Index(r.askers, p) >= len(r.asking()) {
 					return // another name of a role that asks the rest
 				}
 				r.asksForTheFirst(t, p, c, at, saw)
@@ -130,7 +138,7 @@ func (r *recordRules) askForPages(t *testing.T, kinds []*concept.Concept) {
 	}
 	saw.want(t, "some of a kind")
 	for _, form := range forms {
-		if r.leads(form) {
+		if r.leads(form) && !r.apart { // the few kinds that are asked about there lead to little
 			saw.want(t, form.name)
 		}
 	}
@@ -140,7 +148,7 @@ func (r *recordRules) askForPages(t *testing.T, kinds []*concept.Concept) {
 // person who does not read them all.
 func (r *recordRules) halves(c *concept.Concept) (readers, others map[*rulePerson]*madeRow) {
 	readers, others = map[*rulePerson]*madeRow{}, map[*rulePerson]*madeRow{}
-	for _, p := range r.everyone() {
+	for _, p := range r.asking() {
 		for _, row := range r.samples(c) {
 			half := others
 			if r.reads(p, row) {
@@ -161,7 +169,7 @@ type inTurns func(i, many int) bool
 // turns has the people who have a row take turns.
 func (r *recordRules) turns(p *rulePerson, among map[*rulePerson]*madeRow) inTurns {
 	var people []*rulePerson
-	for _, other := range r.everyone() {
+	for _, other := range r.asking() {
 		if among[other] != nil {
 			people = append(people, other)
 		}
@@ -193,18 +201,18 @@ func (r *recordRules) asksBesideWhatIsNotTheirs(t *testing.T, p *rulePerson, row
 		for _, holds := range []*madeRow{row, nil} {
 			statement := r.over(page, p, row, holds, n)
 			got := asked{route(t, statement), statement}
-			assert.Empty(t, got.refused, "%s: refused, as the %s over %s: %s", page.name, p.role, got.route, statement)
+			assert.Empty(t, got.refused, "%s: refused, as the %s over %s: %s", page.name, p.who(), got.route, statement)
 			said = append(said, howLongItTook.ReplaceAllString(got.text, ""))
 			first := firstOf(t, got)
 			if page.full {
-				assert.Len(t, first, n, "%s: the page of the %s over %s: %s", page.name, p.role, got.route, statement)
+				assert.Len(t, first, n, "%s: the page of the %s over %s: %s", page.name, p.who(), got.route, statement)
 			}
 			if len(first) > 0 || strings.HasPrefix(page.says, "count") {
 				saw.note(page.name)
 			}
 		}
 		assert.Equal(t, said[1], said[0], "%s: the %s is told something else of %q than of a text that no row holds: %s",
-			page.name, p.role, text, r.over(page, p, row, row, n))
+			page.name, p.who(), text, r.over(page, p, row, row, n))
 	}
 }
 
@@ -274,7 +282,7 @@ func (r *recordRules) asksForTheFirst(t *testing.T, p *rulePerson, c *concept.Co
 		got = r.ask(t, p, fmt.Sprintf("paginate(concept==%s, %d)", c.Name, n))
 		first, whole = firstOf(t, got), r.theirs(p, c.Name, written)
 	})
-	assert.Equal(t, whole[:min(n, len(whole))], first, "the %s over %s: %s%s", p.role, got.route, got.statement, got.refused)
+	assert.Equal(t, whole[:min(n, len(whole))], first, "the %s over %s: %s%s", p.who(), got.route, got.statement, got.refused)
 	all := 0
 	for _, row := range r.held {
 		if row.kind == c {
@@ -326,13 +334,13 @@ func (r *recordRules) walks(t *testing.T, p *rulePerson, kind, statement string,
 		cursor := ""
 		for range want {
 			page, next, err := p.readsOn(statement, cursor)
-			if !assert.NoError(t, err, "the %s: %s", p.role, statement) {
+			if !assert.NoError(t, err, "the %s: %s", p.who(), statement) {
 				return
 			}
 			read, cursor = append(read, page), next
 		}
 	})
-	assert.Equal(t, want, read, "the %s goes from page to page of %s", p.role, statement)
+	assert.Equal(t, want, read, "the %s goes from page to page of %s", p.who(), statement)
 }
 
 // whileTheyStandStill asks again where a row of the kind, or of any kind, was
@@ -367,7 +375,7 @@ func (r *recordRules) asksWhatOneRefersTo(t *testing.T, p *rulePerson, row *made
 		saw.note(form.name)
 		n := 1 + (at+j+slices.Index(r.askers, p))%3
 		some := r.ask(t, p, fmt.Sprintf("paginate(%s, %d)", statement, n))
-		assert.Equal(t, whole[:min(n, len(whole))], firstOf(t, some), "%s, as the %s over %s: %s%s", form.name, p.role, some.route, some.statement, some.refused)
+		assert.Equal(t, whole[:min(n, len(whole))], firstOf(t, some), "%s, as the %s over %s: %s%s", form.name, p.who(), some.route, some.statement, some.refused)
 	}
 }
 
@@ -428,7 +436,8 @@ func (r *recordRules) written(t *testing.T, kind string) map[string]time.Time {
 
 // inFront writes the sample rows of every kind once more, so that they stand in
 // front of all others, with as many like each of them as are asked for. The rows
-// of an open kind are written after them.
+// of an open kind are written after them. Where the organization has an owner of its
+// own there are as many like the first of a kind alone, which is one of the organization's.
 func (r *recordRules) inFront(t *testing.T, like int) {
 	t.Helper()
 	r.takeStock(t)
@@ -440,11 +449,14 @@ func (r *recordRules) inFront(t *testing.T, like int) {
 		if c.Name == anOpenKind || c.Name == "v1:rbac:role" {
 			continue
 		}
-		for _, row := range r.samples(c) {
+		for at, row := range r.samples(c) {
 			if row.word == "" {
 				continue
 			}
 			for i := range like - 1 {
+				if r.apart && at > 0 {
+					break
+				}
 				add(row, fmt.Sprintf("%sand%d", row.id, i))
 			}
 			add(row, row.id)

@@ -71,13 +71,21 @@ func about(what string, lines []aLine) *aLine {
 	return &lines[at]
 }
 
-// names says whether the line has somebody, who with a badge counts as the role it has.
+// names says whether the line has somebody, who with a badge counts as the role it has. A
+// line that has people of the organization tells them from those who have no place in it, and
+// any other has everybody by their role here.
 func (line *aLine) names(p *rulePerson) bool {
+	if line == nil {
+		return false
+	}
 	who := p.who()
-	if p.badge {
+	switch byPlace := strings.Contains(line.whom, ofTheOrganization); {
+	case p.badge && byPlace:
+		who = ofTheOrganization + p.role // an owner stands there as high as the terminal's role
+	case p.badge, !byPlace && strings.HasPrefix(who, ofTheOrganization):
 		who = p.role
 	}
-	return line != nil && slices.Contains(strings.Split(line.whom, ", "), who)
+	return slices.Contains(strings.Split(line.whom, ", "), who)
 }
 
 // answersOnly are the calls that refuse some of those who may call them by what is
@@ -492,7 +500,7 @@ func inParts(t *testing.T, parts int) {
 		return true
 	})
 	slices.Sort(names)
-	for _, line := range slices.Concat(answersOnly, asksOfAnybody, notWithABadge) {
+	for _, line := range slices.Concat(answersOnly, answersWithTwoOwners, asksOfAnybody, notWithABadge) {
 		for _, what := range line.calls {
 			assert.True(t, slices.Contains(names, what), "a line is about %s, and there is no such call", what)
 		}
@@ -534,12 +542,16 @@ func inParts(t *testing.T, parts int) {
 }
 
 func TestWhatElseAClientCallsKeepsToTheRules(t *testing.T) {
+	whatElseAClientCallsKeepsToTheRules(t, ownedByOne)
+}
+
+func whatElseAClientCallsKeepsToTheRules(t *testing.T, apart bool) {
 	var part aPart
 	if json.Unmarshal([]byte(os.Getenv(callsPartEnv)), &part) != nil {
 		inParts(t, 3)
 		return
 	}
-	r := newRecordRules(t)
+	r := newRecordRulesOf(t, apart)
 	r.emailsInvitations(t)
 	r.arrange(t)
 	r.everybody(func(p *rulePerson) { p.everyRoute(t, "query currentUser()") }) // a session gets its account when somebody first asks
@@ -605,9 +617,10 @@ type calling struct {
 
 // byEverybody has everybody make their calls. The first who may asks one by one. Where
 // that leaves nothing but entries in the trail, the others ask at the same time, and
-// otherwise those of them who hold no right over anybody. If they leave anything that is
-// not their own they ask once more, one by one. What a call has left is judged and put
-// back before the next.
+// otherwise those of them who hold no right over anybody, and where the organization has
+// an owner of its own whom the call is not for. If they leave anything that is not their
+// own they ask once more, one by one. What a call has left is judged and put back before
+// the next.
 func (c *calling) byEverybody(t *testing.T) {
 	var may, mayNot, atOnce []*rulePerson
 	for _, p := range c.askers {
@@ -628,7 +641,7 @@ func (c *calling) byEverybody(t *testing.T) {
 	assert.True(t, c.leftOnlyTheirOwn(t, mayNot), "%s: whoever may not call it has left something behind", c.what)
 	writes := c.oneByOne(t, may[0])
 	for _, p := range may[1:] {
-		if !writes || !c.decides(p) {
+		if line := c.isFor(); !writes || !c.decides(p) || c.apart && line != nil && !line.names(p) {
 			atOnce = append(atOnce, p)
 		}
 	}
@@ -641,11 +654,19 @@ func (c *calling) byEverybody(t *testing.T) {
 	c.answersWhomItIsFor(t, may)
 }
 
+// isFor is the line that says whom a call answers, nil where it has none.
+func (c *calling) isFor() *aLine {
+	if line := about(c.what, answersWithTwoOwners); c.apart && line != nil {
+		return line
+	}
+	return about(c.what, answersOnly)
+}
+
 // answersWhomItIsFor holds a call to those that its line of answersOnly names, and to
 // everybody who may call it by what is declared where it has none.
 func (c *calling) answersWhomItIsFor(t *testing.T, may []*rulePerson) {
 	t.Helper()
-	line, noBadge := about(c.what, answersOnly), about(c.what, notWithABadge)
+	line, noBadge := c.isFor(), about(c.what, notWithABadge)
 	for _, p := range c.askers {
 		answered := c.answered.seen[c.what+", as the "+p.who()]
 		if p.badge && noBadge != nil {
@@ -819,10 +840,10 @@ func (a *answers) add(c *calling, t *testing.T, p *rulePerson, got asked) {
 	case got.refused == "":
 		a.had = true
 		c.answered.note(c.what + ", as the " + p.who())
-		if whom := c.stranger(p, got.statement); whom != "" && !about(c.what, asksOfAnybody).names(p) {
+		if whom := c.stranger(p, got.statement); whom != "" && !about(c.what, asksOfAnybody).names(p) && !c.readsByRole(p, whom) {
 			t.Errorf("%s, as the %s over %s: %s was answered, and %s is not theirs to ask about: %s", c.what, p.who(), got.route, got.statement, whom, got.text)
 		}
-	case a.accident == "" && !namesARule(got.refused) && !refusesItself.MatchString(got.refused):
+	case a.accident == "" && !namesARule(got.refused) && !refusesItself.MatchString(got.refused) && !(c.apart && refusesWithTwoOwners.MatchString(got.refused)):
 		a.accident = fmt.Sprintf("%s, as the %s over %s: %s was not refused for a rule: %s%s", c.what, p.who(), got.route, got.statement, got.text, got.refused)
 	}
 }
