@@ -579,12 +579,19 @@ func TestASaveThatFailsWritesNothing(t *testing.T) {
 func TestWithoutPlacesNobodyIsGivenPermissionsThisWay(t *testing.T) {
 	w := newTickWorld(t)
 	t.Cleanup(componentAuth.SetPlacesDecide(false))
-	for who, ctx := range map[string]context.Context{"the owner": accessCaller(w.owner, "owner"), "a member": accessCaller(w.member, "viewer")} {
-		for _, call := range []string{setCall(w.member, "letters/see"), fmt.Sprintf(`personPermissions(userId: %q)`, w.member), `permissionsOffered()`, `myPermissions()`} {
-			_, err := w.ask(ctx, call)
-			require.ErrorIs(t, err, memql.ErrNoPermissionsHere, "%s: %s", who, call)
-		}
+	calls := []string{setCall(w.member, "letters/see"), fmt.Sprintf(`personPermissions(userId: %q)`, w.member), `permissionsOffered()`}
+	for _, call := range append(calls, `myPermissions()`) {
+		_, err := w.ask(accessCaller(w.owner, "owner"), call)
+		require.ErrorIs(t, err, memql.ErrNoPermissionsHere, call)
 	}
+	// Who may call it is asked first.
+	member := accessCaller(w.member, "viewer")
+	for _, call := range calls {
+		_, err := w.ask(member, call)
+		require.ErrorContains(t, err, memql.CodeCapabilityNotHeld, call)
+	}
+	_, err := w.ask(member, `myPermissions()`)
+	require.ErrorIs(t, err, memql.ErrNoPermissionsHere)
 	// A call that no gate of a plan has seen is refused by what it calls.
 	n := New(w.eng, nil)
 	args := map[string]any{"userId": w.member, "permissions": []any{"letters/see"}}

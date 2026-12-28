@@ -231,8 +231,8 @@ func refusedAtTheGate(refusal string) bool {
 
 // refusedForARow is what a call may be refused for though its caller is told of
 // it: the row it is about is somebody else's, or is not there, or stands in a way
-// that does not allow it.
-var refusedForARow = regexp.MustCompile(`declares the owned tier|no such (user|session)|a client writes no credential of type|last_owner|account_owner_required`)
+// that does not allow it. Or it is about permissions, and places do not decide here.
+var refusedForARow = regexp.MustCompile(`declares the owned tier|no such (user|session)|a client writes no credential of type|last_owner|account_owner_required|permissions_not_used`)
 
 // WHAT ASKS NO ACCOUNT IS TOLD AS IT RUNS, whichever account a person is in. A
 // call about what belongs to the cluster asks what their role may do there. So

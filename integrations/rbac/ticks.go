@@ -190,11 +190,11 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 }
 
 func (i *Integration) handlePersonPermissionsSet(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	saver, err := componentAuth.RequirePersonSession(ctx)
+	keeper, err := i.ticks(ctx)
 	if err != nil {
 		return nil, err
 	}
-	keeper, err := i.ticks(ctx)
+	saver, err := componentAuth.RequirePersonSession(ctx)
 	if err != nil {
 		return nil, err
 	}

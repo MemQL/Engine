@@ -66,25 +66,11 @@ func refuseOlderWay(executor string) error {
 }
 
 // ErrNoPermissionsHere answers the builtins about places and ticks where those do not decide.
+// Their handlers say it, so that whoever may not call one gets the ordinary refusal.
 var ErrNoPermissionsHere = &BuiltinRefusal{
 	Status:   9, // FailedPrecondition
 	Code:     "permissions_not_used",
 	Sentence: "permissions are not given this way here",
-}
-
-// waysOfPlaces is those builtins, by their executor.
-var waysOfPlaces = map[string]bool{
-	"integration.rbac.permissionsOffered":   true,
-	"integration.rbac.personPermissions":    true,
-	"integration.rbac.personPermissionsSet": true,
-	"myPermissions":                         true,
-}
-
-func refuseWithoutPlaces(executor string) error {
-	if !auth.PlacesDecide() && waysOfPlaces[executor] {
-		return ErrNoPermissionsHere
-	}
-	return nil
 }
 
 // refuseSecondOrganization refuses a person every write of a group, a membership, a role or

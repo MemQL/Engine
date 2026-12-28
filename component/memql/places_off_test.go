@@ -3,9 +3,11 @@ package memql
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 // askedForGroups is a membership source that counts who asks, and cannot answer.
@@ -64,5 +66,29 @@ func TestWithoutPlacesNobodysMembershipsAreAskedForThem(t *testing.T) {
 	}
 	if err := failures.Err(); err != nil {
 		t.Errorf("a failed read was noted: %v", err)
+	}
+}
+
+// Where places do not decide, a builtin about them asks for its right first, as every other
+// does. Its handler says that there are none, to whoever has the right.
+func TestWithoutPlacesABuiltinAboutThemAsksForItsRightFirst(t *testing.T) {
+	t.Cleanup(auth.SetPlacesDecide(false))
+	e, _ := displayNameProbe(t)
+	e.builtinExecutorHandlers["myPermissions"] = e.myPermissionsBuiltin
+	for _, name := range []string{"permissionsOffered", "personPermissions", "personPermissionsSet"} {
+		e.builtinExecutorHandlers["integration.rbac."+name] = func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error) {
+			return nil, ErrNoPermissionsHere // as integrations/rbac does
+		}
+	}
+	for _, call := range []string{`builtin permissionsOffered()`, `builtin personPermissions(userId: "somebody")`, `builtin personPermissionsSet(userId: "somebody", permissions: [])`} {
+		for role, holds := range map[string]bool{"viewer": false, "user": false, "owner": true, "developer": true, "admin": true} {
+			_, err := e.Execute(asCaller(role), call)
+			if holds != errors.Is(err, ErrNoPermissionsHere) || !holds && (err == nil || !strings.Contains(err.Error(), CodeCapabilityNotHeld+": ")) {
+				t.Errorf("%s by a %s: %v", call, role, err)
+			}
+		}
+	}
+	if _, err := e.Execute(asCaller("viewer"), `builtin myPermissions()`); !errors.Is(err, ErrNoPermissionsHere) {
+		t.Errorf("one that asks for no right: %v", err)
 	}
 }

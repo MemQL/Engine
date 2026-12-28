@@ -623,13 +623,6 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	// an empty result would be indistinguishable from "there is nothing
 	// here", which is exactly the answer a caller who may not reach the
 	// surface should not be handed.
-	//
-	// A builtin about places says that there are none before it is asked who calls it.
-	if call, ok := plan.Root.(*BuiltinFunctionExpression); ok && call != nil {
-		if err := refuseWithoutPlaces(call.Executor); err != nil {
-			return nil, err
-		}
-	}
 	if err := e.refusePlanBelowRequiredRank(ctx, plan); err != nil {
 		return nil, err
 	}
