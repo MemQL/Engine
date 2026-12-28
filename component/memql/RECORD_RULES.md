@@ -164,6 +164,7 @@ organization has an owner of its own, as people with a role there and without on
 | a kind that the server writes, or a name in `through=` | `writtenByTheServer` in `component/memql/server_written_kinds_gate_test.go` | `TestEveryKindTheServerWritesIsOnTheList` |
 | a kind whose rows say who may do what, which nobody changes with a badge, through a program that runs for them, before their address is shown or with a credential that no longer stands | `authorityKinds` in `component/memql/authority_changes.go`, and any other kind `noAuthority` in `component/memql/authority_changes_gate_test.go` | `TestEveryKindSaysWhoMayDoWhatOrDoesNot` says "put it into authorityKinds" |
 | a builtin that changes a row of one | `authorityOperations` in `component/memql/authority_changes.go` | `TestEveryOperationThatChangesWhoMayDoWhatIsListed` says "Add it to authorityOperations, so that its caller is asked about before it does anything" |
+| a builtin that asks for no right | why it needs none: `builtinsWithoutARight` in `component/memql/builtin_rights_gate_test.go` | `TestEveryBuiltinWithoutARightSaysWhyItNeedsNone` |
 | a query about other people | who may call it, whose rows and which fields it shows: `Reads` and `Shapes` in `component/memql/rowauthztest/reads.go` | `TestEveryQueryThatDecidesWhoReadsAKindIsListed` |
 | a query that leaves it to the kind whose rows it shows | `tierDecidesTheRead` in `component/memql/rowauthz_enforce_gate_test.go` | `TestRowAuthzEnforcementLandGate` |
 | a logic or a builtin that does not answer everybody who may call it by what stands above it (a logic that says nothing is one), or not a badge, or that answers about anybody | `answersOnly`, `notWithABadge` and `asksOfAnybody` in `app/record_rules_calls_db_test.go` | `TestWhatElseAClientCallsKeepsToTheRules` |
@@ -174,7 +175,8 @@ organization has an owner of its own, as people with a role there and without on
 | a Go package that speaks for the server | `speaksForTheServer` in `tests/repo/call_origin_conformance_test.go` | `TestOnlyTheseSpeakForTheServer` |
 
 `make check-rules` runs these tests, and `make test` those in `app` too. The lists are
-this repository's. An app outside it is held by the loader and by its own tests. Called
+this repository's. An app outside it is held by the loader and by its own tests, one of
+which can give `memql.CheckBuiltinRights` its builtins and a list of its own. Called
 with a badge, by a program that runs for a person, for somebody whose address nobody has
 shown, or with a credential that no longer stands, a builtin of its own stores no row
 that says who may do what.
