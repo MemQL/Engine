@@ -105,19 +105,24 @@ func RegisterPermissions(app string, offer Offer, permissions ...Permission) {
 		if len(p.Opens) == 0 {
 			refuse("%s %s opens nothing", app, p.ID)
 		}
+		listed := map[VerbResource]bool{}
 		for _, right := range p.Opens {
 			if right.Verb == "" || right.Verb != strings.TrimSpace(right.Verb) ||
 				right.Resource == "" || right.Resource != strings.TrimSpace(right.Resource) {
 				refuse("%s %s: %q %q: a right needs a verb and a resource, with no space around them", app, p.ID, right.Verb, right.Resource)
 			}
+			if listed[right] {
+				refuse("%s %s lists %s %s twice", app, p.ID, right.Verb, right.Resource)
+			}
+			listed[right] = true
 		}
 	}
 
 	for _, p := range declared.Permissions {
 		seen := map[string]bool{p.ID: true}
-		for id := p.Needs; id != ""; id = needs[id] {
+		for from, id := p.ID, p.Needs; id != ""; from, id = id, needs[id] {
 			if _, has := needs[id]; !has {
-				refuse("%s %s needs %s, which %s does not have", app, p.ID, id, app)
+				refuse("%s %s needs %s, which %s does not have", app, from, id, app)
 			}
 			if seen[id] {
 				refuse("%s %s needs itself", app, id)

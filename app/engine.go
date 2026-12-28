@@ -170,8 +170,20 @@ func (a *App) engineAndBus() {
 // or a permission opens a right that nothing asks for. Every type of node builds
 // its engine through engineAndBus, so it holds for each of them, before anything
 // is served.
+//
+// Under the break-glass that boots despite skipped DSL it logs the problems
+// instead: a construct that was skipped asks for nothing, so the permission that
+// opens its right would stop the very start the operator asked for. Nobody may do
+// more for it, because a permission decides no call.
 func (a *App) checkAppPermissions() {
-	if err := a.engine.CheckAppPermissions(); err != nil {
-		a.fatal("the apps' rights and their permissions do not match", "error", err)
+	err := a.engine.CheckAppPermissions()
+	if err == nil {
+		return
 	}
+	if memql.DSLAllowSkips() {
+		a.Logger.Error(memql.AllowSkipsEnvVar+" set: booting although the apps' rights and their permissions do not match (operator break-glass)",
+			"error", err)
+		return
+	}
+	a.fatal("the apps' rights and their permissions do not match", "error", err)
 }
