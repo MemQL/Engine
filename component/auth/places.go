@@ -17,6 +17,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -41,13 +42,28 @@ const (
 	RoleMember  Role = "member"
 )
 
-// PlacesEnv is the setting that lets places decide: "on". Anything else is off.
+// PlacesEnv is the setting that lets places decide: "on". Empty or "off" it is off, and a
+// node does not start with another value (CheckPlacesSetting).
+//
+// ALL NODES OF AN INSTANCE HAVE TO AGREE. They share its rows, and each decides by its own
+// setting: a node where it is off goes by the roles that the rows still have.
 const PlacesEnv = "MEMQL_PLACES"
 
 var (
 	placesFromEnv = sync.OnceValue(func() bool { return os.Getenv(PlacesEnv) == "on" })
 	placesSet     atomic.Pointer[bool] // by SetPlacesDecide
 )
+
+// CheckPlacesSetting refuses a value of the setting that is none. A node asks it as it
+// starts, before anything is decided.
+func CheckPlacesSetting() error {
+	switch value := os.Getenv(PlacesEnv); value {
+	case "", "off", "on":
+		return nil
+	default:
+		return fmt.Errorf(`%s is %q: it has to be empty, "off" or "on"`, PlacesEnv, value)
+	}
+}
 
 // PlacesDecide reports whether places and ticks say who may do what. The setting is
 // read once, at the first question.
@@ -121,6 +137,27 @@ func StoredRoleInAnyState(user map[string]any) Role {
 func NamesAPlace(role Role) bool {
 	role = Role(normalizeSlug(string(role)))
 	return PlacesDecide() && (role == RoleManager || role == RoleMember)
+}
+
+// ArrivalRole is the role that is stored for somebody who comes in for the first time, of
+// the one that a setting, an invitation, a directory or a client names for them. Where
+// places decide they are a member, whatever it names, and a member's row says viewer.
+func ArrivalRole(named string) string {
+	if PlacesDecide() {
+		return string(seedSlugViewer)
+	}
+	return named
+}
+
+// ArrivesAsAMember reports whether a word for somebody who is let in names what they are
+// where places decide, or a role that was the same or less. A word for more gets nobody
+// more: whoever says it is told that.
+func ArrivesAsAMember(word string) bool {
+	switch Role(normalizeSlug(word)) {
+	case "", RoleMember, seedSlugUser, seedSlugViewer, RoleWriter, RoleReader:
+		return PlacesDecide()
+	}
+	return false
 }
 
 func (p Place) onTheTeam() bool {
@@ -224,7 +261,8 @@ func InstalledStandingSource() StandingSource {
 // KeepStanding is a person's standing with what the call says of it: read once in a
 // request, whichever way their id is spelled, and with the badge of whoever acts, if it is
 // their own, or began the work that is done in their name. A read that failed is kept as
-// well, and nobody holds anything by it. An installed source answers through it, and reads
+// well, and nobody holds anything by it, unless it was cut short: whoever asks next, with
+// time left, reads again. An installed source answers through it, and reads
 // the person by the id that read is given: the bare one. An id of another kind stays whole
 // there, and is nobody's.
 func KeepStanding(ctx context.Context, userID string, read func(person string) (Standing, error)) (Standing, error) {
@@ -232,9 +270,7 @@ func KeepStanding(ctx context.Context, userID string, read func(person string) (
 	var standing Standing
 	var err error
 	if memo, _ := ctx.Value(grantMemoKey{}).(*grantMemo); memo != nil {
-		entry := memo.standingOf(person)
-		entry.once.Do(func() { entry.standing, entry.err = read(person) })
-		standing, err = entry.standing, entry.err
+		standing, err = memo.standingOf(person).keep(ctx, func() (Standing, error) { return read(person) })
 	} else {
 		standing, err = read(person)
 	}
@@ -343,6 +379,18 @@ func HasAPlace(ctx context.Context, subject Subject) bool {
 // place could not be read.
 func IsTheOwner(ctx context.Context, subject Subject) bool {
 	return readStanding(ctx, subject.UserId).atHand().Place == PlaceOwner
+}
+
+// PlaceOnCall is the place that counts for whoever a call acts for, as it is stored now: a
+// badge's is a member's at most. The server's own work has none. A place that could not be
+// read is an error.
+func PlaceOnCall(ctx context.Context) (Place, error) {
+	asking, failures := ContextHearingReadFailures(ctx)
+	place := PlaceNone
+	if subject, ok := SubjectFromContext(asking); ok && subject.GoesByPlace() {
+		place = readStanding(asking, subject.UserId).atHand().Place
+	}
+	return place, failures.Err()
 }
 
 func writesOutsideActions(ctx context.Context, subject Subject, standing Standing) bool {

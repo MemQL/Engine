@@ -321,15 +321,3 @@ func renderStringList(values []string) string {
 	}
 	return "[" + strings.Join(parts, ", ") + "]"
 }
-
-// invitesToTheOrganization reports whether an invitation names no account but the primary
-// one, and no group but that one's own.
-func invitesToTheOrganization(account string, groupIDs []string) bool {
-	for _, group := range groupIDs {
-		if id := memql.BareShortId(strings.TrimSpace(group)); id != "" && id != "acct-"+primaryAccountID {
-			return false
-		}
-	}
-	account = memql.BareShortId(strings.TrimSpace(account))
-	return account == "" || account == primaryAccountID
-}

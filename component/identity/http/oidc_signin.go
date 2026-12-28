@@ -242,7 +242,7 @@ func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims, from arri
 	if role == "" && internal {
 		role = cfg.InternalDefaultRole
 	}
-	role = identity.ArrivalRole(role)
+	role = auth.ArrivalRole(role)
 
 	// THE ARRIVAL CHECK, asked about the role the row will carry
 	// (CreateUserOnFirstLogin writes reader for none), because a role that is

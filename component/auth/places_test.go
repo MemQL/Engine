@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -615,5 +616,59 @@ func TestWorkThatABadgeBeganIsTheBadges(t *testing.T) {
 	}
 	if !writes(taken) {
 		t.Error("restored work that no badge began does not write")
+	}
+}
+
+func TestTheSettingHasThreeValues(t *testing.T) {
+	for _, value := range []string{"", "on", "off"} {
+		t.Setenv(PlacesEnv, value)
+		if err := CheckPlacesSetting(); err != nil {
+			t.Errorf("%q: %v", value, err)
+		}
+	}
+	for _, value := range []string{"On", "true", "1", " on", "yes"} {
+		t.Setenv(PlacesEnv, value)
+		if err := CheckPlacesSetting(); err == nil || err.Error() != fmt.Sprintf(`MEMQL_PLACES is %q: it has to be empty, "off" or "on"`, value) {
+			t.Errorf("%q: %v", value, err)
+		}
+	}
+}
+
+func TestEverybodyNewArrivesAsAMember(t *testing.T) {
+	withPlaces(t, false, nil)
+	for _, word := range []string{"", "owner", "developer", "viewer"} {
+		if got := ArrivalRole(word); got != word {
+			t.Errorf("without places %q is stored as %q", word, got)
+		}
+	}
+	withPlaces(t, true, nil)
+	for word, same := range map[string]bool{
+		"": true, "member": true, " Viewer ": true, "user": true, "reader": true, "writer": true,
+		"owner": false, "manager": false, "admin": false, "developer": false, "support-lead": false,
+	} {
+		if ArrivalRole(word) != "viewer" || ArrivesAsAMember(word) != same {
+			t.Errorf("%q: stored as %q, a member's word %t", word, ArrivalRole(word), ArrivesAsAMember(word))
+		}
+	}
+}
+
+func TestThePlaceOfACall(t *testing.T) {
+	src := &standings{of: map[string]Standing{"o": {Place: PlaceOwner}, "m": {Place: PlaceManager}}}
+	withPlaces(t, true, src)
+	for want, ac := range map[Place]*AccessContext{
+		PlaceOwner:   {UserId: "v1:identity:user:o", Role: RoleMember},
+		PlaceManager: {UserId: "m", Role: RoleOwner},
+		PlaceNone:    {UserId: "gone", Role: RoleOwner},
+	} {
+		if got, err := PlaceOnCall(ContextWithAccess(context.Background(), ac)); err != nil || got != want {
+			t.Errorf("%s: %q, %v", ac.UserId, got, err)
+		}
+	}
+	src.fails = context.DeadlineExceeded
+	if got, err := PlaceOnCall(ContextWithAccess(context.Background(), &AccessContext{UserId: "o"})); err == nil || got != PlaceNone {
+		t.Errorf("unread: %q, %v", got, err)
+	}
+	if got, err := PlaceOnCall(context.Background()); err != nil || got != PlaceNone {
+		t.Errorf("nobody: %q, %v", got, err)
 	}
 }

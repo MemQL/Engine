@@ -706,9 +706,23 @@ type grantMemo struct {
 }
 
 type standingEntry struct {
-	once     sync.Once
+	mu       sync.Mutex
+	kept     bool
 	standing Standing
 	err      error
+}
+
+// keep is what read answers, kept from the first time that it was not cut short. The others
+// who ask wait for it.
+func (e *standingEntry) keep(ctx context.Context, read func() (Standing, error)) (Standing, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.kept {
+		e.standing, e.err = read()
+		cutShort := e.err != nil && (ctx.Err() != nil || errors.Is(e.err, context.Canceled) || errors.Is(e.err, context.DeadlineExceeded))
+		e.kept = !cutShort
+	}
+	return e.standing, e.err
 }
 
 func (m *grantMemo) standingOf(person string) *standingEntry {

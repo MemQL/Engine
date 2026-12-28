@@ -70,7 +70,11 @@ func (p *Page) Read(ctx context.Context, code string) (*Offer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Offer{InvitedBy: row.InviterName, Email: row.Email, Account: account, Role: auth.AccountRole(row.AccountRole), Until: row.ExpiresAt}, nil
+	role := auth.AccountRole(row.AccountRole)
+	if auth.PlacesDecide() {
+		role = auth.AccountMember // what everybody new is
+	}
+	return &Offer{InvitedBy: row.InviterName, Email: row.Email, Account: account, Role: role, Until: row.ExpiresAt}, nil
 }
 
 // Accept lets the person in whom the code invites. What the page says of an invitation that

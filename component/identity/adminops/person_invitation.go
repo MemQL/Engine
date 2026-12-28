@@ -74,6 +74,7 @@ const (
 	reasonNotDelivered       = "invitation_not_delivered"
 	reasonInvitationNotFound = "invitation_not_found"
 	reasonAddressNotPossible = "address_not_possible"
+	reasonUnderPermissions   = "under_permissions"
 )
 
 // longestAddress is the most characters that an address can have (RFC 5321, 4.5.3.1.3).
@@ -86,6 +87,9 @@ const longestAddress = 254
 // address and the role, and it lets one person in, once. Anybody else has to be in their
 // own signed-in session, on an instance that sends email. A badge, a role test, a program
 // and a token of somebody's own invite nobody here.
+//
+// Where places decide an assistant invites nobody either, and the role is no choice
+// (IssueUserInvitation).
 func (s *Service) InvitePerson(ctx context.Context, in PersonInvitation) Result {
 	return s.invitePerson(ctx, in, false)
 }
@@ -127,7 +131,8 @@ func (s *Service) invitePerson(ctx context.Context, in PersonInvitation, checks 
 	}
 	email = strings.ToLower(issue.Email)
 	onInstance, known := clusterRoleFor(role)
-	if !known {
+	places := auth.PlacesDecide()
+	if !known && !places {
 		return refuse(CodeInvalidArgument, reasonAccountRoleInvalid, "choose developer, admin, member or viewer")
 	}
 	if account == primaryAccountID {
@@ -136,12 +141,12 @@ func (s *Service) invitePerson(ctx context.Context, in PersonInvitation, checks 
 	if !s.InvitationPage {
 		return refuse(CodeFailedPrecondition, reasonNoPage, "this instance has no page where an invitation is accepted")
 	}
-	if !auth.LinkMayGive(account == primaryAccountID, role) {
+	if !places && !auth.LinkMayGive(account == primaryAccountID, role) {
 		return refuse(CodeInvalidArgument, reasonNotByLink, "nobody comes to look after the instance by a link; invite them as a member, and change their role when they are in")
 	}
 
 	assistant, through := auth.AssistantSession(ctx)
-	if !through {
+	if !through || places {
 		if _, err := auth.RequirePersonSession(ctx); err != nil {
 			return refuse(CodePermissionDenied, auth.PersonSessionRequired, err.Error())
 		}

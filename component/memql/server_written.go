@@ -117,6 +117,11 @@ func refuseRoleBeyondCaller(ctx context.Context, id string, payload map[string]a
 	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {
 		actor = auth.UserContext{ID: ac.UserId, Role: ac.Role}
 	}
+	if !meta.priorExisted && auth.PlacesDecide() && role == auth.ArrivalRole(role) {
+		// What everybody new is stored with is no role that somebody is given, and the rule
+		// knows none by that word: whoever may make a reader may make a member.
+		role = string(auth.RoleReader)
+	}
 	// No membership is known here, so a role scoped to one account is refused:
 	// it is given by inviting the person into that account.
 	if refusal := auth.MayAssignRole(actor, kind, person, held, role, nil); refusal != auth.AssignAllowed {

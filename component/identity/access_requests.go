@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
@@ -142,6 +144,40 @@ func (s *Store) withAccessRequestAddressGate(ctx context.Context, email string, 
 	return fn(ctx)
 }
 
+// accessRequestReviewers is the addresses of whoever decides about an access request: the
+// owners and administrators by the role in their row, or where places decide the Owner and
+// the Managers.
+func (s *Store) accessRequestReviewers(ctx context.Context) ([]string, error) {
+	var addresses []string
+	add := func(rows []*memqlv1.MemoryNode) {
+		for _, row := range rows {
+			if address := newFieldGetter(row).str("primaryEmail"); address != "" {
+				addresses = append(addresses, address)
+			}
+		}
+	}
+	ctx = auth.ContextWithInternalOrigin(ctx)
+	if auth.PlacesDecide() {
+		people, err := s.executeAndExtractEveryPage(ctx, `query activeUsers()`)
+		if err != nil {
+			return nil, err
+		}
+		add(slices.DeleteFunc(people, func(row *memqlv1.MemoryNode) bool {
+			stands := userRowFromNode(row).Stands
+			return stands != auth.RoleOwner && stands != auth.RoleManager
+		}))
+		return addresses, nil
+	}
+	for _, role := range []string{"owner", "admin"} {
+		rows, err := s.executeAndExtract(ctx, fmt.Sprintf(`query activeUsers(role: %s)`, langparser.QuoteString(role)))
+		if err != nil {
+			return nil, err
+		}
+		add(rows)
+	}
+	return addresses, nil
+}
+
 // Notification throttling is shared by every identity replica. A failed send
 // releases its claim; it never erases the access request awaiting review.
 func (s *Store) NotifyAccessRequests(ctx context.Context, cfg Config, send func(context.Context, string) error) error {
@@ -150,16 +186,9 @@ func (s *Store) NotifyAccessRequests(ctx context.Context, cfg Config, send func(
 	}
 	recipients := cfg.AccessRequestNotifyEmails
 	if len(recipients) == 0 {
-		for _, role := range []string{"owner", "admin"} {
-			rows, err := s.executeAndExtract(auth.ContextWithInternalOrigin(ctx), fmt.Sprintf(`query activeUsers(role: %s)`, langparser.QuoteString(role)))
-			if err != nil {
-				return err
-			}
-			for _, row := range rows {
-				if address := newFieldGetter(row).str("primaryEmail"); address != "" {
-					recipients = append(recipients, address)
-				}
-			}
+		var err error
+		if recipients, err = s.accessRequestReviewers(ctx); err != nil {
+			return err
 		}
 	}
 	db := s.DirectDB()

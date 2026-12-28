@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -109,13 +110,13 @@ func refuseSecondOrganization(ctx context.Context, concept string, changes bool)
 	return ErrUnderPermissions
 }
 
-// invitesToTheOrganization reports whether an invitation names no account but the primary
+// InvitesToTheOrganization reports whether an invitation names no account but the primary
 // one, and no group but that one's own.
-func invitesToTheOrganization(invitation map[string]any) bool {
-	return inTheOrganization(stringFromAny(invitation["accountId"])) &&
-		!slices.ContainsFunc(accessStrings(invitation["groupIds"]), func(group string) bool {
-			return BareShortId(group) != "acct-"+primaryAccountBareId()
-		})
+func InvitesToTheOrganization(account string, groups []string) bool {
+	return inTheOrganization(account) && !slices.ContainsFunc(groups, func(group string) bool {
+		group = bareIdOf(conceptIdentityGroup, group)
+		return group != "" && group != "acct-"+primaryAccountBareId()
+	})
 }
 
 // worksHere reports whether whoever this context acts for has a place.
@@ -162,13 +163,37 @@ func filedUnder(ctx context.Context) string {
 // writesIn reports whether work in a person's name writes in another account than the
 // primary one.
 func writesIn(ctx context.Context, account string) bool {
-	account = BareShortId(strings.TrimSpace(account))
+	account = bareAccountId(account)
 	return goesByPlace(ctx) && account != "" && (account == markedFor(ctx) || account == filedUnder(ctx))
+}
+
+// namedLikeAPlace reports whether a row is a role of the instance's own with the name of a
+// place. Where places decide nobody has it, and nobody reads it: somebody's place would be
+// taken for that role, with its rank.
+func namedLikeAPlace(concept string, payload []byte) bool {
+	if concept != conceptRbacRole || !auth.PlacesDecide() {
+		return false
+	}
+	var role struct {
+		Slug string `json:"slug"`
+	}
+	return json.Unmarshal(payload, &role) != nil || auth.NamesAPlace(auth.Role(role.Slug))
+}
+
+// bareIdOf is an id without the name of its kind. One of another kind stays whole, and is
+// nothing of this kind.
+func bareIdOf(concept, value string) string {
+	return strings.TrimPrefix(strings.TrimSpace(value), concept+":")
+}
+
+// bareAccountId is bareIdOf for an account, which an invitation names by a kind of its own.
+func bareAccountId(account string) string {
+	return bareIdOf(conceptIdentityAccount, bareIdOf(conceptAccountsAccount, account))
 }
 
 // inTheOrganization reports whether an account is the primary one or none is named.
 func inTheOrganization(account string) bool {
-	account = BareShortId(strings.TrimSpace(account))
+	account = bareAccountId(account)
 	return account == "" || account == primaryAccountBareId()
 }
 
@@ -197,7 +222,7 @@ func (e *MemQLEngine) placeReads(ctx context.Context, account, resource string) 
 	if isTheOwner(ctx) {
 		return true
 	}
-	if !inTheOrganization(account) && BareShortId(strings.TrimSpace(account)) != markedFor(ctx) || !e.GlobalDataCapable(ctx, auth.VerbRead) {
+	if !inTheOrganization(account) && bareAccountId(account) != markedFor(ctx) || !e.GlobalDataCapable(ctx, auth.VerbRead) {
 		return false
 	}
 	if resource == "" {
@@ -299,7 +324,7 @@ type placeScopeKey struct {
 
 func placeScopeKeyOf(ctx context.Context) placeScopeKey {
 	ac, _ := auth.AccessFromContext(ctx)
-	return placeScopeKey{person: BareShortId(ac.UserId), badge: auth.BadgeOf(ctx), unranked: ac.Unranked, marked: markedFor(ctx)}
+	return placeScopeKey{person: auth.BareUserId(ac.UserId), badge: auth.BadgeOf(ctx), unranked: ac.Unranked, marked: markedFor(ctx)}
 }
 
 type placeScopeEntry struct {

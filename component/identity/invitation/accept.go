@@ -161,7 +161,7 @@ func prepare(ctx context.Context, deps AcceptDeps, row *identity.InvitationRow) 
 	if role == "" && internal {
 		role = deps.InternalDefaultRole
 	}
-	role = identity.ArrivalRole(role)
+	role = auth.ArrivalRole(role)
 
 	// THE SCOPED-ROLE RULE, AGAIN, BEFORE ANYTHING IS WRITTEN. A scoped role is
 	// holdable only by a member of its organization, and the membership comes

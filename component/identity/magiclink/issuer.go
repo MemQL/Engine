@@ -762,7 +762,7 @@ func (i *Issuer) fileAccessRequest(ctx context.Context, cfg identity.Config, in 
 // The arrival check is asked about THIS role, because a role that is primary
 // staff by rule is membership of the primary account by rule.
 func arrivalRole(d registration.Decision) string {
-	if role := identity.ArrivalRole(strings.TrimSpace(d.Role)); role != "" {
+	if role := auth.ArrivalRole(strings.TrimSpace(d.Role)); role != "" {
 		return role
 	}
 	return string(auth.RoleReader)

@@ -27,6 +27,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/automations"
 	automationSteps "github.com/MemQL/Engine/component/automations/steps"
 	"github.com/MemQL/Engine/component/bus"
@@ -184,6 +185,7 @@ func newApp(serviceLogger *slog.Logger, version string, overrides Overrides) *Ap
 		a.overrides.AssertSelfAuthenticatedSurface = server.AssertSelfAuthenticatedRoutesFailClosed
 	}
 	logBuildIdentity(a.Logger)
+	a.checkPlacesSetting()
 	return a
 }
 
@@ -200,6 +202,17 @@ func logBuildIdentity(log *slog.Logger) {
 		attrs = append(attrs, "nodeId", id)
 	}
 	log.Info("memql node build identity", attrs...)
+}
+
+// checkPlacesSetting ends a start with a value of MEMQL_PLACES that is none, and says once
+// which way the node decides.
+func (a *App) checkPlacesSetting() {
+	if err := auth.CheckPlacesSetting(); err != nil {
+		a.fatal("memql cannot start: "+err.Error(), "setting", auth.PlacesEnv)
+	}
+	if a.Logger != nil {
+		a.Logger.Info("whether places decide who may do what", "setting", auth.PlacesEnv, "placesDecide", auth.PlacesDecide())
+	}
 }
 
 func (a *App) fatal(msg string, args ...any) {

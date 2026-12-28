@@ -104,6 +104,10 @@ type UserInvitation struct {
 // the trail records that an invitation was issued, to whom and by whom, and
 // putting the credential itself into an append-only log would make it very
 // hard to redact later.
+//
+// WHERE PLACES DECIDE an invitation says no role (asAMember), and only a person in their own
+// signed-in session makes one: no badge, no token and no assistant, with an approval or
+// without.
 func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Result {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	role := strings.ToLower(strings.TrimSpace(in.Role))
@@ -127,11 +131,22 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		detail["sharedMailbox"] = true
 	}
 
-	// Where places decide nobody is invited to anything but the organization, and no owner is.
-	anOwner := strings.EqualFold(strings.TrimSpace(in.AccountRole), string(auth.AccountOwner))
-	if act, known := resolveActor(ctx); known && auth.PlacesDecide() && (anOwner || !invitesToTheOrganization(in.AccountId, in.GroupIds)) {
-		return s.refuse(ctx, CodeFailedPrecondition, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, "under_permissions",
-			"identity admin: nobody is invited to another account or to a group any more: there is one organization, and what somebody may do in it is done under the person's permissions")
+	if act, known := resolveActor(ctx); known && auth.PlacesDecide() {
+		refuse := func(code int32, reason, sentence string) Result {
+			return s.refuse(ctx, code, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, reason, "identity admin: "+sentence)
+		}
+		switch _, err := auth.RequirePersonSession(ctx); {
+		case !memql.InvitesToTheOrganization(in.AccountId, in.GroupIds):
+			return refuse(CodeFailedPrecondition, reasonUnderPermissions,
+				"nobody is invited to another account or to a group any more: there is one organization, and what somebody may do in it is done under the person's permissions")
+		case !auth.ArrivesAsAMember(in.Role) || !auth.ArrivesAsAMember(in.AccountRole):
+			return refuse(CodeFailedPrecondition, reasonUnderPermissions,
+				"everybody is invited as a member; what somebody may do is done under the person's permissions when they are in")
+		case err != nil:
+			return refuse(CodePermissionDenied, auth.PersonSessionRequired, err.Error())
+		}
+		in = asAMember(in)
+		role = in.Role
 	}
 
 	// EVERY INVITATION NAMES ITS ACCOUNT AND A ROLE IN IT, and is decided by
@@ -380,6 +395,9 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			AccountName: named.accountName,
 			AccountRole: string(named.accountRole),
 		}
+		if auth.PlacesDecide() {
+			mail.AccountRole = string(auth.AccountMember) // the word that people read
+		}
 		sendErr := s.SendInvitationEmail(ctx, mail)
 		if sendErr != nil {
 			// The sender's text may have the message in it, and with that the link.
@@ -485,6 +503,15 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	res.InvitationEmailSent = emailSent
 	res.InvitationEmailError = emailErr
 	return res
+}
+
+// asAMember is an invitation where places decide: into the organization, as what everybody new
+// is. The groups are left out, because it can name none but the organization's own.
+func asAMember(in UserInvitation) UserInvitation {
+	in.AccountId, in.GroupIds = primaryAccountID, nil
+	in.Role = auth.ArrivalRole("")
+	in.AccountRole = string(primaryAccountRole(in.Role))
+	return in
 }
 
 // refuseClusterRole applies the cluster's own rules about the cluster role an

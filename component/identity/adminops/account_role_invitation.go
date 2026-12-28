@@ -231,12 +231,13 @@ func (s *Service) decideAccountInvitation(ctx context.Context, in UserInvitation
 		if refusal, refused := s.admitPeople(ctx, &out, detail); refused {
 			return accountInvitation{}, refusal, false
 		}
-		if role != "" {
+		// Where places decide the role is the one that everybody new gets, and nobody chose it.
+		if role != "" && !auth.PlacesDecide() {
 			if refusal, refused := s.refuseClusterRole(ctx, out.act, email, role, in.GroupIds, detail); refused {
 				return accountInvitation{}, refusal, false
 			}
-			out.clusterRoleAsked = true
 		}
+		out.clusterRoleAsked = role != ""
 	}
 
 	roster, err := s.accountRoster(ctx, accountID)

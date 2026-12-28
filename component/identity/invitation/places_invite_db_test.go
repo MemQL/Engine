@@ -1,0 +1,259 @@
+package invitation_test
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+
+	"github.com/MemQL/Engine/component/auth"
+	concept "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/adminops"
+	"github.com/MemQL/Engine/component/identity/enrolment"
+	"github.com/MemQL/Engine/component/identity/invitation"
+	memqlengine "github.com/MemQL/Engine/component/memql"
+)
+
+// placesTeam is an instance where places decide, with an Owner, a Manager, a member who was
+// an administrator and one who was nothing more.
+type placesTeam struct {
+	ownerInvitationCast
+	stamp string
+	mail  []adminops.InvitationEmail
+	admin *adminops.Service
+}
+
+func (c *placesTeam) address(who string) string { return who + "-" + c.stamp + "@team.test" }
+func (c *placesTeam) id(who string) string      { return "v1:identity:user:" + who + "-" + c.stamp }
+
+func newPlacesTeam(t *testing.T) *placesTeam {
+	t.Helper()
+	eng, db := realEngine(t)
+	store := &identity.Store{Engine: eng, Logger: discardLogger(), DirectDB: func() *sql.DB { return db.DB }}
+	c := &placesTeam{stamp: fmt.Sprint(time.Now().UnixNano()), ownerInvitationCast: ownerInvitationCast{
+		eng: eng, db: db, store: store, enrolments: &enrolment.Store{Engine: eng, Logger: discardLogger()},
+		system: identity.ContextWithSystemCredentialActor(context.Background()),
+	}}
+	emptyAfter(t, db)
+	for who, role := range map[string]string{"owner": "owner", "manager": "viewer", "former": "admin", "member": "viewer"} {
+		require.NoError(t, store.CreateUserOnFirstLogin(c.system, c.id(who), who, c.address(who), role, false, identity.UserProfileSeed{}))
+	}
+	seedPrimaryAccountNaming(t, db, c.id("owner"))
+	grants, members, standings := auth.InstalledGrantSource(), auth.InstalledMembershipSource(), auth.InstalledStandingSource()
+	eng.InstallGrantResolution()
+	t.Cleanup(func() {
+		auth.SetGrantSource(grants)
+		auth.SetMembershipSource(members)
+		auth.SetStandingSource(standings)
+	})
+	t.Cleanup(auth.SetPlacesDecide(true))
+	_, err := eng.Execute(auth.ContextWithInternalOrigin(c.system), fmt.Sprintf(`mutation updateUser(userId: %q, payload: {place: "manager"})`, c.id("manager")))
+	require.NoError(t, err)
+	c.admin, err = adminops.New(&adminops.Service{
+		Engine: eng, AccessRequests: store, Holders: store, Audit: &identity.SlogAuditLogger{Logger: discardLogger()}, Logger: discardLogger(), InvitationPage: true,
+		IdentityBaseURL: func(context.Context) string { return "https://identity.example.test" },
+		SendInvitationEmail: func(_ context.Context, in adminops.InvitationEmail) error {
+			c.mail = append(c.mail, in)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	return c
+}
+
+// emptyAfter removes what the test wrote, when it ends.
+func emptyAfter(t *testing.T, db *bun.DB) {
+	began := time.Now().UTC().Add(-time.Second)
+	t.Cleanup(func() {
+		_, err := db.NewDelete().Model((*concept.MemoryNode)(nil)).Where(`"createdAt" >= ?`, began).
+			Where("concept IN (?)", bun.In([]string{"v1:identity:user", "v1:identity:invitation", "v1:identity:enrolmentToken", "v1:identity:groupMembership", "v1:identity:accessRequest", "v1:identity:auditEvent", "v1:accounts:account"})).
+			Exec(context.Background())
+		require.NoError(t, err)
+	})
+}
+
+// in is a request of somebody, in their own session unless claims say otherwise.
+func (c *placesTeam) in(t *testing.T, who string, claims map[string]any) context.Context {
+	t.Helper()
+	all := map[string]any{"sub": c.id(who), "email": c.address(who)}
+	for name, value := range claims {
+		all[name] = value
+	}
+	resolver := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(ctx context.Context, _ string) (any, error) {
+		row, err := c.eng.Execute(auth.ContextWithInternalOrigin(ctx), fmt.Sprintf(`query userByIdSystem(userId: %q)`, c.id(who)))
+		if err != nil {
+			return nil, err
+		}
+		return memqlengine.MaterializeRows(row)[0], nil
+	}), nil)
+	ac, err := resolver.LoadFromClaims(c.system, all)
+	require.NoError(t, err)
+	return auth.ContextWithAccess(auth.ContextWithToken(auth.ContextWithClaims(context.Background(), all), auth.BuildTokenInfo(all)), ac)
+}
+
+func (c *placesTeam) isAMemberWithNothing(t *testing.T, who string) {
+	t.Helper()
+	person, err := c.store.LookupUserByEmail(c.system, c.address(who))
+	require.NoError(t, err)
+	require.NotNil(t, person, who)
+	assert.Equal(t, "viewer", person.Role, who)
+	standing, err := c.eng.StandingOf(c.system, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, auth.Standing{Place: auth.PlaceMember}, standing, who)
+	var place string
+	require.NoError(t, c.db.QueryRowContext(context.Background(), `SELECT payload->>'organizationRole' FROM "MemoryNodes" WHERE id = ? ORDER BY "createdAt" DESC LIMIT 1`,
+		"v1:identity:groupMembership:acct-self-"+memqlengine.BareShortId(person.ID)).Scan(&place), who)
+	assert.Equal(t, "viewer", place, who)
+}
+
+func TestTheOwnerAndAManagerInviteAMember(t *testing.T) {
+	c := newPlacesTeam(t)
+	page := c.opened(t, identity.Config{})
+	accepts := func(who string) {
+		t.Helper()
+		letter := c.mail[len(c.mail)-1]
+		assert.Equal(t, c.address(who), letter.To)
+		assert.Equal(t, "member", letter.AccountRole, "what the letter calls it")
+		code := tokenFromInvitationURL(t, letter.LinkURL)
+		offer, err := page.Read(c.system, code)
+		require.NoError(t, err, who)
+		assert.Equal(t, auth.AccountMember, offer.Role, "what the page calls it")
+		_, err = page.Accept(c.system, code, "203.0.113.7")
+		require.NoError(t, err, who)
+		c.isAMemberWithNothing(t, who)
+	}
+	n := 0
+	for _, by := range []string{"owner", "manager"} {
+		for _, word := range []string{"", "member", "viewer"} {
+			n++
+			who := fmt.Sprintf("invited-%d", n)
+			asks := adminops.PersonInvitation{Email: c.address(who), Role: word, AccountId: "self"}
+			checked := c.admin.CheckInvitation(c.in(t, by, nil), asks)
+			require.True(t, checked.OK, "%s asks with %q: %s", by, word, checked.ErrorMessage)
+			invited := c.admin.InvitePerson(c.in(t, by, nil), asks)
+			require.True(t, invited.OK, "%s invites with %q: %s", by, word, invited.ErrorMessage)
+			accepts(who)
+		}
+		for _, word := range []string{"", "user"} {
+			n++
+			who, request := fmt.Sprintf("asked-%d", n), fmt.Sprintf("request-%d-%s", n, c.stamp)
+			require.NoError(t, c.store.CreateAccessRequest(c.system, request, c.address(who), "", "", 0, "", "", ""))
+			approved := c.admin.ReviewAccessRequest(c.in(t, by, nil), adminops.AccessRequestReview{RequestID: request, Decision: "approve", Role: word})
+			require.True(t, approved.OK, "%s approves with %q: %s", by, word, approved.ErrorMessage)
+			accepts(who)
+		}
+	}
+}
+
+func TestNobodyElseInvitesAndNobodyIsInvitedAsMore(t *testing.T) {
+	c := newPlacesTeam(t)
+	request := "request-" + c.stamp
+	require.NoError(t, c.store.CreateAccessRequest(c.system, request, c.address("waits"), "", "", 0, "", "", ""))
+	ways := map[string]func(ctx context.Context, role string) adminops.Result{
+		"InvitePerson": func(ctx context.Context, role string) adminops.Result {
+			return c.admin.InvitePerson(ctx, adminops.PersonInvitation{Email: c.address("nobody"), Role: role, AccountId: "self"})
+		},
+		"CheckInvitation": func(ctx context.Context, role string) adminops.Result {
+			return c.admin.CheckInvitation(ctx, adminops.PersonInvitation{Email: c.address("nobody"), Role: role, AccountId: "self"})
+		},
+		"IssueUserInvitation": func(ctx context.Context, role string) adminops.Result {
+			return c.admin.IssueUserInvitation(ctx, adminops.UserInvitation{Email: c.address("nobody"), Role: role, AccountId: "self", AccountRole: role})
+		},
+		"an access request": func(ctx context.Context, role string) adminops.Result {
+			return c.admin.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: request, Decision: "approve", Role: role, AccountId: "self", AccountRole: role})
+		},
+	}
+	var before int
+	count := `SELECT count(*) FROM "MemoryNodes" WHERE concept = 'v1:identity:invitation'`
+	require.NoError(t, c.db.QueryRowContext(t.Context(), count).Scan(&before))
+	assistant := func(who string) context.Context {
+		return auth.ContextWithAssistantSession(c.in(t, who, map[string]any{"class": "assistant"}), auth.AssistantCaller{UserID: c.id(who), Account: "self", Label: "An assistant", Approval: "approved"})
+	}
+	for way, invite := range ways {
+		for _, who := range []string{"member", "former"} {
+			assert.False(t, invite(c.in(t, who, nil), "member").OK, "%s by %s", way, who)
+		}
+		for _, who := range []string{"owner", "manager"} {
+			for name, ctx := range map[string]context.Context{
+				"a badge":      c.in(t, who, map[string]any{"class": auth.ForwardedClassBadge}),
+				"a token":      c.in(t, who, map[string]any{"pat_id": "token"}),
+				"an assistant": assistant(who),
+			} {
+				res := invite(ctx, "member")
+				assert.False(t, res.OK, "%s by %s of the %s", way, name, who)
+			}
+			for _, word := range []string{"owner", "manager", "admin", "developer", "support-lead"} {
+				res := invite(c.in(t, who, nil), word)
+				assert.False(t, res.OK, "%s by the %s as %s", way, who, word)
+				assert.Equal(t, "under_permissions", res.Reason, "%s by the %s as %s", way, who, word)
+			}
+		}
+	}
+	var after int
+	require.NoError(t, c.db.QueryRowContext(t.Context(), count).Scan(&after))
+	assert.Equal(t, before, after)
+	assert.Empty(t, c.mail)
+	row, err := c.store.ReadAccessRequest(c.system, request)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", row.Status)
+}
+
+// An invitation from before that names more makes a member, or is over.
+func TestAnOlderInvitationMakesNobodyMore(t *testing.T) {
+	c := newPlacesTeam(t)
+	deps := c.opened(t, identity.Config{}).AcceptDeps
+	for i, role := range []string{"owner", "admin", "developer", "user", "viewer"} {
+		for _, by := range []string{"owner", "manager"} {
+			account := map[string]string{"user": "member"}[role]
+			if account == "" {
+				account = role
+			}
+			who, token := fmt.Sprintf("older-%d-%s", i, by), fmt.Sprintf("older-%d-%s-%s", i, by, c.stamp)
+			_, err := c.eng.Execute(auth.ContextWithInternalOrigin(c.system), fmt.Sprintf(
+				`mutation createUserInvitation(invitationId: %q, email: %q, tokenHash: %q, expiresAt: %q, inviterId: %q, inviterName: "I", role: %q, accountId: "self", accountRole: %q)`,
+				token, c.address(who), invitation.Hash(token), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), c.id(by), role, account))
+			require.NoError(t, err)
+			_, err = invitation.Accept(c.system, deps, token, "")
+			person, readErr := c.store.LookupUserByEmail(c.system, c.address(who))
+			require.NoError(t, readErr)
+			t.Logf("%s by the %s: %v", role, by, err)
+			if err != nil {
+				assert.Nil(t, person, "%s by the %s: refused, and somebody is there", role, by)
+				assert.Contains(t, "owner admin developer", role, "an invitation of a member is good")
+				continue
+			}
+			c.isAMemberWithNothing(t, who)
+		}
+	}
+}
+
+func TestLettersAboutAccessRequestsGoToTheOwnerAndTheManagers(t *testing.T) {
+	c := newPlacesTeam(t)
+	require.NoError(t, c.store.DirectDB().PingContext(t.Context()))
+	sent := func() (to []string) {
+		_, err := c.db.ExecContext(t.Context(), `DELETE FROM memql_access_request_notices`)
+		require.NoError(t, err)
+		require.NoError(t, c.store.NotifyAccessRequests(c.system, identity.Config{}, func(_ context.Context, address string) error {
+			if strings.HasSuffix(address, "-"+c.stamp+"@team.test") {
+				to = append(to, address)
+			}
+			return nil
+		}))
+		return to
+	}
+	// More people than one page of the read has.
+	for i := range 60 {
+		who := fmt.Sprintf("many-%d", i)
+		require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, c.id(who), who, c.address(who), "viewer", false, identity.UserProfileSeed{}))
+	}
+	assert.ElementsMatch(t, []string{c.address("owner"), c.address("manager")}, sent())
+	t.Cleanup(auth.SetPlacesDecide(false))
+	assert.ElementsMatch(t, []string{c.address("owner"), c.address("former")}, sent())
+}

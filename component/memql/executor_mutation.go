@@ -1193,7 +1193,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		// gives nothing. The role owner stays, which the store takes from the first
 		// owner alone (account_authority_store.go).
 		if auth.PlacesDecide() && !meta.priorExisted && stringFromAny(payload["role"]) != string(auth.RoleOwner) {
-			payload["role"] = "viewer"
+			payload["role"] = auth.ArrivalRole("")
 		}
 		if err := e.refuseAddressOfSomebody(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err

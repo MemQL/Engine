@@ -149,7 +149,7 @@ func TestTheOlderWaysOfSayingWhoMayDoWhatAreOver(t *testing.T) {
 		false: {{"client", ""}, {"", "acct-client"}, {"self", "team"}},
 	} {
 		for _, ask := range asks {
-			if got := invitesToTheOrganization(ask[0], []string{ask[1]}); got != want {
+			if got := memqlengine.InvitesToTheOrganization(ask[0], []string{ask[1]}); got != want {
 				t.Errorf("account %q, group %q: %t", ask[0], ask[1], got)
 			}
 		}

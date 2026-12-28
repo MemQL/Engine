@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -249,5 +250,43 @@ func TestWhoAPlaceDecidesAbout(t *testing.T) {
 	withPlaces(t, false, nil)
 	if person.GoesByPlace() {
 		t.Error("places do not decide")
+	}
+}
+
+// Whoever asked first and had no time left does not answer for the others in the request.
+func TestAReadThatWasCutShortIsNotKept(t *testing.T) {
+	ctx := ContextWithGrantMemo(context.Background())
+	short, cancel := context.WithCancel(ctx)
+	asked := 0
+	read := func(under context.Context) func(string) (Standing, error) {
+		return func(string) (Standing, error) {
+			if asked++; under.Err() != nil {
+				return Standing{}, errors.New("the connection was closed")
+			}
+			return Standing{Place: PlaceManager}, nil
+		}
+	}
+	cancel()
+	if got, err := KeepStanding(short, "u1", read(short)); err == nil || got.Place != PlaceNone {
+		t.Fatalf("cut short: %+v, %v", got, err)
+	}
+	for range 2 {
+		if got, err := KeepStanding(ctx, "u1", read(ctx)); err != nil || got.Place != PlaceManager {
+			t.Fatalf("with time left: %+v, %v", got, err)
+		}
+	}
+	if asked != 2 {
+		t.Errorf("read %d times", asked)
+	}
+	for i, over := range []error{context.Canceled, fmt.Errorf("the place: %w", context.DeadlineExceeded)} {
+		person, asked := fmt.Sprint("over", i), 0
+		for range 2 {
+			if _, err := KeepStanding(ctx, person, func(string) (Standing, error) { asked++; return Standing{}, over }); !errors.Is(err, over) {
+				t.Errorf("%v: %v", over, err)
+			}
+		}
+		if asked != 2 {
+			t.Errorf("%v is kept", over)
+		}
 	}
 }

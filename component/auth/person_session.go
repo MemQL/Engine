@@ -365,3 +365,6 @@ func carriedOwnSession(ctx context.Context) (*AccessContext, string) {
 func bareUserId(id string) string {
 	return strings.TrimPrefix(strings.TrimSpace(id), canonicalUserIdPrefix)
 }
+
+// BareUserId is bareUserId for the engine's own rules about a person.
+func BareUserId(id string) string { return bareUserId(id) }

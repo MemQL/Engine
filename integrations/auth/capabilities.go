@@ -39,7 +39,7 @@ func (a *AuthIntegration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "checkPermission",
-			Description: "Check if the current user has a specific role.",
+			Description: "Check if the current user has a specific role. Where places decide, whether that is their place.",
 			Handler:     a.handleCheckPermission,
 			ArgsSchema: map[string]string{
 				"role": "string",
@@ -84,6 +84,13 @@ func (a *AuthIntegration) handleCheckPermission(ctx context.Context, args map[st
 	}
 
 	hasRole := identity.Role == role
+	if componentAuth.PlacesDecide() {
+		place, err := componentAuth.PlaceOnCall(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("auth.checkPermission: the caller's place cannot be read: %w", err)
+		}
+		hasRole = place != componentAuth.PlaceNone && string(place) == role
+	}
 
 	payloadBytes, _ := json.Marshal(map[string]any{
 		"subject":   identity.Subject,

@@ -195,7 +195,7 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 	}
 	inv := accountRowPayload(row)
 	role := auth.AccountRole(stringFromAny(inv["accountRole"]))
-	if auth.PlacesDecide() && !invitesToTheOrganization(inv) {
+	if auth.PlacesDecide() && !InvitesToTheOrganization(stringFromAny(inv["accountId"]), accessStrings(inv["groupIds"])) {
 		return ErrAccountInvitationLapsed
 	}
 	if role == "" {
@@ -369,6 +369,9 @@ func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, db *bun.DB, i
 			written = w.written
 			return nil
 		default:
+			if auth.PlacesDecide() {
+				role = auth.AccountRole(auth.ArrivalRole("")) // as everybody new, whatever an older one names
+			}
 			if err := w.writeMember(wctx, group, userID, role, false, nil, membershipOriginInvitation); err != nil {
 				return err
 			}
