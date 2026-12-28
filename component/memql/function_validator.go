@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ type functionValidator struct {
 	// requiredRanks' reason below -- and BOTH are collected, because a
 	// construct may declare both and they compose.
 	requiredCapabilities map[string]CapabilityRequirement
+	requiredBuiltins     map[string]string // QueryPlan.RequiredBuiltins
 
 	// requiredRanks accumulates the `@requiresRank` floor of every
 	// construct this expansion pulled in, keyed by construct name.
@@ -83,6 +85,7 @@ func newFunctionValidatorWithAmbient(functions map[string]*Function, specs *Spec
 		ambient:              ambient,
 		requiredRanks:        map[string]string{},
 		requiredCapabilities: map[string]CapabilityRequirement{},
+		requiredBuiltins:     map[string]string{},
 	}
 }
 
@@ -502,6 +505,9 @@ func (v *functionValidator) expandFunctionCall(call *FunctionCallExpression) (Ex
 	}
 	if v.requiredCapabilities != nil && fn.RequiresCapability.declared() {
 		v.requiredCapabilities[key] = fn.RequiresCapability
+		if builtin := builtinKey(fn); builtin != "" {
+			v.requiredBuiltins[key] = builtin
+		}
 	}
 
 	// Validate arguments against schema. Normalise positional
@@ -1471,6 +1477,10 @@ func resolvePlanFunctionsWithAmbient(plan *QueryPlan, functions *FunctionRegistr
 			for name, required := range validator.requiredCapabilities {
 				plan.RequiredCapabilities[name] = required
 			}
+			if plan.RequiredBuiltins == nil {
+				plan.RequiredBuiltins = map[string]string{}
+			}
+			maps.Copy(plan.RequiredBuiltins, validator.requiredBuiltins)
 		}
 	}()
 

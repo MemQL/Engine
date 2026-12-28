@@ -11,6 +11,7 @@ import (
 // list by hand of why each needs none, by its whole name, "notes.noteRead". A builtin tells
 // neither whom it is about nor what it writes, so one without @requiresCapability or
 // @requiresRank answers everybody who may read data until its own code says otherwise. The
+// one that is open by place (RegisterOpenByPlace) counts as one without a right. The
 // error has every problem, sorted, one to a line. Functions without a builtin among them are an
 // error too: nothing was compared.
 //
@@ -21,8 +22,8 @@ func CheckBuiltinRights(functions map[string]*Function, withoutARight map[string
 	for _, fn := range functions {
 		if fn.IsBuiltin() {
 			right := fn.RequiresCapability
-			asks[QualifyConstruct(ConstructNamespaceForOrigin(fn.Origin), fn.Name)] = strings.TrimSpace(fn.RequiresRank) != "" ||
-				strings.TrimSpace(right.Verb) != "" && strings.TrimSpace(right.Resource) != ""
+			name := BuiltinConstructKey(fn)
+			asks[name] = !isOpenByPlace(name, right) && (strings.TrimSpace(fn.RequiresRank) != "" || right.complete())
 		}
 	}
 	if len(asks) == 0 {

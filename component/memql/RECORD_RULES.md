@@ -176,7 +176,9 @@ organization has an owner of its own, as people with a role there and without on
 
 `make check-rules` runs these tests, and `make test` those in `app` too. The lists are
 this repository's. An app outside it is held by the loader and by its own tests, one of
-which can give `memql.CheckBuiltinRights` its builtins and a list of its own. Called
+which can give `memql.CheckBuiltinRights` its builtins and a list of its own. A builtin that
+`memql.RegisterOpenByPlace` names is there for everybody with a place, where places decide,
+and counts there as one that asks for no right: its handler asks first. Called
 with a badge, by a program that runs for a person, for somebody whose address nobody has
 shown, or with a credential that no longer stands, a builtin of its own stores no row
 that says who may do what.

@@ -109,6 +109,10 @@ type QueryPlan struct {
 	// must clear its gate exactly as a direct call does.
 	RequiredCapabilities map[string]CapabilityRequirement
 
+	// RequiredBuiltins has the whole name of each builtin in
+	// RequiredCapabilities, by the name that the call gives it.
+	RequiredBuiltins map[string]string
+
 	// RowAuthzConcept names the concept whose declaration was injected,
 	// so the ctx-bearing side of the engine can re-read the tier instead
 	// of re-deriving it from the expression.

@@ -46,6 +46,7 @@ func (a *App) engineAndBus() {
 		a.fatal("failed to initialize memory engine", "error", err, "component", memql.ComponentName)
 	}
 	a.checkAppPermissions()
+	a.checkOpenByPlace()
 	a.engine.SetServiceVersion(a.Version)
 
 	a.eventBus = events.NewBus()
@@ -164,6 +165,22 @@ func (a *App) engineAndBus() {
 			}
 		}()
 	}
+}
+
+// checkOpenByPlace refuses the start when something is open by place that is no builtin with a
+// right to read. Under the break-glass that boots despite skipped DSL it logs that instead, as
+// checkAppPermissions does: whatever is skipped is called by nobody, and a builtin with another
+// right goes on asking for it.
+func (a *App) checkOpenByPlace() {
+	err := a.engine.CheckOpenByPlace()
+	if err == nil {
+		return
+	}
+	if memql.DSLAllowSkips() {
+		a.Logger.Error(memql.AllowSkipsEnvVar+" set: booting although what is open by place does not match (operator break-glass)", "error", err)
+		return
+	}
+	a.fatal("what is open by place does not match", "error", err)
 }
 
 // checkAppPermissions refuses the start when a right of an app has no permission,

@@ -94,7 +94,12 @@ func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Fun
 	if fn == nil {
 		return nil
 	}
-	required := fn.RequiresCapability
+	return e.refuseWithoutRight(ctx, fn.RequiresCapability, name, builtinKey(fn))
+}
+
+// refuseWithoutRight is the rule of both gates. name is how the call names the construct, and
+// builtin its whole name where it is one, which says whether it is open by place.
+func (e *MemQLEngine) refuseWithoutRight(ctx context.Context, required CapabilityRequirement, name, builtin string) error {
 	if !required.declared() {
 		return nil
 	}
@@ -134,6 +139,11 @@ func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Fun
 	if required.Verb == auth.VerbCreate && required.Resource == auth.ResourceData && subject.GoesByPlace() && auth.HasAPlace(ctx, subject) {
 		return nil
 	}
+	// Where places decide, a builtin that is open by place is there for whoever reads data by
+	// their standing (RegisterOpenByPlace).
+	if subject.GoesByPlace() && isOpenByPlace(builtin, required) && auth.CapableFor(ctx, subject, auth.VerbRead, auth.ResourceData) {
+		return nil
+	}
 	// The refusal names the requirement and the caller's own role, because the
 	// person reading it is usually an operator wondering why a screen is empty.
 	// It does NOT name who could do it: that is a directory disclosure on a
@@ -162,8 +172,7 @@ func (e *MemQLEngine) refusePlanBelowRequiredCapability(ctx context.Context, pla
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fn := &Function{RequiresCapability: plan.RequiredCapabilities[name]}
-		if err := e.refuseBelowRequiredCapability(ctx, fn, name); err != nil {
+		if err := e.refuseWithoutRight(ctx, plan.RequiredCapabilities[name], name, plan.RequiredBuiltins[name]); err != nil {
 			return err
 		}
 	}

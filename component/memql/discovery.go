@@ -136,7 +136,9 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 		return nil, false
 	}
 	if !e.asksNoAccount(fn) {
-		if gate.declared() && !e.OrganizationCapable(ctx, account, gate.Verb, gate.Resource) {
+		// What is open by place is asked for as reading data, which is asked next.
+		byPlace := goesByPlace(ctx) && isOpenByPlace(builtinKey(fn), gate)
+		if gate.declared() && !byPlace && !e.OrganizationCapable(ctx, account, gate.Verb, gate.Resource) {
 			return nil, false
 		}
 		if !e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData) {
