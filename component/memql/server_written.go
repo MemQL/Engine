@@ -111,7 +111,7 @@ func refuseRoleBeyondCaller(ctx context.Context, id string, payload map[string]a
 		if role == meta.priorUserRole {
 			return nil
 		}
-		kind, person, held = auth.AssignOnReRole, BareShortId(id), meta.priorUserRole
+		kind, person, held = auth.AssignOnReRole, BareShortId(id), string(meta.priorUserStands)
 	}
 	var actor auth.UserContext
 	if ac, ok := auth.AccessFromContext(ctx); ok && ac != nil {

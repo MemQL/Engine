@@ -68,6 +68,7 @@ var readByWhom = map[string]string{
 	"v1:rbac:capability":            `@rowAuthz(public, requiresIdentity, reason="…")`,
 	"v1:rbac:grant":                 `@rowAuthz(clusterOwner, rankFloor="admin")`,
 	"v1:rbac:role":                  `@rowAuthz(public, requiresIdentity, reason="…")`,
+	"v1:rbac:tick":                  `@rowAuthz(clusterOwner, rankFloor="admin")`,
 }
 
 var readers = kindList{"readByWhom", readByWhom, rowAuthzAsDeclared,

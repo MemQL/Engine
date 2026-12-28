@@ -43,6 +43,7 @@ var Concepts = map[string]string{
 	"RBAC_CAPABILITY":             "v1:rbac:capability",
 	"RBAC_GRANT":                  "v1:rbac:grant",
 	"RBAC_ROLE":                   "v1:rbac:role",
+	"RBAC_TICK":                   "v1:rbac:tick",
 }
 
 // BoundConcepts maps a generated construct's wire name to the canonical
@@ -265,6 +266,9 @@ var CDCTopics = map[string]string{
 	"RBAC_ROLE_CREATED":                   "graph.node.created.v1:rbac:role",
 	"RBAC_ROLE_UPDATED":                   "graph.node.updated.v1:rbac:role",
 	"RBAC_ROLE_DELETED":                   "graph.node.deleted.v1:rbac:role",
+	"RBAC_TICK_CREATED":                   "graph.node.created.v1:rbac:tick",
+	"RBAC_TICK_UPDATED":                   "graph.node.updated.v1:rbac:tick",
+	"RBAC_TICK_DELETED":                   "graph.node.deleted.v1:rbac:tick",
 }
 
 // CDCFilters maps <CONCEPT_KEY>_<ACTION> to the subscription-filter form
@@ -384,6 +388,9 @@ var CDCFilters = map[string]string{
 	"RBAC_ROLE_CREATED":                   "node.created.v1:rbac:role",
 	"RBAC_ROLE_UPDATED":                   "node.updated.v1:rbac:role",
 	"RBAC_ROLE_DELETED":                   "node.deleted.v1:rbac:role",
+	"RBAC_TICK_CREATED":                   "node.created.v1:rbac:tick",
+	"RBAC_TICK_UPDATED":                   "node.updated.v1:rbac:tick",
+	"RBAC_TICK_DELETED":                   "node.deleted.v1:rbac:tick",
 }
 
 // TopicFor composes the full emitted CDC topic for a concept id + action

@@ -165,3 +165,29 @@ mutation grant deactivateGrant {
     active: false
   }
 }
+
+/// Tick one permission for one person, or take it away with `active: false`, as a NEW VERSION of the
+/// v1:rbac:tick row at the derived id. The same permission of the same person is always the same row.
+///
+/// @serverOnly, and actor.userId scoping would be the wrong rule rather than a missing one: the only
+/// person on the row is the one the permission is FOR, so scoping the write to them would let
+/// everybody tick for themselves. Whether the writer may give a permission is asked in Go before
+/// this is called.
+@serverOnly
+mutation tick writeTick {
+  args {
+    /// The derived row id: auth.TickRowID(userId, permission).
+    tickId      string!
+    userId      string!
+    permission  string!
+    givenBy     string
+    active      bool!
+  }
+  insert {
+    accept { userId, permission, active }
+    stamp {
+      id:       args.tickId
+      givenBy:  args.givenBy ?? ""
+    }
+  }
+}

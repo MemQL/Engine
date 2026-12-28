@@ -208,7 +208,7 @@ func (e *MemQLEngine) readStoredPrimaryStaff(ctx context.Context, userId string)
 		return false, err
 	}
 	p := accountRowPayload(user)
-	return activeAuthorityUser(p) && auth.IsClusterOperator(auth.Role(stringFromAny(p["role"]))), nil
+	return activeAuthorityUser(p) && auth.IsClusterOperator(auth.StoredRole(p)), nil
 }
 
 // graphMembershipSource implements auth.MembershipSource over the memoised
@@ -222,14 +222,16 @@ func (s graphMembershipSource) ActiveGroupIdsForUser(ctx context.Context, userId
 }
 
 // InstallGrantResolution installs this engine as the cluster's grant and
-// membership source. Called from StartCapabilityCatalog at engine start, and
-// explicitly by the database-gated tests, whose engines never Start.
+// membership source, and as what reads a person's standing. Called from
+// StartCapabilityCatalog at engine start, and explicitly by the database-gated
+// tests, whose engines never Start.
 func (e *MemQLEngine) InstallGrantResolution() {
 	if e == nil {
 		return
 	}
 	auth.SetGrantSource(graphGrantSource{engine: e})
 	auth.SetMembershipSource(graphMembershipSource{engine: e})
+	auth.SetStandingSource(e)
 }
 
 // subjectFor builds the capability subject for the caller on ctx: role and id

@@ -32,7 +32,7 @@ func (s *accountAccessState) split() bool {
 // user are the two rows as they are stored. Whether the person is active is the caller's to ask.
 func standsOverOrganization(account, user map[string]any, userID string) bool {
 	return boolFromAny(account["separateOwnership"]) &&
-		(sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), userID) || stringFromAny(user["role"]) == string(auth.RoleOwner))
+		(sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), userID) || auth.StoredRoleInAnyState(user) == auth.RoleOwner)
 }
 
 // rolesOfTheCluster is whether the roles that the account's people have are those they
@@ -559,7 +559,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		case "accept":
 			state.LastSent = time.Time{}
 			if !proof() || r.Actor == pending.Issuer || pending.Subject != "" && r.Actor != pending.Subject ||
-				!strings.EqualFold(pending.Email, stringFromAny(person["primaryEmail"])) || auth.RoleAccountScope(auth.Role(stringFromAny(person["role"]))) != "" {
+				!strings.EqualFold(pending.Email, stringFromAny(person["primaryEmail"])) || auth.RoleAccountScope(auth.StoredRole(person)) != "" {
 				return errOwnership
 			}
 			if addressNotShown(person) {
@@ -580,6 +580,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				for _, x := range []struct{ uid, role string }{{previousTech, "viewer"}, {tech, "owner"}} {
 					u := accountRowPayload(s.users[x.uid])
 					u["role"] = x.role
+					delete(u, "place") // the owner has none, and whoever was the owner is a member
 					if err := w.appendRow(ctx, conceptIdentityUser, x.uid, u); err != nil {
 						return err
 					}

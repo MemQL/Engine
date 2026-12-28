@@ -474,11 +474,14 @@ func (e *MemQLEngine) storedRoleOf(ctx context.Context, userID string, anyState 
 	if row == nil || !anyState && (row["active"] == false || row["status"] == "deleted") {
 		return "", false, nil
 	}
-	role, _ := row["role"].(string)
-	if !auth.IsValidRole(auth.Role(role)) {
+	role := auth.StoredRole(row)
+	if anyState {
+		role = auth.StoredRoleInAnyState(row)
+	}
+	if !auth.IsValidRole(role) {
 		return "", false, nil
 	}
-	return auth.Role(role), true, nil
+	return role, true, nil
 }
 
 // ErrOrganizationRowForbidden is the refusal of a write to a row that exists in

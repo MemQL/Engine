@@ -255,7 +255,10 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 	if !found && primary == nil {
 		return out, nil
 	}
-	stored := auth.Role(stringFromAny(userPayload["role"]))
+	stored := auth.StoredRole(userPayload)
+	if anyState {
+		stored = auth.StoredRoleInAnyState(userPayload)
+	}
 	operator := auth.IsClusterOperator(stored)
 
 	// Authorization evidence: an account's status decides whether it places

@@ -83,7 +83,7 @@ func (e *MemQLEngine) refuseBelowRequiredRank(ctx context.Context, fn *Function,
 	if auth.RoleAccountScope(ac.Role) != "" && floor >= ladder.rankOf("admin") {
 		return fmt.Errorf("%q requires a cluster role; your role is scoped to one organization", name)
 	}
-	if ladder.rankOf(string(ac.Role)) >= floor {
+	if ladder.callerRank(ac) >= floor {
 		return nil
 	}
 	// The refusal names the requirement and the caller's own role, because

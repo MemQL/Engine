@@ -55,7 +55,8 @@ var ErrUserUnread = errors.New("auth: user could not be read")
 //
 // If step 2 returns no rows, ErrUserNotProvisioned is returned so the
 // caller can decide whether to short-circuit with a claims-based
-// fallback. A read that failed is ErrUserUnread.
+// fallback. Where places decide it is returned for a row without a place
+// too. A read that failed is ErrUserUnread.
 //
 // The actor records whom this sign-in resolved and the role it read off the
 // row (AccessContext.signIn). No other constructor records them, so
@@ -95,7 +96,10 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 		return nil, ErrUserNotProvisioned
 	}
 
-	stored := Role(stringField(userRow, "role"))
+	stored := StoredRole(userRow)
+	if PlacesDecide() && stored == "" {
+		return nil, ErrUserNotProvisioned
+	}
 	return &AccessContext{
 		badgeCredential: stringClaim(claims, "class") == ForwardedClassBadge,
 		terminalRole:    terminalRole(stringClaim(claims, "class"), stringClaim(claims, "role_ceiling")),
@@ -150,8 +154,9 @@ func FallbackFromClaims(claims map[string]any) *AccessContext {
 		role = RoleReader
 	}
 	role = applyBadgeRoleCeiling(claims, role)
-	if NamesAPlace(role) {
-		// A place comes from the stored row, never from what a token says.
+	if PlacesDecide() && (NamesAPlace(role) || subject == "" || !NamesNoPerson(subject) && !isLocalDevShim(subject, claims)) {
+		// A place comes from the stored row, never from what a token says. The role
+		// of the operator's key and of the local shim is the server's own word.
 		role = RoleReader
 	}
 	return &AccessContext{

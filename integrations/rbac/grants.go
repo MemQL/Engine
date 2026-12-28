@@ -1075,8 +1075,7 @@ func (i *Integration) userRole(ctx context.Context, userId string) (role string,
 	if err != nil || len(rows) == 0 {
 		return "", false, err
 	}
-	role, _ = rows[0]["role"].(string)
-	return strings.ToLower(strings.TrimSpace(role)), true, nil
+	return strings.ToLower(strings.TrimSpace(string(componentAuth.StoredRole(rows[0])))), true, nil
 }
 
 // personState is what the rank rule reads of a person whatever their state.
@@ -1091,7 +1090,7 @@ func (i *Integration) personInAnyState(ctx context.Context, userId string) (pers
 	if err != nil || len(rows) == 0 {
 		return personState{}, err
 	}
-	role, _ := rows[0]["role"].(string)
+	role := string(componentAuth.StoredRoleInAnyState(rows[0]))
 	active, _ := rows[0]["active"].(bool)
 	return personState{role: strings.ToLower(strings.TrimSpace(role)), found: true, active: active, suspended: suspended(rows[0])}, nil
 }

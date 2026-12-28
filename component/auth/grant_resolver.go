@@ -696,9 +696,33 @@ func BindingGroups(ctx context.Context, src GrantSource, subject Subject) []stri
 // And so is whether all of the subject's groups could be read. A list of groups
 // that is missing one can look like a list that is whole, and one request can
 // ask with both (TestTheGrantMemoKeepsAPersonWhoseGroupsCouldNotAllBeReadApart).
+//
+// Beside them it keeps each person's standing (KeepStanding), which goes by the person
+// alone.
 type grantMemo struct {
-	mu      sync.Mutex
-	entries map[string]*grantMemoEntry
+	mu        sync.Mutex
+	entries   map[string]*grantMemoEntry
+	standings map[string]*standingEntry
+}
+
+type standingEntry struct {
+	once     sync.Once
+	standing Standing
+	err      error
+}
+
+func (m *grantMemo) standingOf(person string) *standingEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.standings == nil {
+		m.standings = map[string]*standingEntry{}
+	}
+	entry, ok := m.standings[person]
+	if !ok {
+		entry = &standingEntry{}
+		m.standings[person] = entry
+	}
+	return entry
 }
 
 type grantMemoEntry struct {
@@ -837,8 +861,18 @@ func (f *ReadFailures) Err() error {
 // sha256-hex (a fixed 64 characters), so the concatenation has exactly one
 // decomposition, and the whole is digested again so the id is one short token.
 func GrantRowID(subjectKind, subjectId, verb, resourceType string) string {
+	return digestOfParts(subjectKind, subjectId, verb, resourceType)
+}
+
+// TickRowID derives the one id that a permission ticked for a person ever has, whichever
+// way the person's id is spelled. It is a digest of its parts, as GrantRowID is.
+func TickRowID(userID, permission string) string {
+	return digestOfParts(bareUserId(userID), permission)
+}
+
+func digestOfParts(parts ...string) string {
 	var joined strings.Builder
-	for _, part := range []string{subjectKind, subjectId, verb, resourceType} {
+	for _, part := range parts {
 		sum := sha256.Sum256([]byte(strings.TrimSpace(part)))
 		joined.WriteString(hex.EncodeToString(sum[:]))
 	}

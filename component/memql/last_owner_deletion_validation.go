@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/uptrace/bun"
 )
@@ -239,7 +240,7 @@ func latestRowIsActiveOwner(n memorynodes.MemoryNode) bool {
 		// owner that may not exist.
 		return false
 	}
-	if role := strings.ToLower(strings.TrimSpace(stringFromAny(payload["role"]))); role != "owner" {
+	if role := strings.ToLower(strings.TrimSpace(string(auth.StoredRole(payload)))); role != "owner" {
 		// The LATEST version may have been demoted away from owner, which is
 		// exactly why the id-level scan alone is not an answer.
 		return false

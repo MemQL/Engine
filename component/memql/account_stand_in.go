@@ -66,7 +66,7 @@ func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error) {
 	if err != nil || !found {
 		return "", err
 	}
-	if p := accountRowPayload(user); !activeAuthorityUser(p) || stringFromAny(p["role"]) != string(auth.RoleOwner) {
+	if p := accountRowPayload(user); !activeAuthorityUser(p) || auth.StoredRole(p) != auth.RoleOwner {
 		return "", nil
 	}
 	return owner, nil
@@ -91,7 +91,7 @@ func standInAccountOwner(ctx context.Context, db bun.IDB, accountID, written str
 		return written, err
 	}
 	p := accountRowPayload(user)
-	role := auth.Role(stringFromAny(p["role"]))
+	role := auth.StoredRole(p)
 	if !activeAuthorityUser(p) || !auth.IsClusterOperator(role) || role == auth.RoleOwner {
 		return written, nil
 	}
@@ -188,7 +188,7 @@ func (e *MemQLEngine) placeCreatorAfterCreate(ctx context.Context, accountID str
 		return
 	}
 	p := accountRowPayload(user)
-	if !found || !activeAuthorityUser(p) || !auth.IsClusterOperator(auth.Role(stringFromAny(p["role"]))) {
+	if !found || !activeAuthorityUser(p) || !auth.IsClusterOperator(auth.StoredRole(p)) {
 		return
 	}
 	account, found, err := authorityRow(ctx, db, conceptAccount, accountID)

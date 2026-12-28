@@ -103,7 +103,7 @@ func (s *accountAccessState) owner() string {
 	// unambiguous active owner; never guess from an email/contact/name.
 	for uid, user := range s.users {
 		p := accountRowPayload(user)
-		if activeAuthorityUser(p) && stringFromAny(p["role"]) == "owner" {
+		if activeAuthorityUser(p) && auth.StoredRole(p) == auth.RoleOwner {
 			if owner != "" {
 				return ""
 			}
@@ -185,25 +185,25 @@ func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 	if !s.split() && BareShortId(s.account.ID) == "self" {
 		// Client roles never change identity:user.role or acquire cluster
 		// capabilities.
-		role := stringFromAny(accountRowPayload(user)["role"])
-		if !auth.IsClusterOperator(auth.Role(role)) {
+		role := auth.StoredRole(accountRowPayload(user))
+		if !auth.IsClusterOperator(role) {
 			if _, belongs := s.member(userID); !belongs {
 				return ""
 			}
 		}
-		return accountRoleForClusterRole(role)
+		return accountRoleForClusterRole(string(role))
 	}
 	row, _ := s.member(userID)
 	if s.operator(userID) {
 		return approvedPrimaryRole(accountRowPayload(row), userID)
 	}
-	return writtenPrimaryRole(accountRowPayload(s.account), accountRowPayload(row), userID, auth.Role(stringFromAny(accountRowPayload(user)["role"])))
+	return writtenPrimaryRole(accountRowPayload(s.account), accountRowPayload(row), userID, auth.StoredRole(accountRowPayload(user)))
 }
 
 func (s *accountAccessState) clusterOwner(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
-	return ok && activeAuthorityUser(p) && p["role"] == "owner"
+	return ok && activeAuthorityUser(p) && auth.StoredRole(p) == auth.RoleOwner
 }
 
 // staff is cluster developer rank and above, cluster-wide (not a role scoped to
@@ -215,7 +215,7 @@ func (s *accountAccessState) clusterOwner(userID string) bool {
 func (s *accountAccessState) staff(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
-	role := auth.Role(stringFromAny(p["role"]))
+	role := auth.StoredRole(p)
 	// The zero-rank guard mirrors IsClusterOperator: a catalog without an active
 	// developer role must not make every unranked person staff (0 >= 0).
 	return ok && activeAuthorityUser(p) && auth.RoleAccountScope(role) == "" && auth.RoleRank(auth.RoleDeveloper) > 0 && auth.RoleRank(role) >= auth.RoleRank(auth.RoleDeveloper)
@@ -228,7 +228,7 @@ func (s *accountAccessState) staff(userID string) bool {
 func (s *accountAccessState) operator(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
-	return ok && activeAuthorityUser(p) && auth.IsClusterOperator(auth.Role(stringFromAny(p["role"])))
+	return ok && activeAuthorityUser(p) && auth.IsClusterOperator(auth.StoredRole(p))
 }
 
 // inAccount is the one answer to "is this person in this account", with the
@@ -296,10 +296,15 @@ func (s *accountAccessState) placesNewMembers(actor, target string) bool {
 // answer about a person's place is one about active people.
 func (s *accountAccessState) asIfActive(userID string) (*accountAccessState, error) {
 	p := accountRowPayload(s.users[userID])
-	if p == nil || activeAuthorityUser(p) {
+	// Where places decide, whoever is suspended has none (auth.PlaceOf).
+	suspended := auth.PlacesDecide() && stringFromAny(p["suspendedAt"]) != ""
+	if p == nil || activeAuthorityUser(p) && !suspended {
 		return s, nil
 	}
 	p["active"], p["deleted"] = true, false
+	if suspended {
+		delete(p, "suspendedAt")
+	}
 	return s.asIfTheirRowSaid(userID, p)
 }
 
@@ -386,7 +391,12 @@ func (s *accountAccessState) asker(ctx context.Context, actor, primary string) (
 		most = placeAtMost(s.manager(actor), most)
 	}
 	over := s.split() && s.clusterOwner(actor)
-	person["role"] = string(badgeRole(ctx, auth.Role(stringFromAny(person["role"]))))
+	theirs := auth.StoredRole(person)
+	person["role"] = string(badgeRole(ctx, theirs))
+	if auth.PlacesDecide() && theirs != "" {
+		// A badge is never more than a member, whatever place is stored.
+		person["place"] = string(auth.PlaceMember)
+	}
 	in, err := s.asIfTheirRowSaid(actor, person)
 	if err != nil {
 		return accountAsker{}, err
@@ -818,7 +828,7 @@ func (s *accountAccessState) invites(actor string) []string {
 // instance. An invitation is good while its inviter may (AccountInvitationAcceptable).
 func (s *accountAccessState) mayInvite(actor string, role auth.AccountRole) bool {
 	if BareShortId(s.account.ID) == primaryAccountBareId() &&
-		!auth.CanAdmitPeople(auth.UserContext{ID: actor, Role: auth.Role(stringFromAny(accountRowPayload(s.users[actor])["role"]))}) {
+		!auth.CanAdmitPeople(auth.UserContext{ID: actor, Role: auth.StoredRole(accountRowPayload(s.users[actor]))}) {
 		return false
 	}
 	return auth.MayManageAccountMember(s.manager(actor), "", role)
@@ -1044,7 +1054,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			apps = selected
 		}
 		rolesOfTheCluster := s.rolesOfTheCluster()
-		actorRole := stringFromAny(accountRowPayload(s.users[actor])["role"])
+		actorRole := string(auth.StoredRole(accountRowPayload(s.users[actor])))
 		seen := map[string]bool{}
 		for _, uid := range users {
 			uid = BareShortId(uid)
@@ -1062,7 +1072,7 @@ func (e *MemQLEngine) changeAccountAccess(ctx context.Context, tx bun.Tx, s *acc
 			if err != nil {
 				return nil, err
 			}
-			held := stringFromAny(accountRowPayload(u)["role"])
+			held := string(auth.StoredRoleInAnyState(accountRowPayload(u)))
 			current := as.role(uid)
 			memberNext := next
 			// A group changes nobody's place. When no role is named, somebody who

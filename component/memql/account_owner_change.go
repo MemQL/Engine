@@ -154,7 +154,7 @@ func (s *accountAccessState) ownerChangeRefusal(primary, actor, target string) e
 		return errOwnerChangePrimaryStaff
 	}
 	person := accountRowPayload(s.users[target])
-	role := auth.Role(stringFromAny(person["role"]))
+	role := auth.StoredRole(person)
 	if scope := BareShortId(auth.RoleAccountScope(role)); scope != "" && scope != BareShortId(s.account.ID) {
 		return errOwnerChangeScopedRole
 	}

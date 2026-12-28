@@ -67,6 +67,9 @@ type writeMeta struct {
 	// `deleteUserHard` writes `active: false` and nothing else, so without
 	// this the guard would see no role at all and pass every deletion.
 	priorUserRole string
+	// priorUserStands is the role that the prior row gives its person
+	// (auth.StoredRoleInAnyState), for whoever compares the writer with them.
+	priorUserStands auth.Role
 	// priorUserAddress is the prior row's `primaryEmail`, captured for the same
 	// reason: whether somebody else has an address is asked when a write puts it
 	// on a person, and not at each edit of their row (server_written.go).
@@ -900,6 +903,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			// so the last-owner deletion guard can tell an owner
 			// from anybody else on a partial `active: false` update.
 			meta.priorUserRole = stringFromAny(priorPayload["role"])
+			meta.priorUserStands = auth.StoredRoleInAnyState(priorPayload)
 			meta.priorUserAddress = stringFromAny(priorPayload["primaryEmail"])
 			// And whether it asks for a deletion, for the same guard.
 			meta.asksForDeletion = conceptMeta.Name == conceptIdentityUser && asksForDeletion(priorPayload, payload)
@@ -1176,6 +1180,12 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		}
 		if err := refuseRoleBeyondCaller(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err
+		}
+		// Where places decide, everybody new is stored as a viewer: an older title
+		// gives nothing. The role owner stays, which the store takes from the first
+		// owner alone (account_authority_store.go).
+		if auth.PlacesDecide() && !meta.priorExisted && stringFromAny(payload["role"]) != string(auth.RoleOwner) {
+			payload["role"] = "viewer"
 		}
 		if err := e.refuseAddressOfSomebody(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err

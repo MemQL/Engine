@@ -50,13 +50,16 @@ func (s *Store) WithInvitedAddress(ctx context.Context, email string, fn func(co
 // AwaitsFirstPasskey says whether the link of an invitation still adds the first passkey of
 // the person whom it let in. They have never had a way to sign in, neither a passkey nor a
 // followed letter, and nobody ended one, so nobody else's is touched by it. And nobody gave
-// them a role since that comes to nobody by a link (auth.LinkMayGiveOnInstance): whoever has
-// the link would have it too.
+// them a role since that comes to nobody by a link (auth.LinkMayGiveOnInstance), nor another
+// place than a member's: whoever has the link would have it too.
 //
 // Two codes of one link may be in two hands. So whoever writes the passkey asks it under the
 // lock of the invited address (WithInvitedAddress), and one of them is the first.
 func (s *Store) AwaitsFirstPasskey(ctx context.Context, person *UserRow, invitationId string) (bool, error) {
 	if !person.AddressNotShown() || !person.Active || person.LetInBy != memqlengine.BareShortId(invitationId) || !auth.LinkMayGiveOnInstance(auth.Role(person.Role)) {
+		return false, nil
+	}
+	if auth.PlacesDecide() && person.Stands != auth.RoleMember {
 		return false, nil
 	}
 	ways, err := s.executeAndExtractInternal(ctx, fmt.Sprintf(`query signInIdentitiesForUser(userId: %s, includeHistory: true)`, dslJSONString(person.ID)))

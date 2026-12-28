@@ -206,16 +206,16 @@ func (s *Store) AccountByID(ctx context.Context, accountID string) (map[string]a
 // UserRole reads one active user's role slug, empty when there is none. Who is put
 // in a group is active.
 func (s *Store) UserRole(ctx context.Context, userID string) (string, error) {
-	return s.roleIn(ctx, fmt.Sprintf("query userByIdSystem(userId: %s)", langparser.QuoteString(userID)))
+	return s.roleIn(ctx, fmt.Sprintf("query userByIdSystem(userId: %s)", langparser.QuoteString(userID)), auth.StoredRole)
 }
 
 // UserRoleIncludingInactive is UserRole for a suspended user as well, who is taken
 // out of a group by whoever may take an active one out.
 func (s *Store) UserRoleIncludingInactive(ctx context.Context, userID string) (string, error) {
-	return s.roleIn(ctx, fmt.Sprintf("query userByIdIncludingInactive(userId: %s)", langparser.QuoteString(userID)))
+	return s.roleIn(ctx, fmt.Sprintf("query userByIdIncludingInactive(userId: %s)", langparser.QuoteString(userID)), auth.StoredRoleInAnyState)
 }
 
-func (s *Store) roleIn(ctx context.Context, query string) (string, error) {
+func (s *Store) roleIn(ctx context.Context, query string, roleOf func(user map[string]any) auth.Role) (string, error) {
 	rows, err := s.rows(ctx, query)
 	if err != nil {
 		return "", err
@@ -223,7 +223,7 @@ func (s *Store) roleIn(ctx context.Context, query string) (string, error) {
 	if len(rows) == 0 {
 		return "", nil
 	}
-	return rowString(rows[0], "role"), nil
+	return strings.TrimSpace(string(roleOf(rows[0]))), nil
 }
 
 // PersonForOrganizationManagement is called only after the group-management

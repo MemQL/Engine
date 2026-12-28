@@ -233,7 +233,7 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	}
 	if owner == nil {
 		cs := row.Settings
-		if err := s.Store.CreateUserOnFirstLogin(ctx, row.UserID, strings.TrimSpace(cs.BootstrapFirstName+" "+cs.BootstrapLastName), cs.BootstrapEmail, "owner", true, identity.UserProfileSeed{
+		if err := s.Store.CreateFirstOwner(ctx, row.UserID, strings.TrimSpace(cs.BootstrapFirstName+" "+cs.BootstrapLastName), cs.BootstrapEmail, true, identity.UserProfileSeed{
 			FirstName: cs.BootstrapFirstName, LastName: cs.BootstrapLastName, Phone: cs.BootstrapPhone, PrimaryRole: cs.BootstrapPrimaryRole, Gender: cs.BootstrapGender, Birthdate: cs.BootstrapBirthdate,
 		}); err != nil {
 			return err

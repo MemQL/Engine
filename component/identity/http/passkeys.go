@@ -95,7 +95,7 @@ func (s *Server) passkeysAsked(ctx context.Context, by, address string) (asked p
 	if asker == nil || !asker.Active {
 		return passkeysAsked{}, personInactive()
 	}
-	asked.anybodys = asker.Role == string(auth.RoleOwner)
+	asked.anybodys = asker.Stands == auth.RoleOwner
 	people := []*identity.UserRow{asker}
 	if address = strings.TrimSpace(address); address != "" {
 		if !asked.anybodys {

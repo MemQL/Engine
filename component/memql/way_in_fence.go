@@ -84,7 +84,7 @@ func (e *MemQLEngine) mayStoreWayIn(ctx context.Context, tx bun.Tx, fence wayInF
 		return false, errors.New("the row of one of the two people cannot be read")
 	}
 	// As the rank tree has it, an owner who is suspended is one.
-	if auth.PrincipalOf(fence.person, stringFromAny(person["role"])).IsOwner {
+	if auth.PrincipalOf(fence.person, string(auth.StoredRoleInAnyState(person))).IsOwner {
 		return false, nil
 	}
 	owns, err := e.IsSeparateOrganizationOwner(contextWithAuthorityTx(ctx, tx), fence.person)

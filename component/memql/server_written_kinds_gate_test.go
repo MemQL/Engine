@@ -52,6 +52,7 @@ var writtenByTheServer = map[string]string{
 	"v1:rbac:capability":            `@serverWritten`,
 	"v1:rbac:grant":                 `@serverWritten`,
 	"v1:rbac:role":                  `@serverWritten`,
+	"v1:rbac:tick":                  `@serverWritten`,
 }
 
 // serverWrittenAsDeclared is the annotation of a kind, or "" for a kind that

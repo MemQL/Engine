@@ -64,6 +64,7 @@ var authorityKinds = map[string]bool{
 	"v1:rbac:capability":           true,
 	"v1:rbac:grant":                true,
 	"v1:rbac:role":                 true,
+	"v1:rbac:tick":                 true,
 }
 
 // authorityOperations is every builtin that writes a row of them, or whose a row of

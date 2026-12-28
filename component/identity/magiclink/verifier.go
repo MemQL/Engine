@@ -414,6 +414,7 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 		if internal {
 			role = cfg.InternalDefaultRole
 		}
+		role = identity.ArrivalRole(role)
 		// Display name defaults to local part of email; admin UI can
 		// override it later.
 		displayName := defaultDisplayName(row.Email)

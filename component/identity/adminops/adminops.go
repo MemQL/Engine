@@ -512,10 +512,10 @@ func principalOf(userID, role string) auth.Principal { return auth.PrincipalOf(u
 //
 // Regression tests: target_rank_guard_test.go.
 func (s *Service) refuseOutrankedTarget(ctx context.Context, action string, act actor, user *userRow, detail map[string]any) (Result, bool) {
-	if auth.GovernPrincipal(principalOf(act.userID, string(act.role)), principalOf(user.ID, user.Role), auth.GovernUpdate) {
+	if auth.GovernPrincipal(principalOf(act.userID, string(act.role)), principalOf(user.ID, string(user.Stands)), auth.GovernUpdate) {
 		return s.refuseOrganizationOwner(ctx, action, act, user, detail)
 	}
-	detail["targetRole"] = strings.ToLower(strings.TrimSpace(user.Role))
+	detail["targetRole"] = strings.ToLower(strings.TrimSpace(string(user.Stands)))
 	return s.refuse(ctx, CodePermissionDenied, action, act, user.ID, user.PrimaryEmail, detail,
 		identity.AuditOutcomeBlocked, "target_outranks_caller",
 		"identity admin: that account is not one your role may act on"), true
@@ -543,7 +543,7 @@ func (s *Service) signInHolder(ctx context.Context, action string, act actor, us
 			identity.AuditOutcomeBlocked, "target_rank_unknown",
 			"identity admin: the account is not there any more, so only an owner may act on what it signed in with"), true
 	}
-	detail["targetRole"] = strings.ToLower(strings.TrimSpace(user.Role))
+	detail["targetRole"] = strings.ToLower(strings.TrimSpace(string(user.Stands)))
 	refusal, refused := s.refuseOutrankedTarget(ctx, action, act, user, detail)
 	return user, refusal, refused
 }
@@ -872,7 +872,7 @@ func (s *Service) SetUserRole(ctx context.Context, userId, role string) Result {
 	refused := auth.MayAssignRole(
 		auth.UserContext{ID: act.userID, Role: act.role},
 		auth.AssignOnReRole,
-		userID, user.Role, newRole,
+		userID, string(user.Stands), newRole,
 		func(accountId string) (member bool) {
 			member, unread = s.targetIsAccountMember(ctx, userID, accountId)
 			return member
@@ -1165,11 +1165,17 @@ func (s *Service) UpdateClusterSettings(ctx context.Context, in ClusterSettings)
 		return refusal
 	}
 
-	if reason, message := validateSettings(in, mode, role); reason != "" {
+	// Where places decide, a word that is no role any more may stand in the settings. It
+	// gives nothing, and does not keep the rest of them from being saved.
+	asked := role
+	if word, kept := s.savedDefaultRole(ctx, role); kept {
+		role, asked = word, string(auth.RoleReader)
+	}
+	if reason, message := validateSettings(in, mode, asked); reason != "" {
 		return fail(CodeInvalidArgument, s.emit(ctx, identity.AuditCategoryConfiguration,
 			"cluster_settings_updated", act, "", "", detail, identity.AuditOutcomeFailure, reason), message)
 	}
-	if refusal := auth.MayAssignRole(auth.UserContext{ID: act.userID, Role: act.role}, auth.AssignOnInvitation, "", "", role, nil); refusal != auth.AssignAllowed {
+	if refusal := auth.MayAssignRole(auth.UserContext{ID: act.userID, Role: act.role}, auth.AssignOnInvitation, "", "", asked, nil); refusal != auth.AssignAllowed {
 		return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryConfiguration, "cluster_settings_updated", act, "", "", detail, identity.AuditOutcomeBlocked, "internal_role_above_caller"), "You cannot grant this default internal role.")
 	}
 
@@ -1211,6 +1217,19 @@ func (s *Service) UpdateClusterSettings(ctx context.Context, in ClusterSettings)
 
 	return s.finish(ctx, identity.AuditCategoryConfiguration, "cluster_settings_updated", act, "", "",
 		detail, "Settings saved.", err)
+}
+
+// savedDefaultRole is the internal default role as the settings have it, when places decide
+// and the save names the same. Settings that cannot be read keep nothing.
+func (s *Service) savedDefaultRole(ctx context.Context, named string) (word string, kept bool) {
+	if !auth.PlacesDecide() || named == "" {
+		return "", false
+	}
+	row, err := (&identity.Store{Engine: s.Engine}).ReadClusterSettings(memqlengine.ContextWithFreshRead(ctx))
+	if err != nil || row == nil || !strings.EqualFold(strings.TrimSpace(row.InternalDefaultRole), named) {
+		return "", false
+	}
+	return row.InternalDefaultRole, true
 }
 
 // validateSettings mirrors the bounds the old console's form enforced.
@@ -1282,7 +1301,7 @@ type userRow struct {
 	PrimaryRole     string
 	Gender          string
 	Birthdate       string
-	Role            string
+	Role            string // as the row stores it, and as writeUser writes it back
 	Internal        bool
 	Active          bool
 	SuspendedAt     string
@@ -1297,6 +1316,11 @@ type userRow struct {
 	// carry is a field the next admin edit silently resets.
 	SharedMailbox bool
 	SignInPolicy  string
+
+	// Stands is the role by which the person stands to whoever asks: the stored one, or
+	// where places decide that of their place (auth.StoredRoleInAnyState). It is what is
+	// compared, and never written.
+	Stands auth.Role
 
 	// AddressNotShown is whether the link of an invitation is all that let them in. It is
 	// read, and never written back with the row either.
@@ -1382,6 +1406,7 @@ func (s *Service) readUser(ctx context.Context, query string) (*userRow, error) 
 		// policy is the permissive one -- treating absence as passkey_only
 		// would lock out every account that predates the field.
 		SignInPolicy:    str("signInPolicy"),
+		Stands:          auth.StoredRoleInAnyState(n.Payload.AsMap()),
 		AddressNotShown: str("letInBy") != "" && str("addressShownAt") == "",
 	}, nil
 }

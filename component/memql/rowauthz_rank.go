@@ -277,7 +277,7 @@ func (e *MemQLEngine) resolveRankScope(ctx context.Context) *rankScope {
 	}
 	ladder := e.rankLadder(ctx)
 	scope.ladder = ladder
-	scope.actorRank = ladder.rankOf(string(ac.Role))
+	scope.actorRank = ladder.callerRank(ac)
 	if auth.RoleAccountScope(ac.Role) != "" {
 		addOwnerSpellings(scope.readOwners, ac.UserId)
 		addOwnerSpellings(scope.writeOwners, ac.UserId)
@@ -358,15 +358,28 @@ type roleLadder struct {
 }
 
 // principal is a person whose row names roleSlug, as this ladder and the
-// installed catalog have the role: whoever's records are read or written by rank.
+// installed catalog have the role: whoever's records are read or written by rank. Where
+// places decide, roleSlug is a place, and a role of the same name counts for nothing.
 func (l roleLadder) principal(id, roleSlug string) auth.Principal {
 	p, slug := auth.PrincipalOf(id, roleSlug), normalizeCatalogSlug(roleSlug)
+	if auth.PlacesDecide() {
+		return p
+	}
 	if rank, ok := l.ranks[slug]; ok {
 		p.Rank, p.RoleUnknown = rank, false
 	} else if l.retired[slug] {
 		p.RoleUnknown = false
 	}
 	return p
+}
+
+// callerRank is how high whoever asks stands: as their role ranks, or where a place
+// decides about them, as the place does (auth.RoleRank).
+func (l roleLadder) callerRank(ac *auth.AccessContext) int {
+	if (auth.Subject{Role: ac.Role, UserId: ac.UserId, Unranked: ac.Unranked}).GoesByPlace() {
+		return auth.RoleRank(ac.Role)
+	}
+	return l.rankOf(string(ac.Role))
 }
 
 // rankOf resolves a role slug, falling back to the engine's compiled
@@ -387,7 +400,7 @@ func (l roleLadder) rankOf(slug string) int {
 	if slug == "" {
 		return 0
 	}
-	if r, ok := l.ranks[slug]; ok {
+	if r, ok := l.ranks[slug]; ok && !auth.NamesAPlace(auth.Role(slug)) {
 		return r
 	}
 	return auth.RoleRank(auth.Role(slug))
@@ -488,7 +501,7 @@ func (e *MemQLEngine) principalRoles(ctx context.Context) (map[string]string, er
 			out[id] = ""
 			continue
 		}
-		out[id] = strings.TrimSpace(stringFromAny(payload["role"]))
+		out[id] = strings.TrimSpace(string(auth.StoredRoleInAnyState(payload)))
 	}
 	return out, nil
 }

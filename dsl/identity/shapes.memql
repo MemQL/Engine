@@ -491,6 +491,7 @@ shape user userFull {
   gender
   birthdate
   role
+  place
   preferences
   active
   suspendedAt

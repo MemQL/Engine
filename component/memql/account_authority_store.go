@@ -68,7 +68,7 @@ func activeAuthorityUser(payload map[string]any) bool {
 // owner's role is theirs. Roles are compared without capitals and the blanks around them
 // (component/auth), so the owner's is the same however it is written.
 func activeOwner(payload map[string]any) bool {
-	return activeAuthorityUser(payload) && strings.ToLower(strings.TrimSpace(stringFromAny(payload["role"]))) == string(auth.RoleOwner)
+	return activeAuthorityUser(payload) && strings.ToLower(strings.TrimSpace(string(auth.StoredRole(payload)))) == string(auth.RoleOwner)
 }
 
 func activePrimaryOwners(ctx context.Context, db bun.IDB) ([]string, error) {
@@ -132,9 +132,9 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 	}
 	switch node.Concept {
 	case conceptIdentityUser:
-		// Role changes retire previously minted JWT authority, including an
+		// Role and place changes retire previously minted JWT authority, including an
 		// owner's open streams. Refresh resolves the new role and epoch.
-		if found && stringFromAny(before["role"]) != stringFromAny(next["role"]) {
+		if found && (stringFromAny(before["role"]) != stringFromAny(next["role"]) || stringFromAny(before["place"]) != stringFromAny(next["place"])) {
 			priorEpoch, _ := intWithOkFromAny(before["revocationEpoch"])
 			nextEpoch, _ := intWithOkFromAny(next["revocationEpoch"])
 			if nextEpoch <= priorEpoch {
@@ -383,7 +383,7 @@ func issuerMayPlace(s *accountAccessState, issuer string) bool {
 		return true
 	}
 	user, stored := s.users[BareShortId(issuer)]
-	primaryStaff := stored && auth.IsClusterOperator(auth.Role(stringFromAny(accountRowPayload(user)["role"])))
+	primaryStaff := stored && auth.IsClusterOperator(auth.StoredRoleInAnyState(accountRowPayload(user)))
 	return !primaryStaff || auth.AccountRoleRank(s.inAccount(issuer)) >= auth.AccountRoleRank(auth.AccountAdmin)
 }
 

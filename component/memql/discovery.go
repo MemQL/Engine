@@ -79,7 +79,7 @@ func (e *MemQLEngine) DiscoverySession(ctx context.Context) (DiscoverySession, e
 			return empty, err
 		}
 		payload := accountRowPayload(u)
-		if !found || !activeAuthorityUser(payload) || stringFromAny(payload["role"]) != string(role) {
+		if !found || !activeAuthorityUser(payload) || auth.StoredRole(payload) != role {
 			return empty, ErrCapabilityNotHeld
 		}
 		epoch, _ := intWithOkFromAny(payload["revocationEpoch"])

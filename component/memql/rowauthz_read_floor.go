@@ -117,15 +117,14 @@ func (e *MemQLEngine) readFloorAdmits(ctx context.Context, floor string) bool {
 		return false
 	}
 	ac, _ := auth.AccessFromContext(ctx)
-	role := ""
-	if ac != nil {
-		if auth.RoleAccountScope(ac.Role) != "" {
-			return false
-		}
-		role = string(ac.Role)
+	if ac == nil {
+		return rankFloorAdmits(e.rankLadder(ctx), floor, 0)
+	}
+	if auth.RoleAccountScope(ac.Role) != "" {
+		return false
 	}
 	ladder := e.rankLadder(ctx)
-	return rankFloorAdmits(ladder, floor, ladder.rankOf(role))
+	return rankFloorAdmits(ladder, floor, ladder.callerRank(ac))
 }
 
 // readFloorAdmitsRow is the ROW-GATE half: the answer for one row already in

@@ -174,7 +174,7 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 	if !found || !activeAuthorityUser(person) {
 		return []PersonAccount{}, "", nil
 	}
-	role := auth.Role(strings.TrimSpace(stringFromAny(person["role"])))
+	role := auth.Role(strings.TrimSpace(string(auth.StoredRole(person))))
 	operator := auth.IsClusterOperator(role)
 	// A role scoped to one account bounds its holder to that account, the way
 	// resolveAccountScope drops their memberships anywhere else: the list may

@@ -230,15 +230,17 @@ func (e *MemQLEngine) writePlacement(ctx context.Context, tx bun.Tx, s *accountA
 		if role == auth.AccountDeveloper && accountOwner != owner {
 			return nil, errPlacementDeveloper
 		}
-		if scope := BareShortId(auth.RoleAccountScope(auth.Role(stringFromAny(person["role"])))); scope != "" && scope != accountID {
+		if scope := BareShortId(auth.RoleAccountScope(auth.StoredRole(person))); scope != "" && scope != accountID {
 			return nil, errPlacementRoleElsewhere
 		}
 	}
 
 	wctx, w := e.newAccountAccessWriter(ctx, tx, s, owner, accountAuthorityMutation{}, "accountlessPlace")
-	if s.rolesOfTheCluster() {
+	if s.rolesOfTheCluster() && !auth.PlacesDecide() {
 		// The members operation's own mapping of an account role to the
 		// cluster role it means on the primary account (account_access.go).
+		// Where places decide, the role that a person's row stores gives
+		// nothing, and stays as it is.
 		p := accountRowPayload(s.users[userID])
 		p["role"] = string(role)
 		if role == auth.AccountMember {

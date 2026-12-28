@@ -134,16 +134,19 @@ func TestThePlaceOfAStoredPerson(t *testing.T) {
 		{"a role of the instance's own", map[string]any{"active": true, "role": "support-lead"}, PlaceMember},
 		{"no role", map[string]any{"active": true}, PlaceMember},
 		{"the field, over a lower role", map[string]any{"active": true, "role": "viewer", "place": "manager"}, PlaceManager},
-		{"the field, over the owner's role", map[string]any{"active": true, "role": "owner", "place": "member"}, PlaceMember},
-		{"the field alone", map[string]any{"active": true, "place": "owner"}, PlaceOwner},
+		{"the field, over a higher role", map[string]any{"active": true, "role": "developer", "place": "member"}, PlaceMember},
+		{"the owner's role, over the field", map[string]any{"active": true, "role": "owner", "place": "member"}, PlaceOwner},
+		{"the owner's role, over another word", map[string]any{"active": true, "role": "owner", "place": "boss"}, PlaceOwner},
+		{"the field alone", map[string]any{"active": true, "place": "manager"}, PlaceManager},
 		{"a field with nothing stored", map[string]any{"active": true, "role": "owner", "place": nil}, PlaceOwner},
 		{"never suspended", map[string]any{"active": true, "role": "owner", "suspendedAt": ""}, PlaceOwner},
 		{"not deleted", map[string]any{"active": true, "role": "owner", "deleted": false}, PlaceOwner},
 
-		{"a word that is no place", map[string]any{"active": true, "role": "owner", "place": "boss"}, PlaceNone},
-		{"a blank word", map[string]any{"active": true, "role": "owner", "place": ""}, PlaceNone},
-		{"no word at all", map[string]any{"active": true, "role": "owner", "place": 1}, PlaceNone},
-		{"shut", map[string]any{"active": false, "role": "owner", "place": "owner"}, PlaceNone},
+		{"the field names no owner", map[string]any{"active": true, "role": "viewer", "place": "owner"}, PlaceNone},
+		{"a word that is no place", map[string]any{"active": true, "role": "admin", "place": "boss"}, PlaceNone},
+		{"a blank word", map[string]any{"active": true, "role": "admin", "place": ""}, PlaceNone},
+		{"no word at all", map[string]any{"active": true, "role": "admin", "place": 1}, PlaceNone},
+		{"shut", map[string]any{"active": false, "role": "owner", "place": "manager"}, PlaceNone},
 		{"not said to be active", map[string]any{"role": "owner"}, PlaceNone},
 		{"suspended", map[string]any{"active": true, "role": "owner", "suspendedAt": "2026-01-02T03:04:05Z"}, PlaceNone},
 		{"deleted", map[string]any{"active": true, "role": "owner", "deleted": true}, PlaceNone},
@@ -453,16 +456,20 @@ func TestABadgeIsNeverMoreThanAMember(t *testing.T) {
 	for _, ceiling := range []string{"manager", "member", "owner", "writer", "reader", ""} {
 		for _, role := range []string{"owner", "manager", "member", "reader"} {
 			claims := badgeClaims(ceiling)
-			loaded, err := NewIdentityResolver(&stubRunner{role: role}, nil).LoadFromClaims(context.Background(), claims)
+			row := map[string]any{"active": true, "role": role}
+			if NamesAPlace(Role(role)) {
+				row = map[string]any{"active": true, "role": "viewer", "place": role}
+			}
+			loaded, err := storedPerson(row).LoadFromClaims(context.Background(), claims)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := RoleMember
-			if role == "reader" || ceiling == "owner" || ceiling == "reader" || ceiling == "" {
+			if ceiling == "owner" || ceiling == "reader" || ceiling == "" {
 				want = RoleReader
 			}
 			// A member is no higher than a reader, so a reader's terminal takes nothing off.
-			if role == "member" {
+			if role == "member" || role == "reader" {
 				want = RoleMember
 			}
 			if loaded.Role != want || IsClusterOperator(loaded.Role) {

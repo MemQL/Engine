@@ -18,7 +18,8 @@ import (
 // each organization they are in, resolved for them by the resolver every gate
 // asks (auth.EffectiveCapabilities, ResolveOrganizationDecisionsFor), and
 // digested by auth.AccessRevision. The caller reads the role and the counter
-// off the person's row.
+// off the person's row. Where places decide, the role is that of their place,
+// and what is ticked for them is in what they may do.
 //
 // The person is resolved on a context of their own (ContextForPerson): their
 // id and role, and memos nothing else has filled, so their memberships and
@@ -42,9 +43,18 @@ func (e *MemQLEngine) AccessRevision(ctx context.Context, userId string, role au
 	if auth.InstalledGrantSource() == nil {
 		return "", errors.New("access revision: grant resolution is not in place")
 	}
+	ctx, failures := auth.ContextWithReadFailures(ctx)
 	role = auth.Role(strings.ToLower(strings.TrimSpace(string(role))))
+	if auth.PlacesDecide() {
+		// Kept on the memo that came with the holder, for the questions below.
+		standing, err := e.StandingOf(ctx, userId)
+		if err != nil {
+			return "", fmt.Errorf("access revision: a read failed: %w", err)
+		}
+		role = standing.Place.Role()
+	}
 
-	ctx, failures := auth.ContextWithReadFailures(e.ContextForPerson(ctx, userId, role))
+	ctx = e.ContextForPerson(ctx, userId, role)
 	subject, ok := e.subjectFor(ctx)
 	if !ok {
 		return "", errors.New("access revision: the person could not be put on the context")

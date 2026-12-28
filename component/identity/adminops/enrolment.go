@@ -106,9 +106,9 @@ func (s *Service) IssueEnrolmentLink(ctx context.Context, in EnrolmentLink) Resu
 	// alone would admit developer -> admin and hand the minter user management
 	// they do not have. GrantsPrincipalAuthorityBeyond is that second question.
 	if auth.GrantsPrincipalAuthorityBeyond(auth.Role(strings.ToLower(strings.TrimSpace(string(act.role)))),
-		auth.Role(strings.ToLower(strings.TrimSpace(user.Role)))) ||
-		!auth.GovernPrincipal(principalOf(act.userID, string(act.role)), principalOf(user.ID, user.Role), auth.GovernUpdate) {
-		detail["targetRole"] = strings.ToLower(strings.TrimSpace(user.Role))
+		auth.Role(strings.ToLower(strings.TrimSpace(string(user.Stands))))) ||
+		!auth.GovernPrincipal(principalOf(act.userID, string(act.role)), principalOf(user.ID, string(user.Stands)), auth.GovernUpdate) {
+		detail["targetRole"] = strings.ToLower(strings.TrimSpace(string(user.Stands)))
 		return fail(CodePermissionDenied, s.emit(ctx, identity.AuditCategoryAdmin, "enrolment_link_issued",
 			act, userID, user.PrimaryEmail, detail, identity.AuditOutcomeBlocked, "target_outranks_caller"),
 			"identity admin: you cannot issue an enrolment link for "+user.PrimaryEmail+

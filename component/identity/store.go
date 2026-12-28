@@ -151,11 +151,15 @@ type UserRow struct {
 	PrimaryRole     string
 	Gender          string
 	Birthdate       string
-	Role            string
+	Role            string // as the row stores it
 	Active          bool
 	Internal        bool
 	RevocationEpoch int64
 	CreatedAt       time.Time
+
+	// Stands is the role that the person acts with: the stored one, or where places
+	// decide that of their place (auth.StoredRole). Whoever asks what they may do asks it.
+	Stands auth.Role
 
 	// SuspendedAt is when an administrator suspended the person, "" for
 	// somebody who is not suspended.
@@ -972,6 +976,7 @@ func userRowFromNode(node *memqlv1.MemoryNode) *UserRow {
 		SuspendedAt:     g.str("suspendedAt"),
 		LetInBy:         g.str("letInBy"),
 		AddressShownAt:  g.time("addressShownAt"),
+		Stands:          auth.StoredRole(node.GetPayload().AsMap()),
 		version:         rowVersion(node),
 	}
 }
@@ -1123,10 +1128,37 @@ type UserProfileSeed struct {
 // the zero value when none are known.
 //
 // Everybody who comes in for the first time is made here: with a mailed link,
-// through the directory, with an invitation, as an invited owner and by the claim
-// of an instance. So this is where nobody new is made for somebody's address
-// (ErrPersonSuspended, ErrAddressInUse).
+// through the directory, with an invitation, as an invited owner and, by
+// CreateFirstOwner, with the claim of an instance. So this is where nobody new is
+// made for somebody's address (ErrPersonSuspended, ErrAddressInUse).
+//
+// The role that is stored is ArrivalRole's of the one that is named.
 func (s *Store) CreateUserOnFirstLogin(
+	ctx context.Context,
+	userId, displayName, email, role string,
+	internal bool,
+	seed UserProfileSeed,
+) error {
+	return s.createUser(ctx, userId, displayName, email, ArrivalRole(role), internal, seed)
+}
+
+// CreateFirstOwner is CreateUserOnFirstLogin for whoever claims an instance that nobody
+// owns yet. It is the one way in that makes an owner where places decide.
+func (s *Store) CreateFirstOwner(ctx context.Context, userId, displayName, email string, internal bool, seed UserProfileSeed) error {
+	return s.createUser(ctx, userId, displayName, email, string(auth.RoleOwner), internal, seed)
+}
+
+// ArrivalRole is the role that is stored for somebody who comes in for the first time, of
+// the one that a setting, an invitation or a directory names for them. Where places decide
+// they are a member, whatever it names, and a member's row says viewer.
+func ArrivalRole(named string) string {
+	if auth.PlacesDecide() {
+		return "viewer"
+	}
+	return named
+}
+
+func (s *Store) createUser(
 	ctx context.Context,
 	userId, displayName, email, role string,
 	internal bool,

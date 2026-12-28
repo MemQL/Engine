@@ -361,7 +361,7 @@ func carriedOwnSession(ctx context.Context) (*AccessContext, string) {
 
 // bareUserId is a user id with the canonical prefix stripped, so that the two
 // spellings of one person compare equal, as bareActorId does for the
-// unattended mark.
+// unattended mark. An id of another kind stays whole, and is nobody's.
 func bareUserId(id string) string {
 	return strings.TrimPrefix(strings.TrimSpace(id), canonicalUserIdPrefix)
 }

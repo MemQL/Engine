@@ -64,25 +64,26 @@ func SetPlacesDecide(on bool) (undo func()) {
 	return func() { placesSet.Store(before) }
 }
 
-// PlaceOf is the place of a stored person: the field place, or without it the owner's
-// for the role owner and a member's for every other. Whoever is not said to be
-// active, is suspended or deleted has none, and so has a row whose field is no place.
+// PlaceOf is the place of a stored person. The role owner alone says who the Owner is.
+// Of everybody else the field place says whether they are a manager or a member, and
+// without it they are a member. Whoever is not said to be active, is suspended or
+// deleted has none, and so has a row whose field is another word.
 func PlaceOf(user map[string]any) Place {
 	unset := func(key string, blank any) bool { return user[key] == nil || user[key] == blank }
 	if user["active"] != true || !unset("suspendedAt", "") || !unset("deleted", false) {
 		return PlaceNone
 	}
-	if stored := user["place"]; stored != nil {
-		word, _ := stored.(string)
-		if place := Place(word); place.onTheTeam() {
-			return place
-		}
-		return PlaceNone
-	}
 	if isOwnerRung(stringField(user, "role")) {
 		return PlaceOwner
 	}
-	return PlaceMember
+	switch user["place"] {
+	case nil, string(PlaceMember):
+		return PlaceMember
+	case string(PlaceManager):
+		return PlaceManager
+	default:
+		return PlaceNone
+	}
 }
 
 // Role is the role that somebody at this place acts with, and "" for none.
@@ -91,6 +92,27 @@ func (p Place) Role() Role {
 		return ""
 	}
 	return Role(p)
+}
+
+// StoredRole is the role that a person's row gives them: the one it stores, or where
+// places decide that of its place (PlaceOf), and then "" for whoever is not active.
+func StoredRole(user map[string]any) Role {
+	if !PlacesDecide() {
+		return Role(stringField(user, "role"))
+	}
+	return PlaceOf(user).Role()
+}
+
+// StoredRoleInAnyState is StoredRole of somebody who may be suspended or shut out. It is
+// for a question about how they stand to others, where nobody becomes less by that.
+func StoredRoleInAnyState(user map[string]any) Role {
+	if !PlacesDecide() {
+		return StoredRole(user)
+	}
+	if len(user) == 0 {
+		return ""
+	}
+	return PlaceOf(map[string]any{"active": true, "place": user["place"], "role": user["role"]}).Role()
 }
 
 // NamesAPlace reports whether a role is the name of a place and of no role that somebody
@@ -199,6 +221,30 @@ func InstalledStandingSource() StandingSource {
 	return nil
 }
 
+// KeepStanding is a person's standing with what the call says of it: read once in a
+// request, whichever way their id is spelled, and with the badge of whoever acts, if it is
+// their own. A read that failed is kept as well, and nobody holds anything by it. An
+// installed source answers through it, and reads the person by the id that read is given:
+// the bare one. An id of another kind stays whole there, and is nobody's.
+func KeepStanding(ctx context.Context, userID string, read func(person string) (Standing, error)) (Standing, error) {
+	person := bareUserId(userID)
+	var standing Standing
+	var err error
+	if memo, _ := ctx.Value(grantMemoKey{}).(*grantMemo); memo != nil {
+		entry := memo.standingOf(person)
+		entry.once.Do(func() { entry.standing, entry.err = read(person) })
+		standing, err = entry.standing, entry.err
+	} else {
+		standing, err = read(person)
+	}
+	if err != nil {
+		return Standing{}, err
+	}
+	ac, _ := AccessFromContext(ctx)
+	standing.Badge = ac != nil && ac.badgeCredential && bareUserId(ac.UserId) == person
+	return standing, nil
+}
+
 type admittedActionKey struct{}
 
 type admittedAction struct{ person, app string }
@@ -236,6 +282,11 @@ const (
 
 var errNoStandingSource = errors.New("nothing is installed that reads a person's place")
 
+// GoesByPlace reports whether a place is what decides about the subject.
+func (s Subject) GoesByPlace() bool {
+	return PlacesDecide() && s.isAPerson()
+}
+
 // isAPerson reports whether a place decides about the subject: a person, also where the
 // server works in their name, and a caller who came without an id.
 func (s Subject) isAPerson() bool {
@@ -247,7 +298,7 @@ func (s Subject) isAPerson() bool {
 func decideByPlace(ctx context.Context, subject Subject) func(verb, resource string) Decision {
 	standing := readStanding(ctx, subject.UserId)
 	_, inAction := AdmittedAction(ctx, subject.UserId)
-	mayWrite := standing.Place.onTheTeam() && (inAction || subject.Unranked)
+	mayWrite := standing.Place.onTheTeam() && (inAction || subject.Unranked || restoredWorkOf(ctx, subject.UserId))
 	return func(verb, resource string) Decision {
 		d := Decision{Verb: verb, Resource: resource, Held: standing.Holds(verb, resource), Source: SourcePlace, SourceId: string(standing.Place)}
 		if app, p, ok := PermissionThatOpens(verb, resource); ok {

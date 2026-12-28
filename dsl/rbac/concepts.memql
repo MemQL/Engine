@@ -148,3 +148,26 @@ concept grant {
 
   @relationship(type="references", as="grantedBy", field="grantedBy", target=user, direction="outgoing")
 }
+
+/// ONE PERMISSION TICKED FOR ONE PERSON. Where places decide who may do what (MEMQL_PLACES,
+/// component/auth/places.go), a member of the team holds what is ticked for them and nothing else
+/// that is the team's. The Owner and a Manager need no tick. Without the setting nothing reads a row
+/// of this kind.
+///
+/// THE ROW IS THE DEPLOYMENT'S, as a grant is, and carries no owner field: an owned row admits its
+/// owner's INSERTS, so one owned by the person it names would let everybody tick for themselves. It
+/// is readable from admin rank and written by the server alone, through its one mutation, writeTick.
+///
+/// THE ROW ID IS DERIVED from the person and the permission (auth.TickRowID). A permission that is
+/// ticked again or taken away is a new VERSION of one row, and only a newest version that says
+/// `active: true` counts. It is read with each request and never kept beyond it.
+@displayCard(primary="permission", secondary="userId", status="active")
+@serverWritten
+@rowAuthz(clusterOwner, rankFloor="admin")
+@belongsTo(cluster)
+concept tick {
+  userId      string!  @description("The BARE id of the v1:identity:user the permission is ticked for. Read in both spellings.")
+  permission  string!  @description("The app and the permission's own id in it, as `campaigns/send`. What a permission opens is declared by its app (auth.RegisterPermissions); one that no app declares gives nothing.")
+  givenBy     string   @description("The BARE id of the v1:identity:user who wrote this version: who gave the permission or took it away. NOT the owner of the row.")
+  active      bool     @description("Whether the permission is ticked. Taking it away writes false at the same derived id, so both decisions are history.")
+}

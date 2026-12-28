@@ -72,6 +72,10 @@ func CaptureExecutionAuthority(ctx context.Context) (map[string]any, error) {
 // (CaptureExecutionAuthority), and counts as the terminal's from there on
 // (BadgeTerminalRole): work that goes on after the hop has no more of a place in
 // an account than that role stands for.
+//
+// Where places decide, the work goes by the place and the ticks that its owner has now,
+// and a ceiling takes nothing from that, whatever role it names: a badge's work is a
+// member's, and other work has the owner's own place.
 func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant map[string]any, resolver *IdentityResolver) (context.Context, error) {
 	owner := strings.TrimSpace(ownerUserId)
 	if owner == "" {
@@ -85,7 +89,7 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 	if len(grant) != 0 {
 		storedCeiling, _ := grant["roleCeiling"].(string)
 		class, _ = grant["credentialClass"].(string)
-		if !IsValidRole(Role(storedCeiling)) || (class != ForwardedClassUser && class != ForwardedClassBadge && class != ForwardedClassPat && class != RoleTestClass) {
+		if !recordedCeiling(storedCeiling) || (class != ForwardedClassUser && class != ForwardedClassBadge && class != ForwardedClassPat && class != RoleTestClass) {
 			return nil, fmt.Errorf("auth: invalid persisted work authority")
 		}
 		if class == ForwardedClassBadge || class == RoleTestClass {
@@ -101,6 +105,9 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 				// owner's. One whose ceiling this node does not know is invalid, above,
 				// before its expiry is asked.
 				ceiling = Role(storedCeiling)
+				if PlacesDecide() && !isOwnerRung(storedCeiling) {
+					ceiling = RoleMember
+				}
 				if !UsableBadgeCeiling(ceiling) {
 					return nil, fmt.Errorf("auth: invalid persisted work authority")
 				}
@@ -114,7 +121,12 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 		if !IsValidRole(access.Role) {
 			return nil, fmt.Errorf("auth: work owner has no valid role")
 		}
-		access.Role = RoleAtMost(access.Role, Role(storedCeiling))
+		switch {
+		case !PlacesDecide():
+			access.Role = RoleAtMost(access.Role, Role(storedCeiling))
+		case class == ForwardedClassBadge:
+			access.Role = RoleAtMost(access.Role, ceiling)
+		}
 		if class == RoleTestClass {
 			access.RoleTestSessionID, _ = grant["roleTestSessionId"].(string)
 		}
@@ -142,7 +154,20 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 	// Every context this function hands back carries the mark, whatever grant
 	// it was restored from: the assertion alone cannot tell it from a person's
 	// own forwarded session.
-	return context.WithValue(bound, restoredWorkKey{}, true), nil
+	bound = context.WithValue(bound, restoredWorkKey{}, true)
+	if class == ForwardedClassBadge {
+		return bound, nil
+	}
+	return context.WithValue(bound, restoredOwnerKey{}, bareUserId(owner)), nil
+}
+
+// recordedCeiling reports whether a ceiling can be one that intake recorded. Where places
+// decide it only has to be there, since an older role is known no more.
+func recordedCeiling(ceiling string) bool {
+	if PlacesDecide() {
+		return strings.TrimSpace(ceiling) != ""
+	}
+	return IsValidRole(Role(ceiling))
 }
 
 // QueryRunnerFunc adapts an engine's shaped result without introducing a
@@ -166,4 +191,15 @@ func restoredWork(ctx context.Context) bool {
 	}
 	marked, _ := ctx.Value(restoredWorkKey{}).(bool)
 	return marked
+}
+
+// restoredOwnerKey says beside restoredWorkKey whose work it is, unless a badge began it.
+type restoredOwnerKey struct{}
+
+// restoredWorkOf reports whether ctx was rebuilt from this person's persisted work, by
+// either spelling of their id. Such work writes as work in a person's name does. What was
+// begun with a badge does not: it writes where the badge would, inside an action.
+func restoredWorkOf(ctx context.Context, userID string) bool {
+	owner, _ := ctx.Value(restoredOwnerKey{}).(string)
+	return owner != "" && owner == bareUserId(userID)
 }

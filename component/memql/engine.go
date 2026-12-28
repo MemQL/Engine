@@ -1013,6 +1013,10 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		kinds, goesBy = e.kindsOfAnswer(ctx, plan)
 		useCache = !goesBy.every
 	}
+	// NOR when the caller's standing cannot be read, which the key says.
+	if useCache {
+		_, useCache = e.standingFingerprint(ctx)
+	}
 	fieldSignature := projectionSignature(plan.Fields, plan.ConceptFields, plan.Metadata)
 	// Resolve named shape reference to a compiled template.
 	if plan.ShapeTemplateName != "" && plan.ShapeTemplate == nil {
@@ -1285,6 +1289,12 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan, k
 	// all of their place counts, so no term above tells these apart.
 	if fp := badgeFingerprint(ctx); fp != "" {
 		signature = "badge:" + fp + "\x1f" + signature
+	}
+	// THE STANDING (standingFingerprint), on every plan of a person where places decide: a
+	// tick that is given or taken changes what they may read, and neither who they are nor
+	// the role on the call.
+	if fp, _ := e.standingFingerprint(ctx); fp != "" {
+		signature = "standing:" + fp + "\x1f" + signature
 	}
 	return signature
 }

@@ -205,7 +205,7 @@ func accountlessFrom(s *accountAccessState, primary memorynodes.MemoryNode) []st
 		if !activeAuthorityUser(p) || auth.IsRoleTestUser(uid) || placed[uid] || inPrimary[uid] && !byARole[uid] {
 			continue
 		}
-		role := auth.Role(stringFromAny(p["role"]))
+		role := auth.StoredRole(p)
 		if auth.IsClusterOperator(role) {
 			continue
 		}
@@ -377,7 +377,7 @@ func (e *MemQLEngine) placeByRole(ctx context.Context, tx bun.Tx, self *accountA
 		if !activeAuthorityUser(p) || auth.IsRoleTestUser(uid) {
 			continue
 		}
-		account := standingAccountOfRole(groups, auth.Role(stringFromAny(p["role"])))
+		account := standingAccountOfRole(groups, auth.StoredRole(p))
 		if account == "" || account == "self" || hasRow[[2]string{"acct-" + account, uid}] {
 			continue
 		}
@@ -512,7 +512,7 @@ func (e *MemQLEngine) accountlessPeopleAfter(ctx context.Context, check func(con
 			p := accountRowPayload(s.users[id])
 			people = append(people, AccountlessPerson{
 				ID: id, Name: stringFromAny(p["displayName"]), Email: stringFromAny(p["primaryEmail"]),
-				Role: stringFromAny(p["role"]), Listed: listed[id],
+				Role: string(auth.StoredRole(p)), Listed: listed[id],
 			})
 		}
 		return nil

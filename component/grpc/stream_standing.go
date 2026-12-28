@@ -204,8 +204,8 @@ func (s *streamSession) bindStanding(ctx context.Context, ac *auth.AccessContext
 // The end of a program's token is looked at first. The clock says when that is,
 // so rows that cannot be read do not keep its stream open.
 //
-// Where the token has no counter to say that its person was given another role,
-// the role itself is compared.
+// Where the token has no counter to say that its person was given another role or
+// place, the role that they act with is compared.
 func (s *streamSession) standingOf(ctx context.Context, vc *verifier.VerifiedClaims, ac *auth.AccessContext) error {
 	if end, ends := endsWithItsToken(vc); ends && !time.Now().Before(end) {
 		return verifier.ErrTokenExpired
