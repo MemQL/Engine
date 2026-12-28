@@ -23,7 +23,7 @@ import (
 type PermissionFor int
 
 const (
-	ForTeam            PermissionFor = iota + 1 // can be ticked for a team member
+	ForTeam            PermissionFor = iota + 1 // can be ticked for a member, and the money of it for a Manager too
 	ForEverybody                                // everybody on the team has it, nothing to tick
 	ForOwnerAndManager                          // never the team's
 	ForOwner                                    // the Owner's alone
@@ -101,6 +101,9 @@ func RegisterPermissions(app string, offer Offer, permissions ...Permission) {
 		}
 		if p.Money != NotMoney && p.Money != IsMoney {
 			refuse("%s %s: say whether it is money", app, p.ID)
+		}
+		if p.Money == IsMoney && p.For != ForTeam && p.For != ForOwner {
+			refuse("%s %s is money, which only the Owner has without a tick: say that it is for the team or for the Owner", app, p.ID)
 		}
 		if len(p.Opens) == 0 {
 			refuse("%s %s opens nothing", app, p.ID)

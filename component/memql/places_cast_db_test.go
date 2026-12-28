@@ -93,12 +93,12 @@ func (s castMember) shouldHave(table permissionTable, name string) bool {
 		return manages
 	case p.who == auth.ForOwner:
 		return false
-	case manages:
-		return p.money == auth.NotMoney
+	case manages && p.money == auth.NotMoney:
+		return true
 	}
-	// The team's: ticked, with what it needs, and no money with a badge. An Owner's or a
-	// Manager's badge has none.
-	return s.place == auth.PlaceMember && slices.Contains(s.ticks, name) && !(s.badge && p.money == auth.IsMoney) &&
+	// The team's: ticked, with what it needs, and no money with a badge. For a Manager that is
+	// the money alone. An Owner's or a Manager's badge has nothing of it.
+	return (manages || s.place == auth.PlaceMember) && slices.Contains(s.ticks, name) && !(s.badge && p.money == auth.IsMoney) &&
 		(p.needs == "" || s.shouldHave(table, p.needs))
 }
 
@@ -168,7 +168,7 @@ func newCast(t *testing.T) (*lettersApp, *castApp, []castMember) {
 		declare("pay", "see", auth.ForTeam, auth.IsMoney, does(auth.VerbExecute, "/pay")),
 		declare("tip", "pay", auth.ForTeam, auth.NotMoney, does(auth.VerbExecute, "/tip")),
 		declare("direct", "", auth.ForOwnerAndManager, auth.NotMoney, does(auth.VerbExecute, "/direct")),
-		declare("fees", "", auth.ForOwnerAndManager, auth.IsMoney, does(auth.VerbExecute, "/fees")),
+		declare("fees", "", auth.ForOwner, auth.IsMoney, does(auth.VerbExecute, "/fees")),
 		declare("close", "", auth.ForOwner, auth.NotMoney, does(auth.VerbExecute, "/close")))
 
 	c := &castApp{}
@@ -232,9 +232,15 @@ func newCast(t *testing.T) (*lettersApp, *castApp, []castMember) {
 	for i := range cast {
 		cast[i].ctx = signedInOn(t, a.MemQLEngine, cast[i].name)
 	}
+	// The Owner turned the money on for a Manager, who has what it needs by their place.
+	rich := member("manager-with-the-money", "cast/pay")
+	rich.place = auth.PlaceManager
+	changePerson(t, a.MemQLEngine, rich.name, `{place: "manager"}`)
+	rich.ctx = signedInOn(t, a.MemQLEngine, rich.name)
+	cast = append(cast, rich)
 	// A manager's and the Owner's ticks, should there be any, are nothing to a badge.
 	setTick(t, a.MemQLEngine, "manager", "cast/see", true)
-	for _, of := range []castMember{cast[0], cast[1], cast[2], cast[len(cast)-1]} {
+	for _, of := range []castMember{cast[0], cast[1], cast[2], cast[len(cast)-2], rich} {
 		badge, err := signInOn(t, a.MemQLEngine, of.name, map[string]any{"class": auth.ForwardedClassBadge, "role_ceiling": "owner"})
 		require.NoError(t, err)
 		of.name, of.badge, of.ctx = of.name+"'s badge", true, badge

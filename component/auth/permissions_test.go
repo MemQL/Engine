@@ -98,6 +98,8 @@ func TestAFaultyDeclarationPanics(t *testing.T) {
 	}{
 		"money isn't answered":   {"desk", Core, with(func(p *Permission) { p.Money = 0 }), "say whether it is money"},
 		"money answered oddly":   {"desk", Core, with(func(p *Permission) { p.Money = IsMoney + 1 }), "say whether it is money"},
+		"everybody's money":      {"desk", Core, with(func(p *Permission) { p.For, p.Money = ForEverybody, IsMoney }), "desk see is money, which only the Owner has without a tick"},
+		"the Managers' money":    {"desk", Core, with(func(p *Permission) { p.For, p.Money = ForOwnerAndManager, IsMoney }), "desk see is money, which only the Owner has without a tick"},
 		"nobody it is for":       {"desk", Core, with(func(p *Permission) { p.For = 0 }), "say who it is for"},
 		"somebody unknown":       {"desk", Core, with(func(p *Permission) { p.For = ForOwner + 1 }), "say who it is for"},
 		"no words":               {"desk", Core, with(func(p *Permission) { p.Says = " " }), "needs words"},

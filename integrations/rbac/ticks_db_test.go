@@ -534,6 +534,9 @@ func TestATickThatIsNotTheTeamsAnyMoreIsInNobodysWay(t *testing.T) {
 			redeclare(func(p *componentAuth.Permission) {
 				if p.ID == "stamp" {
 					p.For = who
+					if who != componentAuth.ForOwner {
+						p.Money = componentAuth.NotMoney // money is for the team or the Owner
+					}
 				}
 			})
 			shown, err := w.ask(w.as(w.manager, nil), fmt.Sprintf(`personPermissions(userId: %q)`, w.member))
