@@ -11,7 +11,8 @@ import (
 // list by hand of why each needs none, by its whole name, "notes.noteRead". A builtin tells
 // neither whom it is about nor what it writes, so one without @requiresCapability or
 // @requiresRank answers everybody who may read data until its own code says otherwise. The
-// error has every problem, sorted, one to a line.
+// error has every problem, sorted, one to a line. Functions without a builtin among them are an
+// error too: nothing was compared.
 //
 // It is for the tests of whoever declares builtins: a repository gives it the functions that
 // are its own (Function.Origin has the file of each) and its own list.
@@ -23,6 +24,9 @@ func CheckBuiltinRights(functions map[string]*Function, withoutARight map[string
 			asks[QualifyConstruct(ConstructNamespaceForOrigin(fn.Origin), fn.Name)] = strings.TrimSpace(fn.RequiresRank) != "" ||
 				strings.TrimSpace(right.Verb) != "" && strings.TrimSpace(right.Resource) != ""
 		}
+	}
+	if len(asks) == 0 {
+		return errors.New("there is no builtin among these functions: nothing was compared")
 	}
 	var problems []string
 	for name, right := range asks {

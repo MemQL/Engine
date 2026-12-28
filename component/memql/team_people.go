@@ -82,13 +82,19 @@ func teamOf(rows []memorynodes.MemoryNode) ([]teammate, error) {
 	return team, nil
 }
 
-var anAddress = regexp.MustCompile(`\S@\S`)
+var anAddress = regexp.MustCompile(`\S\s*@\s*\S`)
 
-// nameWithoutAddress is the name of a person, and "" where all that is stored as one has an
-// address in it.
+// nameWithoutAddress is the name that a person has given, and "" where there is none or it has
+// an address in it. Whoever signs in for the first time without a name is stored under the part
+// of their address before the @ (defaultDisplayName, component/identity/magiclink), and that is
+// no name that they gave.
 func nameWithoutAddress(user map[string]any) string {
 	field := func(name string) string { return strings.TrimSpace(stringFromAny(user[name])) }
-	for _, name := range []string{field("displayName"), strings.TrimSpace(field("firstName") + " " + field("lastName"))} {
+	display, address := field("displayName"), field("primaryEmail")
+	if at := strings.LastIndex(address, "@"); at > 0 && strings.EqualFold(display, address[:at]) {
+		display = ""
+	}
+	for _, name := range []string{display, strings.TrimSpace(field("firstName") + " " + field("lastName"))} {
 		if name != "" && !anAddress.MatchString(name) {
 			return name
 		}

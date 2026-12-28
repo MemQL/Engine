@@ -6,11 +6,13 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -20,6 +22,16 @@ import (
 func theServer() context.Context {
 	return auth.ContextWithSystemActor(context.Background(), "holders-test")
 }
+
+// statements counts every statement that is sent to the database.
+type statements struct{ n atomic.Int64 }
+
+func (s *statements) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	s.n.Add(1)
+	return ctx
+}
+
+func (*statements) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 // Whoever is on the list of a permission has it by the table and by their own decision, and
 // nobody else is.
@@ -38,15 +50,15 @@ func TestWhoHoldsAPermission(t *testing.T) {
 	}
 	users, err := authorityRows(context.Background(), e.database(), conceptIdentityUser)
 	require.NoError(t, err)
-	reads := &ticksRead{}
-	e.database().AddQueryHook(reads)
+	sent := &statements{}
+	e.database().AddQueryHook(sent)
 
 	for name := range c.table {
 		app, permission, _ := strings.Cut(name, "/")
-		before := reads.n.Load()
+		before := sent.n.Load()
 		holders, err := e.HoldersOf(theServer(), app, permission)
 		require.NoError(t, err, name)
-		assert.EqualValues(t, 1, reads.n.Load()-before, "%s: one statement for everybody", name)
+		assert.EqualValues(t, 1, sent.n.Load()-before, "%s: one statement for everybody", name)
 		assert.True(t, slices.IsSorted(holders), name)
 
 		var decided []string

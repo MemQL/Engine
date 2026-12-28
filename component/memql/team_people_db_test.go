@@ -32,6 +32,9 @@ func newTeam(t *testing.T) *MemQLEngine {
 		"t2":            {"displayName": "Tom", "role": "admin"}, // a role of before
 		"by-address":    {"displayName": "by-address@example.test", "firstName": "Bea", "lastName": "Dress"},
 		"only-address":  {"displayName": "Someone <only-address@example.test>", "firstName": "only-address@example.test"},
+		"spaced":        {"displayName": "ann @ example.test"},
+		"half-named":    {"displayName": "Lee.park", "primaryEmail": "lee.Park@example.test", "firstName": "Lee", "lastName": "Park"},
+		"not-named":     {"displayName": "Kim.lake", "primaryEmail": "KIM.Lake@example.test"}, // as whoever signs in without a name is stored
 		"suspended":     {"displayName": "Sue", "suspendedAt": "2026-01-01T00:00:00Z"},
 		"closed":        {"displayName": "Clo", "active": false},
 		"deleted":       {"displayName": "Del", "deleted": true},
@@ -71,14 +74,17 @@ func theTeam(t *testing.T, e *MemQLEngine, ctx context.Context) (string, error) 
 func TestEverybodySeesWhoIsOnTheTeam(t *testing.T) {
 	e := newTeam(t)
 	const team = `[
+		{"id": "not-named", "name": "", "place": "member"},
 		{"id": "only-address", "name": "", "place": "member"},
+		{"id": "spaced", "name": "", "place": "member"},
 		{"id": "by-address", "name": "Bea Dress", "place": "member"},
+		{"id": "half-named", "name": "Lee Park", "place": "member"},
 		{"id": "m1", "name": "Mona", "place": "manager"},
 		{"id": "primary-owner", "name": "Olive", "place": "owner"},
 		{"id": "t1", "name": "Tom", "place": "member"},
 		{"id": "t2", "name": "Tom", "place": "member"}
 	]`
-	const names = `[{"name": ""}, {"name": "Bea Dress"}, {"name": "Mona"}, {"name": "Olive"}, {"name": "Tom"}, {"name": "Tom"}]`
+	const names = `[{"name": ""}, {"name": ""}, {"name": ""}, {"name": "Bea Dress"}, {"name": "Lee Park"}, {"name": "Mona"}, {"name": "Olive"}, {"name": "Tom"}, {"name": "Tom"}]`
 	provider := func(person string) context.Context {
 		ctx, err := signInOn(t, e, person, map[string]any{"class": auth.ForwardedClassAssistant})
 		require.NoError(t, err)
