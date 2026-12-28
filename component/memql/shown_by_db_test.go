@@ -14,6 +14,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
 
 // The app "shelves" has a kind of each sort: a book is shown by one permission, a crate by any
@@ -34,7 +35,7 @@ var shelfKinds = []string{shelfBook, shelfCrate, shelfCard, shelfTill, shelfDiar
 func shelfName(kind string) string { return strings.TrimPrefix(kind, "v1:shelves:") }
 
 func shelfFiles() map[string]string {
-	var concepts, queries, relations strings.Builder
+	var concepts, queries, mutations, relations strings.Builder
 	for _, kind := range shelfKinds {
 		name := shelfName(kind)
 		rule := "@rowAuthz(owner=\"ownerUserId\", clusterOwner, account=\"accountId\")\n@belongsTo(account, stated)"
@@ -46,14 +47,16 @@ func shelfFiles() map[string]string {
 		case shelfVisit:
 			rule = "@rowAuthz(owner=\"ownerUserId\", gatedQueries)\n@belongsTo(account, stated)"
 		}
-		fmt.Fprintf(&concepts, "/// One %s.\n%s\nconcept %s {\n  ownerUserId string\n  accountId string\n  text string\n}\n\n", name, rule, name)
+		fmt.Fprintf(&concepts, "/// One %s.\n%s\nconcept %s {\n  ownerUserId string\n  accountId string\n  text string\n  tags []string\n  due datetime\n  aboutId string\n  underId string\n  @relationship(type=\"parent\", field=\"underId\", target=mark, direction=\"outgoing\")\n  @relationship(type=\"references\", as=\"about\", field=\"aboutId\", target=%s, direction=\"outgoing\")\n}\n\n", name, rule, name, name)
+		fmt.Fprintf(&mutations, "/// Changes one.\nmutation %s %sChange {\n  args {\n    id string!\n    text string!\n  }\n  update {\n    id: args.id\n    text: args.text\n  }\n}\n\n", name, name)
+		fmt.Fprintf(&mutations, "/// Adds tags, and says of what they are.\n@appendFields(\"tags\")\n@actor\nmutation %s %sTag {\n  args {\n    id string!\n    tags []string!\n    about string\n  }\n  update {\n    id: args.id\n    tags: args.tags\n    aboutId: args.about\n    text: \"tagged by \" + actor.userId\n  }\n}\n\n", name, name)
 		fmt.Fprintf(&queries, "/// All of them.\n@unbounded(\"the rows of a test\")\nquery %s %sAll { }\n\n", name, name)
 		fmt.Fprintf(&queries, "/// How many there are.\nquery %s %sCount {\n  filter row => row.id != \"\"\n  count\n}\n\n", name, name)
 		fmt.Fprintf(&queries, "/// All of them, for whoever may look after people.\n@unbounded(\"the rows of a test\")\n@requiresRank(\"admin\")\nquery %s %sGated { }\n\n", name, name)
 		fmt.Fprintf(&relations, "  %sId string\n  @relationship(type=\"references\", as=%q, field=\"%sId\", target=%s, direction=\"outgoing\")\n", name, name, name, name)
 	}
 	fmt.Fprintf(&concepts, "/// A mark, which leads to one of them.\n@serverWritten\n@rowAuthz(public, requiresIdentity, reason=\"It says where a row lies.\")\n@belongsTo(cluster)\nconcept mark {\n%s}\n", relations.String())
-	return map[string]string{"concepts.memql": concepts.String(), "queries.memql": queries.String()}
+	return map[string]string{"concepts.memql": concepts.String(), "queries.memql": queries.String(), "mutations.memql": mutations.String()}
 }
 
 type shelves struct {
@@ -223,6 +226,14 @@ func TestAKindIsShownByItsPermission(t *testing.T) {
 	}
 	asTheTableSays(t, shelfBook, shelfCrate, shelfCard, shelfTill)
 
+	// A query that says who may call it shows them no more than the permission does.
+	for _, kind := range []string{shelfBook, shelfCrate, shelfTill} {
+		for _, who := range []string{"primary-owner", "manager"} {
+			ids := idsVisibleTo(t, s.MemQLEngine, request(s.MemQLEngine, s.cast[who]), "query "+shelfName(kind)+"Gated()")
+			assert.ElementsMatch(t, strings.Fields(shelfTable[kind][who]), sortedIDs(ids), "%s, %s", who, kind)
+		}
+	}
+
 	// So it is once every row of the kind has been asked which account it is of.
 	before := s.unplacedRows.Load()
 	t.Cleanup(func() { s.unplacedRows.Store(before) })
@@ -297,15 +308,162 @@ func TestWhatIsPersonalIsItsOwners(t *testing.T) {
 	}
 }
 
-// Whoever is asked about for a row of another account goes by what the kind says too.
+// Whoever is asked about for a row goes by what the kind says, whichever account it names.
 func TestAPersonAskedAboutGoesByWhatShowsTheKind(t *testing.T) {
 	s := newShelves(t)
-	for kind, want := range map[string]bool{shelfCard: true, shelfBook: false, shelfDiary: false} {
-		may, err := s.PersonMayReadRow(request(s.MemQLEngine, s.cast["manager"]), "primary-owner", kind, "away",
-			map[string]any{"accountId": "client", "ownerUserId": userRef("keeper")})
+	may := func(who, kind, account string) bool {
+		row := map[string]any{"ownerUserId": userRef("keeper")}
+		if account != "" {
+			row["accountId"] = account
+		}
+		is, err := s.PersonMayReadRow(request(s.MemQLEngine, s.cast["manager"]), who, kind, "there", row)
 		require.NoError(t, err)
-		assert.Equal(t, want, may, kind)
+		return is
 	}
+	for kind, people := range map[string]map[string]bool{
+		shelfBook:  {"primary-owner": true, "people": true, "money": false, "suspended": false},
+		shelfTill:  {"primary-owner": true, "people": false, "money": true, "manager": false},
+		shelfDiary: {"primary-owner": false, "keeper": true, "everything": false},
+	} {
+		for who, want := range people {
+			assert.Equal(t, want, may(who, kind, "self"), "%s, %s: the organization's", who, kind)
+			assert.Equal(t, want, may(who, kind, ""), "%s, %s: of no account", who, kind)
+			assert.False(t, may(who, kind, "client"), "%s, %s: another account's", who, kind)
+		}
+	}
+	assert.True(t, may("primary-owner", shelfCard, "client"), "a kind that says nothing")
+	assert.True(t, may("nothing", shelfCard, "self"), "a kind that says nothing")
+
+	blind := &blindTo{names: []string{conceptRbacTick}}
+	s.database().AddQueryHook(blind)
+	blind.while.Store(true)
+	is, err := s.PersonMayReadRow(request(s.MemQLEngine, s.cast["manager"]), "people", shelfBook, "there", map[string]any{"accountId": "self"})
+	blind.while.Store(false)
+	assert.Error(t, err)
+	assert.False(t, is)
+}
+
+// An answer that is kept is given to nobody whom a permission shows other rows.
+func TestAKeptAnswerGoesByWhatShowsTheKind(t *testing.T) {
+	s := newShelves(t)
+	reads := func(who string, want ...string) {
+		t.Helper()
+		assert.ElementsMatch(t, want, sortedIDs(idsVisibleTo(t, s.MemQLEngine, request(s.MemQLEngine, s.cast[who]), "query tillAll()")), who)
+		s.cache.cache.Wait()
+	}
+	for range 2 {
+		reads("money", "here", "loose")
+		reads("people")
+	}
+	hits := s.cache.Stats().Hits
+	reads("money", "here", "loose")
+	reads("people")
+	assert.Equal(t, 2, int(s.cache.Stats().Hits-hits), "both were kept")
+	setTick(t, s.MemQLEngine, "money", "shelves/money", false)
+	reads("money")
+	setTick(t, s.MemQLEngine, "people", "shelves/money", true)
+	reads("people", "here", "loose")
+}
+
+// What a row holds that somebody is not shown picks no row of another kind for them.
+func TestAConditionGoesByNoRowThatIsNotShown(t *testing.T) {
+	s := newShelves(t)
+	for kind, shownTo := range map[string]string{shelfBook: "people", shelfTill: "money", shelfDiary: "keeper"} {
+		seedRowIn(t, s.MemQLEngine, kind, "told", "ownerUserId", userRef("keeper"), "self", map[string]any{"text": "a secret", "underId": shelfMark + ":" + shelfName(kind) + "-told"})
+		mark := shelfName(kind) + "-told"
+		seedAuthorityFixture(t, s.MemQLEngine, shelfMark, mark, map[string]any{})
+		for _, who := range []string{shownTo, "see", "manager", "primary-owner"} {
+			shown := who == shownTo || kind != shelfDiary && who == "primary-owner" || kind == shelfBook && who == "manager"
+			for _, condition := range []string{
+				fmt.Sprintf(`parentOf(concept==%q && text=="a secret")`, kind),
+				fmt.Sprintf(`concept==%q && parentOf(concept==%q && text=="a secret")`, shelfMark, kind),
+			} {
+				answer, err := s.Execute(request(s.MemQLEngine, s.cast[who]), condition)
+				require.NoError(t, err, condition)
+				found := slices.ContainsFunc(answer.Bundle.GetNodes(), func(node *memqlv1.MemoryNode) bool { return BareShortId(node.GetId()) == mark })
+				assert.Equal(t, shown, found, "%s: %s", who, condition)
+			}
+		}
+	}
+}
+
+// tells is the one row that the answer to a write holds.
+func (a *lettersApp) tells(t *testing.T, ctx context.Context, statement string) *memqlv1.MemoryNode {
+	t.Helper()
+	answer, err := a.Execute(ctx, statement)
+	require.NoError(t, err, statement)
+	require.Len(t, answer.Bundle.GetNodes(), 1)
+	node := answer.Bundle.GetNodes()[0]
+	require.Equal(t, []string{node.GetId()}, answer.Bundle.GetRootIds())
+	return node
+}
+
+// assertTellsOnly is for the answer to somebody who is not shown the row they wrote.
+func assertTellsOnly(t *testing.T, node *memqlv1.MemoryNode, concept, id string, fields map[string]any) {
+	t.Helper()
+	assert.Equal(t, concept+":"+id, node.GetId())
+	assert.Equal(t, concept, node.GetConcept())
+	assert.Equal(t, fields, node.GetPayload().AsMap())
+	assert.Empty(t, node.GetCreatedBy())
+	assert.Nil(t, node.GetCreatedAt())
+	assert.Nil(t, node.GetProvenance())
+	assert.Nil(t, node.GetSchema())
+}
+
+// A write tells whoever is not shown the row its id and what they wrote themselves.
+func TestAWriteTellsNoMoreThanItsWriterIsShown(t *testing.T) {
+	s := newShelves(t)
+	owner := func() context.Context { return request(s.MemQLEngine, s.cast["primary-owner"]) }
+	seed := func(id string, extra map[string]any) {
+		extra["text"] = "a secret"
+		seedRowIn(t, s.MemQLEngine, shelfDiary, id, "ownerUserId", userRef("keeper"), "self", extra)
+	}
+	seed("kept", map[string]any{"tags": []any{"private"}})
+	assertTellsOnly(t, s.tells(t, owner(), `mutation diaryTag(id: "kept", tags: ["new"], about: "one")`), shelfDiary, "kept",
+		map[string]any{"tags": []any{"new"}, "aboutId": "one"})
+	assert.Equal(t, []any{"private", "new"}, s.stored(t, shelfDiary, "kept")["tags"], "it is written all the same")
+	assertTellsOnly(t, s.tells(t, owner(), `mutation diaryChange(id: "kept", text: "mine")`), shelfDiary, "kept", map[string]any{"text": "mine"})
+	assertTellsOnly(t, s.tells(t, owner(), fmt.Sprintf(`insert(%q, id="kept", payload={"text":"raw"})`, shelfDiary)), shelfDiary, "kept", map[string]any{"text": "raw"})
+
+	// Its owner is told the whole row, and so is the server's own work.
+	whole := s.tells(t, request(s.MemQLEngine, s.cast["keeper"]), `mutation diaryChange(id: "kept", text: "theirs")`)
+	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
+	assert.NotNil(t, whole.GetCreatedAt())
+	nobodys := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "shelves"))
+	whole = s.tells(t, request(s.MemQLEngine, nobodys), `mutation diaryChange(id: "kept", text: "the server's")`)
+	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
+	inTheirName := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(context.Background(), "primary-owner"))
+	assertTellsOnly(t, s.tells(t, request(s.MemQLEngine, inTheirName), `mutation diaryChange(id: "kept", text: "for them")`), shelfDiary, "kept", map[string]any{"text": "for them"})
+
+	// The event of the change does not reach them either.
+	row := streamedRow(t, s.MemQLEngine, shelfDiary, "kept")
+	stream := s.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), s.cast["primary-owner"]))
+	reader, _ := auth.AccessFromContext(s.cast["primary-owner"])
+	assert.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, reader, row.Concept, row.ID, row.Payload))
+
+	// Nor does a refusal say what is stored.
+	seed("old", map[string]any{"due": "the stored words"})
+	seed("astray", map[string]any{"aboutId": "v1:identity:group:the-stored-words"})
+	for _, id := range []string{"old", "astray"} {
+		statement := fmt.Sprintf(`mutation diaryChange(id: %q, text: "mine")`, id)
+		_, err := s.Execute(owner(), statement)
+		require.Error(t, err)
+		assert.NotContains(t, strings.ReplaceAll(err.Error(), "-", " "), "the stored words", id)
+		_, err = s.Execute(request(s.MemQLEngine, s.cast["keeper"]), statement)
+		require.Error(t, err)
+		assert.Contains(t, strings.ReplaceAll(err.Error(), "-", " "), "the stored words", "their own")
+	}
+	_, err := s.Execute(owner(), fmt.Sprintf(`insert(%q, id="kept", payload={"aboutId":"v1:identity:group:my-words"})`, shelfDiary))
+	assert.ErrorContains(t, err, "my-words", "what they wrote themselves")
+
+	// Without places, and of a kind that says nothing, the answer is as it was.
+	forgetWhoReadsTheShelves()
+	whole = s.tells(t, owner(), `mutation diaryChange(id: "kept", text: "mine")`)
+	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
+	RegisterPersonal(shelfDiary)
+	t.Cleanup(auth.SetPlacesDecide(false))
+	whole = s.tells(t, owner(), `mutation diaryChange(id: "kept", text: "mine")`)
+	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
 }
 
 // A tick that is taken, or that somebody no longer counts for, ends the events of a stream that
@@ -338,15 +496,26 @@ func TestAnUnreadTickShowsNothing(t *testing.T) {
 	s := newShelves(t)
 	blind := &blindTo{names: []string{conceptRbacTick}}
 	s.database().AddQueryHook(blind)
-	for _, who := range []string{"primary-owner", "everything", "keeper"} {
-		for _, kind := range []string{shelfBook, shelfCrate, shelfTill, shelfDiary} {
+	for who, kinds := range map[string][]string{
+		"primary-owner": {shelfBook, shelfCrate, shelfTill}, "everything": {shelfBook, shelfCrate, shelfTill}, "keeper": {shelfBook, shelfDiary},
+	} {
+		for _, kind := range kinds {
 			name := shelfName(kind)
 			row := streamedRow(t, s.MemQLEngine, kind, "here")
 			reader, _ := auth.AccessFromContext(s.cast[who])
-			for _, statement := range []string{rawRead(kind), fmt.Sprintf(`id==%q`, kind+":here"), "query " + name + "All()", "query " + name + "Count()",
-				fmt.Sprintf(`withDepth(concept==%q, 1)`, shelfMark)} {
-				blind.while.Store(true)
+			s.shows.rows = func() []memorynodes.MemoryNode { return []memorynodes.MemoryNode{row} }
+			statements := []string{rawRead(kind), fmt.Sprintf(`id==%q`, kind+":here"), "query " + name + "All()", "query " + name + "Count()",
+				fmt.Sprintf(`withDepth(concept==%q, 1)`, shelfMark), `builtin stampsShow()`}
+			ways := func() (event SubscriptionAdmission, one rowAuthzAdmission, none bool) {
+				stream := s.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), s.cast[who]))
+				ctx := request(s.MemQLEngine, s.cast[who])
+				return AdmitSubscriptionRow(stream, reader, row.Concept, row.ID, row.Payload), rowAuthzAdmits(ctx, kind, row.ID, row.Payload), s.readableKind(ctx, kind).always(false)
+			}
+			for _, statement := range statements {
 				_, err := s.Execute(request(s.MemQLEngine, s.cast[who]), statement)
+				require.NoError(t, err, "%s: %s", who, statement)
+				blind.while.Store(true)
+				_, err = s.Execute(request(s.MemQLEngine, s.cast[who]), statement)
 				blind.while.Store(false)
 				var refusal *BuiltinRefusal
 				if assert.ErrorAs(t, err, &refusal, "%s: %s", who, statement) {
@@ -354,18 +523,25 @@ func TestAnUnreadTickShowsNothing(t *testing.T) {
 					assert.Contains(t, refusal.Sentence, "try again")
 				}
 			}
+			event, one, none := ways()
+			require.True(t, event == SubscriptionAdmit && one == rowAuthzAdmit && !none, "%s: %s is shown while the ticks can be read", who, kind)
 			blind.while.Store(true)
-			stream := s.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), s.cast[who]))
-			assert.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, reader, row.Concept, row.ID, row.Payload), "%s: %s", who, kind)
-			ctx := request(s.MemQLEngine, s.cast[who])
-			assert.Equal(t, rowAuthzDeny, rowAuthzAdmits(ctx, kind, row.ID, row.Payload), "%s: %s", who, kind)
-			assert.True(t, s.readableKind(ctx, kind).always(false), "%s: %s", who, kind)
+			event, one, none = ways()
 			blind.while.Store(false)
+			assert.Equal(t, SubscriptionDeny, event, "%s: %s", who, kind)
+			assert.Equal(t, rowAuthzDeny, one, "%s: %s", who, kind)
+			assert.True(t, none, "%s: %s", who, kind)
 		}
 	}
+	// A builtin that shows no such row answers as before.
+	s.shows.rows = func() []memorynodes.MemoryNode { return nil }
+	blind.while.Store(true)
+	_, err := s.Execute(request(s.MemQLEngine, s.cast["everything"]), `builtin stampsShow()`)
+	blind.while.Store(false)
+	require.NoError(t, err)
 	// What leads to no such kind is read as before.
 	blind.while.Store(true)
-	_, err := s.Execute(request(s.MemQLEngine, s.cast["everything"]), `query activeRoles()`)
+	_, err = s.Execute(request(s.MemQLEngine, s.cast["everything"]), `query activeRoles()`)
 	blind.while.Store(false)
 	require.NoError(t, err)
 }
@@ -383,14 +559,19 @@ func TestWhatShowsAKindChangesNoWrite(t *testing.T) {
 	seedRowIn(t, a.MemQLEngine, actionBoard, "theirs", "ownerUserId", userRef("manager"), "self", map[string]any{"text": "x"})
 
 	require.NoError(t, a.action(a.as(t, "member"), "write", func(ctx context.Context) error {
-		if err := a.makes(ctx, "jotLetter", "made"); err != nil {
-			return err
-		}
-		return a.makes(ctx, "changeletter", "theirs")
+		assertTellsOnly(t, a.tells(t, ctx, `mutation jotLetter(id: "made", text: "y")`), actionLetter, "made", map[string]any{"text": "y"})
+		assertTellsOnly(t, a.tells(t, ctx, `mutation changeletter(id: "theirs", text: "y")`), actionLetter, "theirs", map[string]any{"text": "y"})
+		return nil
 	}), "without the permission that shows it")
+	assert.Equal(t, "y", a.stored(t, actionLetter, "theirs")["text"])
 	assert.Empty(t, idsVisibleTo(t, a.MemQLEngine, a.as(t, "member"), rawRead(actionLetter)))
 
 	assert.True(t, idsVisibleTo(t, a.MemQLEngine, a.as(t, "sends"), rawRead(actionLetter))["theirs"])
+	require.NoError(t, a.action(a.as(t, "sends"), "send", func(ctx context.Context) error {
+		whole := a.tells(t, ctx, `mutation changeletter(id: "theirs", text: "z")`).GetPayload().AsMap()
+		assert.Equal(t, "manager", BareShortId(stringFromAny(whole["ownerUserId"])), "whoever is shown it is told the whole row")
+		return nil
+	}))
 	assert.True(t, idsVisibleTo(t, a.MemQLEngine, a.as(t, "sends"), rawRead(actionBoard))["theirs"])
 	assert.Error(t, a.makes(a.as(t, "sends"), "changeletter", "theirs"), "outside of an action")
 	assert.Error(t, a.action(a.as(t, "sends"), "send", func(ctx context.Context) error { return a.makes(ctx, "changepinboard", "theirs") }), "a kind of no app")

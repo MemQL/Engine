@@ -22,14 +22,20 @@ import (
 )
 
 func (e *MemQLEngine) executeMutation(ctx context.Context, mutation MutationNode) (*ExecuteResult, error) {
+	var result *ExecuteResult
+	var err error
 	switch mutation.Kind {
 	case ast.MutationKindUpdate:
-		return e.executeUpdate(ctx, mutation)
+		result, err = e.executeUpdate(ctx, mutation)
 	case ast.MutationKindInsert, "":
-		return e.executeInsert(ctx, mutation)
+		result, err = e.executeInsert(ctx, mutation)
 	default:
 		return nil, fmt.Errorf("unknown mutation kind %q", mutation.Kind)
 	}
+	if err != nil {
+		return result, err
+	}
+	return e.asToldToItsWriter(ctx, mutation, result)
 }
 
 // writeMeta carries the read-merge bookkeeping executeWrite gathers for
@@ -812,6 +818,12 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// hook may set a guarded field the delta never named. Copied because the
 	// read-merge below writes the delta into priorPayload itself.
 	var organizationPrior map[string]any
+	// Nor does a refusal say what the stored row holds, to a writer who is not shown it.
+	defer func() {
+		if err != nil && organizationPrior != nil && e.hiddenFromItsWriter(ctx, conceptMeta.Name, mutation.ID, organizationPrior) {
+			err = memorynodes.WithoutTheValue(err)
+		}
+	}()
 	// What the stored row holds and this write does not name (undeclared_fields.go).
 	var unnamed map[string]any
 
@@ -1075,6 +1087,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// short-circuit fires before origin or role is consulted, which is
 	// why the owner stamp above exists at all.)
 	if err := e.canonicalizeRelationshipFields(ctx, conceptMeta.Name, payload); err != nil {
+		if organizationPrior != nil && e.hiddenFromItsWriter(ctx, conceptMeta.Name, mutation.ID, organizationPrior) {
+			err = e.misnamedByItsWriter(ctx, conceptMeta.Name, rawPayload)
+		}
 		return nil, meta, fmt.Errorf("canonicalize relationship fields: %w", err)
 	}
 

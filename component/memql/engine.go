@@ -724,6 +724,9 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		// The row-authz gate on the top-level builtin's own output. A builtin
 		// binds no concept, so nothing was injected into its plan, and the row
 		// gate is the whole of the enforcement for it.
+		if err := e.refuseUnreadStandingFor(ctx, conceptsOf(nodes)); err != nil {
+			return nil, err
+		}
 		result.setOutput(nodesToMap(filterRowAuthzBuiltinNodes(ctx, nodes)))
 		e.emitQueryExecutedEvent(startTime, result, false)
 		return result, nil

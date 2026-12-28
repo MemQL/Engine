@@ -365,6 +365,11 @@ func (e *MemQLEngine) refuseUnreadStanding(ctx context.Context, plan *QueryPlan)
 	if kinds.every {
 		names = kindsThatSay()
 	}
+	return e.refuseUnreadStandingFor(ctx, names)
+}
+
+// refuseUnreadStandingFor is refuseUnreadStanding for an answer with rows of these kinds.
+func (e *MemQLEngine) refuseUnreadStandingFor(ctx context.Context, names []string) error {
 	if !slices.ContainsFunc(names, func(kind string) bool { return saysWhoReads(ctx, kind) }) {
 		return nil
 	}

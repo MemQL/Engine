@@ -1329,6 +1329,9 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 // leaves the primary account's rows to their tier: a share of one must not
 // come to depend on a read about its recipient.
 //
+// Where places decide, a kind that says who reads it (RegisterShownBy, RegisterPersonal) is
+// asked about every row, whatever account it records.
+//
 // Otherwise the person is borrowed (auth.ContextWithUserActor), as the server
 // acts in a person's name, so the stored role judges them
 // (humanContentOperator), and the predicate is asked about the row
@@ -1350,7 +1353,10 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 // guess.
 func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error) {
 	concept = strings.TrimSpace(concept)
-	if !accountContentConcept(concept) || !recordsClientAccount(concept, payload) {
+	// A kind that says who reads it is asked about whichever account the row names.
+	_, says := readersSaid(concept)
+	client := accountContentConcept(concept) && recordsClientAccount(concept, payload)
+	if !client && !(says && auth.PlacesDecide()) {
 		return true, nil
 	}
 	person := BareShortId(strings.TrimSpace(userID))
@@ -1378,7 +1384,7 @@ func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id 
 	if _, _, err := e.contentIdentityRole(asked, person); err != nil {
 		return false, fmt.Errorf("client boundary: reading the role of %s: %w", person, err)
 	}
-	allowed := contentRowAllowed(asked, concept, id, raw)
+	allowed := !client || contentRowAllowed(asked, concept, id, raw)
 	if shown, says := shownRowAllowed(asked, concept, id, raw); says {
 		allowed = allowed && shown
 	}

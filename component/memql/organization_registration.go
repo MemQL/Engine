@@ -119,8 +119,10 @@ type kindShown struct {
 
 // RegisterShownBy names the permissions that show the rows of an app's kind where places
 // decide. Any one of them is enough, and nobody reads the kind without. A kind that names
-// none is shown by the read right of its app. Who writes the rows stays as it is. Call it
-// alongside the app's DSL registration, before the node starts.
+// none is shown by the read right of its app. Who writes the rows stays as it is, but
+// a writer who is not shown the row is told no more of it than they wrote
+// (shown_to_writer.go). A write guard's own words are the app's to choose. Call it alongside
+// the app's DSL registration, before the node starts.
 //
 // Where the kind states its account and its rule shares a row with the people of it, the
 // rule goes on deciding about the rows. Of any other kind whoever has the permission reads
@@ -179,6 +181,18 @@ func kindsThatSay() []string {
 	return slices.Collect(maps.Keys(kindsShown))
 }
 
+// sharedWithOneAccount reports whether the field of account= holds one account, or there is
+// none. A list can name another account beside the primary one, and a row is either shown to
+// the organization or not.
+func sharedWithOneAccount(c *memorynodes.Concept) bool {
+	field := strings.TrimSpace(c.RowAuthz.Account)
+	if field == "" {
+		return true
+	}
+	schema, err := decodedSchemaOf(c)
+	return err == nil && schema.fields[field].Type == "string"
+}
+
 // CheckShownBy checks every kind that says who reads it, after loading DSL: it is loaded, its
 // row rule is one that a permission or an owner can stand for, and its permissions are
 // declared.
@@ -210,6 +224,8 @@ func CheckShownBy(registry memorynodes.Registry) error {
 			issues = append(issues, name+" needs a row rule that is not public and follows no relationship")
 		case shown.personal && (c.RowAuthz.Tier != lang.RowAuthzOwned || strings.TrimSpace(c.RowAuthz.Owner) == "" || strings.TrimSpace(c.RowAuthz.Owner) == lang.RowAuthzSelfOwnedField):
 			issues = append(issues, name+" is personal and needs a row rule that names the field with its owner")
+		case !sharedWithOneAccount(c):
+			issues = append(issues, name+" needs a row rule whose account= names one account and no list")
 		}
 	}
 	if len(issues) == 0 {

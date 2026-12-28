@@ -580,6 +580,9 @@ type MutationNode struct {
 	Concept    string
 	ID         string
 	PayloadRaw string
+	// Given is what the caller of a named mutation gave of the row, by field and as they gave
+	// it. It is set for a kind that says who reads it (asToldToItsWriter).
+	Given      map[string]any
 	CreatedAt  *time.Time
 	ParentRef  *string
 	AliasOfRef *string

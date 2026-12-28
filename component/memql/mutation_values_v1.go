@@ -322,6 +322,10 @@ func (e *MemQLEngine) renderMutationTemplateV1(ctx context.Context, tmpl *Functi
 	// It rewrites fields in place, a dotted relationship field inside a
 	// nested object included, and a value read from args is the caller's own
 	// map: canonicalise a deep copy, so a call never edits its arguments.
+	var given map[string]any
+	if _, said := readersSaid(concept); said && auth.PlacesDecide() {
+		given = givenFields(tmpl, payloadMap)
+	}
 	payloadMap = cloneMapStringAny(payloadMap)
 	if err := e.canonicalizeRelationshipFields(ctx, concept, payloadMap); err != nil {
 		return MutationNode{}, fmt.Errorf("canonicalize relationship fields: %w", err)
@@ -341,7 +345,9 @@ func (e *MemQLEngine) renderMutationTemplateV1(ctx context.Context, tmpl *Functi
 		return MutationNode{}, fmt.Errorf("evaluate aliasOf: %w", err)
 	}
 
-	return templateMutationNode(tmpl, concept, id, payloadJSON, createdAtRef, parent, aliasOf), nil
+	node := templateMutationNode(tmpl, concept, id, payloadJSON, createdAtRef, parent, aliasOf)
+	node.Given = given
+	return node, nil
 }
 
 // mutationRendererV1 renders one call's values: one scope and one clock for

@@ -1,6 +1,8 @@
 package memql
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -58,4 +60,50 @@ func TestWhoReadsAKindIsCheckedAsANodeStarts(t *testing.T) {
 	require.NoError(t, CheckShownBy(loadedWith(owned)))
 	require.ErrorContains(t, CheckShownBy(loadedWith(&lang.RowAuthzDecl{Tier: lang.RowAuthzClusterOwner})), "personal")
 	require.ErrorContains(t, CheckShownBy(loadedWith(&lang.RowAuthzDecl{Tier: lang.RowAuthzOwned, Owner: lang.RowAuthzSelfOwnedField})), "personal")
+
+	list := &lang.RowAuthzDecl{Tier: lang.RowAuthzOwned, Owner: "ownerUserId", Account: "accountIds"}
+	kindOf := func(field string) guardTestRegistry {
+		registry := loadedWith(list)
+		registry[entry].Schemas = map[string]json.RawMessage{"definition": json.RawMessage(`{"type":"object","properties":{"accountIds":` + field + `}}`)}
+		return registry
+	}
+	for _, say := range []func(){func() { RegisterPersonal(entry) }, func() { RegisterShownBy(entry, "ledger/see") }} {
+		UnregisterShown(entry)
+		say()
+		require.ErrorContains(t, CheckShownBy(kindOf(`{"type":"array","items":{"type":"string"}}`)), "one account")
+		require.NoError(t, CheckShownBy(kindOf(`{"type":"string"}`)))
+	}
+}
+
+func TestWhatTheCallerGaveIsMadeOfArgumentsAlone(t *testing.T) {
+	const entry = "v1:ledger:entry"
+	RegisterPersonal(entry)
+	t.Cleanup(func() { UnregisterShown(entry) })
+	ctx := auth.ContextWithUserActor(context.Background(), "ada")
+	args := map[string]any{"text": "mine", "all": map[string]any{"text": "theirs", "ownerUserId": "somebody", "size": 2}}
+	for block, want := range map[string]map[string]any{
+		`{text: args.text, note: args.none ?? "none", ownerUserId: actor.userId, kind: "plain", at: now}`: {"text": "mine", "note": "none"},
+		`{text: args.none}`: {},
+		`{of: {text: args.text, kind: "plain"}, by: {text: args.text, who: actor.userId}, list: [args.text]}`: {
+			"of": map[string]any{"text": "mine", "kind": "plain"}, "list": []any{"mine"}},
+		`{text: hash(args.text), who: args.text + actor.userId}`:       {},
+		`{payload: args.all, ownerUserId: actor.userId, text: "ours"}`: {"size": int64(2)},
+		`{payload: args.all, text: args.none}`:                         {"text": "theirs", "ownerUserId": "somebody", "size": int64(2)},
+	} {
+		tmpl := mustV1Mutation(t, entry, v1MutationSrc{block: block})
+		undo := auth.SetPlacesDecide(true)
+		node, err := (&MemQLEngine{}).renderMutationTemplate(ctx, tmpl, args)
+		require.NoError(t, err, block)
+		given, err := json.Marshal(node.Given)
+		require.NoError(t, err)
+		expected, err := json.Marshal(want)
+		require.NoError(t, err)
+		require.JSONEq(t, string(expected), string(given), block)
+		undo()
+		off := auth.SetPlacesDecide(false)
+		node, err = (&MemQLEngine{}).renderMutationTemplate(ctx, tmpl, args)
+		off()
+		require.NoError(t, err)
+		require.Nil(t, node.Given, "where places do not decide nobody asks")
+	}
 }
