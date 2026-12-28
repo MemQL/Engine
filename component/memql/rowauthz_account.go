@@ -121,12 +121,15 @@ type AccountScopeExpression struct {
 	ClusterOwnerConcept string
 	// Field is the payload property naming the row's account, as declared
 	// in `@rowAuthz(..., account="<field>")`.
-	OwnerField   string
-	Field        string
-	Organization bool
-	RowID        bool
-	AllowUntied  bool
-	Resource     string
+	OwnerField string
+	Field      string
+	// SharedConcept is the kind whose rows its rule shares with the people of an account, on
+	// the node that says so (stampSharedConcept).
+	SharedConcept string
+	Organization  bool
+	RowID         bool
+	AllowUntied   bool
+	Resource      string
 	// RankExempt makes the node a fact about the CALLER rather than a row
 	// term: it lowers to true for a caller the declared tier does not bind --
 	// anyone who is not an organization operator (the boundary decides them)
@@ -478,6 +481,10 @@ func (e *MemQLEngine) wasInByARoleAlone(ctx context.Context, db *bun.DB, userId 
 	if err != nil || !cameWithARole(account, accountRowPayload(membership), user) {
 		return false, err
 	}
+	if auth.PlacesDecide() {
+		_, operator, _, err := e.olderRoleOf(ctx, userId)
+		return !operator, err
+	}
 	operator, err := e.storedPrimaryStaff(ctx, userId)
 	return !operator, err
 }
@@ -555,6 +562,9 @@ func accountScopeFromContext(ctx context.Context) *accountScope {
 	if memo == nil {
 		return nil
 	}
+	if goesByPlace(ctx) {
+		return memo.placeScope(ctx)
+	}
 	if account, actor, marked := auth.UnattendedMarkFromContext(ctx); marked {
 		memo.once.read(ctx, func(ctx context.Context) {
 			if memo.engine != nil {
@@ -619,6 +629,9 @@ func (e *MemQLEngine) resolveAccountScopeMarked(ctx context.Context, withMark bo
 		// path that somehow skipped that refusal still yields no rows.
 		scope.fingerprint = "noactor"
 		return scope
+	}
+	if goesByPlace(ctx) {
+		return e.resolvePlaceScope(ctx)
 	}
 
 	// A PERSON THE CLIENT BOUNDARY JUDGES reaches exactly their allowed set:
@@ -1094,6 +1107,9 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 	if n.InAccount {
 		return e.accountInRowComparison(ctx)
 	}
+	if n.SharedConcept != "" && !sharedWithTheReader(ctx, n.SharedConcept) {
+		return &constantBoolExpression{value: false}
+	}
 	field := strings.TrimSpace(n.Field)
 	// An organization operator skips the member path and is answered by the
 	// global data decision alone. A person the client boundary judges takes the
@@ -1120,7 +1136,7 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 		}
 		return &accountScopeMatch{field: field, everyAccount: true}
 	}
-	allowUntied := n.AllowUntied && (!n.Organization || e.GlobalDataCapable(ctx, auth.VerbRead))
+	allowUntied := n.AllowUntied && (!n.Organization || e.organizationReadAllows(ctx, "", n.Resource))
 	values := make([]string, 0, len(scope.accounts))
 	for account := range scope.accounts {
 		if n.Organization && !e.organizationReadAllows(ctx, account, n.Resource) {

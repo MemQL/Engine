@@ -1297,6 +1297,13 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan, k
 	if fp, _ := e.standingFingerprint(ctx); fp != "" {
 		signature = "standing:" + fp + "\x1f" + signature
 	}
+	// AND THE ACCOUNT ITS WORK IS MARKED FOR (markedFor), on every plan too: the person reaches
+	// that account's rows while the server works for one of them, and no rows of it otherwise.
+	if auth.PlacesDecide() {
+		if account := markedFor(ctx); account != "" {
+			signature = "marked:" + account + "\x1f" + signature
+		}
+	}
 	return signature
 }
 

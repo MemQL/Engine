@@ -59,3 +59,14 @@ func TestRoleTestRechecksEachMessageAndHTTPGetsDeadline(t *testing.T) {
 	require.False(t, reached)
 	require.Equal(t, http.StatusUnauthorized, response.Code)
 }
+
+// Where places decide nobody tries out a role.
+func TestNoRoleIsTriedOutWithPlaces(t *testing.T) {
+	v := newVerifier(t, "https://identity.example.test")
+	v.SetRoleTestVerifier(&testVerifier{expiry: time.Now().Add(time.Minute)})
+	_, err := v.VerifyBearer(context.Background(), "mql_test_example")
+	require.NoError(t, err)
+	t.Cleanup(auth.SetPlacesDecide(true))
+	_, err = v.VerifyBearer(context.Background(), "mql_test_example")
+	require.Error(t, err)
+}

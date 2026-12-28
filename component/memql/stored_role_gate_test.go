@@ -32,6 +32,7 @@ var roleAsStored = map[string]struct {
 	"MemQLEngine.AddressShown":                                 {1, "an audit entry"},
 	"MemQLEngine.changeAccountAccess":                          {2, "an argument of the call: a place in the account"},
 	"MemQLEngine.executeWrite":                                 {3, "keeps the role from before a write, and stores somebody new as a viewer"},
+	"MemQLEngine.olderRoleOf":                                  {1, "the role as the row stores it, for the account that an older row is filed under"},
 	"MemQLEngine.ownership":                                    {2, "writes the role, and an audit entry"},
 	"MemQLEngine.OwnershipConcepts":                            {1, "a field of the kind, and of nobody's row"},
 	"MemQLEngine.RemovePasskey":                                {1, "an audit entry"},

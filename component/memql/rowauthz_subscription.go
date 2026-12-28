@@ -149,6 +149,10 @@ func (e *MemQLEngine) SubscriptionRankContext(ctx context.Context) context.Conte
 	return contextWithAccountScopeMemo(ctx, e)
 }
 
+// standingMemoKey is where the memo of one window keeps what was read of the reader's
+// standing.
+type standingMemoKey struct{}
+
 // AdmitSubscriptionRow decides whether one `graph.node.*` event may reach a
 // stream whose resolved access context is access.
 //
@@ -191,6 +195,10 @@ func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conce
 				// part of it and stays the child's.
 				recent = &accountScopeMemo{engine: memo.engine}
 				ctx = auth.ContextWithGrantMemo(ctx)
+			} else if auth.PlacesDecide() {
+				// Who the reader is, their place and ticks, is one read for the window.
+				kept, _ := recent.access.LoadOrStore(standingMemoKey{}, auth.ContextWithGrantMemo(context.Background()))
+				ctx = auth.ContextSharingGrantMemo(ctx, kept.(context.Context))
 			}
 			ctx = context.WithValue(ctx, accountScopeMemoKey{}, recent)
 		}

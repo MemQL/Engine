@@ -114,7 +114,7 @@ func TestARoleIsGivenByTheStandingOfWhoeverHasIt(t *testing.T) {
 		row    map[string]any
 		reason string
 	}{
-		{"a member who was a developer", map[string]any{"role": "developer"}, ""},
+		{"a member who was a developer", map[string]any{"role": "developer"}, "under_permissions"},
 		{"another Manager", map[string]any{"role": "viewer", "place": "manager"}, string(auth.AssignTargetOutranks)},
 		{"the Owner", map[string]any{"role": "owner"}, string(auth.AssignTargetOutranks)},
 	} {
@@ -126,6 +126,67 @@ func TestARoleIsGivenByTheStandingOfWhoeverHasIt(t *testing.T) {
 		res := svc.SetUserRole(ctxAs(auth.RoleManager), "v1:identity:user:target", "reader")
 		if res.OK != (c.reason == "") || c.reason != "" && audit.events[len(audit.events)-1].FailureReason != c.reason {
 			t.Errorf("%s: %+v, %+v", c.target, res, audit.events)
+		}
+	}
+}
+
+func TestTheOlderWaysOfSayingWhoMayDoWhatAreOver(t *testing.T) {
+	t.Cleanup(auth.SetPlacesDecide(true))
+	for _, caller := range []auth.Role{auth.RoleOwner, auth.RoleManager} {
+		for _, role := range []string{"writer", "reader"} {
+			svc, eng, audit := newRoleService(t, "writer")
+			res := svc.SetUserRole(ctxAs(caller), "v1:identity:user:target", role)
+			if res.OK || res.Code != CodeFailedPrecondition || !strings.Contains(res.ErrorMessage, "under the person's permissions") || eng.wroteAUser() {
+				t.Errorf("%s gives the role %s: %+v", caller, role, res)
+			}
+			if len(audit.events) != 1 {
+				t.Errorf("%d events", len(audit.events))
+			}
+		}
+	}
+	for want, asks := range map[bool][][2]string{
+		true:  {{"", ""}, {"self", ""}, {"v1:accounts:account:self", "acct-self"}, {"", "v1:identity:group:acct-self"}},
+		false: {{"client", ""}, {"", "acct-client"}, {"self", "team"}},
+	} {
+		for _, ask := range asks {
+			if got := invitesToTheOrganization(ask[0], []string{ask[1]}); got != want {
+				t.Errorf("account %q, group %q: %t", ask[0], ask[1], got)
+			}
+		}
+	}
+}
+
+// An owner invitation from before is the Owner's to withdraw, though nobody can make one.
+func TestTheOwnerWithdrawsAnOwnerInvitation(t *testing.T) {
+	for place, may := range map[auth.Place]bool{auth.PlaceOwner: true, auth.PlaceManager: false} {
+		eng := &rosterEngine{roster: acmeRoster("", false, false), invitation: map[string]any{"id": "inv-owner", "accountRole": "owner", "accountId": "v1:accounts:account:acme", "status": "pending"}}
+		svc, _, _ := newAccountRoleService(t, eng)
+		undo := func(before auth.StandingSource, back func()) func() {
+			return func() { auth.SetStandingSource(before); back() }
+		}(auth.InstalledStandingSource(), auth.SetPlacesDecide(true))
+		auth.SetStandingSource(&callerStands{place})
+		res := svc.RevokeUserInvitation(ctxAs(place.Role()), "inv-owner")
+		undo()
+		if res.OK != may || eng.ran("mutation revokeUserInvitation(") != may {
+			t.Errorf("%s withdraws it: %+v", place, res)
+		}
+	}
+}
+
+// Whoever invites to another account, or invites an owner, is told what is done instead, whatever they are there.
+func TestAnInvitationToAnotherAccountSaysWhereThatIsDone(t *testing.T) {
+	eng := &rosterEngine{roster: acmeRoster("", false, false)}
+	svc, _, _ := newAccountRoleService(t, eng)
+	placesDecide(t, auth.PlaceManager)
+	for _, in := range []UserInvitation{
+		{Email: "new@example.test", AccountId: "acme", AccountRole: "viewer"},
+		{Email: "new@example.test", AccountId: "acme", AccountRole: "owner"},
+		{Email: "new@example.test", GroupIds: []string{"acct-acme"}, AccountRole: "viewer"},
+		{Email: "new@example.test", AccountId: "self", AccountRole: "owner"},
+		{Email: "new@example.test", GroupIds: []string{"acct-self"}, AccountRole: " Owner "},
+	} {
+		if res := svc.IssueUserInvitation(ctxAs(auth.RoleManager), in); res.OK || res.Reason != "under_permissions" {
+			t.Errorf("%+v: %+v", in, res)
 		}
 	}
 }

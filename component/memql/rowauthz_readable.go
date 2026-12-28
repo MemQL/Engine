@@ -366,7 +366,7 @@ func (e *MemQLEngine) wholeKind(ctx context.Context, concept string) (admitted, 
 	if admitted, isAnonymous := anonymousAdmission(ctx, concept); isAnonymous {
 		return admitted, true
 	}
-	if organizationOperator(ctx) && HasOrganizationBoundary(concept) && !organizationReadAllowsRow(ctx, "", "") {
+	if HasOrganizationBoundary(concept) && organizationOperator(ctx) && !organizationReadAllowsRow(ctx, "", "") {
 		return false, true
 	}
 	return false, false

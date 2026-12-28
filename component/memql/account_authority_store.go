@@ -168,7 +168,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 		// refused like the one that is due, or they would be promised what the
 		// sweep then refuses every night (accountDeletionSweep).
 		leaves := activeAuthorityUser(before) && !activeAuthorityUser(next)
-		if found && (leaves || asksForDeletion(before, next)) {
+		if !auth.PlacesDecide() && found && (leaves || asksForDeletion(before, next)) {
 			accounts, err := authorityRows(ctx, db, "v1:accounts:account")
 			if err != nil {
 				return err
@@ -244,7 +244,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 				return errors.New("account_owner_required: name one active owner for this account")
 			}
 		}
-		if owner != "" && stringFromAny(next["status"]) == "active" {
+		if owner != "" && stringFromAny(next["status"]) == "active" && !(auth.PlacesDecide() && owner == oldOwner) {
 			user, exists, err := authorityRow(ctx, db, conceptIdentityUser, owner)
 			if err != nil {
 				return err
@@ -274,7 +274,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			if err != nil {
 				return err
 			}
-			if exists && stringFromAny(next["status"]) != "active" {
+			if exists && !auth.PlacesDecide() && stringFromAny(next["status"]) != "active" {
 				p := accountRowPayload(account)
 				if stringFromAny(p["status"]) == "active" && sameRowAuthzOwner(stringFromAny(p["ownerUserId"]), stringFromAny(next["userId"])) {
 					return errors.New("account_owner_required: transfer ownership before removing the owner")
@@ -379,6 +379,9 @@ func refuseInvitationFromOutside(ctx context.Context, db bun.IDB, groupID, issue
 // which the store reads as account access management having decided, so its
 // writer asks it directly.
 func issuerMayPlace(s *accountAccessState, issuer string) bool {
+	if auth.PlacesDecide() {
+		return BareShortId(s.account.ID) == primaryAccountBareId()
+	}
 	if BareShortId(s.account.ID) == primaryAccountBareId() {
 		return true
 	}

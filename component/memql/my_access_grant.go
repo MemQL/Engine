@@ -100,6 +100,9 @@ func (e *MemQLEngine) ResolveAccessGrant(ctx context.Context) AccessGrant {
 	// installed one keeps it (contextWithAccountScopeMemo is a no-op then).
 	// Regression: TestMyAccessJudgesAPersonOnceForTheWholeReply.
 	ctx = contextWithAccountScopeMemo(ctx, e)
+	if goesByPlace(ctx) {
+		return e.placeAccessGrant(ctx)
+	}
 	scope := e.resolveAccountScope(ctx)
 	if scope == nil {
 		return out

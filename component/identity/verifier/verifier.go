@@ -224,7 +224,7 @@ func (v *Verifier) VerifyBearer(ctx context.Context, token string) (*VerifiedCla
 		return nil, errors.New("verifier: empty bearer token")
 	}
 	if strings.HasPrefix(token, "mql_test_") {
-		if v.roleTests == nil {
+		if v.roleTests == nil || auth.PlacesDecide() {
 			return nil, errors.New("verifier: role testing is not configured")
 		}
 		return v.roleTests.VerifyRoleTest(ctx, token)

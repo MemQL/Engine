@@ -246,6 +246,22 @@ func KeepStanding(ctx context.Context, userID string, read func(person string) (
 	return standing, nil
 }
 
+// BadgeOf is whose badge this context goes by: the caller's own, or the one that began the
+// work. "" is none.
+func BadgeOf(ctx context.Context) string {
+	if ac, _ := AccessFromContext(ctx); ac != nil && ac.badgeCredential {
+		return bareUserId(ac.UserId)
+	}
+	return badgeBeganFor(ctx)
+}
+
+// WorkInAPersonsName reports whether the server does work here in a person's name, and no
+// badge began it. A person's own request is not that.
+func WorkInAPersonsName(ctx context.Context) bool {
+	ac, _ := AccessFromContext(ctx)
+	return ac != nil && !ac.Synthetic && BadgeOf(ctx) == "" && (ac.Unranked || restoredWorkOf(ctx, ac.UserId))
+}
+
 type admittedActionKey struct{}
 
 type admittedAction struct {
@@ -321,6 +337,12 @@ func WritesOutsideActions(ctx context.Context, subject Subject) bool {
 // HasAPlace reports whether somebody is on the team. Nobody is whose place could not be read.
 func HasAPlace(ctx context.Context, subject Subject) bool {
 	return readStanding(ctx, subject.UserId).Place.onTheTeam()
+}
+
+// IsTheOwner reports whether somebody is the Owner. With a badge nobody is, and nobody whose
+// place could not be read.
+func IsTheOwner(ctx context.Context, subject Subject) bool {
+	return readStanding(ctx, subject.UserId).atHand().Place == PlaceOwner
 }
 
 func writesOutsideActions(ctx context.Context, subject Subject, standing Standing) bool {

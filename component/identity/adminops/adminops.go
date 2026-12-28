@@ -896,6 +896,11 @@ func (s *Service) SetUserRole(ctx context.Context, userId, role string) Result {
 		return refusal
 	}
 
+	if auth.PlacesDecide() {
+		return s.refuse(ctx, CodeFailedPrecondition, "user_role_changed", act, userID, user.PrimaryEmail, detail,
+			identity.AuditOutcomeBlocked, "under_permissions",
+			"identity admin: a role is no longer given here: what somebody may do is done under the person's permissions now")
+	}
 	user.Role = newRole
 
 	return s.finish(ctx, identity.AuditCategoryAdmin, "user_role_changed", act, userID, user.PrimaryEmail,

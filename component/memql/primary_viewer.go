@@ -49,6 +49,9 @@ import (
 // place that could not be read may be a Viewer's, and is answered as one. The read is noted
 // (accountRolesForBoundary), so whoever is refused by it can be told to try again.
 func (e *MemQLEngine) looksOnly(ctx context.Context, account string) bool {
+	if auth.PlacesDecide() {
+		return false
+	}
 	if BareShortId(strings.TrimSpace(account)) != primaryAccountBareId() || e == nil || e.database() == nil {
 		return false
 	}
@@ -59,7 +62,7 @@ func (e *MemQLEngine) looksOnly(ctx context.Context, account string) bool {
 	if marked, unattended := auth.UnattendedAccountFromContext(ctx); unattended && marked == primaryAccountBareId() {
 		return false
 	}
-	if account, err := e.primaryAccountRow(ctx); err == nil && !boolFromAny(account["separateOwnership"]) {
+	if account, err := e.primaryAccountRow(ctx); err == nil && !separateOwnership(account) {
 		return false
 	}
 	_, primary, err := e.accountRolesForBoundary(ctx, ac.UserId)
@@ -113,7 +116,7 @@ func (e *MemQLEngine) viewerRefusal(ctx context.Context, verb string, accounts .
 // stored without one, and the assignment of existing rows files it later, with the primary account
 // too. So where that account has an owner of its own, whoever may not put it there tries again.
 func (e *MemQLEngine) unplacedRefusal(ctx context.Context, concept string, unread error) error {
-	if account, err := e.primaryAccountRow(ctx); err == nil && !boolFromAny(account["separateOwnership"]) {
+	if account, err := e.primaryAccountRow(ctx); err == nil && !separateOwnership(account) {
 		return nil
 	}
 	if e.validateContentPlacement(ctx, concept, map[string]any{accountField: primaryAccountBareId()}, nil) == nil {

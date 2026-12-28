@@ -740,6 +740,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// name who else writes it (server_written.go). Check before reading the
 	// stored row, covering raw and named writes alike. This is independent of
 	// the caller's role and the concept's read tier.
+	if err := refuseSecondOrganization(ctx, conceptMeta.Name, strings.TrimSpace(mutation.ID) != ""); err != nil {
+		return nil, meta, err
+	}
 	if err := refuseServerWrittenKind(ctx, conceptMeta, mutation); err != nil {
 		return nil, meta, err
 	}
@@ -831,6 +834,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		meta.priorExisted = existed
+		if !existed && !requirePrior {
+			if err := refuseSecondOrganization(ctx, conceptMeta.Name, false); err != nil {
+				return nil, meta, err
+			}
+		}
 		if existed && !requirePrior {
 			if err := refuseInsertOverStored(ctx, conceptMeta, mutation, id); err != nil {
 				return nil, meta, err

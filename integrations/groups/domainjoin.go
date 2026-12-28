@@ -42,6 +42,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/memql"
 )
 
@@ -122,8 +123,8 @@ func (i *Integration) JoinsOnArrival(ctx context.Context, email string) (string,
 // provided that account's own group is active. "" when none.
 func (i *Integration) domainJoinAccount(ctx context.Context, email string) (string, error) {
 	domain := emailDomain(email)
-	if domain == "" {
-		return "", nil
+	if domain == "" || auth.PlacesDecide() {
+		return "", nil // with places nobody is let in by a domain, whoever's it is
 	}
 	account, err := i.store.AccountByVerifiedJoinDomain(ctx, domain)
 	if err != nil {
@@ -190,6 +191,9 @@ func (i *Integration) PlaceInvitedMember(ctx context.Context, groupID, userID, i
 	// The group is RE-READ rather than trusted from the invitation: it may
 	// have been archived between issue and acceptance, and a membership in
 	// an archived group grants nothing while reading as success.
+	if auth.PlacesDecide() && groupID != AccountGroupID("self") {
+		return nil // a place says who they are, and the group gives nothing
+	}
 	group, err := i.store.GroupByID(ctx, groupID)
 	if err != nil {
 		return err

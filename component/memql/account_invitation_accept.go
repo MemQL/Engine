@@ -195,6 +195,9 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 	}
 	inv := accountRowPayload(row)
 	role := auth.AccountRole(stringFromAny(inv["accountRole"]))
+	if auth.PlacesDecide() && !invitesToTheOrganization(inv) {
+		return ErrAccountInvitationLapsed
+	}
 	if role == "" {
 		return nil
 	}
@@ -317,6 +320,12 @@ func (e *MemQLEngine) placeAcceptedInvitation(ctx context.Context, db *bun.DB, i
 				s.invitationLapseAudit(action, reason, ownerRefusal, inv, invitationID, userID, placed))
 		}
 		switch {
+		case auth.PlacesDecide() && client:
+			if err := lapse(auditAccountInvitationLapsed, "one_organization", ""); err != nil {
+				return err
+			}
+			written = w.written
+			return nil
 		case role == auth.AccountOwner && ownerRefusal == nil && client && primary != "" && inviter == primary:
 			if err := w.writeMember(wctx, group, userID, auth.AccountDeveloper, false, nil, membershipOriginInvitation); err != nil {
 				return err

@@ -177,7 +177,7 @@ func (s graphGrantSource) DenialsBind(ctx context.Context, subject auth.Subject)
 		return true
 	}
 	account, err := s.engine.primaryAccountRow(ctx)
-	return err != nil || !boolFromAny(account["separateOwnership"])
+	return err != nil || !separateOwnership(account)
 }
 
 // storedPrimaryStaff reports whether the person's own row says primary staff:

@@ -234,8 +234,8 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 		return out, nil
 	}
 	db := e.authorityReader(ctx)
-	if db == nil {
-		return out, nil
+	if db == nil || auth.PlacesDecide() {
+		return out, nil // with places an account gives nobody a role
 	}
 	// Authorization evidence: the person's stored role decides whether they
 	// are an operator, whose membership rows place them only when the account
@@ -272,7 +272,7 @@ func (e *MemQLEngine) readAccountRoles(ctx context.Context, userID string, prima
 	for _, row := range accounts {
 		id := BareShortId(row.ID)
 		p := accountRowPayload(row)
-		if id == "self" && primary != nil && boolFromAny(p["separateOwnership"]) {
+		if id == "self" && primary != nil && separateOwnership(p) {
 			primary.split, organization = true, p
 			if found && p["status"] == "active" && standsOverOrganization(p, userPayload, userID) {
 				primary.role, primary.written = auth.AccountOwner, auth.AccountOwner

@@ -55,6 +55,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -148,6 +149,7 @@ func (s *rankScope) admits(set map[string]struct{}, stored string) bool {
 // absent, rankScopeFor still answers correctly, it just recomputes. A
 // stream's events have one for every two seconds (AdmitSubscriptionRow).
 type rankScopeMemo struct {
+	places sync.Map // placeScope, where places decide
 	once   answerOnce
 	engine *MemQLEngine
 	scope  *rankScope
@@ -189,6 +191,9 @@ func rankScopeFromContext(ctx context.Context) *rankScope {
 	// is the thing this returns, and refusing to hand back an answer already
 	// computed because the resolver that computed it is not attached would
 	// make the memo's own contents unreachable.
+	if goesByPlace(ctx) {
+		return memo.placeScope(ctx)
+	}
 	memo.once.read(ctx, func(ctx context.Context) {
 		if memo.engine != nil {
 			memo.scope = memo.engine.resolveRankScope(ctx)
@@ -207,7 +212,10 @@ func rankScopeFromContext(ctx context.Context) *rankScope {
 func (e *MemQLEngine) rankScopeFor(ctx context.Context) *rankScope {
 	memo, _ := ctx.Value(rankScopeMemoKey{}).(*rankScopeMemo)
 	if memo == nil {
-		return e.resolveRankScope(ctx)
+		return e.rowRankScope(ctx)
+	}
+	if goesByPlace(ctx) {
+		return memo.placeScope(ctx)
 	}
 	memo.once.read(ctx, func(ctx context.Context) { memo.scope = e.resolveRankScope(ctx) })
 	return memo.scope

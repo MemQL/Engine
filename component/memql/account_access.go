@@ -95,6 +95,9 @@ func loadAccountAccess(ctx context.Context, db bun.IDB, accountID string) (*acco
 }
 
 func (s *accountAccessState) owner() string {
+	if auth.PlacesDecide() && BareShortId(s.account.ID) == "self" {
+		return s.instanceOwner()
+	}
 	owner := BareShortId(stringFromAny(accountRowPayload(s.account)["ownerUserId"]))
 	if owner != "" || BareShortId(s.account.ID) != "self" || s.split() {
 		return owner
@@ -136,6 +139,11 @@ func accountRoleForClusterRole(role string) auth.AccountRole {
 		return auth.AccountDeveloper
 	case "admin":
 		return auth.AccountAdmin
+	case string(auth.RoleManager):
+		if auth.PlacesDecide() {
+			return auth.AccountAdmin
+		}
+		return auth.AccountViewer
 	case "user", "writer", "member":
 		return auth.AccountMember
 	default:
@@ -186,7 +194,11 @@ func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 		// Client roles never change identity:user.role or acquire cluster
 		// capabilities.
 		role := auth.StoredRole(accountRowPayload(user))
-		if !auth.IsClusterOperator(role) {
+		if auth.PlacesDecide() {
+			if role == "" {
+				return ""
+			}
+		} else if !auth.IsClusterOperator(role) {
 			if _, belongs := s.member(userID); !belongs {
 				return ""
 			}
@@ -547,6 +559,9 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 	if accountID == "" {
 		return nil, errors.New("account_required")
 	}
+	if write && auth.PlacesDecide() {
+		return nil, ErrUnderPermissions
+	}
 	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -598,6 +613,8 @@ func (e *MemQLEngine) accountAccessOperation(ctx context.Context, args map[strin
 		leaving := write && op == "leave"
 		manages := auth.AccountRoleRank(role) >= auth.AccountRoleRank(auth.AccountAdmin)
 		switch {
+		case auth.PlacesDecide() && accountID != "self" && !who.primary:
+			return rule.refuse(errors.New("account_access_refused: who is in another organization is for the Owner to read"))
 		case write && op == "transfer" && accountID == "self":
 			return errOwnershipPage
 		case leaving, manages:
@@ -800,6 +817,10 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 		"people": people, "candidates": candidates, "groups": groups, "invitations": invitations,
 		"ownerInvitationPending": ownerInvitationPending,
 	}
+	if auth.PlacesDecide() {
+		// The roster is there to read, and nothing of it is changed here.
+		answer["canManageMembers"], answer["canTransfer"], answer["canReplaceOwner"], answer["candidates"] = false, false, false, []map[string]any{}
+	}
 	if manages {
 		answer["ownershipSeparate"] = !s.rolesOfTheCluster()
 	}
@@ -827,6 +848,9 @@ func (s *accountAccessState) invites(actor string) []string {
 // is one below their own there. In the primary account they must also admit people to the
 // instance. An invitation is good while its inviter may (AccountInvitationAcceptable).
 func (s *accountAccessState) mayInvite(actor string, role auth.AccountRole) bool {
+	if auth.PlacesDecide() && BareShortId(s.account.ID) != primaryAccountBareId() {
+		return false
+	}
 	if BareShortId(s.account.ID) == primaryAccountBareId() &&
 		!auth.CanAdmitPeople(auth.UserContext{ID: actor, Role: auth.StoredRole(accountRowPayload(s.users[actor]))}) {
 		return false

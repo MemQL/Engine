@@ -202,6 +202,9 @@ func (e *MemQLEngine) accountAccessFor(ctx context.Context, account string) (*ac
 // account asked about, the directory once per request however many accounts.
 // A state that cannot be loaded bars, as it does for a client's own person.
 func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account string, subject auth.Subject, d auth.Decision) auth.Decision {
+	if subject.GoesByPlace() {
+		return d
+	}
 	marked, unattended := auth.UnattendedAccountFromContext(ctx)
 	unattended = unattended && marked == BareShortId(account)
 	if BareShortId(account) == "self" {
@@ -288,6 +291,9 @@ func (e *MemQLEngine) accountHierarchyDecision(ctx context.Context, account stri
 // predicate remains independent. Resolve once per request, so the SQL predicate
 // and subscription row gate agree and pagination cannot leak a short page.
 func (e *MemQLEngine) developerPeerOwners(ctx context.Context) (map[string]struct{}, bool) {
+	if goesByPlace(ctx) {
+		return map[string]struct{}{}, true
+	}
 	peers := map[string]struct{}{}
 	ac, _ := auth.AccessFromContext(ctx)
 	if ac == nil || ac.Synthetic || ac.UserId == "" {

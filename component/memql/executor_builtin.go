@@ -120,6 +120,9 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	// execution crosses this seam, whatever called it, so it is asked here and by
 	// no handler, and what the handler stores of it is asked with the context it
 	// gets.
+	if err := refuseOlderWay(expr.Executor); err != nil {
+		return nil, err
+	}
 	ctx, err := startOperation(ctx, expr.Executor)
 	if err == nil && e.builtinOutlasts[expr.Executor] {
 		_, err = askOfCaller(ctx) // the same of what goes on after its caller's session

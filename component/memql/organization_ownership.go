@@ -30,6 +30,10 @@ func organizationOwnedConcept(concept string) bool {
 }
 
 func organizationOperator(ctx context.Context) bool {
+	if goesByPlace(ctx) {
+		ac, _ := auth.AccessFromContext(ctx)
+		return (!ac.Unranked || ac.IsClusterOwner()) && isTheOwner(ctx)
+	}
 	ac, _ := auth.AccessFromContext(ctx)
 	return ac != nil && (ac.Unranked && ac.IsClusterOwner() || auth.IsClusterOperator(ac.Role))
 }
@@ -50,6 +54,10 @@ func organizationOperator(ctx context.Context) bool {
 // rowAuthzAdmitsMode -- so they cannot disagree about a row.
 // Pinned by TestAScopedRoleIsNeverAccountsStaffWhateverItsRank.
 func accountsStaff(ctx context.Context) bool {
+	if goesByPlace(ctx) {
+		ac, _ := auth.AccessFromContext(ctx)
+		return !ac.Unranked && isTheOwner(ctx)
+	}
 	ac, _ := auth.AccessFromContext(ctx)
 	floor := auth.RoleRank(auth.RoleDeveloper)
 	return ac != nil && !ac.Unranked && auth.IsClusterOperator(ac.Role) && floor > 0 && auth.RoleRank(ac.Role) >= floor
@@ -76,6 +84,9 @@ func accountsStaff(ctx context.Context) bool {
 // either: they are told to try again (unreadRefusal). The session's account and an
 // operator's default do not go by scope.
 func organizationDefaultAccountFor(ctx context.Context, operator bool, scope *accountScope, unread error) (string, error) {
+	if goesByPlace(ctx) {
+		return primaryAccountBareId(), nil
+	}
 	if session, bound := auth.SessionAccountFromContext(ctx); bound && session.Account != "" {
 		return BareShortId(session.Account), nil
 	}
@@ -300,6 +311,11 @@ func (e *MemQLEngine) organizationAppAllows(ctx context.Context, account, resour
 // organization, including borrowed identities and organization group
 // grants. Callers must still resolve and authorize the resource itself. An
 // empty account supports existing private rows and conveys no membership.
+//
+// Where places decide it answers for the account that work in a person's name was stated to be
+// for (filedUnder), a right to read included, though that opens none of the account's rows to
+// a read: the check of a write asks for the right to read first (validateOrganizationOwnership,
+// GuardedWrite). Which rows a read shows is the account scope's to say.
 func (e *MemQLEngine) OrganizationCapable(ctx context.Context, account string, verb, resource string) bool {
 	return e.organizationDecision(ctx, account, verb, resource).Held
 }
@@ -326,7 +342,7 @@ func (e *MemQLEngine) organizationDecision(ctx context.Context, account string, 
 	}
 	if strings.TrimSpace(account) != "" && !organizationOperator(ctx) {
 		scope := e.accountScopeFor(ctx)
-		if scope == nil || !scope.admits(account) {
+		if (scope == nil || !scope.admits(account)) && !writesIn(ctx, account) {
 			return auth.Decision{Verb: verb, Resource: resource, Source: auth.SourceRole}
 		}
 	}
@@ -347,6 +363,13 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok {
 		return refused
+	}
+	if subject.GoesByPlace() {
+		if !inTheOrganization(account) && !writesIn(ctx, account) && !isTheOwner(ctx) {
+			return refused
+		}
+		subject.Account = BareShortId(account)
+		return auth.DecideFor(ctx, subject, verb, resource)
 	}
 	if subject.Unranked {
 		ac, _ := auth.AccessFromContext(ctx)
@@ -443,6 +466,9 @@ func (e *MemQLEngine) GlobalDataCapable(ctx context.Context, verb string) bool {
 // is the account primary staff work in. A borrowed person is no organization
 // operator and takes the per-organization path.
 func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account, resource string) bool {
+	if goesByPlace(ctx) {
+		return e.placeReads(ctx, account, resource)
+	}
 	if strings.TrimSpace(account) == "" || (organizationOperator(ctx) && (!e.humanContentOperator(ctx) || BareShortId(account) == primaryAccountBareId())) {
 		return e.GlobalDataCapable(ctx, auth.VerbRead)
 	}
@@ -484,24 +510,9 @@ func (e *MemQLEngine) storedUserRole(ctx context.Context, userID string) (auth.R
 // storedRoleOf is storedUserRole, which with anyState finds an inactive person's
 // role as well (MayManageClientPerson).
 func (e *MemQLEngine) storedRoleOf(ctx context.Context, userID string, anyState bool) (auth.Role, bool, error) {
-	q := e.authorityReader(ctx)
-	if q == nil {
-		// No database to ask is a failed read, not "no such person": an owner
-		// must not read as not-an-owner during boot or a disconnection.
-		return "", false, errors.New("the principal table is not available")
-	}
-	var rows []memorynodes.MemoryNode
-	err := q.NewSelect().Model(&rows).Where("concept = ?", conceptIdentityUser).
-		Where("id IN (?)", bun.In([]string{userID, BareShortId(userID), conceptIdentityUser + ":" + BareShortId(userID)})).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx)
-	if err != nil {
+	row, err := e.storedPerson(ctx, userID, anyState)
+	if row == nil || err != nil {
 		return "", false, err
-	}
-	if len(rows) != 1 {
-		return "", false, nil
-	}
-	row := accountRowPayload(rows[0])
-	if row == nil || !anyState && (row["active"] == false || row["status"] == "deleted") {
-		return "", false, nil
 	}
 	role := auth.StoredRole(row)
 	if anyState {
@@ -511,6 +522,28 @@ func (e *MemQLEngine) storedRoleOf(ctx context.Context, userID string, anyState 
 		return "", false, nil
 	}
 	return role, true, nil
+}
+
+// storedPerson is a person's row as it is stored, nil for no row and, without anyState, for
+// somebody inactive or deleted.
+func (e *MemQLEngine) storedPerson(ctx context.Context, userID string, anyState bool) (map[string]any, error) {
+	q := e.authorityReader(ctx)
+	if q == nil {
+		// No database to ask is a failed read, not "no such person": an owner
+		// must not read as not-an-owner during boot or a disconnection.
+		return nil, errors.New("the principal table is not available")
+	}
+	var rows []memorynodes.MemoryNode
+	err := q.NewSelect().Model(&rows).Where("concept = ?", conceptIdentityUser).
+		Where("id IN (?)", bun.In([]string{userID, BareShortId(userID), conceptIdentityUser + ":" + BareShortId(userID)})).OrderExpr(`"createdAt" DESC`).Limit(1).Scan(ctx)
+	if err != nil || len(rows) != 1 {
+		return nil, err
+	}
+	row := accountRowPayload(rows[0])
+	if row == nil || !anyState && (row["active"] == false || row["status"] == "deleted") {
+		return nil, nil
+	}
+	return row, nil
 }
 
 // ErrOrganizationRowForbidden is the refusal of a write to a row that exists in

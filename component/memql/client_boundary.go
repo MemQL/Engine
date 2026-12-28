@@ -582,6 +582,9 @@ func roleIsNotTheActorsOwn(ctx context.Context, ac *auth.AccessContext) bool {
 // The answer is memoised for the request per actor (judgedActorKey) and
 // computed each time without a memo. Safe on a nil engine.
 func (e *MemQLEngine) humanContentOperator(ctx context.Context) bool {
+	if auth.PlacesDecide() {
+		return false
+	}
 	ac, _ := auth.AccessFromContext(ctx)
 	// Steps 1 and 2, and the person step 3 is never asked for, from the actor
 	// alone and before the memo: an actor the boundary never judges must not
@@ -789,6 +792,10 @@ func (e *MemQLEngine) storedRoleReadFailed(ctx context.Context, userID string) b
 // judge (the cluster acting, the operator credential) may name any account,
 // and anybody else only one their account scope admits.
 //
+// Where places decide it is yes for the account that work in a person's name was stated to be
+// for (filedUnder), though that opens none of the account's rows to a read: the check of a
+// write asks here. Which rows a read shows is the account scope's to say, not this answer's.
+//
 // A blank account and a context with no actor answer false.
 func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account string) bool {
 	account = BareShortId(strings.TrimSpace(account))
@@ -811,7 +818,7 @@ func (e *MemQLEngine) MayAccessAccountContent(ctx context.Context, account strin
 		return false
 	}
 	scope := e.accountScopeFor(ctx)
-	return scope != nil && scope.admits(account)
+	return scope != nil && scope.admits(account) || writesIn(ctx, account)
 }
 
 // unjudgedOrganizationOperator reports whether the caller holds an
@@ -872,6 +879,9 @@ func ownerSpellings(user string) []string {
 // the boundary. Nothing is folded for an organization kind, which has no owner
 // arm, nor for a read that does not pin the owner to the caller.
 func (e *MemQLEngine) boundaryImpliedByTheRead(ctx context.Context, concept string, required []payloadLookupTerm) bool {
+	if goesByPlace(ctx) {
+		return false // whose a row is says nothing of the organization it is in
+	}
 	owner, own := ownRowField(concept)
 	if !own || len(required) == 0 {
 		return false
@@ -927,6 +937,9 @@ func (e *MemQLEngine) boundaryImpliedByTheRead(ctx context.Context, concept stri
 // account it records (client_boundary_cluster_owner.go). The tier then decides,
 // as it decides for the primary account's rows.
 func (e *MemQLEngine) contentPredicate(ctx context.Context, concept string) ExpressionNode {
+	if accountContentConcept(concept) && goesByPlace(ctx) {
+		return e.placeContentPredicate(ctx, concept)
+	}
 	if !accountContentConcept(concept) || !e.humanContentOperator(ctx) || e.ownerKeepsOperatorRecord(ctx, concept) {
 		return &constantBoolExpression{value: true}
 	}
@@ -1148,6 +1161,9 @@ func (e *MemQLEngine) contentWriteAllowed(ctx context.Context, concept, id strin
 	// the predicate reaches the engine through it (contentEngine), and the
 	// judged answer and the allowed set are memoised on it.
 	ctx = contextWithAccountScopeMemo(ctx, e)
+	if goesByPlace(ctx) {
+		return e.refuseOutsideOrganization(ctx, recordedAccounts(concept, prior), false)
+	}
 	if !e.humanContentOperator(ctx) {
 		return e.viewerChangeRefusal(ctx, concept, prior)
 	}
@@ -1224,6 +1240,9 @@ func (e *MemQLEngine) validateContentPlacement(ctx context.Context, concept stri
 		return nil
 	}
 	ctx = contextWithAccountScopeMemo(ctx, e)
+	if goesByPlace(ctx) {
+		return e.refuseOutsideOrganization(ctx, next, true)
+	}
 	if !e.humanContentOperator(ctx) {
 		return e.viewerPlacementRefusal(ctx, concept, next)
 	}
@@ -1353,7 +1372,7 @@ func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id 
 	if ac, _ := auth.AccessFromContext(asked); ac == nil || BareShortId(ac.UserId) != person {
 		return false, fmt.Errorf("client boundary: %s cannot be asked about from this context", person)
 	}
-	if !e.humanContentOperator(asked) {
+	if !goesByPlace(asked) && !e.humanContentOperator(asked) {
 		return true, nil
 	}
 	if _, _, err := e.contentIdentityRole(asked, person); err != nil {
@@ -1462,6 +1481,9 @@ func (e *MemQLEngine) InClientAccount(ctx context.Context, userID, accountID str
 // what primary staff reach asks this first and leaves everybody else's answer
 // alone. Memoised for the request like every other ask of the test.
 func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
+	if goesByPlace(ctx) {
+		return !isTheOwner(ctx)
+	}
 	return e.humanContentOperator(ctx)
 }
 
@@ -1480,6 +1502,9 @@ func (e *MemQLEngine) ClientBoundaryJudges(ctx context.Context) bool {
 // listens for it (auth.ContextHearingReadFailures) and says that it could not
 // be read.
 func (e *MemQLEngine) MayManageClientAccount(ctx context.Context, accountID string) bool {
+	if goesByPlace(ctx) {
+		return e.placeManages(ctx, accountID)
+	}
 	account := BareShortId(strings.TrimSpace(accountID))
 	if account == "" || !e.humanContentOperator(ctx) {
 		return true
@@ -1558,6 +1583,9 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 	if ac.Synthetic {
 		return true
 	}
+	if goesByPlace(ctx) {
+		return isTheOwner(ctx)
+	}
 	if e == nil || !actorIsAPerson(ac) {
 		return primary
 	}
@@ -1612,6 +1640,9 @@ func (e *MemQLEngine) AccountBulkAccess(ctx context.Context, account string) boo
 // be read is judged (humanContentOperator), so the failure behind that answer is
 // returned as well, also where an earlier question of the request met it.
 func (e *MemQLEngine) MayManageClientPerson(ctx context.Context, targetUserID string) (bool, error) {
+	if goesByPlace(ctx) {
+		return true, nil // the rank of their places is asked, and no other account
+	}
 	asking, failures := auth.ContextHearingReadFailures(ctx)
 	judged := e.humanContentOperator(asking)
 	if err := failures.Err(); err != nil {

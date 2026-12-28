@@ -175,6 +175,10 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 		return []PersonAccount{}, "", nil
 	}
 	role := auth.Role(strings.TrimSpace(string(auth.StoredRole(person))))
+	if auth.PlacesDecide() {
+		accounts, err := theOrganization(ctx, db, role)
+		return accounts, role, err
+	}
 	operator := auth.IsClusterOperator(role)
 	// A role scoped to one account bounds its holder to that account, the way
 	// resolveAccountScope drops their memberships anywhere else: the list may
@@ -245,7 +249,7 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 		// roles is shown as that owner.
 		label, held := string(role), auth.Role("")
 		p := accountRowPayload(accounts[primary])
-		if boolFromAny(p["separateOwnership"]) {
+		if separateOwnership(p) {
 			owns := BareShortId(stringFromAny(p["ownerUserId"])) == userID
 			if owns && role != auth.RoleOwner {
 				label, held = "organization-owner", role

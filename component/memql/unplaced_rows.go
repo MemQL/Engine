@@ -804,7 +804,7 @@ func primaryOwnerOf(ctx context.Context, db bun.IDB) (string, error) {
 	}
 	users := map[string]memorynodes.MemoryNode{}
 	account := accountRowPayload(self)
-	if named := BareShortId(stringFromAny(account["ownerUserId"])); named != "" && !boolFromAny(account["separateOwnership"]) {
+	if named := BareShortId(stringFromAny(account["ownerUserId"])); named != "" && !auth.PlacesDecide() && !boolFromAny(account["separateOwnership"]) {
 		user, found, err := authorityRow(ctx, db, conceptIdentityUser, named)
 		if err != nil {
 			return "", err

@@ -311,8 +311,8 @@ func SubjectFromContext(ctx context.Context) (Subject, bool) {
 		UserId:   strings.TrimSpace(ac.UserId),
 		Unranked: ac.Unranked,
 	}
-	if s.Unranked || s.UserId == "" || ac.IsAnonymousActor() || ac.IsConnector() {
-		return s, true
+	if s.Unranked || s.UserId == "" || ac.IsAnonymousActor() || ac.IsConnector() || s.GoesByPlace() {
+		return s, true // of these none has a group that counts
 	}
 	if ms := InstalledMembershipSource(); ms != nil {
 		asking, failures := ContextHearingReadFailures(ctx)
@@ -770,6 +770,12 @@ func ContextWithGrantMemo(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, grantMemoKey{}, &grantMemo{})
+}
+
+// ContextSharingGrantMemo is ctx with the memo that another context has, for several
+// questions about one person that share what one of them read.
+func ContextSharingGrantMemo(ctx, with context.Context) context.Context {
+	return context.WithValue(ctx, grantMemoKey{}, with.Value(grantMemoKey{}))
 }
 
 // ReadFailures hears the authorization reads that failed while one question

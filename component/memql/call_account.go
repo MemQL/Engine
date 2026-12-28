@@ -127,6 +127,12 @@ import (
 // that dates their memberships; and a person in none, the read of the day-one
 // list, which the request's memo answers after the first (dayOneListed).
 func (e *MemQLEngine) CallAccount(ctx context.Context) string {
+	if goesByPlace(ctx) {
+		if account := filedUnder(ctx); account != "" {
+			return account
+		}
+		return primaryAccountBareId()
+	}
 	if account, stated := auth.CallAccountFromContext(ctx); stated {
 		return account
 	}
@@ -208,15 +214,41 @@ func (e *MemQLEngine) accountOfUser(ctx context.Context, userId string) (account
 	if e == nil || strings.TrimSpace(userId) == "" {
 		return "", false, nil
 	}
-	role, found, err := e.contentIdentityRole(ctx, userId)
+	role, operator, found, err := e.olderRoleOf(ctx, userId)
 	if err != nil {
 		return "", false, fmt.Errorf("reading the person's role: %w", err)
 	}
 	if !found {
 		return "", false, nil
 	}
-	return e.personAccount(ctx, userId, role, auth.IsClusterOperator(role))
+	return e.personAccount(ctx, userId, role, operator)
 }
+
+// olderRoleOf is the role that a person's row stores, wherever places decide. It says which
+// account their older rows are of, and that is written for good. Nothing they may do goes by it.
+func (e *MemQLEngine) olderRoleOf(ctx context.Context, userId string) (role auth.Role, operator, found bool, err error) {
+	if !auth.PlacesDecide() {
+		role, found, err = e.contentIdentityRole(ctx, userId)
+		return role, auth.IsClusterOperator(role), found, err
+	}
+	entry := &contentIdentityEntry{}
+	if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil {
+		cached, _ := memo.access.LoadOrStore(olderRoleKey(BareShortId(userId)), entry)
+		entry = cached.(*contentIdentityEntry)
+	}
+	entry.once.Do(func() {
+		var row map[string]any
+		if row, entry.err = e.storedPerson(ctx, userId, false); row != nil {
+			entry.role = auth.Role(strings.TrimSpace(stringFromAny(row["role"])))
+			entry.found = auth.RankByRole(entry.role) > 0
+		}
+	})
+	auth.NoteReadFailure(ctx, entry.err)
+	_, operator = auth.OlderRole(entry.role)
+	return entry.role, operator, entry.found, entry.err
+}
+
+type olderRoleKey string
 
 // placeableAccountsOfUser narrows a list of accounts to the ones a person, named
 // by id, may place a row in: every one of them for a cluster operator, the one
@@ -234,18 +266,19 @@ func (e *MemQLEngine) placeableAccountsOfUser(ctx context.Context, userId string
 	if e == nil || strings.TrimSpace(userId) == "" {
 		return nil, false, nil
 	}
-	role, found, err := e.contentIdentityRole(ctx, userId)
+	role, operator, found, err := e.olderRoleOf(ctx, userId)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading the person's role: %w", err)
 	}
 	if !found {
 		return nil, false, nil
 	}
-	if auth.IsClusterOperator(role) {
+	if operator {
 		return listed, true, nil
 	}
 	allowed := map[string]bool{}
-	if scoped := BareShortId(auth.RoleAccountScope(role)); scoped != "" {
+	if scope, _ := auth.OlderRole(role); BareShortId(scope) != "" {
+		scoped := BareShortId(scope)
 		allowed[scoped] = true
 	} else {
 		if e.database() == nil {
@@ -291,8 +324,8 @@ func (e *MemQLEngine) personAccount(ctx context.Context, userId string, role aut
 	// the account's whether or not a membership row says so today, and the
 	// primary account is the operator's own organization, the one place a
 	// client's person certainly does not belong.
-	if scoped := BareShortId(auth.RoleAccountScope(role)); scoped != "" {
-		return scoped, false, nil
+	if scope, _ := auth.OlderRole(role); BareShortId(scope) != "" {
+		return BareShortId(scope), false, nil
 	}
 
 	if e.database() == nil {

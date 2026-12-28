@@ -131,6 +131,9 @@ func rowAuthzReadIsUnbound(ctx context.Context) bool {
 // drift from the other surfaces that resolve `actor.role`. A missing
 // AccessContext yields the empty role and therefore DENIES.
 func rowAuthzIsOwnerOrAdmin(ctx context.Context) bool {
+	if goesByPlace(ctx) {
+		return isTheOwner(ctx)
+	}
 	ac, _ := auth.AccessFromContext(ctx)
 	v, ok := auth.ActorEnvelopeValue(ac, "role")
 	if !ok {

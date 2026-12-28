@@ -493,6 +493,22 @@ func (s *Service) ownerInvitationWithdrawal(ctx context.Context, act actor, invi
 	}
 	account := memql.BareShortId(rowString(rows[0], "accountId"))
 	detail["accountId"], detail["accountRole"] = account, string(auth.AccountOwner)
+	if auth.PlacesDecide() {
+		asking, failures := auth.ContextHearingReadFailures(ctx)
+		subject, _ := auth.SubjectFromContext(asking)
+		if subject.GoesByPlace() && auth.IsTheOwner(asking, subject) {
+			return ownerInvitationContext(ctx), Result{}, false
+		}
+		if unread := failures.Err(); unread != nil {
+			auth.NoteReadFailure(ctx, unread)
+			return nil, s.refuse(ctx, CodeUnavailable, action,
+				act, "", "", detail, identity.AuditOutcomeFailure, reasonAccountUnread,
+				"identity admin: who you are in this organization could not be read, so the invitation was not withdrawn; try again"), true
+		}
+		return nil, s.refuse(ctx, CodePermissionDenied, action,
+			act, "", "", detail, identity.AuditOutcomeBlocked, reasonOwnerInvitationRefused,
+			"identity admin: only the Owner can withdraw an owner invitation"), true
+	}
 	roster, err := s.accountRoster(ctx, account)
 	if errors.Is(err, errAccountUnread) {
 		return nil, s.refuse(ctx, CodeUnavailable, action,

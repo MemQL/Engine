@@ -24,14 +24,14 @@ import (
 // do there. Their place stays what the organization gave them (accountAccessState.role):
 // it is what the list of its people shows. It ends when they hand the instance on.
 func (s *accountAccessState) split() bool {
-	return BareShortId(s.account.ID) == "self" && boolFromAny(accountRowPayload(s.account)["separateOwnership"])
+	return !auth.PlacesDecide() && s.rolesAreApart()
 }
 
 // standsOverOrganization reports whether somebody counts as the owner of an organization that
 // has one of its own: whom the primary account names, or whoever owns the instance. account and
 // user are the two rows as they are stored. Whether the person is active is the caller's to ask.
 func standsOverOrganization(account, user map[string]any, userID string) bool {
-	return boolFromAny(account["separateOwnership"]) &&
+	return separateOwnership(account) &&
 		(sameRowAuthzOwner(stringFromAny(account["ownerUserId"]), userID) || auth.StoredRoleInAnyState(user) == auth.RoleOwner)
 }
 
@@ -129,7 +129,7 @@ func (e *MemQLEngine) SeparateOrganizationOwner(ctx context.Context) (string, er
 	if account == nil {
 		return "", errors.New("the primary account's row cannot be read")
 	}
-	if !boolFromAny(account["separateOwnership"]) {
+	if !separateOwnership(account) {
 		return "", nil
 	}
 	return BareShortId(strings.TrimSpace(stringFromAny(account["ownerUserId"]))), nil
@@ -363,8 +363,10 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				return ErrCapabilityNotHeld
 			}
 		}
-		tech, business := s.instanceOwner(), s.owner()
-		if offers != nil && (!s.split() || tech == "" || (tech != r.Actor && business != r.Actor)) {
+		tech, business := s.instanceOwner(), s.namedOwner()
+		// Where places decide the Owner alone hands on, and the organization goes with that.
+		places := auth.PlacesDecide()
+		if offers != nil && (!s.rolesAreApart() || tech == "" || tech != r.Actor && (places || business != r.Actor)) {
 			return nil
 		}
 		if tech == "" {
@@ -372,7 +374,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		}
 		var state ownerSettings
 		var before []byte
-		if s.split() {
+		if s.rolesAreApart() {
 			if err := tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id='self' FOR UPDATE").Scan(&before); err != nil {
 				return err
 			}
@@ -391,18 +393,18 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		now := time.Now().UTC()
 		p := &state.Preference
 		pending := &state.Pending
-		if !now.Before(pending.Expires) {
+		if !now.Before(pending.Expires) || places && pending.Scope == "organization" {
 			*pending = ownerInvitation{}
 		}
 		open := pending.Scope != ""
-		ownInstance, ownOrg := tech == r.Actor, business != "" && business == r.Actor
+		ownInstance, ownOrg := tech == r.Actor, business != "" && business == r.Actor && (!places || tech == r.Actor)
 		dual := ownInstance && ownOrg
 		mayInvite := func(scope, who string) bool {
 			switch scope {
 			case "instance":
 				return business != "" && who == tech
 			case "organization":
-				return who == business && business != "" || business == "" && who == tech
+				return !places && (who == business && business != "" || business == "" && who == tech)
 			}
 			return false
 		}

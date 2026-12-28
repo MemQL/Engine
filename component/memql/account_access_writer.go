@@ -361,7 +361,7 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	if apps != nil {
 		p["allowedApps"] = apps
 	}
-	if groupID == "acct-"+accountID && (accountID != "self" || s.split()) {
+	if groupID == "acct-"+accountID && (accountID != "self" || s.rolesAreApart()) {
 		stored := accountRowPayload(s.members[memberID])
 		approves := !remove && origin == "added" && w.actor != "" && w.actor != BareShortId(userID) &&
 			auth.MayManageAccountMember(s.manager(w.actor), "", next)
@@ -395,6 +395,13 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	}
 	if err := w.appendRow(ctx, conceptIdentityGroupMembership, memberID, p); err != nil {
 		return err
+	}
+	if person := accountRowPayload(s.users[userID]); remove && groupID == "acct-self" && person["place"] != nil {
+		// Nobody who was taken out of the organization comes back as a Manager.
+		delete(person, "place")
+		if err := w.appendRow(ctx, conceptIdentityUser, userID, person); err != nil {
+			return err
+		}
 	}
 	has, err := w.placeInGroup(groupID, userID)
 	if err != nil {

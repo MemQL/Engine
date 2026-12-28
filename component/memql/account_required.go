@@ -175,7 +175,7 @@ func accountlessFrom(s *accountAccessState, primary memorynodes.MemoryNode) []st
 		return nil
 	}
 	groups, organization := decodedGroups(s), accountRowPayload(primary)
-	separate := boolFromAny(organization["separateOwnership"])
+	separate := separateOwnership(organization)
 	placed, inPrimary, byARole := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, row := range s.members {
 		p := accountRowPayload(row)
@@ -482,6 +482,9 @@ func (e *MemQLEngine) accountlessPeopleAfter(ctx context.Context, check func(con
 			if refused = check(ctx, tx); refused != nil {
 				return refused
 			}
+		}
+		if auth.PlacesDecide() {
+			return nil // nobody waits for an account
 		}
 		if auth.InstalledCapabilityCatalog() == nil {
 			refused = errors.New("required_accounts_unavailable: the cluster's roles are not loaded yet")

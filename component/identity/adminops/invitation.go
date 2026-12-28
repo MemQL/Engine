@@ -127,6 +127,13 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		detail["sharedMailbox"] = true
 	}
 
+	// Where places decide nobody is invited to anything but the organization, and no owner is.
+	anOwner := strings.EqualFold(strings.TrimSpace(in.AccountRole), string(auth.AccountOwner))
+	if act, known := resolveActor(ctx); known && auth.PlacesDecide() && (anOwner || !invitesToTheOrganization(in.AccountId, in.GroupIds)) {
+		return s.refuse(ctx, CodeFailedPrecondition, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, "under_permissions",
+			"identity admin: nobody is invited to another account or to a group any more: there is one organization, and what somebody may do in it is done under the person's permissions")
+	}
+
 	// EVERY INVITATION NAMES ITS ACCOUNT AND A ROLE IN IT, and is decided by
 	// the engine's answer
 	// about the inviter in that account (account_role_invitation.go), which

@@ -45,13 +45,13 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		}
 		owner := s.instanceOwner()
 		switch {
-		case separate && s.split():
+		case separate && s.rolesAreApart():
 			return errors.New("the two owner roles are already separate")
-		case !separate && !s.split():
+		case !separate && !s.rolesAreApart():
 			return errors.New("the two owner roles are not separate")
 		case owner == "":
 			return errors.New("there has to be exactly one active Instance Owner")
-		case s.owner() != owner:
+		case s.namedOwner() != owner:
 			return errors.New("one person has to own both the instance and its organization")
 		}
 

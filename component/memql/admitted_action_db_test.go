@@ -21,15 +21,26 @@ import (
 // app's, and one that the people of an account share and that is no app's either.
 const (
 	actionLetter = "v1:letters:letter"
+	actionSlip   = "v1:letters:slip"
 	actionParcel = "v1:letters:parcel"
 	actionNote   = "v1:letters:note"
 	actionBoard  = "v1:letters:pinboard"
+	actionDraft  = "v1:letters:draft"
 )
 
 const actionConcepts = `/// A letter of the app.
 @rowAuthz(owner="ownerUserId", account="accountId")
 @belongsTo(account, stated)
 concept letter {
+  ownerUserId string
+  accountId   string
+  text        string!
+}
+
+/// A slip, which is filed under the account of the call that makes it.
+@rowAuthz(owner="ownerUserId", account="accountId")
+@belongsTo(account)
+concept slip {
   ownerUserId string
   accountId   string
   text        string!
@@ -49,6 +60,15 @@ concept parcel {
 @belongsTo(cluster)
 concept note {
   ownerUserId string
+  text        string!
+}
+
+/// A draft, which records an account and is its owner's alone.
+@rowAuthz(owner="ownerUserId")
+@belongsTo(account, stated)
+concept draft {
+  ownerUserId string
+  accountId   string
   text        string!
 }
 
@@ -73,10 +93,11 @@ func actionMutations() string {
 	write("letter", "jotLetter", "", self)
 	write("letter", "writeLetter", "@requiresCapability(\"execute\", \"app:letters/write\")\n", self)
 	write("letter", "flooredLetter", "@requiresRank(\"user\")\n", self)
+	write("slip", "writeSlip", "@requiresCapability(\"execute\", \"app:letters/write\")\n", "")
 	write("parcel", "jotParcel", "", self)
 	write("note", "keepNote", "", "")
 	write("pinboard", "pinBoard", "", self)
-	for _, kind := range []string{"letter", "note", "pinboard"} {
+	for _, kind := range []string{"letter", "slip", "note", "pinboard"} {
 		fmt.Fprintf(&b, "/// Changes one.\nmutation %s change%s {\n  args {\n    id string!\n    text string!\n  }\n  update {\n    id: args.id\n    text: args.text\n  }\n}\n\n", kind, kind)
 	}
 	return b.String()
@@ -109,6 +130,12 @@ builtin lettersLook { }
 @executor("integration.letters.review")
 @requiresCapability("execute", "app:letters/review")
 builtin lettersReview { }
+`
+
+const actionQueries = `/// Every draft.
+query draft everyDraft {
+  filter row => row.id != ""
+}
 `
 
 const actionLogics = `/// Makes the round of the letters.
@@ -173,7 +200,7 @@ func newLettersApp(t *testing.T) *lettersApp {
 	seeds := deskSeeds + deskGives("letters-write", "app:letters/write") + deskGives("letters-send", "app:letters/send") +
 		deskGives("letters-review", "app:letters/review") +
 		"@description(\"owner: the letters.\")\nseed capability letters-see { roleSlug: \"owner\"  verb: \"read\"  resourceType: \"app:letters\"  predefined: true }\n"
-	registerPack(t, "letters", map[string]string{"concepts.memql": actionConcepts, "mutations.memql": actionMutations(), "builtins.memql": actionBuiltins, "logic.memql": actionLogics, "seeds.memql": seeds})
+	registerPack(t, "letters", map[string]string{"concepts.memql": actionConcepts, "mutations.memql": actionMutations(), "builtins.memql": actionBuiltins, "logic.memql": actionLogics, "queries.memql": actionQueries, "seeds.memql": seeds})
 	_, skips, err := LoadUnifiedConceptsWithSkips(nil)
 	require.NoError(t, err)
 	require.Empty(t, skips)
@@ -185,7 +212,7 @@ func newLettersApp(t *testing.T) *lettersApp {
 	a := &lettersApp{MemQLEngine: e, other: other, does: map[string]func(context.Context) error{}}
 	require.NoError(t, e.RegisterIntegration(a))
 	e.SetLogicRunner(&logicsRun{})
-	for _, name := range []string{"jotLetter", "writeLetter", "flooredLetter", "jotParcel", "keepNote", "pinBoard", "lettersWrite", "lettersReview", "lettersRound"} {
+	for _, name := range []string{"jotLetter", "writeLetter", "writeSlip", "flooredLetter", "jotParcel", "keepNote", "pinBoard", "lettersWrite", "lettersReview", "lettersRound"} {
 		_, ok := e.Functions().Lookup(name)
 		require.True(t, ok, "%s was not loaded", name)
 	}
@@ -632,7 +659,15 @@ func TestARoleInAnAccountGivesNoRightToWrite(t *testing.T) {
 			assert.False(t, e.OrganizationCapable(a.as(t, person), account, verb, auth.ResourceData), "%s in %s: %s", person, account, verb)
 		}
 	}
-	assert.True(t, e.OrganizationCapable(a.as(t, "member"), "client", auth.VerbRead, auth.ResourceData))
+	assert.False(t, e.OrganizationCapable(a.as(t, "member"), "client", auth.VerbRead, auth.ResourceData))
+	// Nor does a high role in the organization itself.
+	seedPrincipal(t, e, "high", auth.Role("viewer"))
+	placeStaff(t, e, "self", "high", auth.AccountDeveloper)
+	assert.True(t, e.OrganizationCapable(a.as(t, "high"), "self", auth.VerbRead, auth.ResourceData))
+	for _, verb := range []string{auth.VerbCreate, auth.VerbUpdate, auth.VerbDelete} {
+		assert.False(t, e.OrganizationCapable(a.as(t, "high"), "self", verb, auth.ResourceData), verb)
+	}
+	require.ErrorContains(t, a.makes(a.as(t, "high"), "jotLetter", "by-a-high-role"), notYours)
 }
 
 func TestWhatIsOfferedIsWhatACallMayWrite(t *testing.T) {

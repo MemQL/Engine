@@ -329,6 +329,7 @@ func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, 
 	if err != nil {
 		return nil, false, err
 	}
+	stampSharedConcept(predicate, conceptName)
 	if predicate == nil {
 		// The public tier, and only the public tier. It is never a boundary
 		// kind: its rows are everybody's by declaration.
@@ -565,7 +566,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		return rowAuthzDeny
 	}
 
-	if organizationOperator(ctx) && HasOrganizationBoundary(conceptName) && !organizationReadAllowsRow(ctx, "", "") {
+	if HasOrganizationBoundary(conceptName) && organizationOperator(ctx) && !organizationReadAllowsRow(ctx, "", "") {
 		return rowAuthzDeny
 	}
 	// ACCOUNTS STAFF view and manage every organization's account, reads and
@@ -584,7 +585,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 	if conceptName == conceptAccountsAccount && organizationOperator(ctx) && accountInRowAdmits(ctx, id, write) {
 		return rowAuthzAdmit
 	}
-	if !organizationOperator(ctx) && conceptName == conceptAccountsAccount {
+	if conceptName == conceptAccountsAccount && !organizationOperator(ctx) {
 		if write {
 			return rowAuthzDeny
 		}
@@ -769,7 +770,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		// because its two rules genuinely differ; this one does not, because
 		// a member who may read a tied row may write it when their role holds
 		// the verb -- and the verb is decided upstream, never here.
-		if accountAdmitsRow(ctx, decl, payload) {
+		if accountAdmitsRow(ctx, decl, payload) && sharedWithTheReader(ctx, conceptName) {
 			return rowAuthzAdmit
 		}
 		if !ok {

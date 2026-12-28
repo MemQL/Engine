@@ -157,7 +157,7 @@ func TestAKeptAnswerGoesByTheTicks(t *testing.T) {
 	t.Cleanup(func() { UnregisterOrganizationOwned(catalogBoard) })
 	e, _, _ := boundaryFixture(t)
 	firstApp(t)
-	seedRowIn(t, e, catalogBoard, "inside", "ownerUserId", userRef("client-owner"), "client", map[string]any{"title": "inside", "status": "live"})
+	seedRowIn(t, e, catalogBoard, "inside", "ownerUserId", userRef("client-owner"), "self", map[string]any{"title": "inside", "status": "live"})
 	placesDecide(t, e)
 	setTick(t, e, "member", "first/see", true)
 	ticked, unticked := signedInOn(t, e, "member"), signedInOn(t, e, "developer-a")
@@ -434,7 +434,8 @@ func TestAHandOverLeavesAMemberAndAnOwner(t *testing.T) {
 }
 
 // How high somebody stands goes by their place. A role of the instance's own that has the
-// name of one says nothing of it, wherever the catalog puts it.
+// name of one says nothing of it, wherever the catalog puts it. The table is about how two
+// people compare (resolveRankScope). Whose rows that opens is less, and stands at the end.
 func TestTheRanksOfThePlacesAreTheirOwn(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	placesDecide(t, e)
@@ -488,6 +489,12 @@ func TestTheRanksOfThePlacesAreTheirOwn(t *testing.T) {
 		}
 		for _, person := range c.writesNot {
 			assert.False(t, scope.admitsWrite(person), "the %s writes what %s has", c.who, person)
+		}
+		own := e.rankScopeFor(request(e, c.signIn))
+		self, _ := auth.AccessFromContext(c.signIn)
+		for _, person := range append(append([]string{}, c.reads...), c.readsNot...) {
+			assert.Equal(t, BareShortId(self.UserId) == person, own.admitsRead(person), "a read shows the %s the rows of %s by rank", c.who, person)
+			assert.Equal(t, BareShortId(self.UserId) == person, own.admitsWrite(person), "a write lets the %s at the rows of %s by rank", c.who, person)
 		}
 	}
 }

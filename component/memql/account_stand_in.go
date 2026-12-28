@@ -51,7 +51,7 @@ func namedPrimaryOwner(ctx context.Context, db bun.IDB) (string, error) {
 	if err != nil || !found {
 		return "", err
 	}
-	if boolFromAny(accountRowPayload(self)["separateOwnership"]) {
+	if auth.PlacesDecide() || boolFromAny(accountRowPayload(self)["separateOwnership"]) {
 		owners, err := activePrimaryOwners(ctx, db)
 		if err != nil || len(owners) != 1 {
 			return "", err

@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/MemQL/Engine/component/auth"
 )
 
 // Domain join (epic memql#5165). Every refusal path returns a no-op rather
@@ -199,5 +201,28 @@ func TestEmailDomainReadsTheLastAt(t *testing.T) {
 		if got := emailDomain(tc.in); got != tc.want {
 			t.Fatalf("emailDomain(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+// Where places decide, an account's domain brings nobody in and a group takes nobody.
+func TestNobodyIsPlacedInAnotherAccountWithPlaces(t *testing.T) {
+	i, stub := joinFixture(t)
+	stub.joinDomains["self.example"] = "self"
+	t.Cleanup(auth.SetPlacesDecide(true))
+	if account, err := i.JoinsOnArrival(context.Background(), "someone@self.example"); err != nil || account != "" {
+		t.Fatalf("let in by the organization's own domain, %q: %v", account, err)
+	}
+	groupID, err := i.ApplyDomainJoin(context.Background(), "u-new", "someone@alpha.example", true)
+	if err != nil || groupID != "" {
+		t.Fatalf("joined %q: %v", groupID, err)
+	}
+	if account, err := i.JoinsOnArrival(context.Background(), "someone@alpha.example"); err != nil || account != "" {
+		t.Fatalf("let in by the domain of %q: %v", account, err)
+	}
+	if err := i.PlaceInvitedMember(context.Background(), "acct-alpha", "u-new", "u-owner"); err != nil {
+		t.Fatal(err)
+	}
+	if writes := stub.writesNamed("writeGroupMembership"); len(writes) != 0 {
+		t.Fatalf("written: %v", writes)
 	}
 }

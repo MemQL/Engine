@@ -264,7 +264,12 @@ func scopeInCatalog(slug string) string {
 
 // RoleAccountScope is the organization boundary declared by the installed role.
 // Its value is configuration, never an account id supplied by a request.
-func RoleAccountScope(role Role) string { return roleScope(string(role)) }
+func RoleAccountScope(role Role) string {
+	if NamesAPlace(role) {
+		return ""
+	}
+	return roleScope(string(role))
+}
 
 // IsClusterOperator excludes account-scoped roles regardless of their rank. Where places
 // decide it is the Owner and the Managers.
@@ -272,7 +277,15 @@ func IsClusterOperator(role Role) bool {
 	if PlacesDecide() {
 		return RoleRank(role) >= RoleRank(RoleManager)
 	}
-	return RoleAccountScope(role) == "" && RoleRank(role) >= RoleRank(RoleAdmin) && RoleRank(RoleAdmin) > 0
+	_, operator := OlderRole(role)
+	return operator
+}
+
+// OlderRole is what the catalog says of a role, wherever places decide: the account it is
+// scoped to, and whether whoever has it is an operator of the instance.
+func OlderRole(role Role) (scope string, operator bool) {
+	scope = scopeInCatalog(string(role))
+	return scope, scope == "" && RankByRole(role) >= RankByRole(RoleAdmin) && RankByRole(RoleAdmin) > 0
 }
 
 // ScopedRoleMayUse bounds grants as well as role capabilities: a grant is not
