@@ -3,8 +3,10 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/uptrace/bun"
 
@@ -82,6 +84,103 @@ func standingOf(rows []memorynodes.MemoryNode) (auth.Standing, error) {
 	slices.Sort(standing.Ticks)
 	standing.Ticks = slices.Compact(standing.Ticks)
 	return standing, nil
+}
+
+// HoldersOf is who has an app's permission, as a decision about each of them says: the bare
+// ids, sorted, of the people who are active, the Owner and Managers included. All of them are
+// read in one statement.
+//
+// It is for the server's own work. Whoever comes with a person on the context, also work in
+// their name, or with a visitor or a connector is refused. So is a call where places do not
+// decide, and one about a permission that no app declares. What could not be read is an
+// error, and never a shorter list.
+//
+// Test: TestWhoHoldsAPermission.
+func (e *MemQLEngine) HoldersOf(ctx context.Context, app, permission string) ([]string, error) {
+	if ac, _ := auth.AccessFromContext(ctx); ac != nil && !ac.Synthetic || ac == nil && !auth.OriginFromContext(ctx).IsInternal() {
+		return nil, errHoldersForTheServer
+	}
+	if !auth.PlacesDecide() {
+		return nil, ErrNoPermissionsHere
+	}
+	if !slices.ContainsFunc(auth.Permissions(), func(declared auth.AppPermissions) bool {
+		return declared.App == app && slices.ContainsFunc(declared.Permissions, func(p auth.Permission) bool { return p.ID == permission })
+	}) {
+		return nil, fmt.Errorf("the permission %q is not declared", app+"/"+permission)
+	}
+	standings, err := e.everybodysStanding(ctx)
+	if err != nil {
+		return nil, unreadRefusal(ctx, CodeAccessUnavailable, "who has this permission", err)
+	}
+	holders := []string{}
+	for person, standing := range standings {
+		if standing.HoldsPermission(app, permission) {
+			holders = append(holders, person)
+		}
+	}
+	slices.Sort(holders)
+	return holders, nil
+}
+
+var errHoldersForTheServer = errors.New("who has a permission is for the server's own work to ask")
+
+// everybodysStanding is readStanding of everybody who is stored, by their bare id.
+func (e *MemQLEngine) everybodysStanding(ctx context.Context) (map[string]auth.Standing, error) {
+	db := e.authorityReader(ctx)
+	if db == nil {
+		return nil, errNoDatabaseForCatalog
+	}
+	newest := func(concept string) *bun.SelectQuery {
+		return db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).DistinctOn("id").
+			Where("concept = ?", concept).OrderExpr(`id ASC, "createdAt" DESC`)
+	}
+	var rows []memorynodes.MemoryNode
+	if err := db.NewRaw("(?) UNION ALL (?)", newest(conceptIdentityUser), newest(conceptRbacTick)).Scan(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("read the places and the ticks of everybody: %w", err)
+	}
+	theirs := map[string][]memorynodes.MemoryNode{}
+	for person, row := range newestOfEach(rows) {
+		theirs[person] = append(theirs[person], row)
+	}
+	for _, row := range rows {
+		if row.Concept != conceptRbacTick {
+			continue
+		}
+		var tick map[string]any
+		if err := json.Unmarshal(row.Payload, &tick); err != nil {
+			return nil, fmt.Errorf("read the row %s: %w", row.ID, err)
+		}
+		userID, _ := tick["userId"].(string)
+		if person := bareSpelling(userID); theirs[person] != nil {
+			theirs[person] = append(theirs[person], row)
+		}
+	}
+	standings := make(map[string]auth.Standing, len(theirs))
+	for person, rows := range theirs {
+		standing, err := standingOf(rows)
+		if err != nil {
+			return nil, err
+		}
+		standings[person] = standing
+	}
+	return standings, nil
+}
+
+// bareSpelling is the bare id of a stored one. Nothing else of it is changed, as standingRows
+// compares it.
+func bareSpelling(id string) string { return strings.TrimPrefix(id, conceptIdentityUser+":") }
+
+// newestOfEach is the row of each person among these, by their bare id. An id has two
+// spellings, and the newest row of either is theirs.
+func newestOfEach(rows []memorynodes.MemoryNode) map[string]memorynodes.MemoryNode {
+	people := map[string]memorynodes.MemoryNode{}
+	for _, row := range rows {
+		person := bareSpelling(row.ID)
+		if before, twice := people[person]; row.Concept == conceptIdentityUser && (!twice || row.CreatedAt.After(before.CreatedAt)) {
+			people[person] = row
+		}
+	}
+	return people
 }
 
 // standingFingerprint is what the key of a kept answer says of the caller's standing where
