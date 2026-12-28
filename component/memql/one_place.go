@@ -120,6 +120,9 @@ func invitesToTheOrganization(invitation map[string]any) bool {
 
 // worksHere reports whether whoever this context acts for has a place.
 func (e *MemQLEngine) worksHere(ctx context.Context) bool {
+	if !auth.PlacesDecide() {
+		return false
+	}
 	subject, ok := auth.SubjectFromContext(ctx)
 	return ok && subject.GoesByPlace() && auth.HasAPlace(ctx, subject)
 }
@@ -127,6 +130,9 @@ func (e *MemQLEngine) worksHere(ctx context.Context) bool {
 // isTheOwner reports whether whoever this context acts for is the Owner, in their own
 // session or in work of the server in their name. With a badge nobody is.
 func isTheOwner(ctx context.Context) bool {
+	if !auth.PlacesDecide() {
+		return false
+	}
 	subject, ok := auth.SubjectFromContext(ctx)
 	return ok && subject.GoesByPlace() && auth.IsTheOwner(ctx, subject)
 }

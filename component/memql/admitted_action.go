@@ -41,8 +41,13 @@ func outsideActions(ctx context.Context, plan *QueryPlan) context.Context {
 	return auth.ContextWithAdmittedAction(ctx, "", "", "")
 }
 
-// goesByPlace reports whether a place decides about whoever this context acts for.
+// goesByPlace reports whether a place decides about whoever this context acts for. Like the
+// questions below it asks for the setting first: a subject reads the memberships of whoever
+// goes by none.
 func goesByPlace(ctx context.Context) bool {
+	if !auth.PlacesDecide() {
+		return false
+	}
 	subject, ok := auth.SubjectFromContext(ctx)
 	return ok && subject.GoesByPlace()
 }
@@ -52,6 +57,10 @@ func goesByPlace(ctx context.Context) bool {
 // in whose name one of its permissions opens a right. The Owner and what the server
 // does in a person's name need no action, and nobody else writes without one.
 func writesInApp(ctx context.Context, resource string) bool {
+	if !auth.PlacesDecide() {
+		_, somebody := auth.AccessFromContext(ctx)
+		return somebody
+	}
 	subject, ok := auth.SubjectFromContext(ctx)
 	if !ok {
 		return false
@@ -67,6 +76,9 @@ func writesInApp(ctx context.Context, resource string) bool {
 // not their own, as far as their right to write goes. Where a place decides that takes
 // an action, and otherwise the rule of the row is all there is.
 func changesOthersRows(ctx context.Context) bool {
+	if !auth.PlacesDecide() {
+		return true
+	}
 	subject, ok := auth.SubjectFromContext(ctx)
 	return !ok || !subject.GoesByPlace() || auth.CapableFor(ctx, subject, auth.VerbUpdate, auth.ResourceData)
 }
