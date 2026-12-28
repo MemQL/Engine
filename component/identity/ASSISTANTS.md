@@ -541,6 +541,11 @@ page open or not. It sends a letter once, unless the invitation was called off, 
 `sent` on the invitation (`deliveryState`). When the email does not go, the invitation says
 `page`: the person has the link and passes it on.
 
+Somebody who invites in their own session has no such page. The API node leaves the letter
+all the same and waits for what the sign-in node writes (`MailInvitation`): ten seconds for
+one to take it, and thirty more for the email to go. If none does, the invitation is called
+off and the person is told, so none stays open that nobody got.
+
 - Only the browser of the touch can read it. The address of the page is not enough, and
   neither is the row. Without the right key the answer is `approval_ended`, as for a
   request that is over, so nobody learns whether there is a link.

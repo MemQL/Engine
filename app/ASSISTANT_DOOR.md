@@ -305,7 +305,9 @@ or an input says can set it.
 has the link and never has it: `given` is `page` when the person finds it on the page
 where they approved, and `email` when it was sent to the address. So say in your own page
 where the link is. With `page` a sign-in node that sends email also mails it, right after
-the answer: `deliveryState` of the invitation is `sent` once it has. It takes an approval whose `Says` or `Details` have the whole address
+the answer: `deliveryState` of the invitation is `sent` once it has. Somebody in their own session approves nothing and has no such page: a
+sign-in node emails the invitation while they wait, a few seconds, and when none does they
+are told `invitation_not_delivered` and nobody is invited. It takes an approval whose `Says` or `Details` have the whole address
 and the role (`member`) in them, each as one word, and refuses any other. It compares
 nothing else, such as the group, with what the person read: that your app runs what they
 approved is for its digest to hold. It uses the approval up, so one touch invites one

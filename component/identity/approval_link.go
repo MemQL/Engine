@@ -69,11 +69,11 @@ func (s *Store) CanLeaveApprovalLink() error {
 
 // LeaveApprovalLink leaves a link for whoever approved a request. A request has one.
 func (s *Store) LeaveApprovalLink(ctx context.Context, request *ApprovalRequestRow, link ApprovalLink) error {
-	return s.leaveLink(ctx, request, sealedLink{Request: memqlengine.BareShortId(request.ID), ApprovalLink: link})
+	return s.leaveLink(ctx, request.ServesUntil(), sealedLink{Request: memqlengine.BareShortId(request.ID), ApprovalLink: link})
 }
 
-// leaveLink seals a link into the row that its Request names, for as long as the request serves.
-func (s *Store) leaveLink(ctx context.Context, request *ApprovalRequestRow, link sealedLink) error {
+// leaveLink seals a link into the row that its Request names, until a time.
+func (s *Store) leaveLink(ctx context.Context, until time.Time, link sealedLink) error {
 	if s == nil || s.Engine == nil {
 		return errNoEngine
 	}
@@ -91,7 +91,7 @@ func (s *Store) leaveLink(ctx context.Context, request *ApprovalRequestRow, link
 	b.WriteString(`mutation createApprovalLink(`)
 	writeKVString(&b, "linkId", id, true)
 	writeKVString(&b, "sealed", sealed, false)
-	writeKVString(&b, "expiresAt", request.ServesUntil().UTC().Format(time.RFC3339Nano), false)
+	writeKVString(&b, "expiresAt", until.UTC().Format(time.RFC3339Nano), false)
 	b.WriteString(`)`)
 	if _, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), b.String()); err != nil {
 		return fmt.Errorf("identity.store: leave approval link: %w", err)

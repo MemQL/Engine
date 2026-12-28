@@ -36,6 +36,8 @@ type approvalRows struct {
 
 	letter    *identity.InvitationLetter // what the sign-in node is to email
 	letterErr error
+	mailed    *identity.InvitationLetter // what it emailed while the person waited
+	mailErr   error
 }
 
 func (a *approvalRows) LookupApprovalRequestById(_ context.Context, id string) (*identity.ApprovalRequestRow, error) {
@@ -70,6 +72,11 @@ func (a *approvalRows) LeaveInvitationLetter(_ context.Context, _ *identity.Appr
 	}
 	a.letter = &letter
 	return nil
+}
+
+func (a *approvalRows) MailInvitation(_ context.Context, letter identity.InvitationLetter) error {
+	a.mailed = &letter
+	return a.mailErr
 }
 
 // addresses is who has an address on the instance already.
@@ -199,6 +206,37 @@ func TestAnInvitationThatWasEmailedLeavesNoLink(t *testing.T) {
 	}
 }
 
+// A PERSON IN THEIR OWN SESSION INVITES FROM A NODE THAT SENDS NO EMAIL. The sign-in node
+// sends it while they wait, and the answer is what became of it. When it did not go, nobody
+// has the link: the invitation is called off, also for a person who has not waited.
+func TestAPersonsOwnInvitationIsEmailedByTheSignInNode(t *testing.T) {
+	eng := &rosterEngine{roster: selfRoster("owner"), groups: accountRoleGroups()}
+	svc, rows, audit := invitingNode(t, eng, "")
+	require.True(t, svc.CheckInvitation(inTheirSession(auth.RoleOwner), kit).OK)
+	require.Nil(t, rows.mailed, "a question sends nothing")
+
+	res := svc.InvitePerson(inTheirSession(auth.RoleOwner), kit)
+
+	requireMinted(t, res, eng)
+	require.Equal(t, "email", res.InvitationGiven)
+	require.True(t, res.InvitationEmailSent)
+	require.Empty(t, res.InvitationURL)
+	require.NotNil(t, rows.mailed)
+	require.Equal(t, []string{"kit@example.test", "member", res.InvitationID}, []string{rows.mailed.For, rows.mailed.Role, rows.mailed.Invitation})
+	require.Equal(t, res.InvitationExpiresAt, rows.mailed.Until)
+	require.Nil(t, rows.left)
+	require.Nil(t, rows.letter)
+	require.Equal(t, true, lastInvitationEvent(t, audit).Detail["emailDelivered"])
+	requireNowhere(t, codeOf(t, rows.mailed.URL), res, audit, eng)
+
+	eng.queries, rows.mailErr = nil, errors.New("no sign-in node sends email")
+	res = svc.InvitePerson(inTheirSession(auth.RoleOwner), kit)
+	require.False(t, res.OK)
+	require.Equal(t, "invitation_not_delivered", res.Reason)
+	require.True(t, eng.ran(`mutation revokeUserInvitation(invitationId: "`+callArg(eng.minted(), "invitationId")+`")`), "%v", eng.queries)
+	requireNowhere(t, codeOf(t, rows.mailed.URL), res, audit, eng)
+}
+
 // Email that does not go out leaves the link on the page. With no page either, nobody
 // would have it, so the invitation is called off and the caller is told that it was not
 // given. What the sender says of its failure may have the message in it, and with that
@@ -268,13 +306,13 @@ func TestWhoCannotInviteGetsNothingWritten(t *testing.T) {
 			code: CodePermissionDenied, reason: "connection_in_another_account"},
 		"that account by its group": {ctx: assistant("q1"), in: PersonInvitation{Email: "kit@example.test", Role: "member", GroupId: "acct-acme"},
 			code: CodePermissionDenied, reason: "connection_in_another_account"},
-		"a node with no key":              {ctx: assistant("q1"), rows: func(a *approvalRows) { a.noKey = errors.New("no key") }, code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
-		"their own session, and no email": {ctx: inTheirSession(auth.RoleOwner), code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
-		"no session":                      {ctx: ctxAs(auth.RoleOwner), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
-		"a token of their own":            {ctx: auth.ContextWithClaims(ctxAs(auth.RoleOwner), map[string]any{"sub": "v1:identity:user:caller", "pat_id": "p1"}), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
-		"a program":                       {ctx: auth.ContextWithClaims(ctxAs(auth.RoleOwner), map[string]any{"sub": "v1:identity:user:caller", "class": auth.ForwardedClassAppSession}), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
-		"a role test":                     {ctx: auth.ContextWithClaims(ctxAs(auth.RoleOwner), map[string]any{"sub": "v1:identity:user:caller", "class": auth.RoleTestClass}), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
-		"nobody":                          {ctx: context.Background(), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
+		"a node with no key":                         {ctx: assistant("q1"), rows: func(a *approvalRows) { a.noKey = errors.New("no key") }, code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
+		"their own session, and no key to seal with": {ctx: inTheirSession(auth.RoleOwner), rows: func(a *approvalRows) { a.noKey = errors.New("no key") }, code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
+		"no session":                                 {ctx: ctxAs(auth.RoleOwner), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
+		"a token of their own":                       {ctx: auth.ContextWithClaims(ctxAs(auth.RoleOwner), map[string]any{"sub": "v1:identity:user:caller", "pat_id": "p1"}), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
+		"a program":                                  {ctx: auth.ContextWithClaims(ctxAs(auth.RoleOwner), map[string]any{"sub": "v1:identity:user:caller", "class": auth.ForwardedClassAppSession}), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
+		"a role test":                                {ctx: auth.ContextWithClaims(ctxAs(auth.RoleOwner), map[string]any{"sub": "v1:identity:user:caller", "class": auth.RoleTestClass}), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
+		"nobody":                                     {ctx: context.Background(), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eng := &rosterEngine{roster: selfRoster("owner"), groups: accountRoleGroups()}
@@ -402,7 +440,7 @@ func TestAskingWhetherAnInvitationIsPossibleMakesNothing(t *testing.T) {
 		"with no session":            {ctx: ctxAs(auth.RoleOwner), code: CodePermissionDenied, reason: auth.PersonSessionRequired},
 		"with no page":               {ctx: throughAssistant(auth.RoleOwner, "self", ""), change: func(s *Service, _ *approvalRows) { s.InvitationPage = false }, code: CodeFailedPrecondition, reason: "invitation_page_missing"},
 		"with no key":                {ctx: throughAssistant(auth.RoleOwner, "self", ""), change: func(_ *Service, a *approvalRows) { a.noKey = errors.New("no key") }, code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
-		"with no email":              {ctx: inTheirSession(auth.RoleOwner), change: func(s *Service, _ *approvalRows) { s.SendInvitationEmail = nil }, code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
+		"with no email":              {ctx: inTheirSession(auth.RoleOwner), change: func(s *Service, _ *approvalRows) { s.SendInvitationEmail, s.Letters = nil, nil }, code: CodeFailedPrecondition, reason: "invitation_delivery_unavailable"},
 		"with no address to link to": {ctx: throughAssistant(auth.RoleOwner, "self", ""), change: func(s *Service, _ *approvalRows) { s.IdentityBaseURL = func(context.Context) string { return "" } }, code: CodeInvalidArgument, reason: "identity_base_url_unusable"},
 	} {
 		t.Run(name, func(t *testing.T) {

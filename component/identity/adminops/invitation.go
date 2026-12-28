@@ -323,6 +323,11 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			detail, "", err)
 	}
 	detail["invitationId"] = invitationID
+	if in.handover != nil {
+		// Whoever asked may go while the email is on its way. What became of it is still
+		// written, and an invitation that nobody got is still called off.
+		ctx, writeCtx = context.WithoutCancel(ctx), context.WithoutCancel(writeCtx)
+	}
 	if in.beforeDelivery != nil {
 		if err := in.beforeDelivery(invitationID); err != nil {
 			_, _ = s.Engine.Execute(writeCtx, fmt.Sprintf(`mutation revokeUserInvitation(invitationId: %s)`, quote(invitationID)))
@@ -444,13 +449,30 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	case emailSent:
 		deliveryState = "sent"
 	}
+	letter := identity.InvitationLetter{ApprovalLink: identity.ApprovalLink{URL: link, For: email, Until: expiresAt},
+		Invitation: invitationID, Role: string(named.accountRole)}
+	if auth.PlacesDecide() {
+		letter.Role = string(auth.AccountMember) // the word that people read
+	}
 	given := givenByEmail
+	var leaveErr error
+	if in.handover != nil && in.handover.approval == nil && s.SendInvitationEmail == nil && s.Letters != nil {
+		detail["emailAttempted"] = true
+		leaveErr = s.Letters.MailInvitation(ctx, letter)
+		emailSent = leaveErr == nil
+		detail["emailDelivered"] = emailSent
+		if emailSent {
+			deliveryState = "sent"
+		}
+	}
 	if in.handover != nil && !emailSent {
 		// The answer does not have the link, so somebody else has to. When nobody does, the
 		// invitation is one that nobody can accept.
-		leaveErr := errors.New("it was not emailed")
-		if in.handover.approval != nil {
-			leaveErr = s.Approvals.LeaveApprovalLink(ctx, in.handover.approval, identity.ApprovalLink{URL: link, For: email, Until: expiresAt})
+		switch {
+		case in.handover.approval != nil:
+			leaveErr = s.Approvals.LeaveApprovalLink(ctx, in.handover.approval, letter.ApprovalLink)
+		case leaveErr == nil:
+			leaveErr = errors.New("it was not emailed")
 		}
 		if leaveErr != nil {
 			_, revokeErr := s.Engine.Execute(writeCtx, fmt.Sprintf(`mutation revokeUserInvitation(invitationId: %s)`, quote(invitationID)))
@@ -472,8 +494,6 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	}
 	if given == givenOnPage && s.Letters != nil {
 		// After the verdict above, which the sign-in node replaces when the letter has gone.
-		letter := identity.InvitationLetter{ApprovalLink: identity.ApprovalLink{URL: link, For: email, Until: expiresAt},
-			Invitation: invitationID, Role: string(named.accountRole)}
 		if err := s.Letters.LeaveInvitationLetter(ctx, in.handover.approval, letter); err != nil && s.Logger != nil {
 			s.Logger.Warn("identity admin: the invitation is on the page of its approval, and is not emailed",
 				slog.String("invitationId", invitationID), slog.String("error", err.Error()))

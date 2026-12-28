@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/component/identity/invitation"
@@ -305,4 +306,109 @@ func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
 	require.Equal(t, []map[string]any{{"ok": true, "invitationId": id}}, off.Rows)
 	require.Equal(t, "invitation_not_found", assistant.asksInviter(t, inviterIsAsked{Run: "personInvitationCallOff", Args: map[string]any{"invitationId": id}}).Refused)
 	require.False(t, invited().Active)
+}
+
+// A PERSON INVITES SOMEBODY IN THEIR OWN SESSION, over both nodes: the node they ask sends no
+// email, the sign-in node does, and the answer comes when it has. Where no sign-in node sends
+// any, they are told so, and no invitation stays that nobody can accept.
+func TestAPersonInvitesInTheirOwnSession(t *testing.T) {
+	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	instance := startFreshInstance(t, ctx, "an invitation in somebody's own session")
+	key, handle := claimFreshOwner(t, ctx, instance.signInHTTP)
+	session := passkeySignIn(t, ctx, instance.signInHTTP, key, string(handle), "owner").AccessToken
+	world := outside{"identity.test": instance.signInHTTP, "api.test": instance.apiHTTP}
+	// asks runs a builtin as the page of an app does for whoever is signed in there.
+	asks := func(run, email string) (row map[string]any, refused string) {
+		t.Helper()
+		reply := read[struct {
+			Result struct {
+				Data []map[string]struct{ Payload map[string]any }
+			}
+			Errors []json.RawMessage
+		}](t, world.post(t, "https://api.test"+memqlgrpc.GatewayPath, "Bearer "+session,
+			map[string]string{"query": rendered("builtin", run, map[string]any{"email": email, "role": "member", "accountId": "self"})}))
+		if len(reply.Errors) > 0 {
+			return nil, string(reply.Errors[0])
+		}
+		require.Len(t, reply.Result.Data, 1)
+		return reply.Result.Data[0][run].Payload, ""
+	}
+	// whyNot is the reason on the trail of the last invitation that was refused.
+	whyNot := func() (reason string) {
+		t.Helper()
+		require.NoError(t, instance.api.BunDB().NewRaw(`SELECT payload->>'failureReason' FROM "MemoryNodes" WHERE concept = 'v1:identity:auditEvent'
+			AND payload->>'action' = 'user_invitation_issued' ORDER BY "createdAt" DESC LIMIT 1`).Scan(ctx, &reason))
+		return reason
+	}
+	standing := func(email string) (state, status string) {
+		t.Helper()
+		require.NoError(t, instance.api.BunDB().NewRaw(`SELECT coalesce(payload->>'deliveryState', ''), payload->>'status' FROM "MemoryNodes"
+			WHERE concept = 'v1:identity:invitation' AND payload->>'inviteeEmail' = ? ORDER BY "createdAt" DESC LIMIT 1`, email).Scan(ctx, &state, &status))
+		return state, status
+	}
+	letters := func() (n int) {
+		t.Helper()
+		require.NoError(t, instance.api.BunDB().NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE concept = 'v1:identity:approvalLink'`).Scan(ctx, &n))
+		return n
+	}
+
+	_, refused := asks("personInvite", "early@example.test")
+	require.NotEmpty(t, refused)
+	require.Equal(t, "invitation_not_delivered", whyNot())
+	_, status := standing("early@example.test")
+	require.NotEqual(t, "pending", status, "an invitation that nobody got is open")
+	require.Zero(t, letters(), "its letter still waits")
+
+	t.Setenv("MEMQL_DEPLOY_PROVIDER", "kubernetes")
+	t.Setenv("MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS", nodesShellOrigin)
+	withoutClaimMailbox(t)
+	signInSender(t, "invitationMailer")
+	nodeEnv(t, "identity", loopbackAddress(t))
+	t.Setenv("MEMQL_NODE_ID", "mails")
+	_, mailsLog := startNodeLogging(t, ctx, "mailing sign-in", buildSignInNode)
+
+	checked, refused := asks("personInviteCheck", "kit@example.test")
+	require.Empty(t, refused)
+	require.Equal(t, true, checked["ok"], "%v", checked)
+	made, refused := asks("personInvite", "kit@example.test")
+	require.Empty(t, refused)
+	require.Equal(t, "email", made["given"])
+	var mailed string
+	select {
+	case letter := <-mailedInvitations:
+		require.Equal(t, "kit@example.test", letter.To)
+		require.Equal(t, "a member", letter.Role)
+		mailed = letter.Link
+	default:
+		t.Fatal("the answer came before the email went")
+	}
+	state, status := standing("kit@example.test")
+	require.Equal(t, []string{"sent", "pending"}, []string{state, status})
+	require.Zero(t, letters())
+
+	at, err := url.Parse(mailed)
+	require.NoError(t, err)
+	code := at.Query().Get("code")
+	require.NotEmpty(t, code)
+	row, err := (&identity.Store{Engine: instance.signIn.engine}).LookupInvitationByTokenHash(ctx, invitation.Hash(code))
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.True(t, row.Active)
+	told, err := json.Marshal(made)
+	require.NoError(t, err)
+	require.NotContains(t, string(told), code)
+	for _, log := range append(instance.logs, mailsLog) {
+		require.Empty(t, log.linesWith(code))
+	}
+
+	// The mail service refuses it: the person is told, and nothing is left open.
+	refusesInvitations.Store(true)
+	t.Cleanup(func() { refusesInvitations.Store(false) })
+	_, refused = asks("personInvite", "late@example.test")
+	require.NotEmpty(t, refused)
+	require.Equal(t, "invitation_not_delivered", whyNot())
+	_, status = standing("late@example.test")
+	require.NotEqual(t, "pending", status)
 }

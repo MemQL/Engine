@@ -39,6 +39,9 @@ type ApprovalStore interface {
 // production wires an *identity.Store.
 type InvitationLetters interface {
 	LeaveInvitationLetter(ctx context.Context, request *identity.ApprovalRequestRow, letter identity.InvitationLetter) error
+	// MailInvitation answers when the email has gone, or with why nobody gets it.
+	MailInvitation(ctx context.Context, letter identity.InvitationLetter) error
+	CanLeaveApprovalLink() error
 }
 
 // AddressHolders is what an invitation needs of the people of the instance: production
@@ -92,7 +95,8 @@ const longestAddress = 254
 // WHO MAY ASK. An assistant's person needs the approval that they gave for this very call
 // (auth.AssistantCaller.Approval): it was given out to this connection, it names the
 // address and the role, and it lets one person in, once. Anybody else has to be in their
-// own signed-in session, on an instance that sends email. A badge, a role test, a program
+// own signed-in session, on an instance that sends email: this node, or the sign-in node
+// while they wait. That none does shows only then, and calls the invitation off. A badge, a role test, a program
 // and a token of somebody's own invite nobody here.
 //
 // Where places decide an assistant invites nobody either, and the role is no choice
@@ -158,7 +162,12 @@ func (s *Service) invitePerson(ctx context.Context, in PersonInvitation, checks 
 			return refuse(CodePermissionDenied, auth.PersonSessionRequired, err.Error())
 		}
 		if s.SendInvitationEmail == nil {
-			return refuse(CodeFailedPrecondition, reasonNoDelivery, "this instance sends no email, so nobody would get the link")
+			if s.Letters == nil {
+				return refuse(CodeFailedPrecondition, reasonNoDelivery, "this instance sends no email, so nobody would get the link")
+			}
+			if err := s.Letters.CanLeaveApprovalLink(); err != nil {
+				return refuse(CodeFailedPrecondition, reasonNoDelivery, "no link can be left for the sign-in node to email: "+err.Error())
+			}
 		}
 		return s.IssueUserInvitation(ctx, issue)
 	}

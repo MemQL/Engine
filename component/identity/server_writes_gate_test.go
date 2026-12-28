@@ -69,7 +69,8 @@ func whatSends() []any {
 }
 
 func TestTheIdentityServiceSendsAsTheServer(t *testing.T) {
-	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32)) // a link is sealed before it is written
+	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))             // a link is sealed before it is written
+	t.Cleanup(identity.LettersWait(time.Millisecond, time.Millisecond)) // nobody answers here
 	declared := shippedConstructs(t)
 	source := readSource(t)
 	engine := &statementEngine{}

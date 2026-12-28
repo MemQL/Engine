@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/MemQL/Engine/component/auth"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -28,8 +29,56 @@ const letterRow = "-letter"
 
 // LeaveInvitationLetter leaves a letter for the sign-in node. A request has one.
 func (s *Store) LeaveInvitationLetter(ctx context.Context, request *ApprovalRequestRow, letter InvitationLetter) error {
-	return s.leaveLink(ctx, request, sealedLink{Request: memqlengine.BareShortId(request.ID) + letterRow,
+	return s.leaveLink(ctx, request.ServesUntil(), sealedLink{Request: memqlengine.BareShortId(request.ID) + letterRow,
 		ApprovalLink: letter.ApprovalLink, Invitation: letter.Invitation, Role: letter.Role})
+}
+
+// How long MailInvitation waits: for a sign-in node to take the letter, which looks every two
+// seconds, and then for it to say what became of it.
+var letterWaits, letterIsSent = 10 * time.Second, 30 * time.Second
+
+// staged-data: MUST-NOT-GATE -- an invitation is never staged, and this one was just made.
+const invitationMailed = `SELECT COALESCE(payload->>'deliveryState', '') FROM "MemoryNodes" WHERE concept = 'v1:identity:invitation' AND id IN ($1, $2) ORDER BY "createdAt" DESC LIMIT 1`
+
+// MailInvitation has a sign-in node email an invitation that nobody has approved on a page,
+// and answers when it has gone. After an error nobody is to get the link: a letter that no
+// node took is taken back first. The end of ctx does not stop this, because by then somebody
+// may have the email.
+func (s *Store) MailInvitation(ctx context.Context, letter InvitationLetter) error {
+	if s == nil || s.DirectDB == nil || s.DirectDB() == nil {
+		return errors.New("identity.store: mail invitation: no database handle")
+	}
+	ctx = context.WithoutCancel(ctx)
+	invitation := memqlengine.BareShortId(letter.Invitation)
+	id := invitation + letterRow
+	if err := s.leaveLink(ctx, time.Now().Add(letterWaits+letterIsSent), sealedLink{Request: id,
+		ApprovalLink: letter.ApprovalLink, Invitation: letter.Invitation, Role: letter.Role}); err != nil {
+		return err
+	}
+	said := func(within time.Duration) (state string) {
+		for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			// What cannot be read now may be read the next time.
+			if s.DirectDB().QueryRowContext(ctx, invitationMailed, invitation, "v1:identity:invitation:"+invitation).Scan(&state) == nil && (state == "sent" || state == "page") {
+				return state // RecordInvitationMailed wrote it: a new invitation says not_attempted
+			}
+		}
+		return ""
+	}
+	state := said(letterWaits)
+	if state == "" {
+		back, err := s.DirectDB().ExecContext(ctx, takeApprovalLink, approvalLinkConcept, id, approvalLinkConcept+":"+id)
+		if err != nil {
+			return fmt.Errorf("identity.store: mail invitation: %w", err)
+		}
+		if waited, err := back.RowsAffected(); err == nil && waited > 0 {
+			return errors.New("identity.store: mail invitation: no sign-in node sends email")
+		}
+		state = said(letterIsSent)
+	}
+	if state != "sent" {
+		return errors.New("identity.store: mail invitation: the email could not be sent")
+	}
+	return nil
 }
 
 // staged-data: MUST-NOT-GATE -- for readApprovalLink's reason.

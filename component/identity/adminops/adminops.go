@@ -229,8 +229,8 @@ type Service struct {
 	// assistant invites anybody.
 	Approvals ApprovalStore
 
-	// Letters has an invitation emailed whose link is on the page of its approval. Nil: it is
-	// there alone.
+	// Letters has the sign-in node email an invitation that this node cannot. Nil: the link is
+	// on the page of its approval alone, and nobody invites in their own session.
 	Letters InvitationLetters
 	// Holders says who has an address on the instance already, for InvitePerson. Without it
 	// nobody is invited: they might not be able to accept.

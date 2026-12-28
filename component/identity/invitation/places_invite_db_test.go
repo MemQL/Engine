@@ -257,3 +257,31 @@ func TestLettersAboutAccessRequestsGoToTheOwnerAndTheManagers(t *testing.T) {
 	t.Cleanup(auth.SetPlacesDecide(false))
 	assert.ElementsMatch(t, []string{c.address("owner"), c.address("former")}, sent())
 }
+
+// signInNode emails what the node that was asked cannot.
+type signInNode struct {
+	*identity.Store
+	mailed []identity.InvitationLetter
+}
+
+func (n *signInNode) CanLeaveApprovalLink() error { return nil }
+
+func (n *signInNode) MailInvitation(_ context.Context, letter identity.InvitationLetter) error {
+	n.mailed = append(n.mailed, letter)
+	return nil
+}
+
+func TestWherePlacesDecideTheSignInNodeEmailsAMember(t *testing.T) {
+	c := newPlacesTeam(t)
+	node := &signInNode{Store: c.store}
+	c.admin.SendInvitationEmail, c.admin.Letters = nil, node
+	for i, by := range []string{"owner", "manager"} {
+		who := "emailed-" + by
+		res := c.admin.InvitePerson(c.in(t, by, nil), adminops.PersonInvitation{Email: c.address(who), Role: "member", AccountId: "self"})
+		require.True(t, res.OK, "%s: %s", by, res.ErrorMessage)
+		assert.Equal(t, "email", res.InvitationGiven)
+		require.Len(t, node.mailed, i+1)
+		assert.Equal(t, c.address(who), node.mailed[i].For)
+		assert.Equal(t, "member", node.mailed[i].Role, "the word that people read")
+	}
+}
