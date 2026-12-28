@@ -90,8 +90,12 @@ func TestWhoHoldsWhat(t *testing.T) {
 		{VerbDelete, ResourcePrincipal, managers},
 		{VerbCreate, ResourceAdmission, managers},
 		{VerbUpdate, ResourceAdmission, owner},
-		{VerbCreate, ResourceConstruct, owner},
-		{VerbExecute, ResourceDeployment, owner},
+		{VerbRead, ResourceConstruct, managers},
+		{VerbCreate, ResourceConstruct, managers},
+		{VerbUpdate, ResourceConstruct, managers},
+		{VerbDelete, ResourceConstruct, managers},
+		{VerbExecute, ResourceConstruct, managers},
+		{VerbExecute, ResourceDeployment, managers},
 		{VerbUpdate, ResourceGroup, owner},
 		{VerbRead, ResourceRole, owner},
 		{VerbRead, "app:nobody-declared-this", owner},
@@ -348,7 +352,7 @@ func TestDataIsWrittenInsideAnAdmittedAction(t *testing.T) {
 				t.Errorf("%s, %s: %v, want %v", c.name, verb, got, c.want)
 			}
 		}
-		if CapableFor(c.ctx, Subject{UserId: c.person}, VerbCreate, ResourceConstruct) {
+		if CapableFor(c.ctx, Subject{UserId: c.person}, VerbCreate, ResourceRole) {
 			t.Errorf("%s: an action lends no more than data", c.name)
 		}
 		app, ok := AdmittedAction(c.ctx, c.person)
@@ -431,8 +435,8 @@ func TestTheRolesOfThePlaces(t *testing.T) {
 		}
 	}
 	who := func(role Role) UserContext { return UserContext{ID: "a", Role: role} }
-	if !CanAuthor(who(RoleOwner)) || CanAuthor(who(RoleManager)) || CanAuthor(who(RoleDeveloper)) {
-		t.Error("the owner alone writes constructs")
+	if !CanAuthor(who(RoleOwner)) || !CanAuthor(who(RoleManager)) || CanAuthor(who(RoleMember)) || CanAuthor(who(RoleDeveloper)) {
+		t.Error("the owner and a manager write constructs, and nobody else")
 	}
 	if !CanAdmitPeople(who(RoleManager)) || CanAdmitPeople(who(RoleMember)) {
 		t.Error("a manager lets people in, and a member does not")

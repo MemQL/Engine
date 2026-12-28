@@ -192,7 +192,8 @@ func (s Standing) Holds(verb, resource string) bool {
 	switch {
 	case verb == VerbRead && resource == ResourceData:
 		return s.Place.onTheTeam()
-	case resource == ResourcePrincipal, verb == VerbCreate && resource == ResourceAdmission:
+	case resource == ResourcePrincipal, verb == VerbCreate && resource == ResourceAdmission,
+		resource == ResourceConstruct, resource == ResourceDeployment: // how the instance is built and deployed
 		return s.Place == PlaceOwner || s.Place == PlaceManager
 	default:
 		return s.Place == PlaceOwner

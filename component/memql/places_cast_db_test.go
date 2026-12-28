@@ -114,7 +114,8 @@ func (s castMember) shouldHold(table permissionTable, right auth.VerbResource) b
 		return true
 	case right.Resource == auth.ResourceData:
 		return right.Verb == auth.VerbRead
-	case right.Resource == auth.ResourcePrincipal, right == auth.VerbResource{Verb: auth.VerbCreate, Resource: auth.ResourceAdmission}:
+	case right.Resource == auth.ResourcePrincipal, right.Resource == auth.ResourceConstruct, right.Resource == auth.ResourceDeployment,
+		right == auth.VerbResource{Verb: auth.VerbCreate, Resource: auth.ResourceAdmission}:
 		return s.place == auth.PlaceManager && !s.badge
 	}
 	return false
