@@ -121,7 +121,8 @@ type kindShown struct {
 // decide. Any one of them is enough, and nobody reads the kind without. A kind that names
 // none is shown by the read right of its app. Who writes the rows stays as it is, but
 // a writer who is not shown the row is told no more of it than they wrote
-// (shown_to_writer.go). A write guard's own words are the app's to choose. Call it alongside
+// (shown_to_writer.go). A write guard's own words are the app's to choose. A builtin that asks
+// for no right and changes something should not return rows of such a kind. Call it alongside
 // the app's DSL registration, before the node starts.
 //
 // Where the kind states its account and its rule shares a row with the people of it, the
@@ -140,8 +141,9 @@ func RegisterShownBy(concept string, permissions ...string) {
 }
 
 // RegisterPersonal says that a row of an app's kind is for its owner alone where places
-// decide. Nobody else reads it, the Owner of the instance included. The kind needs a row rule
-// that names the field with its owner.
+// decide. Nobody else reads or writes it, the Owner of the instance included, and it stays
+// theirs. An app that has to change one for somebody else writes as the instance, after it has
+// asked for its permission. The kind needs a row rule that names the field with its owner.
 func RegisterPersonal(concept string) {
 	registerKindShown("memql.RegisterPersonal", concept, kindShown{personal: true})
 }

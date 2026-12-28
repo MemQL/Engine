@@ -47,8 +47,11 @@ func shelfFiles() map[string]string {
 		case shelfVisit:
 			rule = "@rowAuthz(owner=\"ownerUserId\", gatedQueries)\n@belongsTo(account, stated)"
 		}
-		fmt.Fprintf(&concepts, "/// One %s.\n%s\nconcept %s {\n  ownerUserId string\n  accountId string\n  text string\n  tags []string\n  due datetime\n  aboutId string\n  underId string\n  @relationship(type=\"parent\", field=\"underId\", target=mark, direction=\"outgoing\")\n  @relationship(type=\"references\", as=\"about\", field=\"aboutId\", target=%s, direction=\"outgoing\")\n}\n\n", name, rule, name, name)
+		fmt.Fprintf(&concepts, "/// One %s.\n%s\nconcept %s {\n  ownerUserId string\n  accountId string\n  text string\n  tags []string\n  due datetime\n  aboutId string\n  underId string\n  dropped bool\n  @relationship(type=\"parent\", field=\"underId\", target=mark, direction=\"outgoing\")\n  @relationship(type=\"references\", as=\"about\", field=\"aboutId\", target=%s, direction=\"outgoing\")\n}\n\n", name, rule, name, name)
 		fmt.Fprintf(&mutations, "/// Changes one.\nmutation %s %sChange {\n  args {\n    id string!\n    text string!\n  }\n  update {\n    id: args.id\n    text: args.text\n  }\n}\n\n", name, name)
+		fmt.Fprintf(&mutations, "/// Deletes one.\nmutation %s %sDrop {\n  args {\n    id string!\n  }\n  update {\n    id: args.id\n    dropped: true\n  }\n}\n\n", name, name)
+		fmt.Fprintf(&mutations, "/// Makes one of the caller's own.\n@actor\nmutation %s %sPut {\n  args {\n    id string!\n    text string!\n  }\n  insert {\n    id: args.id\n    ownerUserId: actor.userId\n    accountId: \"self\"\n    text: args.text\n  }\n}\n\n", name, name)
+		fmt.Fprintf(&mutations, "/// Hands one to somebody.\n@requiresRank(\"admin\")\nmutation %s %sGive {\n  args {\n    id string!\n    to string!\n  }\n  update {\n    id: args.id\n    ownerUserId: args.to\n  }\n}\n\n", name, name)
 		fmt.Fprintf(&mutations, "/// Adds tags, and says of what they are.\n@appendFields(\"tags\")\n@actor\nmutation %s %sTag {\n  args {\n    id string!\n    tags []string!\n    about string\n  }\n  update {\n    id: args.id\n    tags: args.tags\n    aboutId: args.about\n    text: \"tagged by \" + actor.userId\n  }\n}\n\n", name, name)
 		fmt.Fprintf(&queries, "/// All of them.\n@unbounded(\"the rows of a test\")\nquery %s %sAll { }\n\n", name, name)
 		fmt.Fprintf(&queries, "/// How many there are.\nquery %s %sCount {\n  filter row => row.id != \"\"\n  count\n}\n\n", name, name)
@@ -414,56 +417,138 @@ func assertTellsOnly(t *testing.T, node *memqlv1.MemoryNode, concept, id string,
 func TestAWriteTellsNoMoreThanItsWriterIsShown(t *testing.T) {
 	s := newShelves(t)
 	owner := func() context.Context { return request(s.MemQLEngine, s.cast["primary-owner"]) }
-	seed := func(id string, extra map[string]any) {
+	// The Owner changes a row of another account, and is not shown it.
+	seed := func(id, account string, extra map[string]any) {
 		extra["text"] = "a secret"
-		seedRowIn(t, s.MemQLEngine, shelfDiary, id, "ownerUserId", userRef("keeper"), "self", extra)
+		seedRowIn(t, s.MemQLEngine, shelfCrate, id, "ownerUserId", userRef("keeper"), account, extra)
 	}
-	seed("kept", map[string]any{"tags": []any{"private"}})
-	assertTellsOnly(t, s.tells(t, owner(), `mutation diaryTag(id: "kept", tags: ["new"], about: "one")`), shelfDiary, "kept",
+	seed("shown", "self", map[string]any{"tags": []any{"private"}})
+	seed("kept", "client", map[string]any{"tags": []any{"private"}})
+	assertTellsOnly(t, s.tells(t, owner(), `mutation crateTag(id: "kept", tags: ["new"], about: "one")`), shelfCrate, "kept",
 		map[string]any{"tags": []any{"new"}, "aboutId": "one"})
-	assert.Equal(t, []any{"private", "new"}, s.stored(t, shelfDiary, "kept")["tags"], "it is written all the same")
-	assertTellsOnly(t, s.tells(t, owner(), `mutation diaryChange(id: "kept", text: "mine")`), shelfDiary, "kept", map[string]any{"text": "mine"})
-	assertTellsOnly(t, s.tells(t, owner(), fmt.Sprintf(`insert(%q, id="kept", payload={"text":"raw"})`, shelfDiary)), shelfDiary, "kept", map[string]any{"text": "raw"})
+	assert.Equal(t, []any{"private", "new"}, s.stored(t, shelfCrate, "kept")["tags"], "it is written all the same")
+	assertTellsOnly(t, s.tells(t, owner(), `mutation crateChange(id: "kept", text: "mine")`), shelfCrate, "kept", map[string]any{"text": "mine"})
+	assertTellsOnly(t, s.tells(t, owner(), fmt.Sprintf(`insert(%q, id="kept", payload={"text":"raw"})`, shelfCrate)), shelfCrate, "kept", map[string]any{"text": "raw"})
 
-	// Its owner is told the whole row, and so is the server's own work.
-	whole := s.tells(t, request(s.MemQLEngine, s.cast["keeper"]), `mutation diaryChange(id: "kept", text: "theirs")`)
-	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
+	// Of a row that they are shown they are told all, and so is the server's own work.
+	whole := s.tells(t, owner(), `mutation crateChange(id: "shown", text: "theirs")`)
+	assert.Equal(t, []any{"private"}, whole.GetPayload().AsMap()["tags"])
 	assert.NotNil(t, whole.GetCreatedAt())
 	nobodys := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "shelves"))
-	whole = s.tells(t, request(s.MemQLEngine, nobodys), `mutation diaryChange(id: "kept", text: "the server's")`)
+	whole = s.tells(t, request(s.MemQLEngine, nobodys), `mutation crateChange(id: "kept", text: "the server's")`)
 	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
 	inTheirName := auth.ContextWithInternalOrigin(auth.ContextWithUserActor(context.Background(), "primary-owner"))
-	assertTellsOnly(t, s.tells(t, request(s.MemQLEngine, inTheirName), `mutation diaryChange(id: "kept", text: "for them")`), shelfDiary, "kept", map[string]any{"text": "for them"})
+	assertTellsOnly(t, s.tells(t, request(s.MemQLEngine, inTheirName), `mutation crateChange(id: "kept", text: "for them")`), shelfCrate, "kept", map[string]any{"text": "for them"})
 
 	// The event of the change does not reach them either.
-	row := streamedRow(t, s.MemQLEngine, shelfDiary, "kept")
+	row := streamedRow(t, s.MemQLEngine, shelfCrate, "kept")
 	stream := s.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), s.cast["primary-owner"]))
 	reader, _ := auth.AccessFromContext(s.cast["primary-owner"])
 	assert.Equal(t, SubscriptionDeny, AdmitSubscriptionRow(stream, reader, row.Concept, row.ID, row.Payload))
 
 	// Nor does a refusal say what is stored.
-	seed("old", map[string]any{"due": "the stored words"})
-	seed("astray", map[string]any{"aboutId": "v1:identity:group:the-stored-words"})
+	for prefix, account := range map[string]string{"": "client", "shown-": "self"} {
+		seed(prefix+"old", account, map[string]any{"due": "the stored words"})
+		seed(prefix+"astray", account, map[string]any{"aboutId": "v1:identity:group:the-stored-words"})
+	}
 	for _, id := range []string{"old", "astray"} {
-		statement := fmt.Sprintf(`mutation diaryChange(id: %q, text: "mine")`, id)
-		_, err := s.Execute(owner(), statement)
+		_, err := s.Execute(owner(), fmt.Sprintf(`mutation crateChange(id: %q, text: "mine")`, id))
 		require.Error(t, err)
 		assert.NotContains(t, strings.ReplaceAll(err.Error(), "-", " "), "the stored words", id)
-		_, err = s.Execute(request(s.MemQLEngine, s.cast["keeper"]), statement)
+		_, err = s.Execute(owner(), fmt.Sprintf(`mutation crateChange(id: "shown-%s", text: "mine")`, id))
 		require.Error(t, err)
-		assert.Contains(t, strings.ReplaceAll(err.Error(), "-", " "), "the stored words", "their own")
+		assert.Contains(t, strings.ReplaceAll(err.Error(), "-", " "), "the stored words", "a row they are shown")
 	}
-	_, err := s.Execute(owner(), fmt.Sprintf(`insert(%q, id="kept", payload={"aboutId":"v1:identity:group:my-words"})`, shelfDiary))
+	_, err := s.Execute(owner(), fmt.Sprintf(`insert(%q, id="kept", payload={"aboutId":"v1:identity:group:my-words"})`, shelfCrate))
 	assert.ErrorContains(t, err, "my-words", "what they wrote themselves")
 
 	// Without places, and of a kind that says nothing, the answer is as it was.
 	forgetWhoReadsTheShelves()
-	whole = s.tells(t, owner(), `mutation diaryChange(id: "kept", text: "mine")`)
+	whole = s.tells(t, owner(), `mutation crateChange(id: "kept", text: "mine")`)
 	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
-	RegisterPersonal(shelfDiary)
+	RegisterShownBy(shelfCrate, "shelves/see")
 	t.Cleanup(auth.SetPlacesDecide(false))
-	whole = s.tells(t, owner(), `mutation diaryChange(id: "kept", text: "mine")`)
+	whole = s.tells(t, owner(), `mutation crateChange(id: "kept", text: "mine")`)
 	assert.Equal(t, []any{"private", "new"}, whole.GetPayload().AsMap()["tags"])
+}
+
+// A personal row is written by its owner alone, whatever a write names. Everybody else is
+// answered as if there were no such row.
+func TestAPersonalRowIsWrittenByItsOwnerAlone(t *testing.T) {
+	s := newShelves(t)
+	writers := map[string]context.Context{"for the Owner": auth.ContextWithInternalOrigin(auth.ContextWithUserActor(context.Background(), "primary-owner"))}
+	for _, who := range []string{"primary-owner", "manager", "nothing", badgeOf + "primary-owner"} {
+		writers[who] = s.cast[who]
+	}
+	versions := func(id string) int64 {
+		n, err := s.database().NewSelect().Model((*memorynodes.MemoryNode)(nil)).Where("id = ?", id).Count(context.Background())
+		require.NoError(t, err)
+		return n
+	}
+	for _, kind := range []string{shelfDiary, shelfVisit} {
+		name := shelfName(kind)
+		seedRowIn(t, s.MemQLEngine, kind, "kept", "ownerUserId", userRef("keeper"), "self", map[string]any{"text": "a secret"})
+		seedRowIn(t, s.MemQLEngine, kind, "nobodys", "", "", "self", map[string]any{"text": "a secret"})
+		for who, signIn := range writers {
+			refusal := func(statement, id string) string {
+				_, err := s.Execute(request(s.MemQLEngine, signIn), fmt.Sprintf(statement, id))
+				if !assert.Error(t, err, "%s: %s", who, fmt.Sprintf(statement, id)) {
+					return ""
+				}
+				return strings.ReplaceAll(err.Error(), id, "ID")
+			}
+			mine := BareShortId(rowAuthzActorUserId(signIn))
+			change := `mutation ` + name + `Change(id: %q, text: "mine")`
+			for _, prefix := range []string{"", kind + ":"} {
+				absent := refusal(change, prefix+"gone")
+				require.Contains(t, absent, "row")
+				for _, row := range []string{"kept", "nobodys"} {
+					before := versions(kind + ":" + row)
+					for _, statement := range []string{
+						change,
+						`mutation ` + name + `Drop(id: %q)`,
+						`mutation ` + name + `Put(id: %q, text: "mine")`,
+						fmt.Sprintf(`insert(%q, id=%%q, payload={"ownerUserId":%q})`, kind, mine),
+						fmt.Sprintf(`insert(%q, id=%%q, payload={"ownerUserId":%q})`, kind, userRef(mine)),
+						fmt.Sprintf(`insert(%q, id=%%q, payload={"text":"mine"})`, kind),
+						fmt.Sprintf(`insert(%q, id=%%q, payload={"accountId":"self","due":"no time"})`, kind),
+					} {
+						assert.Equal(t, absent, refusal(statement, prefix+row), "%s: %s", who, statement)
+					}
+					assert.Equal(t, before, versions(kind+":"+row), "%s: nothing is stored", who)
+				}
+			}
+		}
+
+		// Its owner writes it, under either name of theirs, and hands it to nobody.
+		for _, who := range []string{"primary-owner", "manager", "keeper"} {
+			own := func() context.Context { return request(s.MemQLEngine, s.cast[who]) }
+			require.NoError(t, s.runs(own(), `mutation %sPut(id: "of-%s", text: "x")`, name, who))
+			require.NoError(t, s.runs(own(), `mutation %sChange(id: "%s:of-%s", text: "y")`, name, kind, who))
+			for _, spelled := range []string{who, userRef(who)} {
+				require.NoError(t, s.runs(own(), `insert(%q, id="of-%s", payload={"ownerUserId":%q,"text":"z"})`, kind, who, spelled))
+			}
+			_ = s.runs(own(), `insert(%q, id="of-%s", payload={"ownerUserId":"everything"})`, kind, who)
+			_ = s.runs(own(), `insert(%q, id="of-%s", payload={"ownerUserId":""})`, kind, who)
+			assert.Error(t, s.runs(own(), `mutation %sGive(id: "of-%s", to: "everything")`, name, who))
+			inTheirName := request(s.MemQLEngine, auth.ContextWithInternalOrigin(auth.ContextWithUserActor(context.Background(), who)))
+			assert.Error(t, s.runs(inTheirName, `insert(%q, id="of-%s", payload={"ownerUserId":"everything"})`, kind, who))
+			assert.Equal(t, who, BareShortId(stringFromAny(s.stored(t, kind, "of-"+who)["ownerUserId"])), "%s: %s", who, kind)
+			require.NoError(t, s.runs(own(), `mutation %sDrop(id: "of-%s")`, name, who))
+		}
+
+		// The server's own work, and a kind that is not personal, are as they were.
+		nobodys := auth.ContextWithInternalOrigin(auth.ContextWithSystemActor(context.Background(), "shelves"))
+		require.NoError(t, s.runs(request(s.MemQLEngine, nobodys), `mutation %sChange(id: "kept", text: "the server's")`, name))
+		UnregisterShown(kind)
+		require.NoError(t, s.runs(request(s.MemQLEngine, s.cast["primary-owner"]), `mutation %sChange(id: "kept", text: "the Owner's")`, name))
+		RegisterPersonal(kind)
+	}
+	// So is everything where places do not decide.
+	t.Cleanup(auth.SetPlacesDecide(false))
+	for _, kind := range []string{shelfDiary, shelfVisit} {
+		require.NoError(t, s.runs(request(s.MemQLEngine, s.cast["primary-owner"]), `insert(%q, id="kept", payload={"ownerUserId":"primary-owner"})`, kind))
+	}
 }
 
 // A tick that is taken, or that somebody no longer counts for, ends the events of a stream that

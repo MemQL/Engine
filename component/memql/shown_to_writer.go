@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -16,7 +17,7 @@ import (
 // WHAT A WRITE TELLS. Who may change a row and who is shown it are two questions where a kind
 // says who reads it (RegisterShownBy, RegisterPersonal). The answer to a write holds the whole
 // stored row, and a refusal can quote it. Whoever is not shown the row is told its id and what
-// they wrote themselves.
+// they wrote themselves. A personal row is written by its owner alone (someoneElsesPersonal).
 
 // asToldToItsWriter is the answer to a write as its writer is told it.
 func (e *MemQLEngine) asToldToItsWriter(ctx context.Context, mutation MutationNode, result *ExecuteResult) (*ExecuteResult, error) {
@@ -49,6 +50,21 @@ func (e *MemQLEngine) asToldToItsWriter(ctx context.Context, mutation MutationNo
 		Nodes:   []*memqlv1.MemoryNode{{Id: row.GetId(), Concept: row.GetConcept(), Payload: told.GetPayload()}},
 		RootIds: []string{row.GetId()},
 	}), nil
+}
+
+// someoneElsesPersonal reports whether a row of a personal kind names another owner than whoever
+// this context acts for, or none, where a place decides about them. Nobody writes such a row,
+// the Owner of the instance included: a write that names a new owner would show it to them.
+func someoneElsesPersonal(ctx context.Context, concept string, row map[string]any) bool {
+	if shown, _ := readersSaid(concept); !shown.personal || !goesByPlace(ctx) {
+		return false
+	}
+	decl := rowAuthzDeclFor(concept)
+	if decl == nil {
+		return true
+	}
+	owner, _ := row[strings.TrimSpace(decl.Owner)].(string)
+	return !slices.Contains(ownerSpellings(rowAuthzActorUserId(ctx)), owner)
 }
 
 // hiddenFromItsWriter reports whether a kind that says who reads it does not show the writer

@@ -611,6 +611,10 @@ func deepMergeObjects(prior, partial map[string]any) map[string]any {
 	return out
 }
 
+func noRowToUpdate(concept, id string) error {
+	return fmt.Errorf("update(): no existing row for concept %q id %q (use insert() to create)", concept, id)
+}
+
 // executeInsert is the create-or-upsert entry point: it delegates to the
 // shared executeWrite chokepoint with requirePrior=false, so a write whose
 // id has no prior row creates it, while a write onto an existing id
@@ -845,6 +849,13 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if err != nil {
 			return nil, meta, err
 		}
+		if existed && someoneElsesPersonal(ctx, conceptMeta.Name, priorPayload) {
+			// Whoever goes by place is answered as for an update of a row that is not there.
+			if err := guardRowAuthzWrite(ctx, conceptMeta.Name, id, nil, false, true); err != nil {
+				return nil, meta, err
+			}
+			return nil, meta, noRowToUpdate(conceptName, id)
+		}
 		meta.priorExisted = existed
 		if !existed && !requirePrior {
 			if err := refuseSecondOrganization(ctx, conceptMeta.Name, false); err != nil {
@@ -959,7 +970,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if id == "" {
 			return nil, meta, fmt.Errorf("update() requires an explicit id; use insert() to create new rows")
 		}
-		return nil, meta, fmt.Errorf("update(): no existing row for concept %q id %q (use insert() to create)", conceptName, id)
+		return nil, meta, noRowToUpdate(conceptName, id)
 	}
 	// THE CREATE HALF OF THE CLUSTER-OWNER TIER (create_rank_floor.go).
 	// Here rather than beside the write guard above because a create may
@@ -1237,6 +1248,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if err := normalizeAccountCreationDomains(payload); err != nil {
 			return nil, meta, err
 		}
+	}
+	// Nor does the owner of a personal row make it somebody else's, by whatever the write or a
+	// hook of it names.
+	if meta.priorExisted && someoneElsesPersonal(ctx, conceptMeta.Name, payload) {
+		return nil, meta, fmt.Errorf("row-authz: a row of %s is its owner's alone and stays theirs", conceptMeta.Name)
 	}
 	// THE APP'S GUARD, after every stamp and rule of the engine's own, so it
 	// judges the row exactly as it will be stored, and before the store, so a
