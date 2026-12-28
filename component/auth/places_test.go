@@ -123,6 +123,59 @@ func TestWhoHoldsWhat(t *testing.T) {
 	}
 }
 
+// A Manager has the money by a tick alone, and everything else of the team's by their place.
+func TestTheMoneyOfAManagerIsTicked(t *testing.T) {
+	letters(t)
+	one := func(id, needs string, who PermissionFor, money MoneyAnswer) Permission {
+		return Permission{ID: id, Says: id, For: who, Money: money, Needs: needs, Opens: []VerbResource{{Verb: VerbExecute, Resource: "app:books/" + id}}}
+	}
+	register(t, "books", Own,
+		one("see", "", ForTeam, NotMoney),
+		one("totals", "see", ForTeam, IsMoney),
+		one("export", "totals", ForTeam, IsMoney),
+		one("print", "totals", ForTeam, NotMoney),
+		one("seal", "", ForOwner, NotMoney),
+		one("sealed", "seal", ForTeam, IsMoney))
+	manager := func(badge bool, ticks ...string) Standing {
+		return Standing{Place: PlaceManager, Ticks: ticks, Badge: badge}
+	}
+	for _, c := range []struct {
+		name  string
+		who   Standing
+		money []string // of the money, what they have
+	}{
+		{"nothing ticked", manager(false), nil},
+		{"one ticked", manager(false, "letters/sales"), []string{"letters/sales"}},
+		{"what it needs is theirs by their place", manager(false, "books/totals"), []string{"books/totals"}},
+		{"it needs other money, which is ticked", manager(false, "books/totals", "books/export"), []string{"books/totals", "books/export"}},
+		{"it needs other money, which is not", manager(false, "books/export"), nil},
+		{"it needs what is the Owner's", manager(false, "books/sealed", "books/seal"), nil},
+		{"ticks that are not money", manager(false, "letters/see", "letters/vault", "gone/pay"), nil},
+		{"a badge", manager(true, "letters/sales", "books/totals", "books/export"), nil},
+	} {
+		withPlaces(t, true, &standings{of: map[string]Standing{"u1": c.who}})
+		for _, app := range Permissions() {
+			if app.App != "letters" && app.App != "books" {
+				continue
+			}
+			for _, p := range app.Permissions {
+				name := app.App + "/" + p.ID
+				want := slices.Contains(c.money, name)
+				if p.Money == NotMoney {
+					want = p.For == ForEverybody || !c.who.Badge && p.For != ForOwner
+				}
+				if got := c.who.HoldsPermission(app.App, p.ID); got != want {
+					t.Errorf("%s: %s = %v, want %v", c.name, name, got, want)
+				}
+				right := p.Opens[0]
+				if d := DecideFor(context.Background(), Subject{Role: RoleManager, UserId: "u1"}, right.Verb, right.Resource); d.Held != want || d.SourceId != name {
+					t.Errorf("%s: %s: %+v, want %v", c.name, name, d, want)
+				}
+			}
+		}
+	}
+}
+
 func TestThePlaceOfAStoredPerson(t *testing.T) {
 	for _, c := range []struct {
 		name string

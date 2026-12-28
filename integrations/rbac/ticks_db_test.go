@@ -234,7 +234,7 @@ func TestWhoMayGiveWhat(t *testing.T) {
 	w.refuses("permissions_own", w.manager, w.manager, see)
 	w.refuses("permissions_not_a_member", w.manager, w.owner, see)
 	w.refuses("permissions_not_a_member", w.manager, w.second, see)
-	w.refuses("permissions_not_a_member", w.owner, w.manager, see)
+	assert.Equal(t, "A Manager has this already.", w.refuses("permission_not_given", w.owner, w.manager, see))
 	w.refuses("permissions_unknown_person", w.owner, w.id("nobody"), see)
 	w.refuses("permissions_unknown_person", w.owner, "v1:accounts:account:"+w.member, see)
 	w.refuses("permissions_unknown_person", w.manager, "v1:identity:user:v1:identity:user:"+w.member, see)
@@ -307,6 +307,163 @@ func TestWhoMayGiveWhat(t *testing.T) {
 	require.ErrorContains(t, err, "capability_not_held")
 	_, err = w.ask(w.as(w.member, nil), fmt.Sprintf(`personPermissions(userId: %q)`, w.member))
 	require.ErrorContains(t, err, "capability_not_held")
+}
+
+// The Owner turns the money on and off for a Manager, who has everything else already.
+func TestTheOwnerOpensTheMoneyToAManager(t *testing.T) {
+	w := newTickWorld(t)
+	const see, send, stamp, refund, frank = "letters/see", "letters/send", "letters/stamp", "letters/refund", "letters/frank"
+	const already, everybodys = "A Manager has this already.", "letters/help"
+	asks := func(by, call, person string) map[string]any {
+		t.Helper()
+		answer, err := w.ask(w.as(by, nil), fmt.Sprintf(`%s(userId: %q)`, call, person))
+		require.NoError(t, err)
+		return answer
+	}
+	shows := func(answer map[string]any, name string, ticked, held, mayGive bool, message string) {
+		t.Helper()
+		one := permissionIn(t, answer, name)
+		assert.Equal(t, []any{ticked, held, mayGive, message}, []any{one["ticked"], one["held"], one["mayGive"], one["message"]}, name)
+	}
+
+	// It is off until the Owner turns it on. The list says what there is to choose.
+	before := asks(w.owner, "personPermissions", w.manager)
+	assert.Equal(t, []any{"manager", true, ""}, []any{before["place"], before["mayChange"], before["message"]})
+	shows(before, stamp, false, false, true, "")
+	shows(before, refund, false, false, true, "")
+	shows(before, see, false, true, false, already)
+	shows(before, frank, false, true, false, already)
+	shows(before, everybodys, false, true, false, "")
+	shows(before, "letters/people", false, true, false, "")
+	shows(before, "letters/close", false, false, false, "")
+	offered := asks(w.owner, "permissionsOffered", w.manager)
+	assert.Equal(t, true, offered["mayChange"])
+	assert.Equal(t, []any{true, ""}, []any{permissionIn(t, offered, stamp)["mayGive"], permissionIn(t, offered, stamp)["message"]})
+	assert.Equal(t, []any{false, already}, []any{permissionIn(t, offered, send)["mayGive"], permissionIn(t, offered, send)["message"]})
+
+	// What it needs and is no money is there by their place.
+	shows(w.saves(w.owner, w.manager, []string{stamp}, stamp), stamp, true, true, true, "")
+	w.saves(w.owner, w.manager, []string{refund, stamp}, refund, stamp)
+	assert.Contains(t, w.refuses("permission_needs", w.owner, w.manager, refund), "Give both or neither.")
+
+	// Nothing else is given to them.
+	for name, code := range map[string]string{see: "permission_not_given", frank: "permission_not_given", "letters/people": "permission_not_given",
+		everybodys: "permission_not_given", "letters/close": "permission_not_given", "letters/nothing": "permission_unknown"} {
+		message := w.refuses(code, w.owner, w.manager, stamp, refund, name)
+		if name == see || name == frank || name == "letters/people" {
+			assert.Equal(t, already, message, name)
+		} else {
+			assert.NotEqual(t, already, message, name)
+		}
+	}
+
+	// A Manager who has it gives it to nobody and takes it from nobody.
+	assert.Contains(t, w.refuses("permission_owner_only", w.manager, w.member, see, stamp), "Only the Owner")
+	w.saves(w.owner, w.member, []string{see, stamp}, see, stamp)
+	w.refuses("permission_owner_only", w.manager, w.member, see, stamp, refund)
+	w.saves(w.manager, w.member, []string{see, send, stamp}, see, send)
+	shows(asks(w.manager, "personPermissions", w.member), stamp, true, true, false, "The Owner gave this. Only the Owner can take it away.")
+	shows(asks(w.manager, "personPermissions", w.member), refund, false, false, false, "Only the Owner can give this.")
+	for _, list := range [][]string{nil, {stamp}, {stamp, refund}, {see}} {
+		w.refuses("permissions_own", w.manager, w.manager, list...)
+		w.refuses("permissions_not_a_member", w.manager, w.second, list...)
+	}
+	w.saves(w.owner, w.second, []string{stamp}, stamp)
+	for _, person := range []string{w.manager, w.second} {
+		shown := asks(w.manager, "personPermissions", person)
+		assert.Equal(t, false, shown["mayChange"])
+		assert.NotEmpty(t, shown["message"])
+		shows(shown, stamp, true, true, false, "")
+	}
+	w.refuses("permissions_not_a_member", w.second, w.manager)
+
+	// Off again.
+	shows(w.saves(w.owner, w.manager, nil), stamp, false, false, true, "")
+	entries := w.entries(w.manager)
+	last := entries[len(entries)-1]["detail"].(map[string]any)
+	assert.Equal(t, []any{"owner", []any{}, []any{refund, stamp}}, []any{last["actorPlace"], last["given"], last["taken"]})
+	assert.Equal(t, []string{stamp}, w.ticks(w.second), "the other one's stays")
+}
+
+// What was ticked for a Manager when they were a member, and is no money, is not shown as
+// chosen, stops no save, and ends with the next one.
+func TestTicksFromBeforeStopNoSaveForAManager(t *testing.T) {
+	w := newTickWorld(t)
+	const see, send, stamp = "letters/see", "letters/send", "letters/stamp"
+	w.saves(w.owner, w.member, []string{see, send}, see, send)
+	w.exec(fmt.Sprintf(`mutation writeTick(tickId: %q, userId: %q, permission: "gone/pay", active: true)`, componentAuth.TickRowID(w.member, "gone/pay"), w.member))
+	w.change(w.member, `{place: "manager"}`)
+	shown, err := w.ask(w.as(w.owner, nil), fmt.Sprintf(`personPermissions(userId: %q)`, w.member))
+	require.NoError(t, err)
+	one := permissionIn(t, shown, see)
+	assert.Equal(t, []any{false, true, false}, []any{one["ticked"], one["held"], one["mayGive"]})
+	w.saves(w.owner, w.member, []string{stamp}, stamp)
+	w.exec(fmt.Sprintf(`mutation writeTick(tickId: %q, userId: %q, permission: %q, active: true)`, componentAuth.TickRowID(w.member, see), w.member, see))
+	w.saves(w.owner, w.member, nil)
+}
+
+// Two saves for one Manager are done one after the other, and one that waits is judged by the
+// place that the person then has.
+func TestSavesForAManagerThatWait(t *testing.T) {
+	w := newTickWorld(t)
+	const see, stamp, refund = "letters/see", "letters/stamp", "letters/refund"
+	engines := []*memql.MemQLEngine{w.eng, otherReplica(t)}
+	lists := [][]string{{stamp}, {refund, stamp}}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	w.whileAuthorityIsHeld(func(_ bun.Tx, waiting func(int)) {
+		for i := range engines {
+			ctx := w.as(w.owner, nil)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, errs[i] = engines[i].Execute(ctx, "builtin "+setCall(w.manager, lists[i]...))
+			}()
+		}
+		waiting(2)
+		require.Empty(t, w.ticks(w.manager))
+	})
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	entries := w.entries(w.manager)
+	require.Len(t, entries, 2)
+	first, second := entries[0]["detail"].(map[string]any), entries[1]["detail"].(map[string]any)
+	if len(first["given"].([]any)) == 1 {
+		assert.Equal(t, []any{[]any{refund}, []any{}}, []any{second["given"], second["taken"]})
+		assert.Equal(t, []string{refund, stamp}, w.ticks(w.manager))
+	} else {
+		assert.Equal(t, []any{[]any{}, []any{refund}}, []any{second["given"], second["taken"]})
+		assert.Equal(t, []string{stamp}, w.ticks(w.manager))
+	}
+
+	for _, tc := range []struct {
+		person, place, code string
+		asked               []string
+	}{
+		{w.member, "manager", "permission_not_given", []string{see, stamp}},
+		{w.second, "member", "permission_needs", []string{stamp}},
+	} {
+		var answer map[string]any
+		var err error
+		done := make(chan struct{})
+		w.whileAuthorityIsHeld(func(holder bun.Tx, waiting func(int)) {
+			ctx := w.as(w.owner, nil)
+			go func() {
+				defer close(done)
+				answer, err = w.ask(ctx, setCall(tc.person, tc.asked...))
+			}()
+			waiting(1)
+			_, changed := holder.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id, concept, "createdAt", "createdBy", "type", schema, payload, metadata, provenance)
+				SELECT id, concept, clock_timestamp(), "createdBy", "type", schema, payload || jsonb_build_object('place', ?::text), metadata, provenance FROM "MemoryNodes"
+				WHERE concept = 'v1:identity:user' AND id = ? ORDER BY "createdAt" DESC LIMIT 1`, tc.place, "v1:identity:user:"+tc.person)
+			require.NoError(t, changed)
+		})
+		<-done
+		require.NoError(t, err)
+		assert.Equal(t, tc.code, answer["code"], "%v", answer)
+		assert.Empty(t, w.ticks(tc.person))
+	}
 }
 
 // save is the handler alone, behind its gate.

@@ -151,8 +151,8 @@ concept grant {
 
 /// ONE PERMISSION TICKED FOR ONE PERSON. Where places decide who may do what (MEMQL_PLACES,
 /// component/auth/places.go), a member of the team holds what is ticked for them and nothing else
-/// that is the team's. The Owner and a Manager need no tick. Without the setting nothing reads a row
-/// of this kind.
+/// that is the team's. The Owner needs no tick, and a Manager one for the money alone. Without the
+/// setting nothing reads a row of this kind.
 ///
 /// THE ROW IS THE DEPLOYMENT'S, as a grant is, and carries no owner field: an owned row admits its
 /// owner's INSERTS, so one owned by the person it names would let everybody tick for themselves. It

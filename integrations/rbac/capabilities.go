@@ -164,8 +164,8 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name: "personPermissionsSet",
-			Description: "Make a member's permissions these and no others, for the Owner or a Manager in a " +
-				"session of their own. Returns {ok, code, message, about}, and the answer of personPermissions.",
+			Description: "Make a person's permissions these and no others, for the Owner or a Manager in a " +
+				"session of their own. The Owner alone gives money, also to a Manager. Returns {ok, code, message, about}, and the answer of personPermissions.",
 			Handler: i.handlePersonPermissionsSet,
 			ArgsSchema: map[string]string{
 				"userId":      "string (required) - the person's id, in either spelling",

@@ -3,9 +3,9 @@ package auth
 // PLACES AND TICKS.
 //
 // A person on the team is its Owner, a Manager or a member. The Owner holds every
-// right. A Manager holds what the team may be given, but for money, and what is
-// for the Owner and Managers. A member holds what is ticked for them, permission by
-// permission. What each permission opens and who it is for is in the registry
+// right. A Manager holds what the team may be given and what is for the Owner and
+// Managers, but the money only where it is ticked for them. A member holds what is ticked
+// for them, permission by permission. What each permission opens and who it is for is in the registry
 // (permissions.go); the rights that no permission opens are in Standing.Holds.
 //
 // This decides only where MEMQL_PLACES is "on". Then a person's standing, read
@@ -201,8 +201,8 @@ func (s Standing) Holds(verb, resource string) bool {
 }
 
 // HoldsPermission reports whether the standing has an app's permission. A member has one
-// that is ticked for them, if they have the one that it needs as well. A tick that the
-// app does not declare gives nothing.
+// that is ticked for them, if they have the one that it needs as well, and so has a Manager
+// one that is money. A tick that the app does not declare gives nothing.
 func (s Standing) HoldsPermission(app, id string) bool {
 	// What is registered is never changed, so it can be read after the lock.
 	permissionsMu.RLock()
@@ -217,18 +217,16 @@ func (s Standing) has(app string, declared []Permission, id string) bool {
 		return false
 	}
 	p := declared[at]
+	ticked := func() bool {
+		return p.For == ForTeam && slices.Contains(s.Ticks, app+"/"+id) && (p.Needs == "" || s.has(app, declared, p.Needs))
+	}
 	switch s.Place {
 	case PlaceOwner:
 		return true
 	case PlaceManager:
-		return p.For == ForEverybody || p.For == ForOwnerAndManager || p.For == ForTeam && p.Money == NotMoney
+		return p.For == ForEverybody || p.For == ForOwnerAndManager || p.For == ForTeam && p.Money == NotMoney || ticked()
 	case PlaceMember:
-		if p.For == ForEverybody {
-			return true
-		}
-		return p.For == ForTeam && slices.Contains(s.Ticks, app+"/"+id) &&
-			!(s.Badge && p.Money != NotMoney) &&
-			(p.Needs == "" || s.has(app, declared, p.Needs))
+		return p.For == ForEverybody || ticked() && !(s.Badge && p.Money != NotMoney)
 	default:
 		return false
 	}

@@ -368,6 +368,56 @@ func TestAKeptAnswerGoesByWhatShowsTheKind(t *testing.T) {
 	reads("people", "here", "loose")
 }
 
+// The money that the Owner turns on for a Manager shows its kinds from their next request, and
+// one that is turned off shows nothing any more: not on a stream that is open, and not from an
+// answer that was kept.
+func TestTheMoneyOfAManagerCountsAtTheNextRequest(t *testing.T) {
+	s := newShelves(t)
+	e, signIn := s.MemQLEngine, s.cast["manager"]
+	row := streamedRow(t, e, shelfTill, "here")
+	reader, _ := auth.AccessFromContext(signIn)
+	stream := e.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), signIn))
+	turns := func(ticks ...string) {
+		t.Helper()
+		_, err := e.ChangeTicks(s.cast["primary-owner"], "primary-owner", "manager", func(_, _ TickedPerson) ([]string, error) { return ticks, nil })
+		require.NoError(t, err)
+	}
+	reads := func(want ...string) {
+		t.Helper()
+		assert.ElementsMatch(t, want, sortedIDs(idsVisibleTo(t, e, request(e, signIn), "query tillAll()")))
+		e.cache.cache.Wait()
+	}
+	counts := func(on bool) {
+		t.Helper()
+		var rows []string
+		if on {
+			rows = []string{"here", "loose"}
+		}
+		reads(rows...)
+		hits := e.cache.Stats().Hits
+		reads(rows...)
+		assert.Greater(t, e.cache.Stats().Hits, hits, "the second answer is one that was kept")
+		ctx := request(e, signIn)
+		subject, _ := auth.SubjectFromContext(ctx)
+		assert.Equal(t, on, auth.CapableFor(ctx, subject, auth.VerbRead, "app:shelves/money"))
+		_, _, permissions, err := told(t, e, signIn)
+		require.NoError(t, err)
+		assert.Equal(t, on, slices.Contains(permissions, "shelves/money"))
+		assert.Contains(t, permissions, "shelves/people")
+		assert.Equal(t, on, AdmitSubscriptionRow(stream, reader, row.Concept, row.ID, row.Payload) == SubscriptionAdmit, "on the open stream")
+		for way, ids := range s.sees(t, badgeOf+"manager", shelfTill, "here", "loose") {
+			assert.Empty(t, ids, "with a badge: %s", way)
+		}
+	}
+	counts(false)
+	for range 2 {
+		turns("shelves/money")
+		counts(true)
+		turns()
+		counts(false)
+	}
+}
+
 // What a row holds that somebody is not shown picks no row of another kind for them.
 func TestAConditionGoesByNoRowThatIsNotShown(t *testing.T) {
 	s := newShelves(t)

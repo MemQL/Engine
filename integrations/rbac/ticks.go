@@ -2,10 +2,11 @@ package rbac
 
 // WHO TICKS WHAT FOR WHOM, where places decide (component/auth, places.go).
 //
-// The Owner gives a member every permission that is the team's. A Manager gives those
-// that are not money. What is ticked for somebody and is not the saver's to give stays as
-// it is, so a save says only what the saver may say. Whose permissions they are is a member
-// who is active: nobody changes their own, and the Owner and Managers have none ticked.
+// The Owner gives a member every permission that is the team's, and a Manager the money,
+// since they have the rest by their place. A Manager gives a member what is not money, also
+// if they have the money themselves. What is ticked for a member and is not the saver's to
+// give stays as it is, so a save says only what the saver may say. Nobody changes their own,
+// and the Owner has none ticked.
 //
 // A save is judged under the lock of all authority, by the saver and the person as they
 // are stored at that moment (memql.ChangeTicks). Each refusal has a code for a client and a
@@ -40,6 +41,7 @@ const (
 	codeTickNeeds         = "permission_needs"
 	onlyTheOwnerGivesThis = "Only the Owner can give this."
 	onlyTheOwnerTakesThis = "The Owner gave this. Only the Owner can take it away."
+	aManagerHasThis       = "A Manager has this already."
 )
 
 // tickKeeper is what the engine does about ticks. A node whose engine does not do it gives
@@ -98,11 +100,24 @@ func standingTicks(person memql.TickedPerson, declared map[string]componentAuth.
 	})
 }
 
-// mayGive reports whether somebody at this place gives a member this permission, and takes
-// it away.
-func mayGive(place componentAuth.Place, p componentAuth.Permission) bool {
-	return p.For == componentAuth.ForTeam &&
-		(place == componentAuth.PlaceOwner || place == componentAuth.PlaceManager && p.Money == componentAuth.NotMoney)
+// mayGive reports whether somebody at the place by gives this permission to somebody at the
+// place to, and takes it away. The money is the Owner's to give, whoever has it.
+func mayGive(by, to componentAuth.Place, p componentAuth.Permission) bool {
+	const owner, manager, member = componentAuth.PlaceOwner, componentAuth.PlaceManager, componentAuth.PlaceMember
+	switch {
+	case p.For != componentAuth.ForTeam:
+		return false
+	case p.Money != componentAuth.NotMoney:
+		return by == owner && (to == manager || to == member)
+	default:
+		return (by == owner || by == manager) && to == member
+	}
+}
+
+// hasByPlace reports whether everybody at this place has the permission of this name.
+func hasByPlace(place componentAuth.Place, name string) bool {
+	app, id, _ := strings.Cut(name, "/")
+	return componentAuth.Standing{Place: place}.HoldsPermission(app, id)
 }
 
 // refuseAbout says why the permissions of this person are not the saver's to change, whatever
@@ -122,8 +137,8 @@ func refuseAbout(saver, person memql.TickedPerson) *tickRefusal {
 		return &tickRefusal{code: codeTicksClosed, message: "This person's account is closed, so there is nothing to change."}
 	case person.Standing.Place == componentAuth.PlaceOwner:
 		return &tickRefusal{code: codeTicksNotAMember, message: "This person is the Owner, who may do everything."}
-	case person.Standing.Place != componentAuth.PlaceMember:
-		return &tickRefusal{code: codeTicksNotAMember, message: "This person is a Manager. What a Manager may do is not chosen one by one."}
+	case person.Standing.Place == componentAuth.PlaceManager && place != componentAuth.PlaceOwner:
+		return &tickRefusal{code: codeTicksNotAMember, message: "This person is a Manager. Only the Owner changes what a Manager may do."}
 	}
 	return nil
 }
@@ -135,7 +150,8 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 		return nil, refusal
 	}
 	declared := declaredPermissions()
-	place, had := saver.Standing.Place, standingTicks(person, declared)
+	place, to, had := saver.Standing.Place, person.Standing.Place, standingTicks(person, declared)
+	toAManager := to == componentAuth.PlaceManager
 	for _, name := range asked {
 		p, known := declared[name]
 		var refusal *tickRefusal
@@ -144,9 +160,13 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 			refusal = &tickRefusal{code: codeTickUnknown, message: "One of these permissions does not exist here."}
 		case p.For == componentAuth.ForEverybody:
 			refusal = &tickRefusal{code: codeTickNotGiven, message: fmt.Sprintf("“%s” is not given to anybody: everybody has it.", p.Says)}
+		case toAManager && hasByPlace(to, name):
+			refusal = &tickRefusal{code: codeTickNotGiven, message: aManagerHasThis}
+		case toAManager && p.For != componentAuth.ForTeam:
+			refusal = &tickRefusal{code: codeTickNotGiven, message: fmt.Sprintf("“%s” is for the Owner alone.", p.Says)}
 		case p.For != componentAuth.ForTeam:
 			refusal = &tickRefusal{code: codeTickNotGiven, message: fmt.Sprintf("“%s” is not for members.", p.Says)}
-		case !mayGive(place, p) && !slices.Contains(had, name):
+		case !mayGive(place, to, p) && !slices.Contains(had, name):
 			refusal = &tickRefusal{code: codeTickOwnerOnly, message: fmt.Sprintf("“%s” is about money. %s", p.Says, onlyTheOwnerGivesThis)}
 		default:
 			continue
@@ -158,7 +178,7 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 	want := slices.Clone(asked)
 	for _, name := range had {
 		// One that no app declares may be money, for all a Manager can tell.
-		if p, known := declared[name]; place != componentAuth.PlaceOwner && (!known || !mayGive(place, p)) {
+		if p, known := declared[name]; place != componentAuth.PlaceOwner && (!known || !mayGive(place, to, p)) {
 			want = append(want, name)
 		}
 	}
@@ -167,18 +187,20 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 	for _, name := range want {
 		p := declared[name]
 		needed := neededBy(name, p)
-		if needed == "" || slices.Contains(want, needed) || declared[needed].For == componentAuth.ForEverybody {
+		if needed == "" || slices.Contains(want, needed) || hasByPlace(to, needed) {
 			continue
 		}
 		its := declared[needed]
 		message := fmt.Sprintf("“%s” needs “%s”. ", p.Says, its.Says)
 		switch {
-		case !mayGive(place, p) && !slices.Contains(had, needed):
+		case !mayGive(place, to, p) && !slices.Contains(had, needed):
 			continue // it stood without that before, gives nothing, and is not the saver's
-		case !mayGive(place, p):
+		case !mayGive(place, to, p):
 			message += "Only the Owner can take the first one away, so the second one stays too."
-		case !mayGive(place, its) && its.For == componentAuth.ForTeam:
+		case !mayGive(place, to, its) && its.For == componentAuth.ForTeam:
 			message += "Only the Owner can give the second one."
+		case toAManager && its.For != componentAuth.ForTeam:
+			message += "The second one is for the Owner alone."
 		case its.For != componentAuth.ForTeam:
 			message += "The second one is not for members."
 		default:
@@ -225,11 +247,11 @@ func (i *Integration) handlePersonPermissions(ctx context.Context, args map[stri
 }
 
 func (i *Integration) handlePermissionsOffered(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	asker, _, blocked, err := i.askedAbout(ctx, stringArg(args, "userId"))
+	asker, person, blocked, err := i.askedAbout(ctx, stringArg(args, "userId"))
 	if err != nil {
 		return refusedOr(err)
 	}
-	return tickNodes(offerAnswer(asker, nil, blocked)), nil
+	return tickNodes(offerAnswer(asker, person.Place, nil, blocked)), nil
 }
 
 // askedAbout reads whoever asks and the person they ask about, who is a member in general
@@ -246,7 +268,7 @@ func (i *Integration) askedAbout(ctx context.Context, userID string) (asker, per
 		return asker, person, nil, err
 	}
 	if strings.TrimSpace(userID) == "" {
-		person = memql.TickedPerson{Known: true, Standing: componentAuth.Standing{Place: componentAuth.PlaceMember}}
+		person = memql.TickedPerson{Known: true, Place: componentAuth.PlaceMember, Standing: componentAuth.Standing{Place: componentAuth.PlaceMember}}
 	} else if person, err = keeper.PersonsTicks(ctx, userID); err != nil {
 		return asker, person, nil, err
 	}
@@ -299,13 +321,14 @@ var forInWords = map[componentAuth.PermissionFor]string{
 
 // personsAnswer is one person's permissions, for whoever asks.
 func personsAnswer(asker, person memql.TickedPerson, blocked *tickRefusal) map[string]any {
-	answer := offerAnswer(asker, &person, blocked)
+	answer := offerAnswer(asker, person.Place, &person, blocked)
 	answer["userId"], answer["place"], answer["suspended"] = person.ID, person.Place, person.Suspended
 	return answer
 }
 
-// offerAnswer is every app's permissions, and with a person what that person has of them.
-func offerAnswer(asker memql.TickedPerson, person *memql.TickedPerson, blocked *tickRefusal) map[string]any {
+// offerAnswer is every app's permissions for somebody at the place to, and with a person what
+// that person has of them. Of a Manager only the money is ticked: the rest is held.
+func offerAnswer(asker memql.TickedPerson, to componentAuth.Place, person *memql.TickedPerson, blocked *tickRefusal) map[string]any {
 	declared := declaredPermissions()
 	apps := []map[string]any{}
 	for _, app := range componentAuth.Permissions() {
@@ -313,20 +336,25 @@ func offerAnswer(asker memql.TickedPerson, person *memql.TickedPerson, blocked *
 		for _, p := range app.Permissions {
 			name := app.App + "/" + p.ID
 			needed := neededBy(name, p)
-			may := blocked == nil && mayGive(asker.Standing.Place, p)
+			may := blocked == nil && mayGive(asker.Standing.Place, to, p)
+			chosen := p.For == componentAuth.ForTeam && !(to == componentAuth.PlaceManager && p.Money == componentAuth.NotMoney)
 			one := map[string]any{
 				"permission": name, "says": p.Says, "for": forInWords[p.For], "money": p.Money != componentAuth.NotMoney,
 				"needs": needed, "needsSays": declared[needed].Says, "mayGive": may, "message": "",
 			}
 			ticked := false
 			if person != nil {
-				ticked = p.For == componentAuth.ForTeam && slices.Contains(person.Standing.Ticks, name)
+				ticked = chosen && slices.Contains(person.Standing.Ticks, name)
 				one["ticked"], one["held"] = ticked, person.Standing.HoldsPermission(app.App, p.ID)
 			}
 			if !may && blocked == nil && p.For == componentAuth.ForTeam {
-				one["message"] = onlyTheOwnerGivesThis
-				if ticked {
+				switch {
+				case !chosen:
+					one["message"] = aManagerHasThis
+				case ticked:
 					one["message"] = onlyTheOwnerTakesThis
+				default:
+					one["message"] = onlyTheOwnerGivesThis
 				}
 			}
 			permissions = append(permissions, one)
