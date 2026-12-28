@@ -148,6 +148,12 @@ func RegisterPersonal(concept string) {
 	registerKindShown("memql.RegisterPersonal", concept, kindShown{personal: true})
 }
 
+// IsPersonal reports whether an app has said that a kind is personal (RegisterPersonal).
+func IsPersonal(concept string) bool {
+	shown, _ := readersSaid(concept)
+	return shown.personal
+}
+
 func registerKindShown(caller, concept string, shown kindShown) {
 	concept = strings.TrimSpace(concept)
 	if !namesAnAppConcept(concept) {

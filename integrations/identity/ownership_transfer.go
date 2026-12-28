@@ -51,8 +51,12 @@ package identity
 // WHAT A TRANSFER LEAVES WHERE IT WAS. A transfer of a leaver's rows
 // FINISHES, and its answer and its audit entry name every row it found as
 // moved or as left, with the reason. A row is never counted as moved because a
-// write was attempted. Three reasons leave a row where it was:
+// write was attempted. Four reasons leave a row where it was:
 //
+//   - personal: where places decide, a row of a kind that an app registered as
+//     personal (memql.RegisterPersonal) stays with whoever it is of, and nobody
+//     else is shown it. It is never written, and the answer and the audit entry
+//     say how many rows of the kind stayed, and not which.
 //   - client_account: the client boundary refuses the person running the
 //     transfer a write onto the row, because it is recorded under a client
 //     account that has not admitted them, or admitted them as a Viewer, who
@@ -76,9 +80,11 @@ package identity
 //     owner's decision, not built. Before this the transfer counted such a
 //     row as moved and its audit entry listed it.
 //
-// Every other failure still fails the call where it stands, as it always has,
-// and the audit entry is still written once, after the loop. Two known stops
-// remain, unchanged. An organization's row with NO account refuses the
+// Every other failure fails the call where it stands. What moved before it is
+// then in an audit entry with the outcome failure, which says at which row the
+// transfer stopped (stoppedTransfer). There is one entry for a transfer, and
+// none where nothing moved. Two known stops
+// remain. An organization's row with NO account refuses the
 // transfer's write (organization_required), so a leaver who owns one stops the
 // transfer there; rows with no account are outside client approval, and that
 // stop is for the owner to decide with how ownership should move. And an
@@ -117,8 +123,11 @@ import (
 // below.
 type transferResult struct {
 	Concept string `json:"concept"`
-	RowId   string `json:"rowId"`
+	RowId   string `json:"rowId,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	// Count is how many rows of a personal kind stayed. It stands in place of
+	// the id, and is 0 for every other entry, which is about one row.
+	Count int `json:"count,omitempty"`
 }
 
 // Why a row was left where it was (see the file header).
@@ -132,6 +141,8 @@ const (
 	// skippedOwnerKept: the row was written and, read back, does not name the
 	// new owner.
 	skippedOwnerKept = "owner_kept"
+	// skippedPersonal: the kind is personal, so nothing of it was written.
+	skippedPersonal = "personal"
 )
 
 // The audit entry's sentence for each reason. The boundary refuses a write for
@@ -141,6 +152,7 @@ const (
 const (
 	clientAccountSentence = "recorded under a client account the person who ran the transfer is not in, or is only a Viewer of"
 	unplacedRowSentence   = "recorded under no account yet, so until it is placed in one only its owner and the primary owner may change it, and the person who ran the transfer is neither"
+	personalSentence      = "of a kind whose rows are for their owner alone, so they stay theirs"
 	ownerKeptSentence     = "written, but read back still naming somebody other than the new owner, which the engine does to every organization's row recorded under an account"
 )
 
@@ -150,6 +162,7 @@ var skippedReasons = []struct{ code, sentence string }{
 	{skippedClientAccount, clientAccountSentence},
 	{skippedUnplacedRow, unplacedRowSentence},
 	{skippedOwnerKept, ownerKeptSentence},
+	{skippedPersonal, personalSentence},
 }
 
 // clientBoundary is the first question the transfer asks the engine about a row
@@ -231,9 +244,14 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 		field := strings.TrimSpace(decl.Owner)
 		rows, err := i.rowsOwnedBy(ctx, conceptName, field, from, onlyRow)
 		if err != nil {
-			return nil, err
+			return nil, i.stoppedTransfer(ctx, access, from, to, moved, skipped, transferResult{Concept: conceptName}, false, err)
+		}
+		if len(rows) > 0 && componentAuth.PlacesDecide() && memql.IsPersonal(conceptName) {
+			skipped = append(skipped, transferResult{Concept: conceptName, Reason: skippedPersonal, Count: len(rows)})
+			continue
 		}
 		for _, row := range rows {
+			here := transferResult{Concept: conceptName, RowId: row.id}
 			// THE CLIENT BOUNDARY, ASKED BEFORE THE WRITE. Its refusal is one
 			// of the two failures a transfer goes past, and it is asked here,
 			// before anything is written, so that a write failing afterwards,
@@ -260,21 +278,31 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 				continue
 			}
 			if err := i.reassignRow(ctx, conceptName, row.id, field, to); err != nil {
-				return nil, fmt.Errorf("identity.transferRowOwnership: %s %s: %w", conceptName, row.id, err)
+				// Whether it was written all the same is asked of the store, also when
+				// whoever asked has left.
+				after, done := outlivingTheCall(ctx)
+				written, unread := i.storedOwnerIs(after, conceptName, row.id, field, to)
+				done()
+				if written {
+					moved = append(moved, here)
+				}
+				return nil, i.stoppedTransfer(ctx, access, from, to, moved, skipped, here, unread != nil,
+					fmt.Errorf("identity.transferRowOwnership: %s %s: %w", conceptName, row.id, err))
 			}
 			owned, err := i.storedOwnerIs(ctx, conceptName, row.id, field, to)
 			if err != nil {
-				return nil, fmt.Errorf("identity.transferRowOwnership: %s %s was written but could not be read back: %w", conceptName, row.id, err)
+				return nil, i.stoppedTransfer(ctx, access, from, to, moved, skipped, here, true,
+					fmt.Errorf("identity.transferRowOwnership: %s %s was written but could not be read back: %w", conceptName, row.id, err))
 			}
 			if !owned {
 				skipped = append(skipped, transferResult{Concept: conceptName, RowId: row.id, Reason: skippedOwnerKept})
 				continue
 			}
-			moved = append(moved, transferResult{Concept: conceptName, RowId: row.id})
+			moved = append(moved, here)
 		}
 	}
 
-	if err := i.auditTransfer(ctx, access, from, to, moved, skipped); err != nil {
+	if err := i.auditTransfer(ctx, access, from, to, moved, skipped, nil); err != nil {
 		// The transfer HAPPENED. Failing the call now would tell the operator
 		// it did not, which is a worse lie than a missing audit row -- so this
 		// surfaces the audit failure without retracting the fact. The sentence
@@ -283,7 +311,7 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 		return nil, fmt.Errorf(
 			"identity.transferRowOwnership moved %d row(s) from %q to %q and left %d row(s) where they were, "+
 				"but the audit entry could not be written: %w. The transfer STOOD; record it by hand",
-			len(moved), from, to, len(skipped), err)
+			len(moved), from, to, countRows(skipped), err)
 	}
 
 	payload, _ := json.Marshal(map[string]any{
@@ -298,6 +326,31 @@ func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, ar
 		Concept: "integration:identity:ownershipTransfer",
 		Payload: payload,
 	}}, nil
+}
+
+// transferStop is where a transfer stopped. unknown says that nobody could say whether the
+// row there was written.
+type transferStop struct {
+	at      transferResult
+	unknown bool
+}
+
+// stoppedTransfer is the error of a transfer that stopped at a row or a kind, once what had
+// moved is in an audit entry. There is none where nothing had, for certain.
+func (i *IdentityIntegration) stoppedTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved, skipped []transferResult, at transferResult, unknown bool, why error) error {
+	if len(moved) == 0 && !unknown {
+		return why
+	}
+	if err := i.auditTransfer(ctx, access, from, to, moved, skipped, &transferStop{at: at, unknown: unknown}); err != nil {
+		return fmt.Errorf("%w. identity.transferRowOwnership moved %d row(s) from %q to %q before it stopped, "+
+			"and the audit entry could not be written: %w. What moved STOOD; record it by hand", why, len(moved), from, to, err)
+	}
+	return fmt.Errorf("%w. %d row(s) had moved before it stopped, and the audit entry names them", why, len(moved))
+}
+
+// outlivingTheCall is ctx for what has to be done though whoever asked has left. done frees it.
+func outlivingTheCall(ctx context.Context) (after context.Context, done context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 }
 
 // transferableConcepts lists the concepts whose rows carry a transferable
@@ -562,17 +615,34 @@ func (i *IdentityIntegration) assertPrincipalExists(ctx context.Context, userId 
 // the outcome stays success: what could be moved was. An auditor reading only
 // rowCount would otherwise take a transfer that left half a leaver's rows for a
 // complete one. Each reason has a count of its own, the boundary's being what
-// the other two leave of skippedCount.
-func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved, skipped []transferResult) error {
+// the others leave of skippedCount.
+//
+// Of a transfer that stopped (stop) the outcome is failure, and stoppedAt is the row or the
+// kind it stopped at. stoppedAtUnknown says that the row may have moved as well. Why it
+// stopped is told to whoever ran it, and not here: an error can quote a row.
+//
+// The entry is written also when whoever asked has left: what moved has moved.
+func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *componentAuth.AccessContext, from, to string, moved, skipped []transferResult, stop *transferStop) error {
+	ctx, done := outlivingTheCall(ctx)
+	defer done()
 	fields := map[string]any{
 		"fromUserId":    from,
 		"toUserId":      to,
 		"rowCount":      len(moved),
 		"rows":          moved,
-		"skippedCount":  len(skipped),
+		"skippedCount":  countRows(skipped),
 		"skipped":       skipped,
 		"keptCount":     countReason(skipped, skippedOwnerKept),
 		"unplacedCount": countReason(skipped, skippedUnplacedRow),
+		"personalCount": countReason(skipped, skippedPersonal),
+	}
+	outcome, failure := "success", ""
+	if stop != nil {
+		outcome, failure = "failure", "stopped"
+		fields["stoppedAt"] = stop.at
+		if stop.unknown {
+			fields["stoppedAtUnknown"] = true
+		}
 	}
 	if reason := skippedReason(skipped); reason != "" {
 		fields["skippedReason"] = reason
@@ -582,7 +652,7 @@ func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *compone
 		return err
 	}
 	query := fmt.Sprintf(
-		`mutation createAuditEvent(eventId:%s, occurredAt:%s, category:%s, action:%s, actorUserId:%s, actorEmail:%s, actorRole:%s, targetType:%s, targetId:%s, outcome:%s, detail:%s)`,
+		`mutation createAuditEvent(eventId:%s, occurredAt:%s, category:%s, action:%s, actorUserId:%s, actorEmail:%s, actorRole:%s, targetType:%s, targetId:%s, outcome:%s, failureReason:%s, detail:%s)`,
 		langparser.QuoteString(auditEventId(from, to)),
 		langparser.QuoteString(time.Now().UTC().Format(time.RFC3339Nano)),
 		langparser.QuoteString("authorization"),
@@ -592,7 +662,8 @@ func (i *IdentityIntegration) auditTransfer(ctx context.Context, access *compone
 		langparser.QuoteString(string(access.Role)),
 		langparser.QuoteString("rowOwnership"),
 		langparser.QuoteString(to),
-		langparser.QuoteString("success"),
+		langparser.QuoteString(outcome),
+		langparser.QuoteString(failure),
 		string(detail))
 	// Internal origin for this one write: v1:identity:auditEvent is written by
 	// the server alone, and not by the cluster owner this caller is. The
@@ -627,10 +698,19 @@ func skippedReason(skipped []transferResult) string {
 // countReason counts the rows left for one reason.
 func countReason(skipped []transferResult, reason string) int {
 	n := 0
-	for _, row := range skipped {
-		if row.Reason == reason {
-			n++
+	for _, left := range skipped {
+		if left.Reason == reason {
+			n += max(left.Count, 1)
 		}
+	}
+	return n
+}
+
+// countRows counts the rows left for any reason.
+func countRows(skipped []transferResult) int {
+	n := 0
+	for _, left := range skipped {
+		n += max(left.Count, 1)
 	}
 	return n
 }

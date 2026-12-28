@@ -95,6 +95,9 @@ builtin memqlVocabulary {
 
 // Validate payload, predict ID, and check if record exists -
 // without inserting. Returns structured validation result.
+// Where places decide, exists is left out for a kind that says who reads
+// it (RegisterShownBy, RegisterPersonal), unless the row is there and the
+// caller is shown it.
 
 @executor("previewInsert")
 @args(profile="object")

@@ -10,6 +10,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/dslspec"
 	"github.com/MemQL/Engine/component/language/parser"
@@ -933,15 +934,29 @@ func (e *MemQLEngine) evaluatePreviewInsertExpression(ctx context.Context, args 
 	// Derive content ID using the already-normalized payload
 	id := concept.DeriveContentId(normalizedPayload)
 
-	// Check if exists
-	exists := e.checkNodeExists(ctx, conceptName, id)
-
-	return preflightResultNode(actor, map[string]any{
+	answer := map[string]any{
 		"valid":    true,
 		"id":       id,
-		"exists":   exists,
 		"warnings": []string{},
-	})
+	}
+	if _, says := readersSaid(concept.Name); !says || !auth.PlacesDecide() {
+		answer["exists"] = e.checkNodeExists(ctx, conceptName, id)
+		return preflightResultNode(actor, answer)
+	}
+	// Of a kind that says who reads it, whether a row is there is told to whoever is shown the
+	// row. Without exists nobody can tell one that they are not shown from one that is not there.
+	db := e.authorityReader(ctx)
+	if db == nil {
+		return nil, errNoDatabaseForCatalog
+	}
+	row, existed, err := authorityRow(ctx, db, concept.Name, id)
+	if err != nil {
+		return nil, err
+	}
+	if existed && admitRowAuthzBuiltinResult(contextWithAccountScopeMemo(contextWithRankScopeMemo(ctx, e), e), row) {
+		answer["exists"] = true
+	}
+	return preflightResultNode(actor, answer)
 }
 
 // normalizePayloadForId clones the payload and strips reserved fields to match insert() behavior.

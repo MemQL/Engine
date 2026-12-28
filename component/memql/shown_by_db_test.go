@@ -330,8 +330,23 @@ func TestAPersonAskedAboutGoesByWhatShowsTheKind(t *testing.T) {
 	} {
 		for who, want := range people {
 			assert.Equal(t, want, may(who, kind, "self"), "%s, %s: the organization's", who, kind)
-			assert.Equal(t, want, may(who, kind, ""), "%s, %s: of no account", who, kind)
+			// The rule of a book leaves one of no account to its owner and the Owner.
+			assert.Equal(t, want && !(kind == shelfBook && who == "people"), may(who, kind, ""), "%s, %s: of no account", who, kind)
 			assert.False(t, may(who, kind, "client"), "%s, %s: another account's", who, kind)
+		}
+	}
+	assert.True(t, may("keeper", shelfBook, ""), "their own, of no account")
+	// The rule sends no statement of its own: there is one for the role and one for the place
+	// and the ticks.
+	sent := &statements{}
+	s.database().AddQueryHook(sent)
+	for _, who := range []string{"primary-owner", "manager", "people", "keeper", "nothing"} {
+		for _, kind := range []string{shelfBook, shelfTill, shelfDiary, shelfVisit} {
+			for _, account := range []string{"self", ""} {
+				before := sent.n.Load()
+				may(who, kind, account)
+				assert.EqualValues(t, 2, sent.n.Load()-before, "%s, %s, %q: the statements", who, kind, account)
+			}
 		}
 	}
 	assert.True(t, may("primary-owner", shelfCard, "client"), "a kind that says nothing")
@@ -344,6 +359,54 @@ func TestAPersonAskedAboutGoesByWhatShowsTheKind(t *testing.T) {
 	blind.while.Store(false)
 	assert.Error(t, err)
 	assert.False(t, is)
+}
+
+// Whoever has no id owns nothing, a row that names no owner included.
+func TestNobodyWithoutAnIdOwnsAPersonalRow(t *testing.T) {
+	s := newShelves(t)
+	nameless := auth.ContextWithAccess(context.Background(), &auth.AccessContext{Role: auth.Role("viewer")})
+	require.True(t, goesByPlace(nameless))
+	for _, owner := range []any{"", nil, conceptIdentityUser + ":", userRef("keeper")} {
+		assert.True(t, someoneElsesPersonal(nameless, shelfDiary, map[string]any{"ownerUserId": owner}), "%v", owner)
+	}
+	assert.False(t, someoneElsesPersonal(request(s.MemQLEngine, s.cast["keeper"]), shelfDiary, map[string]any{"ownerUserId": userRef("keeper")}))
+}
+
+// previewInsert says of a kind that says who reads it that a row is there only to whoever is
+// shown the row, and says nothing where it is not or they are not.
+func TestWhatIsThereIsToldToWhoeverIsShownIt(t *testing.T) {
+	s := newShelves(t)
+	preview := func(who, kind, text string) map[string]any {
+		t.Helper()
+		answer, err := s.Execute(request(s.MemQLEngine, s.cast[who]), fmt.Sprintf(`builtin previewInsert(concept: %q, payload: {ownerUserId: %q, accountId: "self", text: %q})`, kind, userRef("keeper"), text))
+		require.NoError(t, err)
+		row := MaterializeRows(answer)[0]
+		if payload, ok := row["payload"].(map[string]any); ok {
+			row = payload
+		}
+		require.Equal(t, true, row["valid"], "%v", row)
+		return row
+	}
+	for kind, shown := range map[string][]string{
+		shelfBook: {"primary-owner", "manager", "people", "keeper"}, shelfTill: {"primary-owner", "money"}, shelfDiary: {"keeper"}, shelfVisit: {"keeper"},
+	} {
+		id, _ := preview("keeper", kind, "there")["id"].(string)
+		require.NotEmpty(t, id)
+		s.puts(t, kind, BareShortId(id), "keeper", "self")
+		for _, who := range []string{"primary-owner", "manager", "nothing", "see", "people", "money", "keeper"} {
+			there, told := preview(who, kind, "there")["exists"]
+			assert.Equal(t, slices.Contains(shown, who), told, "%s, %s", who, kind)
+			assert.Equal(t, told, there == true, "%s, %s", who, kind)
+			assert.NotContains(t, preview(who, kind, "not there"), "exists", "%s, %s", who, kind)
+		}
+	}
+	// Of a kind that says nothing everybody is told as before.
+	for _, who := range []string{"primary-owner", "nothing"} {
+		assert.Contains(t, preview(who, shelfCard, "there"), "exists", who)
+	}
+	// And so of every kind without places.
+	defer auth.SetPlacesDecide(false)()
+	assert.Contains(t, preview("nothing", shelfDiary, "not there"), "exists")
 }
 
 // An answer that is kept is given to nobody whom a permission shows other rows.

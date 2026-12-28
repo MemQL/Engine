@@ -58,7 +58,7 @@ var builtinsWithoutARight = map[string]string{
 
 	// What shows rows as any read does.
 	"common.conceptRowsSearch": "the rows that the caller reads anyway",
-	"common.previewInsert":     "whether a row is there with exactly what the caller has written, and nothing else of it",
+	"common.previewInsert":     "whether a row is there with exactly what the caller has written, and nothing else of it; of a kind that says who reads it, only to whoever is shown the row",
 
 	// What reads no row.
 	"common.concepts":             "what the program declares",

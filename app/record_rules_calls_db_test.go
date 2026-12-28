@@ -131,7 +131,7 @@ var answersOnly = []aLine{
 // group or an account that is not theirs to know of too (stranger), whom, and why.
 var asksOfAnybody = []aLine{
 	{everybody, "it looks at nothing but what the caller has written", []string{"common.contentId", "common.validate"}},
-	{everybody, "it says whether a row is there with exactly what the caller has written, and nothing else of it", []string{"common.previewInsert"}},
+	{everybody, "it says whether a row is there with exactly what the caller has written, and nothing else of it; of a kind that says who reads it, only to whoever is shown the row", []string{"common.previewInsert"}},
 	{everybody, "it compares ranks that the caller names, and reads nobody's row", []string{"rbac.governanceCanManagePrincipal", "rbac.rbacGovernPrincipal"}},
 	{"developer", "they say which apps a client has", append(updates("a client's account", "apps"), "accounts.accountAccess")},
 	{managers, "they let in whoever looks after the instance", updates("a client's account", "members")},

@@ -54,7 +54,7 @@ func (e *MemQLEngine) asToldToItsWriter(ctx context.Context, mutation MutationNo
 
 // someoneElsesPersonal reports whether a row of a personal kind names another owner than whoever
 // this context acts for, or none, where a place decides about them. Nobody writes such a row,
-// the Owner of the instance included: a write that names a new owner would show it to them.
+// the Owner of the instance included, and whoever has no id owns none: a write that names a new owner would show it to them.
 func someoneElsesPersonal(ctx context.Context, concept string, row map[string]any) bool {
 	if shown, _ := readersSaid(concept); !shown.personal || !goesByPlace(ctx) {
 		return false
@@ -64,7 +64,8 @@ func someoneElsesPersonal(ctx context.Context, concept string, row map[string]an
 		return true
 	}
 	owner, _ := row[strings.TrimSpace(decl.Owner)].(string)
-	return !slices.Contains(ownerSpellings(rowAuthzActorUserId(ctx)), owner)
+	writer := rowAuthzActorUserId(ctx)
+	return BareShortId(writer) == "" || !slices.Contains(ownerSpellings(writer), owner)
 }
 
 // hiddenFromItsWriter reports whether a kind that says who reads it does not show the writer

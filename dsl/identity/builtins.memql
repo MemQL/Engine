@@ -27,8 +27,10 @@
 /// owner and the primary owner may change it until it is placed in one, so it is
 /// not written. `owner_kept`: the row was written and still names its owner when
 /// read back, as an organization's row recorded under an account always does:
-/// the engine keeps its owner. Any other failure
-/// stops the transfer where it stands.
+/// the engine keeps its owner. `personal`, where places decide: the kind is for the
+/// owner of each row alone, so its rows stay, and one entry has their number (`count`)
+/// in place of their ids. Any other failure stops the transfer where it stands, and
+/// what moved before it is in the audit entry, whose outcome is then failure.
 ///
 /// Audited once for the whole transfer on v1:identity:auditEvent -- the
 /// DECISIONS log -- not once per row moved: the decision was taken once, by

@@ -1330,7 +1330,9 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 // come to depend on a read about its recipient.
 //
 // Where places decide, a kind that says who reads it (RegisterShownBy, RegisterPersonal) is
-// asked about every row, whatever account it records.
+// asked about every row, whatever account it records, and so is the row's own rule
+// (rowAuthzAdmits), as on a read of the person's own. That goes by what is read of the person
+// here in any case, and sends no statement of its own.
 //
 // Otherwise the person is borrowed (auth.ContextWithUserActor), as the server
 // acts in a person's name, so the stored role judges them
@@ -1381,12 +1383,15 @@ func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id 
 	if !goesByPlace(asked) && !e.humanContentOperator(asked) {
 		return true, nil
 	}
-	if _, _, err := e.contentIdentityRole(asked, person); err != nil {
+	role, _, err := e.contentIdentityRole(asked, person)
+	if err != nil {
 		return false, fmt.Errorf("client boundary: reading the role of %s: %w", person, err)
 	}
 	allowed := !client || contentRowAllowed(asked, concept, id, raw)
-	if shown, says := shownRowAllowed(asked, concept, id, raw); says {
-		allowed = allowed && shown
+	if saysWhoReads(asked, concept) {
+		// The rule asks for the role that the person has themselves: a borrowed one is no Owner's.
+		themselves := auth.ContextWithAccess(asked, &auth.AccessContext{UserId: person, Role: role})
+		allowed = allowed && rowAuthzAdmits(contextWithRankScopeMemo(themselves, e), concept, id, raw) == rowAuthzAdmit
 	}
 	if err := failures.Err(); err != nil {
 		return false, fmt.Errorf("client boundary: reading where %s is placed: %w", person, err)
