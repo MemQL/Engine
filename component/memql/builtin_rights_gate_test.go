@@ -63,7 +63,7 @@ var builtinsWithoutARight = map[string]string{
 	// What reads no row.
 	"common.concepts":             "what the program declares",
 	"common.contentId":            "worked out of what the caller has written",
-	"common.databaseHealthCheck":  "whether the database answers, and the text of the error where it does not",
+	"common.databaseHealthCheck":  "whether the database answers, and how fast",
 	"common.databaseStats":        "how many connections to the database are open",
 	"common.dateKeyInTimezone":    "a date",
 	"common.functions":            "what the program declares",

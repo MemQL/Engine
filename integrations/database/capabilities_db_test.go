@@ -1,9 +1,13 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -92,8 +96,8 @@ func TestHealthCheckAnswersHealthyWhenThePingSucceeds(t *testing.T) {
 }
 
 // A ping that fails is an ANSWER, not an error: the status is unhealthy and
-// the error is the ping's own.
-func TestHealthCheckAnswersUnhealthyWithThePingsError(t *testing.T) {
+// the error is said in plain words.
+func TestHealthCheckAnswersUnhealthyInPlainWords(t *testing.T) {
 	db := closedDB(t)
 	pingErr := db.PingContext(context.Background())
 	require.Error(t, pingErr)
@@ -102,7 +106,36 @@ func TestHealthCheckAnswersUnhealthyWithThePingsError(t *testing.T) {
 	_, payload := onePayload(t, nodes, err)
 
 	require.Equal(t, "unhealthy", payload["status"])
-	require.Equal(t, pingErr.Error(), payload["error"])
+	require.Equal(t, "The database did not answer.", payload["error"])
+}
+
+// unreachable is a database that refuses every connection with this error.
+type unreachable struct{ err error }
+
+func (u unreachable) Connect(context.Context) (driver.Conn, error) { return nil, u.err }
+func (unreachable) Driver() driver.Driver                          { return nil }
+
+// The answer has nothing of the error's text, and the node's log has all of it.
+func TestWhyThePingFailedIsForTheLogAlone(t *testing.T) {
+	why := errors.New(`dial tcp db.example.test:5432: password authentication failed for user "keeper", database "ledger"`)
+	db := bun.NewDB(sql.OpenDB(unreachable{why}), pgdialect.New())
+	t.Cleanup(func() { _ = db.Close() })
+	var log bytes.Buffer
+	d := handleOf(db)
+	d.Logger = slog.New(slog.NewJSONHandler(&log, nil))
+
+	nodes, err := d.handleHealthCheck(context.Background(), nil, 0)
+	node, payload := onePayload(t, nodes, err)
+	require.Equal(t, "unhealthy", payload["status"])
+	require.Equal(t, "The database did not answer.", payload["error"])
+	require.Len(t, payload, 4, "status, responseMs, error and checkedAt")
+	for _, detail := range []string{"db.example.test", "5432", "keeper", "ledger"} {
+		require.NotContains(t, string(node.Payload), detail)
+	}
+
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(log.Bytes(), &line), "one line")
+	require.Equal(t, why.Error(), line["error"])
 }
 
 // stats answers the pool's counters as database/sql reports them. The pool is

@@ -7,6 +7,8 @@ import "github.com/MemQL/Engine/component/memql"
 // binaries that don't query a lot still need healthCheck/stats).
 func init() {
 	memql.RegisterPlugin("database", func(pctx memql.PluginContext) (memql.IntegrationProvider, error) {
-		return NewDatabaseIntegration(pctx.BunDB), nil
+		d := NewDatabaseIntegration(pctx.BunDB)
+		d.Logger = pctx.Logger
+		return d, nil
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -18,6 +19,8 @@ import (
 // DatabaseIntegration exposes database management operations as DSL-callable capabilities.
 type DatabaseIntegration struct {
 	dbGetter func() *bun.DB
+	// Logger is the node's log, and slog.Default() where it is nil.
+	Logger *slog.Logger
 }
 
 // NewDatabaseIntegration creates a database integration.
@@ -49,6 +52,9 @@ func (d *DatabaseIntegration) Capabilities() []memql.IntegrationCapability {
 	}
 }
 
+// handleHealthCheck answers whether the database does. The builtin asks for no right, and the
+// text of a failed ping can name the host, the user and the database: it goes to the node's log,
+// and the answer has plain words.
 func (d *DatabaseIntegration) handleHealthCheck(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	db := d.dbGetter()
 	if db == nil {
@@ -63,7 +69,12 @@ func (d *DatabaseIntegration) handleHealthCheck(ctx context.Context, _ map[strin
 	errMsg := ""
 	if err != nil {
 		status = "unhealthy"
-		errMsg = err.Error()
+		errMsg = "The database did not answer."
+		logger := d.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.WarnContext(ctx, "database health check: the database did not answer", slog.String("error", err.Error()))
 	}
 
 	payloadBytes, _ := json.Marshal(map[string]any{
