@@ -55,6 +55,7 @@ func (a *App) transportBase() {
 			Engine:         a.engine,
 			AccessRequests: store,
 			Approvals:      store,
+			Letters:        store,
 			Holders:        store,
 			InvitationPage: invitationPage,
 			// The two-sink logger the sign-in node builds for its own audit
@@ -73,10 +74,10 @@ func (a *App) transportBase() {
 			// The registration policy an invitation has to honour, resolved
 			// per call for the same reason.
 			RegistrationPolicy: a.registrationPolicy,
-			// No invitation email: the engine keeps no mail sender yet. An
-			// issued invitation records that no send was attempted, and its
-			// link is returned to the caller, or left for the person who
-			// approved it where the caller must not have it (InvitePerson).
+			// This node sends no email itself. The link of an invitation is
+			// returned to the caller. Where the caller must not have it
+			// (InvitePerson), it is left for the person who approved it, and
+			// for the sign-in node, which emails it (sendInvitationLetters).
 		})
 		if err != nil {
 			a.fatal("identity admin: build failed", "error", err)

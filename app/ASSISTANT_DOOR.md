@@ -304,7 +304,8 @@ or an input says can set it.
 `personInvite` invites somebody into the account of the connection. Its answer says who
 has the link and never has it: `given` is `page` when the person finds it on the page
 where they approved, and `email` when it was sent to the address. So say in your own page
-where the link is. It takes an approval whose `Says` or `Details` have the whole address
+where the link is. With `page` a sign-in node that sends email also mails it, right after
+the answer: `deliveryState` of the invitation is `sent` once it has. It takes an approval whose `Says` or `Details` have the whole address
 and the role (`member`) in them, each as one word, and refuses any other. It compares
 nothing else, such as the group, with what the person read: that your app runs what they
 approved is for its digest to hold. It uses the approval up, so one touch invites one

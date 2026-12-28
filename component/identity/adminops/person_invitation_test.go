@@ -33,6 +33,9 @@ type approvalRows struct {
 	leaveErr error
 	left     *identity.ApprovalLink
 	leftWith string // the row it was left for
+
+	letter    *identity.InvitationLetter // what the sign-in node is to email
+	letterErr error
 }
 
 func (a *approvalRows) LookupApprovalRequestById(_ context.Context, id string) (*identity.ApprovalRequestRow, error) {
@@ -58,6 +61,14 @@ func (a *approvalRows) LeaveApprovalLink(_ context.Context, request *identity.Ap
 		return a.leaveErr
 	}
 	a.left, a.leftWith = &link, request.ID
+	return nil
+}
+
+func (a *approvalRows) LeaveInvitationLetter(_ context.Context, _ *identity.ApprovalRequestRow, letter identity.InvitationLetter) error {
+	if a.letterErr != nil {
+		return a.letterErr
+	}
+	a.letter = &letter
 	return nil
 }
 
@@ -99,7 +110,7 @@ func invitingNode(t *testing.T, eng *rosterEngine, says string) (*Service, *appr
 	t.Helper()
 	svc, audit, _ := newAccountRoleService(t, eng)
 	rows := &approvalRows{row: approvedFor(says)}
-	svc.SendInvitationEmail, svc.Approvals, svc.Holders, svc.InvitationPage = nil, rows, &addresses{}, true
+	svc.SendInvitationEmail, svc.Approvals, svc.Letters, svc.Holders, svc.InvitationPage = nil, rows, rows, &addresses{}, true
 	return svc, rows, audit
 }
 
@@ -791,5 +802,29 @@ func TestCallingOffGoesOnWhileTheAccountChanges(t *testing.T) {
 		require.Equal(t, min(busy+1, 3), account.tried)
 		require.Empty(t, res.Reason)
 		require.Len(t, audit.events, 1)
+	}
+}
+
+// THE LETTER FOR THE SIGN-IN NODE HAS THE LINK OF THE PAGE. Without it the invitation is as
+// good: the person who approved it has the link.
+func TestAnInvitationThroughAnAssistantIsLeftToBeEmailed(t *testing.T) {
+	for name, fails := range map[string]error{"left": nil, "not left": errors.New("no database")} {
+		t.Run(name, func(t *testing.T) {
+			eng := &rosterEngine{roster: selfRoster("owner"), groups: accountRoleGroups()}
+			svc, rows, _ := invitingNode(t, eng, inviteKit)
+			rows.letterErr = fails
+			res := svc.InvitePerson(throughAssistant(auth.RoleOwner, "self", "q1"), kit)
+			require.True(t, res.OK, "%+v", res)
+			require.Equal(t, "page", res.InvitationGiven)
+			require.NotNil(t, rows.left)
+			if fails != nil {
+				require.Nil(t, rows.letter)
+				return
+			}
+			require.NotNil(t, rows.letter)
+			require.Equal(t, *rows.left, rows.letter.ApprovalLink)
+			require.Equal(t, "member", rows.letter.Role)
+			require.Equal(t, res.InvitationID, rows.letter.Invitation)
+		})
 	}
 }

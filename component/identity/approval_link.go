@@ -42,6 +42,9 @@ type ApprovalLink struct {
 type sealedLink struct {
 	Request string `json:"request"`
 	ApprovalLink
+	// Invitation and Role are on a letter alone (InvitationLetter).
+	Invitation string `json:"invitation,omitempty"`
+	Role       string `json:"role,omitempty"`
 }
 
 // UseApprovalRequest marks an approval that was given out as used by the change that
@@ -66,11 +69,16 @@ func (s *Store) CanLeaveApprovalLink() error {
 
 // LeaveApprovalLink leaves a link for whoever approved a request. A request has one.
 func (s *Store) LeaveApprovalLink(ctx context.Context, request *ApprovalRequestRow, link ApprovalLink) error {
+	return s.leaveLink(ctx, request, sealedLink{Request: memqlengine.BareShortId(request.ID), ApprovalLink: link})
+}
+
+// leaveLink seals a link into the row that its Request names, for as long as the request serves.
+func (s *Store) leaveLink(ctx context.Context, request *ApprovalRequestRow, link sealedLink) error {
 	if s == nil || s.Engine == nil {
 		return errNoEngine
 	}
-	id := memqlengine.BareShortId(request.ID)
-	open, err := json.Marshal(sealedLink{Request: id, ApprovalLink: link})
+	id := link.Request
+	open, err := json.Marshal(link)
 	if err != nil {
 		return errors.New("identity.store: leave approval link: it cannot be encoded")
 	}
@@ -103,10 +111,17 @@ const takeApprovalLink = `DELETE FROM "MemoryNodes" WHERE concept = $1 AND id IN
 // deleted it. A node that cannot open it, because it has another key, leaves it to one
 // that can. Who may read it, and until when, is for the caller to have asked.
 func (s *Store) TakeApprovalLink(ctx context.Context, request *ApprovalRequestRow) (*ApprovalLink, error) {
+	link, err := s.takeLink(ctx, memqlengine.BareShortId(request.ID))
+	if link == nil {
+		return nil, err
+	}
+	return &link.ApprovalLink, nil
+}
+
+func (s *Store) takeLink(ctx context.Context, id string) (*sealedLink, error) {
 	if s == nil || s.DirectDB == nil || s.DirectDB() == nil {
 		return nil, errors.New("identity.store: read approval link: no database handle")
 	}
-	id := memqlengine.BareShortId(request.ID)
 	var sealed string
 	err := s.DirectDB().QueryRowContext(ctx, readApprovalLink, approvalLinkConcept, id, approvalLinkConcept+":"+id).Scan(&sealed)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -130,7 +145,7 @@ func (s *Store) TakeApprovalLink(ctx context.Context, request *ApprovalRequestRo
 	if deleted, err := taken.RowsAffected(); err != nil || deleted == 0 {
 		return nil, err
 	}
-	return &link.ApprovalLink, nil
+	return &link, nil
 }
 
 // staged-data: MUST-NOT-GATE -- for readApprovalLink's reason.

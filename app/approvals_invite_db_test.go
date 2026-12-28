@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -121,6 +122,20 @@ func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
 	passkey, handle := bringIn(t, ctx, owner, instance.signInHTTP, client.CreateUserArgs{
 		UserId: "grace", DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "admin",
 	})
+	// A sign-in node of the same instance that sends email, as a hosted one does.
+	t.Setenv("MEMQL_DEPLOY_PROVIDER", "kubernetes")
+	t.Setenv("MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS", nodesShellOrigin)
+	withoutClaimMailbox(t)
+	signInSender(t, "invitationMailer")
+	nodeEnv(t, "identity", loopbackAddress(t))
+	t.Setenv("MEMQL_NODE_ID", "mails")
+	// What a person may do is read through the node of this process that started last.
+	_, mailsLog := startNodeLogging(t, ctx, "mailing sign-in", func(logger *slog.Logger, version string, overrides Overrides) *App {
+		a := buildSignInNode(logger, version, overrides)
+		a.BunDB().AddQueryHook(unread)
+		return a
+	})
+	instance.logs = append(instance.logs, mailsLog)
 	world := outside{"identity.test": instance.signInHTTP, "api.test": instance.apiHTTP}
 	grace := &person{handle: handle, passkeys: map[string]*nodesPasskey{nodesIdentityOrigin: passkey}, outside: world}
 	assistant := grace.connects(t, helperDoor)
@@ -212,6 +227,22 @@ func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
 	require.Equal(t, "kit@example.test", link.For)
 	require.Equal(t, made.Rows[0]["expires"], link.Until.UTC().Format(time.RFC3339))
 	require.Nil(t, reads(asked, key), "it is read once")
+
+	// Whom it is for gets the same link by email, whether or not the page is still open, and
+	// the invitation says so.
+	select {
+	case mailed := <-mailedInvitations:
+		require.Equal(t, "kit@example.test", mailed.To)
+		require.Equal(t, "a member", mailed.Role)
+		require.Equal(t, link.URL, mailed.Link)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the invitation was not emailed")
+	}
+	require.Eventually(t, func() bool {
+		var state string
+		err := instance.api.BunDB().NewRaw(`SELECT payload->>'deliveryState' FROM "MemoryNodes" WHERE concept = 'v1:identity:invitation' ORDER BY "createdAt" DESC LIMIT 1`).Scan(ctx, &state)
+		return err == nil && state == "sent"
+	}, 20*time.Second, 100*time.Millisecond, "the invitation does not say that it was emailed")
 
 	// Its code is the one of the invitation, as the sign-in node finds it.
 	at, err := url.Parse(link.URL)

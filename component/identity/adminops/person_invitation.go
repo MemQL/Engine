@@ -8,8 +8,9 @@ package adminops
 // other. This one adds who may ask, and where the link goes. An invitation's link lets its
 // holder in, and here no answer ever has it. It goes to whom it is for by email. Where that
 // is not possible, the person who approved the invitation gets it on the page where they
-// touched their passkey, to pass on (component/identity/approval_link.go). An invitation
-// whose link nobody would get is not made.
+// touched their passkey, to pass on (component/identity/approval_link.go), and the sign-in
+// node sends it as well where it sends email (component/identity/invitation_letter.go). An
+// invitation whose link nobody would get is not made.
 
 import (
 	"context"
@@ -32,6 +33,12 @@ type ApprovalStore interface {
 	UseApprovalRequest(ctx context.Context, read *identity.ApprovalRequestRow, now time.Time) error
 	CanLeaveApprovalLink() error
 	LeaveApprovalLink(ctx context.Context, request *identity.ApprovalRequestRow, link identity.ApprovalLink) error
+}
+
+// InvitationLetters takes the letter of an invitation for the sign-in node, which emails it:
+// production wires an *identity.Store.
+type InvitationLetters interface {
+	LeaveInvitationLetter(ctx context.Context, request *identity.ApprovalRequestRow, letter identity.InvitationLetter) error
 }
 
 // AddressHolders is what an invitation needs of the people of the instance: production

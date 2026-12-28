@@ -134,9 +134,8 @@ func (a *App) integrationsIdentity() {
 
 	invitations := os.Getenv("MEMQL_IDENTITY_FIRST_OWNER")
 	// Only the named mail adapter is initialized here. Identity never runs
-	// application routes or the general app background services. Writing owner
-	// invitations is an adapter's choice, asked about only where they are on,
-	// and so are other letters to an owner, which every instance has.
+	// application routes or the general app background services. Writing
+	// invitations is an adapter's choice, and so are other letters to an owner.
 	var send magiclink.Delivery
 	var invite magiclink.OwnerInvitationDelivery
 	var letters magiclink.OwnerLetterDelivery
@@ -152,7 +151,7 @@ func (a *App) integrationsIdentity() {
 		send, err = adapter.BrowserSignInDelivery(w)
 		if inviter, ok := provider.(interface {
 			OwnerInvitationDelivery(*Wiring) (magiclink.OwnerInvitationDelivery, error)
-		}); ok && err == nil && invitations != "" {
+		}); ok && err == nil {
 			invite, err = inviter.OwnerInvitationDelivery(w)
 		}
 		if writer, ok := provider.(interface {
@@ -400,6 +399,9 @@ func (a *App) integrationsIdentity() {
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
 	go a.sweepApprovalLinks(context.Background(), store)
+	if send := magiclink.InvitationLetters(cfg, signIn, invite); send != nil {
+		go a.sendInvitationLetters(context.Background(), store, send)
+	}
 }
 
 // accountChoices is the engine's list of a person's accounts, as an assistant's

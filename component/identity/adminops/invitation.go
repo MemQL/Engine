@@ -470,6 +470,15 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			slog.String("deliveryState", deliveryState),
 			slog.String("error", err.Error()))
 	}
+	if given == givenOnPage && s.Letters != nil {
+		// After the verdict above, which the sign-in node replaces when the letter has gone.
+		letter := identity.InvitationLetter{ApprovalLink: identity.ApprovalLink{URL: link, For: email, Until: expiresAt},
+			Invitation: invitationID, Role: string(named.accountRole)}
+		if err := s.Letters.LeaveInvitationLetter(ctx, in.handover.approval, letter); err != nil && s.Logger != nil {
+			s.Logger.Warn("identity admin: the invitation is on the page of its approval, and is not emailed",
+				slog.String("invitationId", invitationID), slog.String("error", err.Error()))
+		}
+	}
 
 	message := "Invitation issued. Copy the link now -- it is not shown again."
 	if mode == string(identity.RegistrationModeOpen) {

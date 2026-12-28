@@ -534,6 +534,13 @@ few seconds while the change may still run. Then it shows the link once, with a 
 button, whom to send it to and until when it works. When no link comes, the page stays
 what it was: "Approved. Go back to the page you came from, which finishes it."
 
+Whom an invitation is for gets its link by email too, where the instance emails sign-in
+links. The API node sends no email, so it leaves a sealed letter in a second row beside
+the one for the page (`invitation_letter.go`), and a sign-in node takes it within seconds,
+page open or not. It sends a letter once, unless the invitation was called off, and writes
+`sent` on the invitation (`deliveryState`). When the email does not go, the invitation says
+`page`: the person has the link and passes it on.
+
 - Only the browser of the touch can read it. The address of the page is not enough, and
   neither is the row. Without the right key the answer is `approval_ended`, as for a
   request that is over, so nobody learns whether there is a link.
@@ -735,7 +742,8 @@ is one letter that is written with other characters, such as an accent apart.
   old ones: `app/approvals_flow_db_test.go`. The number of a device:
   `http/approval_number_test.go`. The link: `http/approval_link_test.go` and
   `approval_link_db_test.go`, and the whole way of one, from the assistant to the page:
-  `app/approvals_invite_db_test.go`.
+  `app/approvals_invite_db_test.go`, with the email. The email alone:
+  `invitation_letter_db_test.go` and `magiclink/invitation_letter_test.go`.
 - The page of an invitation: `web/invitation_test.go` and `web/static_test.go`. What it
   asks the node for: `http/invitation_test.go`. Its rules, over a database:
   `invitation/page_db_test.go`. The whole way, until the person has signed in:

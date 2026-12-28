@@ -228,6 +228,10 @@ type Service struct {
 	// Approvals is what people approved for their assistants, for InvitePerson. Without it no
 	// assistant invites anybody.
 	Approvals ApprovalStore
+
+	// Letters has an invitation emailed whose link is on the page of its approval. Nil: it is
+	// there alone.
+	Letters InvitationLetters
 	// Holders says who has an address on the instance already, for InvitePerson. Without it
 	// nobody is invited: they might not be able to accept.
 	Holders AddressHolders

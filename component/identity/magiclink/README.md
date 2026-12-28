@@ -29,6 +29,10 @@ invitations on or off. An adapter takes them with `OwnerLetterDelivery`: a
 sender, a recipient, a subject and a text without a private link. An instance
 that has no mailbox and no such adapter sends none.
 
+Whoever is invited as a developer, an admin, a member or a viewer gets the link the way of
+the owner invitations, with those on or off (`InvitationLetters`). The claim mailbox sends
+none of these.
+
 ## Opening the link in another browser
 
 After applying the email transfer migration, discovery can also report `transfer` and the presence of a local pending cookie. This says nothing about delivery or account eligibility. When the mailbox opens elsewhere, the user can explicitly ask for a code. A POST to `/auth/email/generate` with the link token gives that browser an eight-digit code for up to five minutes, bounded by the original link lifetime. It grants no session. Never forward a code or enter one on behalf of someone else.
