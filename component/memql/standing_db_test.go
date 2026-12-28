@@ -451,8 +451,8 @@ func TestTheRanksOfThePlacesAreTheirOwn(t *testing.T) {
 	owner, manager, member := signedInOn(t, e, "primary-owner"), signedInOn(t, e, "stranger"), signedInOn(t, e, "member")
 
 	for floor, admits := range map[string][3]bool{
-		"viewer": {true, true, true}, "member": {true, true, true}, "clerk": {true, true, false}, "manager": {true, true, false},
-		"admin": {true, true, false}, "developer": {true, false, false}, "owner": {true, false, false},
+		"viewer": {true, true, true}, "user": {true, true, true}, "member": {}, "clerk": {}, "manager": {},
+		"admin": {true, true, false}, "developer": {true, true, false}, "owner": {true, false, false},
 	} {
 		for i, signIn := range []context.Context{owner, manager, member} {
 			ctx := request(e, signIn)

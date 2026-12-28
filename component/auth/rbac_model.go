@@ -60,6 +60,17 @@ func roleStanding(r Role) (rank int, known bool) {
 	if PlacesDecide() {
 		return standingByPlace(r)
 	}
+	return standingByRole(r)
+}
+
+// RankByRole is how high a role stands by its own rank, whether places decide or not. It
+// is for the checks of what a tree says, which compare the words in it.
+func RankByRole(role Role) int {
+	rank, _ := standingByRole(role)
+	return rank
+}
+
+func standingByRole(r Role) (rank int, known bool) {
 	if rank, known, answered := catalogRank(string(r)); answered {
 		return rank, known
 	}

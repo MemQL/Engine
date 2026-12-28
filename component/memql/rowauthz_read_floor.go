@@ -123,7 +123,7 @@ func (e *MemQLEngine) readFloorAdmits(ctx context.Context, floor string) bool {
 	if auth.RoleAccountScope(ac.Role) != "" {
 		return false
 	}
-	ladder := e.rankLadder(ctx)
+	ladder := e.rankLadder(ctx).askedBy(ac)
 	return rankFloorAdmits(ladder, floor, ladder.callerRank(ac))
 }
 

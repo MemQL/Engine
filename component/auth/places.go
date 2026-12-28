@@ -223,9 +223,10 @@ func InstalledStandingSource() StandingSource {
 
 // KeepStanding is a person's standing with what the call says of it: read once in a
 // request, whichever way their id is spelled, and with the badge of whoever acts, if it is
-// their own. A read that failed is kept as well, and nobody holds anything by it. An
-// installed source answers through it, and reads the person by the id that read is given:
-// the bare one. An id of another kind stays whole there, and is nobody's.
+// their own, or began the work that is done in their name. A read that failed is kept as
+// well, and nobody holds anything by it. An installed source answers through it, and reads
+// the person by the id that read is given: the bare one. An id of another kind stays whole
+// there, and is nobody's.
 func KeepStanding(ctx context.Context, userID string, read func(person string) (Standing, error)) (Standing, error) {
 	person := bareUserId(userID)
 	var standing Standing
@@ -241,36 +242,114 @@ func KeepStanding(ctx context.Context, userID string, read func(person string) (
 		return Standing{}, err
 	}
 	ac, _ := AccessFromContext(ctx)
-	standing.Badge = ac != nil && ac.badgeCredential && bareUserId(ac.UserId) == person
+	standing.Badge = ac != nil && person != "" && bareUserId(ac.UserId) == person && (ac.badgeCredential || badgeBeganFor(ctx) == person)
 	return standing, nil
 }
 
 type admittedActionKey struct{}
 
-type admittedAction struct{ person, app string }
+type admittedAction struct {
+	person, app string
+	over        *atomic.Bool // the action has ended (EndAdmittedAction)
+}
 
 // ContextWithAdmittedAction marks the call of an action that the engine has just let a
 // person do, by the right it asked for. Inside it they write data, as far as the rules of
 // the rows let them. Only component/memql sets it.
 //
 // The mark is of the innermost gate. A read, a right that no permission opens and an
-// action of nobody's leave none, and end the one that was there.
+// action of nobody's leave none, and end the one that was there. Whoever sets it ends it
+// with the action (EndAdmittedAction).
 func ContextWithAdmittedAction(ctx context.Context, userID, verb, resource string) context.Context {
 	var mark admittedAction
 	if app, _, ok := PermissionThatOpens(verb, resource); ok && verb != VerbRead {
-		mark = admittedAction{person: bareUserId(userID), app: app}
+		mark = admittedAction{person: bareUserId(userID), app: app, over: new(atomic.Bool)}
 	}
 	return context.WithValue(ctx, admittedActionKey{}, mark)
+}
+
+// EndAdmittedAction ends the action that ctx was marked with, for everything that still has
+// the context or one made from it: what an action started and did not wait for goes on
+// without its right to write.
+func EndAdmittedAction(ctx context.Context) {
+	if mark, _ := ctx.Value(admittedActionKey{}).(admittedAction); mark.over != nil {
+		mark.over.Store(true)
+	}
+}
+
+// withoutAdmittedAction is ctx outside of every action, for work that is taken up later.
+func withoutAdmittedAction(ctx context.Context) context.Context {
+	return context.WithValue(ctx, admittedActionKey{}, admittedAction{})
 }
 
 // AdmittedAction is the app of the action that the person is in, by either spelling of
 // their id.
 func AdmittedAction(ctx context.Context, userID string) (app string, ok bool) {
 	mark, _ := ctx.Value(admittedActionKey{}).(admittedAction)
-	if mark.person == "" || mark.person != bareUserId(userID) {
+	if mark.person == "" || mark.person != bareUserId(userID) || mark.over.Load() {
 		return "", false
 	}
 	return mark.app, true
+}
+
+// begunWithBadgeKey says on work that goes on with another actor than the call behind it
+// whose badge that call came with.
+type begunWithBadgeKey struct{}
+
+func badgeBeganFor(ctx context.Context) string {
+	person, _ := ctx.Value(begunWithBadgeKey{}).(string)
+	return person
+}
+
+// keepingTheBadge is ctx with a note of the badge that the call on it came with, for a
+// context on which somebody else is about to act or the same person without it. Every actor
+// is put on a context through it (ContextWithAccess), so the note lasts through any number of them.
+func keepingTheBadge(ctx context.Context) context.Context {
+	if ac, _ := AccessFromContext(ctx); PlacesDecide() && ac != nil && ac.badgeCredential {
+		return context.WithValue(ctx, begunWithBadgeKey{}, bareUserId(ac.UserId))
+	}
+	return ctx
+}
+
+// WritesOutsideActions reports whether the subject writes data without being in an action:
+// the Owner, and work that the server does in the name of somebody on the team, unless a
+// badge began it. It is about a subject that goes by a place.
+func WritesOutsideActions(ctx context.Context, subject Subject) bool {
+	return writesOutsideActions(ctx, subject, readStanding(ctx, subject.UserId))
+}
+
+// HasAPlace reports whether somebody is on the team. Nobody is whose place could not be read.
+func HasAPlace(ctx context.Context, subject Subject) bool {
+	return readStanding(ctx, subject.UserId).Place.onTheTeam()
+}
+
+func writesOutsideActions(ctx context.Context, subject Subject, standing Standing) bool {
+	if ac, _ := AccessFromContext(ctx); ac != nil && bareUserId(ac.UserId) == bareUserId(subject.UserId) &&
+		(ac.badgeCredential || badgeBeganFor(ctx) != "") {
+		return false
+	}
+	return standing.Holds(VerbCreate, ResourceData) ||
+		standing.Place.onTheTeam() && (subject.Unranked || restoredWorkOf(ctx, subject.UserId))
+}
+
+// FloorRank is the rank that a definition asks for with a word (@requiresRank, rankFloor,
+// unowned). Where places decide, "admin" and "developer" ask for the Owner or a Manager,
+// "owner" for the Owner, and "user" and "viewer" for anybody on the team. Any other word
+// ranks 0, which nobody is let through by.
+func FloorRank(word string) int {
+	if !PlacesDecide() {
+		return RoleRank(Role(word))
+	}
+	switch Role(word) {
+	case RoleOwner:
+		return RoleRank(RoleOwner)
+	case RoleAdmin, RoleDeveloper:
+		return RoleRank(RoleManager)
+	case seedSlugUser, seedSlugViewer:
+		return RoleRank(RoleMember)
+	default:
+		return rankUnknown
+	}
 }
 
 // Where places decide, a Decision comes from a place or from a permission. SourceId is
@@ -298,13 +377,13 @@ func (s Subject) isAPerson() bool {
 func decideByPlace(ctx context.Context, subject Subject) func(verb, resource string) Decision {
 	standing := readStanding(ctx, subject.UserId)
 	_, inAction := AdmittedAction(ctx, subject.UserId)
-	mayWrite := standing.Place.onTheTeam() && (inAction || subject.Unranked || restoredWorkOf(ctx, subject.UserId))
+	mayWrite := inAction && standing.Place.onTheTeam() || writesOutsideActions(ctx, subject, standing)
 	return func(verb, resource string) Decision {
 		d := Decision{Verb: verb, Resource: resource, Held: standing.Holds(verb, resource), Source: SourcePlace, SourceId: string(standing.Place)}
 		if app, p, ok := PermissionThatOpens(verb, resource); ok {
 			d.Source, d.SourceId = SourcePermission, app+"/"+p.ID
 		} else if resource == ResourceData && (verb == VerbCreate || verb == VerbUpdate || verb == VerbDelete) {
-			d.Held = d.Held || mayWrite
+			d.Held = mayWrite
 		}
 		return d
 	}

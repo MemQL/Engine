@@ -154,7 +154,7 @@ func ContextWithPersistedOwner(ctx context.Context, ownerUserId string, grant ma
 	// Every context this function hands back carries the mark, whatever grant
 	// it was restored from: the assertion alone cannot tell it from a person's
 	// own forwarded session.
-	bound = context.WithValue(bound, restoredWorkKey{}, true)
+	bound = withoutAdmittedAction(context.WithValue(bound, restoredWorkKey{}, true))
 	if class == ForwardedClassBadge {
 		return bound, nil
 	}

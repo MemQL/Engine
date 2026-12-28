@@ -127,6 +127,13 @@ func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Fun
 	if auth.CapableFor(ctx, subject, required.Verb, required.Resource) {
 		return nil
 	}
+	// Where places decide, nobody but the Owner has a right to write data that is open to
+	// every call. A construct that asks for the one to create it is there for whoever has a
+	// place, and leaves the rest to the rule of the row: somebody's own access tokens are
+	// everybody's. It lends nothing (insideAction), so it writes no more than that rule lets it.
+	if required.Verb == auth.VerbCreate && required.Resource == auth.ResourceData && subject.GoesByPlace() && auth.HasAPlace(ctx, subject) {
+		return nil
+	}
 	// The refusal names the requirement and the caller's own role, because the
 	// person reading it is usually an operator wondering why a screen is empty.
 	// It does NOT name who could do it: that is a directory disclosure on a
@@ -180,18 +187,23 @@ func (e *MemQLEngine) refusePlanBelowRequiredCapability(ctx context.Context, pla
 //
 // @serverOnly is judged here too: this is the one seam every builtin execution
 // crosses, including a top-level call parsed without the function validator.
-func (e *MemQLEngine) refuseBuiltinBelowRequiredCapability(ctx context.Context, expr *BuiltinFunctionExpression) error {
+//
+// It answers the construct that it judged, whose right the call then runs with (insideAction).
+func (e *MemQLEngine) refuseBuiltinBelowRequiredCapability(ctx context.Context, expr *BuiltinFunctionExpression) (*Function, error) {
 	if expr == nil {
-		return fmt.Errorf("builtin call is nil")
+		return nil, fmt.Errorf("builtin call is nil")
 	}
 	fn, key, err := e.resolveBuiltinConstruct(expr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if fn.ServerOnly && !auth.OriginFromContext(ctx).IsInternal() {
-		return fmt.Errorf("function %q is server-only and cannot be called by a client", key)
+		return nil, fmt.Errorf("function %q is server-only and cannot be called by a client", key)
 	}
-	return e.refuseBelowRequiredCapability(ctx, fn, key, expr.Args)
+	if err := e.refuseBelowRequiredCapability(ctx, fn, key, expr.Args); err != nil {
+		return nil, err
+	}
+	return fn, nil
 }
 
 // resolveBuiltinConstruct answers the one construct a builtin call runs, and

@@ -183,6 +183,12 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	if existed {
 		verb = auth.VerbUpdate
 	}
+	if auth.PlacesDecide() {
+		// A place or a tick that could not be read refuses, and is said to be that.
+		if err := e.refuseOutsideOfApp(ctx, account, verb, organizationApp(concept)); err != nil {
+			return err
+		}
+	}
 	readable := e.OrganizationCapable(ctx, account, auth.VerbRead, auth.ResourceData)
 	if !readable || !e.OrganizationCapable(ctx, account, verb, auth.ResourceData) {
 		// A VIEWER IS TOLD SO. A judged person's data verbs in a
@@ -227,6 +233,22 @@ func (e *MemQLEngine) validateOrganizationOwnership(ctx context.Context, concept
 	}
 	payload["accountId"] = conceptAccountsAccount + ":" + BareShortId(account)
 	return e.validateOrganizationReferences(ctx, concept, payload, account)
+}
+
+// refuseOutsideOfApp refuses somebody who goes by their place to write a row of an app in this
+// account: without the right to write data there, and in an action of another app.
+func (e *MemQLEngine) refuseOutsideOfApp(ctx context.Context, account, verb, resource string) error {
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	may := !goesByPlace(asking) || e.OrganizationCapable(asking, account, verb, auth.ResourceData) && writesInApp(asking, resource)
+	unread := failures.Err()
+	auth.NoteReadFailure(ctx, unread)
+	switch {
+	case may:
+		return nil
+	case unread != nil:
+		return unreadRefusal(ctx, "organization_unavailable", "what you may do in this organization", unread)
+	}
+	return fmt.Errorf("organization_forbidden: this change belongs to an action of the app, or to the Owner")
 }
 
 // Related organization-owned records must agree even for an operator who may
@@ -336,7 +358,9 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 			return refused
 		}
 		subject.Role = role
-		subject.Unranked = false
+		// What the server does in a person's name writes their data where places decide
+		// (auth.WritesOutsideActions), so there the subject still says that it is that.
+		subject.Unranked = auth.PlacesDecide()
 	}
 	if resource == auth.ResourceData && strings.TrimSpace(account) == "" && auth.RoleAccountScope(subject.Role) != "" {
 		// An organization role lending its data verbs to data no
@@ -374,7 +398,12 @@ func (e *MemQLEngine) organizationCapabilityDecision(ctx context.Context, accoun
 		subject.Role = auth.RoleReader
 		d.Held = auth.CapableFor(ctx, subject, verb, resource)
 	}
-	return e.accountHierarchyDecision(ctx, account, subject, d)
+	decided := e.accountHierarchyDecision(ctx, account, subject, d)
+	if resource == auth.ResourceData && verb != auth.VerbRead && subject.GoesByPlace() {
+		// A role in an account takes this right away, and gives it to nobody.
+		decided.Held = decided.Held && d.Held
+	}
+	return decided
 }
 
 func organizationReadAllowsRow(ctx context.Context, account, resource string) bool {

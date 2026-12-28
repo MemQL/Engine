@@ -539,3 +539,81 @@ func TestWithTheSwitchOffNothingIsAsked(t *testing.T) {
 		t.Errorf("the source was asked %d times", src.asked)
 	}
 }
+
+func TestAWordForAFloorIsAPlace(t *testing.T) {
+	words := []string{"admin", "developer", "owner", "user", "viewer", "writer", "reader", "manager", "member", "clerk", ""}
+	withPlaces(t, true, &standings{})
+	want := map[string]int{"admin": 200, "developer": 200, "owner": 400, "user": 50, "viewer": 50}
+	for _, word := range words {
+		if got := FloorRank(word); got != want[word] {
+			t.Errorf("%q asks for %d, want %d", word, got, want[word])
+		}
+	}
+	defer SetPlacesDecide(false)()
+	for _, word := range words {
+		if got, want := FloorRank(word), RoleRank(Role(word)); got != want {
+			t.Errorf("%q without places asks for %d, want %d", word, got, want)
+		}
+	}
+}
+
+func TestAnActionIsOverForWhateverStillHasItsContext(t *testing.T) {
+	letters(t)
+	outer := ContextWithAdmittedAction(context.Background(), "u1", VerbExecute, "app:letters/send")
+	inner := ContextWithAdmittedAction(outer, "u1", VerbExecute, "app:letters/send")
+	left := context.WithoutCancel(inner)
+	marked := func(ctx context.Context) bool { _, ok := AdmittedAction(ctx, "u1"); return ok }
+	if !marked(outer) || !marked(left) {
+		t.Fatal("the action has no mark")
+	}
+	EndAdmittedAction(inner)
+	if marked(inner) || marked(left) || !marked(outer) {
+		t.Error("the end of the inner action is the end of it alone")
+	}
+	EndAdmittedAction(context.Background()) // there is none to end
+}
+
+func TestWorkThatABadgeBeganIsTheBadges(t *testing.T) {
+	letters(t)
+	withPlaces(t, true, &standings{of: map[string]Standing{
+		"u1": {Place: PlaceMember, Ticks: []string{"letters/see"}}, "boss": {Place: PlaceOwner}}})
+	writes := func(ctx context.Context) bool {
+		subject, _ := SubjectFromContext(ctx)
+		return CapableFor(ctx, subject, VerbUpdate, ResourceData)
+	}
+	for _, person := range []string{"u1", "boss"} {
+		badge := ContextWithAccess(context.Background(), &AccessContext{UserId: "v1:identity:user:" + person, Role: RoleMember, badgeCredential: true})
+		for _, other := range []string{"u1", "boss"} {
+			instance := ContextWithAccess(badge, &AccessContext{UserId: "system:instance", Role: RoleOwner, Synthetic: true, Unranked: true})
+			for way, ctx := range map[string]context.Context{
+				"in their name": badge, "in their name twice": ContextWithUserActor(badge, other),
+				"through the system": ContextWithSystemActor(badge, "desk"), "through the instance": instance,
+				"through both": ContextWithSystemActor(ContextWithUserActor(badge, other), "desk"),
+			} {
+				if writes(ContextWithUserActor(ctx, other)) {
+					t.Errorf("a badge of %s writes as %s, %s", person, other, way)
+				}
+				taken, err := ContextWithPersistedOwner(ctx, "v1:identity:user:"+other, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if writes(taken) || writes(ContextWithUserActor(taken, other)) {
+					t.Errorf("work of %s that a badge of %s left writes, %s", other, person, way)
+				}
+			}
+		}
+	}
+	system := ContextWithSystemActor(context.Background(), "desk")
+	taken, err := ContextWithPersistedOwner(system, "v1:identity:user:u1", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ctx := range []context.Context{context.Background(), system, taken} {
+		if !writes(ContextWithUserActor(ctx, "u1")) {
+			t.Error("work that no badge began does not write")
+		}
+	}
+	if !writes(taken) {
+		t.Error("restored work that no badge began does not write")
+	}
+}

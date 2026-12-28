@@ -66,21 +66,21 @@ func (e *MemQLEngine) refuseBelowRequiredRank(ctx context.Context, fn *Function,
 	if auth.OriginFromContext(ctx).IsInternal() {
 		return nil
 	}
-	ladder := e.rankLadder(ctx)
-	floor := ladder.rankOf(required)
+	ac, _ := auth.AccessFromContext(ctx)
+	ladder := e.rankLadder(ctx).askedBy(ac)
+	floor := ladder.floorOf(required)
 	if floor <= 0 {
 		return fmt.Errorf(
 			"%q declares @requiresRank(%q), which names no role that ranks above 0 in this cluster's ladder. "+
 				"Refusing the call rather than holding it to a floor that every caller clears",
 			name, required)
 	}
-	ac, _ := auth.AccessFromContext(ctx)
 	if ac == nil {
 		return fmt.Errorf(
 			"%q requires the %q role or above and this call carries no caller identity",
 			name, required)
 	}
-	if auth.RoleAccountScope(ac.Role) != "" && floor >= ladder.rankOf("admin") {
+	if auth.RoleAccountScope(ac.Role) != "" && floor >= ladder.floorOf("admin") {
 		return fmt.Errorf("%q requires a cluster role; your role is scoped to one organization", name)
 	}
 	if ladder.callerRank(ac) >= floor {
@@ -134,7 +134,7 @@ func (e *MemQLEngine) validateRequiresRankSlugs(ctx context.Context, fns *Functi
 	sort.Strings(names)
 	for _, name := range names {
 		slug := strings.TrimSpace(byName[name].RequiresRank)
-		if ladder.rankOf(slug) > 0 {
+		if ladder.namedFloor(slug) > 0 {
 			continue
 		}
 		// Coded (RuleRequiresRankUnknown) so a load report keys on the rule
@@ -153,6 +153,9 @@ func (e *MemQLEngine) validateRequiresRankSlugs(ctx context.Context, fns *Functi
 // knownSlugs renders the ladder for a diagnostic, lowest rung first, so
 // the message that refuses a typo also shows what to write instead.
 func (l roleLadder) knownSlugs() []string {
+	if auth.PlacesDecide() { // the words of auth.FloorRank
+		return []string{"viewer", "user", "admin", "developer", "owner"}
+	}
 	out := make([]string, 0, len(l.ranks))
 	for slug := range l.ranks {
 		out = append(out, slug)
@@ -218,7 +221,7 @@ func (e *MemQLEngine) validateRowAuthzUnownedSlugs(ctx context.Context) []error 
 		if decl == nil {
 			continue
 		}
-		if slug := strings.TrimSpace(decl.Unowned); slug != "" && ladder.rankOf(slug) == 0 {
+		if slug := strings.TrimSpace(decl.Unowned); slug != "" && ladder.namedFloor(slug) == 0 {
 			problems = append(problems, fmt.Errorf(
 				"%s declares @rowAuthz(..., unowned=%q), which names no role in dsl/rbac. "+
 					"An unresolvable floor ranks 0 and every rank clears 0, so this declaration "+
@@ -234,7 +237,7 @@ func (e *MemQLEngine) validateRowAuthzUnownedSlugs(ctx context.Context) []error 
 		// unresolvable slug there ranks 0, every rank clears 0, and the
 		// declaration reads like a narrowing while widening the read to every
 		// authenticated caller.
-		if slug := strings.TrimSpace(decl.RankFloor); slug != "" && ladder.rankOf(slug) == 0 {
+		if slug := strings.TrimSpace(decl.RankFloor); slug != "" && ladder.namedFloor(slug) == 0 {
 			problems = append(problems, fmt.Errorf(
 				"%s declares @rowAuthz(..., rankFloor=%q), which names no role in dsl/rbac. "+
 					"An unresolvable floor ranks 0 and every rank clears 0, so this declaration "+

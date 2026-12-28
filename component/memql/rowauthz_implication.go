@@ -50,8 +50,8 @@ const (
 // is held by the tests of the work, by its effect.
 func theFloorAdmitsEveryCaller(fn *Function, decl *langparser.RowAuthzDecl) bool {
 	asks, floor := strings.TrimSpace(fn.RequiresRank), strings.TrimSpace(decl.RankFloor)
-	rank := auth.RoleRank(auth.Role(asks))
-	return asks != "" && floor != "" && rank >= auth.RoleRank(auth.RoleAdmin) && rank >= auth.RoleRank(auth.Role(floor))
+	rank := auth.RankByRole(auth.Role(asks))
+	return asks != "" && floor != "" && rank >= auth.RankByRole(auth.RoleAdmin) && rank >= auth.RankByRole(auth.Role(floor))
 }
 
 // analyzeImplication decides what enforcing decl would do to an access whose

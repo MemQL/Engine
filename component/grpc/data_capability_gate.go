@@ -143,12 +143,14 @@ func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) 
 	}
 
 	// The write half -- the reason this file exists.
-	if capable(auth.VerbCreate) {
-		return true, ""
-	}
+	// Where places decide, a text is let in as well that asks its own question of whoever
+	// calls (WriteAdmitted).
 	if s.service == nil || s.service.engine == nil {
 		// No engine to classify against; the execute path reports the real
 		// unavailability. Refusing here would report the wrong cause.
+		return true, ""
+	}
+	if s.service.engine.WriteAdmitted(ctx, query) {
 		return true, ""
 	}
 	if verb := s.service.engine.DataVerbFor(ctx, query); verb != auth.VerbRead && !s.isExemptCall(ctx, query) {

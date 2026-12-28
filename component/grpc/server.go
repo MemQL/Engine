@@ -1475,10 +1475,13 @@ func (s *streamSession) callerContextOn(ctx context.Context) (context.Context, *
 }
 
 // isOwnerOrAdmin reports whether the resolved AccessContext is a cluster
-// owner or admin.
+// owner or admin. Where places decide that is the Owner or a Manager.
 func isOwnerOrAdmin(ac *auth.AccessContext) bool {
 	if ac == nil {
 		return false
+	}
+	if auth.PlacesDecide() {
+		return auth.IsClusterOperator(ac.Role)
 	}
 	return ac.Role == auth.RoleOwner || ac.Role == auth.RoleAdmin
 }

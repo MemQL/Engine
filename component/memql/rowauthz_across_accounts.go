@@ -86,7 +86,7 @@ func shownByRank(c *memorynodes.Concept, ladder roleLadder) *gateLoadRefusal {
 		}
 	}
 	floor := normalizeCatalogSlug(tier.RankFloor)
-	if rank := ladder.rankOf(floor); standsBelowTheAdministrators(rank) {
+	if rank := ladder.rankAtLoad(floor); standsBelowTheAdministrators(rank) {
 		does = append(does, fmt.Sprintf("shows every row from the role %q up %s", floor, asItRanks(rank)))
 	}
 	if len(does) == 0 {
@@ -131,12 +131,12 @@ func shownAcross(says string) *gateLoadRefusal {
 // standsBelowTheAdministrators reports whether a name with this rank is a role below them.
 // One that is no role's ranks 0.
 func standsBelowTheAdministrators(rank int) bool {
-	return rank > 0 && rank < auth.RoleRank(auth.RoleAdmin)
+	return rank > 0 && rank < auth.RankByRole(auth.RoleAdmin)
 }
 
 // asItRanks is how high a role stands that is below the administrators.
 func asItRanks(rank int) string {
-	return fmt.Sprintf("(rank %d, below the administrators' %d)", rank, auth.RoleRank(auth.RoleAdmin))
+	return fmt.Sprintf("(rank %d, below the administrators' %d)", rank, auth.RankByRole(auth.RoleAdmin))
 }
 
 // fieldToName stands for a field that only the author of a concept can name.
@@ -155,7 +155,7 @@ func withoutItsRank(tier *langparser.RowAuthzDecl, ladder roleLadder) langparser
 // administrators. One whose rank is not known is never called lower than it may be.
 func unlessBelowThem(role string, ladder roleLadder) string {
 	name := normalizeCatalogSlug(role)
-	if standsBelowTheAdministrators(ladder.rankOf(name)) {
+	if standsBelowTheAdministrators(ladder.rankAtLoad(name)) {
 		return ""
 	}
 	return name
@@ -346,14 +346,14 @@ func keepsToItsCaller(fn *Function, kind *memorynodes.Concept) bool {
 // that (validateRequiresRankSlugs).
 func calledBelowTheAdministrators(fn *Function, ladder roleLadder, has *rbacCatalog, counts func(role string) bool) (string, int) {
 	asked, right := normalizeCatalogSlug(fn.RequiresRank), fn.RequiresCapability
-	from := ladder.rankOf(asked)
+	from := ladder.rankAtLoad(asked)
 	if fn.ServerOnly || asked != "" && !standsBelowTheAdministrators(from) {
 		return "", 0
 	}
 	if !right.declared() {
 		return asked, from
 	}
-	who, lowest := "", auth.RoleRank(auth.RoleAdmin)
+	who, lowest := "", auth.RankByRole(auth.RoleAdmin)
 	for _, role := range has.Slugs() {
 		if rank, _ := has.Rank(role); (asked == "" || rank >= from) && rank < lowest && has.Holds(role, right.Verb, right.Resource) && counts(role) {
 			who, lowest = role, rank

@@ -741,6 +741,10 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		if !write && readFloorAdmitsRow(ctx, decl) {
 			return rowAuthzAdmit
 		}
+		// A row that is not the caller's own is changed with a right to write.
+		if write && !changesOthersRows(ctx) {
+			return rowAuthzDeny
+		}
 		// THE RANK BRANCH, checked after the owner comparison and never before
 		// it: "your own row" must not depend on this caller being resolvable in
 		// the principal table.

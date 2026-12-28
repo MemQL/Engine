@@ -196,6 +196,18 @@ func permissionThatOpens(right VerbResource) (string, Permission, bool) {
 	return "", Permission{}, false
 }
 
+// OpensInAppOf reports whether a permission of app opens a right on something of another
+// app, which is named by its resource: "app:letters" for a right on "app:letters/send".
+func OpensInAppOf(app, resource string) bool {
+	permissionsMu.RLock()
+	defer permissionsMu.RUnlock()
+	return slices.ContainsFunc(appPermissions[app].Permissions, func(p Permission) bool {
+		return slices.ContainsFunc(p.Opens, func(right VerbResource) bool {
+			return strings.HasPrefix(right.Resource, resource+"/")
+		})
+	})
+}
+
 // clonePermissions copies the list and each permission's rights, so that the
 // registry shares no memory with whoever declares or reads it.
 func clonePermissions(permissions []Permission) []Permission {

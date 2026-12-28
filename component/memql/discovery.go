@@ -106,8 +106,9 @@ func (e *MemQLEngine) DiscoverySession(ctx context.Context) (DiscoverySession, e
 // and to nobody else, whatever it asks for itself. In a client's account the call may
 // still refuse the owner (DISCOVERY.md).
 //
-// What writes takes a role that may write, but for two calls: whoever reads the
-// cluster's data may ask for their own account to be deleted and call that off
+// Where places decide, what writes is told to whoever a call of it is let in for
+// (WriteAdmitted). Otherwise it takes a role that may write, but for two calls: whoever
+// reads the cluster's data may ask for their own account to be deleted and call that off
 // (aboutOwnDeletion).
 //
 // Where a call asks no account, no account's say counts here (asksNoAccount).
@@ -145,7 +146,7 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 	// Use the transport's classification. A builtin can be a read, such
 	// as inspecting one website. Its provider enforces any additional verbs.
 	writes := fn.FunctionKind == "logic" || isMutationOrActionName(name, map[string]*Function{name: fn})
-	if writes && !e.GlobalDataCapable(ctx, auth.VerbCreate) && !aboutOwnDeletion(fn) {
+	if writes && !e.GlobalDataCapable(ctx, auth.VerbCreate) && !(goesByPlace(ctx) && asksItsOwnQuestion(fn)) && !aboutOwnDeletion(fn) {
 		return nil, false
 	}
 	if fn.MutationTemplate != nil && refuseClusterOwnerTierCreate(ctx, fn.MutationTemplate.Concept) != nil {

@@ -275,7 +275,7 @@ func (e *MemQLEngine) resolveRankScope(ctx context.Context) *rankScope {
 		scope.ladder = roleLadder{ranks: map[string]int{}}
 		return scope
 	}
-	ladder := e.rankLadder(ctx)
+	ladder := e.rankLadder(ctx).askedBy(ac)
 	scope.ladder = ladder
 	scope.actorRank = ladder.callerRank(ac)
 	if auth.RoleAccountScope(ac.Role) != "" {
@@ -355,6 +355,47 @@ func fingerprintOwnerSet(actorRank int, set map[string]struct{}, ladder roleLadd
 type roleLadder struct {
 	ranks   map[string]int
 	retired map[string]bool
+	byPlace bool // whoever asks goes by their place (askedBy)
+}
+
+// askedBy is the ladder for whoever asks. A word for a floor means the same place to
+// everybody who has one (floorOf).
+func (l roleLadder) askedBy(ac *auth.AccessContext) roleLadder {
+	l.byPlace = ac != nil && (auth.Subject{Role: ac.Role, UserId: ac.UserId, Unranked: ac.Unranked}).GoesByPlace()
+	return l
+}
+
+// floorOf is the rank that a definition asks for with a word. To somebody who goes by
+// their place it is auth.FloorRank. To the server's own work, and where places do not
+// decide, it is the rank of the role.
+func (l roleLadder) floorOf(word string) int {
+	word = strings.TrimSpace(word)
+	if l.byPlace {
+		return auth.FloorRank(word)
+	}
+	if rank := l.rankOf(word); rank != 0 || !auth.PlacesDecide() {
+		return rank
+	}
+	return auth.FloorRank(word)
+}
+
+// namedFloor is what a word asks for that a definition names a floor with, and 0 where it
+// names none.
+func (l roleLadder) namedFloor(word string) int {
+	if auth.PlacesDecide() {
+		return auth.FloorRank(strings.TrimSpace(word))
+	}
+	return l.rankOf(word)
+}
+
+// rankAtLoad is how high a word in a definition stands, for the checks of what a tree
+// says. They compare roles, whether places decide or not, and so find the same.
+func (l roleLadder) rankAtLoad(word string) int {
+	word = strings.TrimSpace(word)
+	if rank, ok := l.ranks[word]; ok {
+		return rank
+	}
+	return auth.RankByRole(auth.Role(word))
 }
 
 // principal is a person whose row names roleSlug, as this ladder and the
@@ -376,7 +417,7 @@ func (l roleLadder) principal(id, roleSlug string) auth.Principal {
 // callerRank is how high whoever asks stands: as their role ranks, or where a place
 // decides about them, as the place does (auth.RoleRank).
 func (l roleLadder) callerRank(ac *auth.AccessContext) int {
-	if (auth.Subject{Role: ac.Role, UserId: ac.UserId, Unranked: ac.Unranked}).GoesByPlace() {
+	if l.askedBy(ac).byPlace {
 		return auth.RoleRank(ac.Role)
 	}
 	return l.rankOf(string(ac.Role))
@@ -726,7 +767,7 @@ func sortAnyStrings(values []any) {
 // and the two are deliberately not one: a gate whose only enforcement runs at
 // boot is a gate that a code path bypassing boot does not have.
 func rankFloorAdmits(ladder roleLadder, slug string, actorRank int) bool {
-	floor := ladder.rankOf(slug)
+	floor := ladder.floorOf(slug)
 	if floor <= 0 {
 		return false
 	}

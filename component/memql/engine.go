@@ -1431,6 +1431,8 @@ func (e *MemQLEngine) executeLogicFunctionCall(ctx context.Context, call *Functi
 	if err := e.refuseBelowRequiredCapability(ctx, fn, call.Name, call.Args); err != nil {
 		return nil, err
 	}
+	ctx, endAction := insideAction(ctx, fn.RequiresCapability)
+	defer endAction()
 	if fn.LogicBody == nil {
 		return nil, fmt.Errorf("function %q has no statement body", call.Name)
 	}
@@ -1499,6 +1501,8 @@ func (e *MemQLEngine) executeMutationFunctionCall(ctx context.Context, call *Fun
 	if err := e.refuseBelowRequiredCapability(ctx, fn, call.Name, call.Args); err != nil {
 		return nil, err
 	}
+	ctx, endAction := insideAction(ctx, fn.RequiresCapability)
+	defer endAction()
 	if fn.MutationTemplate == nil {
 		return nil, fmt.Errorf("function %q has no mutation template", call.Name)
 	}

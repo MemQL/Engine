@@ -109,8 +109,8 @@ func rowAuthzAsWritten(tier *langparser.RowAuthzDecl) string {
 // names no role at all is refused with the other names nothing answers to
 // (validateRowAuthzUnownedSlugs).
 func everybodyReaches(floor string) bool {
-	rank := auth.RoleRank(auth.Role(strings.TrimSpace(floor)))
-	return rank > 0 && rank <= auth.RoleRank(auth.RoleReader)
+	rank := auth.RankByRole(auth.Role(strings.TrimSpace(floor)))
+	return rank > 0 && rank <= auth.RankByRole(auth.RoleReader)
 }
 
 // asksForARank reports whether a construct is called by a rank that not everybody has.

@@ -252,7 +252,7 @@ func ContextWithAccess(ctx context.Context, ac *AccessContext) context.Context {
 	if ac == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, AccessContextKey, ac)
+	return context.WithValue(keepingTheBadge(ctx), AccessContextKey, ac)
 }
 
 // ContextWithUserActor stamps a synthetic user actor for work a server-side

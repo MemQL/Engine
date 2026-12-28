@@ -135,7 +135,8 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	// mutation and logic entry points ask. Internal origin passes here for
 	// the reason it passes there: an automation acting on a person's
 	// behalf is trusted Go, not a principal.
-	if err := e.refuseBuiltinBelowRequiredCapability(ctx, expr); err != nil {
+	judged, err := e.refuseBuiltinBelowRequiredCapability(ctx, expr)
+	if err != nil {
 		return nil, err
 	}
 	// And by nobody whose address was never shown (address_not_shown.go).
@@ -146,6 +147,8 @@ func (e *MemQLEngine) evaluateBuiltinFunctionExpression(ctx context.Context, exp
 	if !ok || handler == nil {
 		return nil, fmt.Errorf("unknown builtin executor %q", expr.Executor)
 	}
+	ctx, endAction := insideAction(ctx, judged.RequiresCapability)
+	defer endAction()
 	nodes, err := handler(contextOfHandler(ctx), expr.Args, target)
 	if err != nil {
 		return nodes, err
