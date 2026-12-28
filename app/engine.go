@@ -45,6 +45,7 @@ func (a *App) engineAndBus() {
 	if err := a.engine.Init(a.registry); err != nil {
 		a.fatal("failed to initialize memory engine", "error", err, "component", memql.ComponentName)
 	}
+	a.checkAppPermissions()
 	a.engine.SetServiceVersion(a.Version)
 
 	a.eventBus = events.NewBus()
@@ -162,5 +163,15 @@ func (a *App) engineAndBus() {
 					"component", "memql.seedMaterializer", "error", err)
 			}
 		}()
+	}
+}
+
+// checkAppPermissions refuses the start when a right of an app has no permission,
+// or a permission opens a right that nothing asks for. Every type of node builds
+// its engine through engineAndBus, so it holds for each of them, before anything
+// is served.
+func (a *App) checkAppPermissions() {
+	if err := a.engine.CheckAppPermissions(); err != nil {
+		a.fatal("the apps' rights and their permissions do not match", "error", err)
 	}
 }
