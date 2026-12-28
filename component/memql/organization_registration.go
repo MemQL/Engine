@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	lang "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/core/baseparser"
@@ -18,6 +19,8 @@ import (
 var (
 	organizationAppsMu sync.RWMutex
 	organizationApps   = map[string]string{}
+	kindsShown         = map[string]kindShown{}
+	appPermissionName  = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+$`)
 	appResourceName    = regexp.MustCompile(`^app:[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
 )
 
@@ -26,9 +29,7 @@ var (
 // the app's DSL registration, before the node starts.
 func RegisterOrganizationOwned(concept, resource string) {
 	concept = strings.TrimSpace(concept)
-	domain, ok := guardedConceptDomain(concept)
-	name := strings.TrimPrefix(concept, "v1:"+domain+":")
-	if !ok || !baseparser.IsSimpleIdentifier(name) || memqldsl.IsCoreDomain(domain) || memqldsl.ValidateRuntimeDomainName(domain) != nil {
+	if !namesAnAppConcept(concept) {
 		panic(fmt.Sprintf("memql.RegisterOrganizationOwned: %q must name an app concept", concept))
 	}
 	if !appResourceName.MatchString(resource) || strings.Contains(resource, "/") {
@@ -43,6 +44,12 @@ func RegisterOrganizationOwned(concept, resource string) {
 		panic(fmt.Sprintf("memql.RegisterOrganizationOwned: %s is already registered", concept))
 	}
 	organizationApps[concept] = resource
+}
+
+func namesAnAppConcept(concept string) bool {
+	domain, ok := guardedConceptDomain(concept)
+	name := strings.TrimPrefix(concept, "v1:"+domain+":")
+	return ok && baseparser.IsSimpleIdentifier(name) && !memqldsl.IsCoreDomain(domain) && memqldsl.ValidateRuntimeDomainName(domain) == nil
 }
 
 // UnregisterOrganizationOwned removes a test's registration. Programs keep
@@ -101,4 +108,113 @@ func CheckOrganizationOwned(registry memorynodes.Registry) error {
 	}
 	sort.Strings(issues)
 	return fmt.Errorf("organization ownership: %s", strings.Join(issues, "; "))
+}
+
+// kindShown is what an app says of who reads a kind where places decide: the permissions
+// that show it, any of which is enough, or that a row is its owner's alone.
+type kindShown struct {
+	permissions []string // "campaigns/see"
+	personal    bool
+}
+
+// RegisterShownBy names the permissions that show the rows of an app's kind where places
+// decide. Any one of them is enough, and nobody reads the kind without. A kind that names
+// none is shown by the read right of its app. Who writes the rows stays as it is. Call it
+// alongside the app's DSL registration, before the node starts.
+//
+// Where the kind states its account and its rule shares a row with the people of it, the
+// rule goes on deciding about the rows. Of any other kind whoever has the permission reads
+// every row that names no other account than the primary one.
+func RegisterShownBy(concept string, permissions ...string) {
+	if len(permissions) == 0 {
+		panic(fmt.Sprintf("memql.RegisterShownBy: %s names no permission", concept))
+	}
+	for _, permission := range permissions {
+		if !appPermissionName.MatchString(permission) {
+			panic(fmt.Sprintf("memql.RegisterShownBy: %s: %q must name a permission as app/id", concept, permission))
+		}
+	}
+	registerKindShown("memql.RegisterShownBy", concept, kindShown{permissions: slices.Clone(permissions)})
+}
+
+// RegisterPersonal says that a row of an app's kind is for its owner alone where places
+// decide. Nobody else reads it, the Owner of the instance included. The kind needs a row rule
+// that names the field with its owner.
+func RegisterPersonal(concept string) {
+	registerKindShown("memql.RegisterPersonal", concept, kindShown{personal: true})
+}
+
+func registerKindShown(caller, concept string, shown kindShown) {
+	concept = strings.TrimSpace(concept)
+	if !namesAnAppConcept(concept) {
+		panic(fmt.Sprintf("%s: %q must name an app concept", caller, concept))
+	}
+	organizationAppsMu.Lock()
+	defer organizationAppsMu.Unlock()
+	if _, exists := kindsShown[concept]; exists {
+		panic(fmt.Sprintf("%s: %s has said already who reads it", caller, concept))
+	}
+	kindsShown[concept] = shown
+}
+
+// UnregisterShown removes a test's RegisterShownBy or RegisterPersonal. Programs keep the
+// registration for the life of the node.
+func UnregisterShown(concept string) {
+	organizationAppsMu.Lock()
+	defer organizationAppsMu.Unlock()
+	delete(kindsShown, strings.TrimSpace(concept))
+}
+
+func readersSaid(concept string) (shown kindShown, said bool) {
+	organizationAppsMu.RLock()
+	defer organizationAppsMu.RUnlock()
+	shown, said = kindsShown[strings.TrimSpace(concept)]
+	return shown, said
+}
+
+// kindsThatSay is every kind that says who reads it.
+func kindsThatSay() []string {
+	organizationAppsMu.RLock()
+	defer organizationAppsMu.RUnlock()
+	return slices.Collect(maps.Keys(kindsShown))
+}
+
+// CheckShownBy checks every kind that says who reads it, after loading DSL: it is loaded, its
+// row rule is one that a permission or an owner can stand for, and its permissions are
+// declared.
+func CheckShownBy(registry memorynodes.Registry) error {
+	organizationAppsMu.RLock()
+	kinds := maps.Clone(kindsShown)
+	organizationAppsMu.RUnlock()
+	declared := map[string]bool{}
+	for _, app := range auth.Permissions() {
+		for _, permission := range app.Permissions {
+			declared[app.App+"/"+permission.ID] = true
+		}
+	}
+	var issues []string
+	for name, shown := range kinds {
+		for _, permission := range shown.permissions {
+			if !declared[permission] {
+				issues = append(issues, fmt.Sprintf("%s is shown by %s, which no app declares", name, permission))
+			}
+		}
+		var c *memorynodes.Concept
+		if registry != nil {
+			c, _ = registry.Get(name)
+		}
+		switch {
+		case c == nil:
+			issues = append(issues, name+" is not loaded")
+		case c.RowAuthz == nil || c.RowAuthz.Tier == lang.RowAuthzPublic || c.RowAuthz.Tier == lang.RowAuthzGranted:
+			issues = append(issues, name+" needs a row rule that is not public and follows no relationship")
+		case shown.personal && (c.RowAuthz.Tier != lang.RowAuthzOwned || strings.TrimSpace(c.RowAuthz.Owner) == "" || strings.TrimSpace(c.RowAuthz.Owner) == lang.RowAuthzSelfOwnedField):
+			issues = append(issues, name+" is personal and needs a row rule that names the field with its owner")
+		}
+	}
+	if len(issues) == 0 {
+		return nil
+	}
+	sort.Strings(issues)
+	return fmt.Errorf("who reads a kind: %s", strings.Join(issues, "; "))
 }

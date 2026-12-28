@@ -323,6 +323,9 @@ func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, 
 		if unplaced {
 			terms = append(terms, &AccountScopeExpression{UnplacedConcept: conceptName})
 		}
+		if shown := withWhatShowsIt(conceptName, nil); shown != nil {
+			terms = append(terms, shown)
+		}
 		return terms, false, nil
 	}
 	predicate, err := rowAuthzPredicateExpr(decl)
@@ -372,7 +375,7 @@ func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, 
 	// `actor.userId` against a canonical stored `v1:identity:user:<id>`
 	// and match nothing at all.
 	if organizationOwnedConcept(conceptName) {
-		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{Field: "accountId", Organization: true, AllowUntied: true, Resource: organizationApp(conceptName)}}
+		predicate = &LogicalExpression{Op: LogicalAnd, Left: predicate, Right: &AccountScopeExpression{Field: "accountId", Organization: true, AllowUntied: true, OwnedConcept: conceptName}}
 	} else if conceptName == conceptAccountsAccount {
 		// THE DECLARED TIER STAYS IN THE PREDICATE, FOR THE OPERATORS IT BINDS.
 		// The row gate decides an account three ways (rowAuthzAdmitsMode): a
@@ -408,6 +411,7 @@ func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, 
 			},
 		}
 	}
+	predicate = withWhatShowsIt(conceptName, predicate)
 	stampRowAuthzConcept(predicate, conceptName)
 	return []ExpressionNode{predicate}, true, nil
 }
@@ -570,6 +574,17 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		return rowAuthzDeny
 	}
 
+	// WHAT THE KIND SAYS OF WHO READS IT, where a place decides (shownRule): the expression
+	// that the read's SQL carries. It takes the row away from everybody else, and shows it by
+	// itself where it stands in place of the tier (shownAlone).
+	if !write {
+		if allowed, asked := shownRowAllowed(ctx, conceptName, id, payload); asked && !allowed {
+			return rowAuthzDeny
+		} else if asked && shownAlone(conceptName) {
+			return rowAuthzAdmit
+		}
+	}
+
 	if HasOrganizationBoundary(conceptName) && organizationOperator(ctx) && !organizationReadAllowsRow(ctx, "", "") {
 		return rowAuthzDeny
 	}
@@ -615,7 +630,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 			return rowAuthzDeny
 		}
 		account, _ := row["accountId"].(string)
-		if !organizationReadAllowsRow(ctx, account, organizationApp(conceptName)) {
+		if !(!write && saysWhoReads(ctx, conceptName)) && !organizationReadAllowsRow(ctx, account, organizationApp(conceptName)) {
 			return rowAuthzDeny
 		}
 		if strings.TrimSpace(account) != "" {
@@ -774,7 +789,7 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		// because its two rules genuinely differ; this one does not, because
 		// a member who may read a tied row may write it when their role holds
 		// the verb -- and the verb is decided upstream, never here.
-		if accountAdmitsRow(ctx, decl, payload) && sharedWithTheReader(ctx, conceptName) {
+		if accountAdmitsRow(ctx, decl, payload) && (sharedWithTheReader(ctx, conceptName) || !write && saysWhoReads(ctx, conceptName)) {
 			return rowAuthzAdmit
 		}
 		if !ok {

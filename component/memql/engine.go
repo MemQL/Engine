@@ -973,6 +973,10 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		}
 	}
 
+	if err := e.refuseUnreadStanding(ctx, plan); err != nil {
+		return nil, err
+	}
+
 	// Aggregate count directive. The query was authored with a
 	// `count` clause (no shape), so return a self-describing {count: N}
 	// envelope computed server-side instead of materializing rows. The

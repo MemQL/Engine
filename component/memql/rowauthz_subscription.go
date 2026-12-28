@@ -187,8 +187,8 @@ func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conce
 			recent := recentAccountScopeMemo(memo, time.Now())
 			ranks, _ := recent.access.LoadOrStore(rankScopeMemoKey{}, &rankScopeMemo{engine: memo.engine})
 			ctx = context.WithValue(ctx, rankScopeMemoKey{}, ranks)
-			if HasOrganizationBoundary(conceptName) {
-				// Organization membership can be revoked on a different replica
+			if _, said := readersSaid(conceptName); HasOrganizationBoundary(conceptName) || said && auth.PlacesDecide() {
+				// A tick can be taken, and organization membership can be revoked on a different replica
 				// while this stream remains open. Resolve it for this event, on a
 				// memo that all checks of this admission share, and not from what
 				// the stream's other events share. Whom the reader outranks is no

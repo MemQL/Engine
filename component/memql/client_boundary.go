@@ -1379,6 +1379,9 @@ func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id 
 		return false, fmt.Errorf("client boundary: reading the role of %s: %w", person, err)
 	}
 	allowed := contentRowAllowed(asked, concept, id, raw)
+	if shown, says := shownRowAllowed(asked, concept, id, raw); says {
+		allowed = allowed && shown
+	}
 	if err := failures.Err(); err != nil {
 		return false, fmt.Errorf("client boundary: reading where %s is placed: %w", person, err)
 	}

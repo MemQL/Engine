@@ -516,7 +516,8 @@ func (e *MemQLEngine) unplacedReaderExempt(ctx context.Context) bool {
 // would take away what this step leaves alone.
 func (e *MemQLEngine) unplacedPredicate(ctx context.Context, concept string) ExpressionNode {
 	verified, inForce := e.unplacedRuleApplies(ctx, concept)
-	if !inForce || e.unplacedReaderExempt(ctx) {
+	// A permission that shows a kind by itself shows its rows with no account too.
+	if !inForce || e.unplacedReaderExempt(ctx) || shownAlone(concept) && goesByPlace(ctx) {
 		return &constantBoolExpression{value: true}
 	}
 	var rule ExpressionNode = &LogicalExpression{

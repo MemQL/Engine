@@ -9,6 +9,8 @@ package app
 //   - what its rights are called, and who each is for (auth.RegisterPermissions):
 //     a node with a right that no permission opens does not start;
 //   - its organization-owned concepts and their app resources (memql.RegisterOrganizationOwned);
+//   - which permissions show a concept, or that a row is its owner's alone
+//     (memql.RegisterShownBy, memql.RegisterPersonal);
 //   - the guards of its concepts (memql.RegisterWriteGuard), and the concepts
 //     whose rows keep the owner they were created with through a transfer
 //     (memql.RegisterOwnerStampedAtBirth);

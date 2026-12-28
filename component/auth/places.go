@@ -376,6 +376,13 @@ func HasAPlace(ctx context.Context, subject Subject) bool {
 	return readStanding(ctx, subject.UserId).Place.onTheTeam()
 }
 
+// HasPermission reports whether somebody has a permission by its whole name, "campaigns/send".
+// Nobody has one whose place and ticks could not be read.
+func HasPermission(ctx context.Context, subject Subject, permission string) bool {
+	app, id, _ := strings.Cut(permission, "/")
+	return readStanding(ctx, subject.UserId).HoldsPermission(app, id)
+}
+
 // IsTheOwner reports whether somebody is the Owner. With a badge nobody is, and nobody whose
 // place could not be read.
 func IsTheOwner(ctx context.Context, subject Subject) bool {

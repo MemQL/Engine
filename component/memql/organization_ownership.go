@@ -475,6 +475,12 @@ func (e *MemQLEngine) organizationReadAllows(ctx context.Context, account, resou
 	return e.organizationCapabilityAllows(ctx, account, auth.VerbRead, auth.ResourceData) && e.organizationAppAllows(ctx, account, resource)
 }
 
+// organizationReadsKind is organizationReadAllows for the rows of a kind in a read. A kind
+// that says who reads it is not asked about here: shownRule stands beside.
+func (e *MemQLEngine) organizationReadsKind(ctx context.Context, account, concept string) bool {
+	return saysWhoReads(ctx, concept) || e.organizationReadAllows(ctx, account, organizationApp(concept))
+}
+
 // Borrowed authority is a real person whose role is intentionally not copied
 // onto the borrowing context. Re-read it at the receiver before resolving app grants;
 // the synthetic writer rung is attribution, not their current permission.

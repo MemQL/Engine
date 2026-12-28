@@ -129,7 +129,13 @@ type AccountScopeExpression struct {
 	Organization  bool
 	RowID         bool
 	AllowUntied   bool
-	Resource      string
+	// OwnedConcept is the kind of a node with Organization, for the right that shows it.
+	OwnedConcept string
+	// ShownConcept makes the node what a kind says itself of who reads its rows
+	// (withWhatShowsIt), and ShownAlone tells its two nodes apart. It lowers to shownTerm,
+	// and every other field is ignored.
+	ShownConcept string
+	ShownAlone   bool
 	// RankExempt makes the node a fact about the CALLER rather than a row
 	// term: it lowers to true for a caller the declared tier does not bind --
 	// anyone who is not an organization operator (the boundary decides them)
@@ -1097,6 +1103,9 @@ func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScop
 	if n.ClusterOwnerConcept != "" {
 		return e.clusterOwnerArmPredicate(ctx, n.ClusterOwnerConcept)
 	}
+	if n.ShownConcept != "" {
+		return shownTerm(ctx, n.ShownConcept, n.ShownAlone)
+	}
 	return e.privateAccountPredicate(ctx, n.OwnerField, n.Field, e.accountScopeComparisonBase(ctx, n))
 }
 
@@ -1107,7 +1116,7 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 	if n.InAccount {
 		return e.accountInRowComparison(ctx)
 	}
-	if n.SharedConcept != "" && !sharedWithTheReader(ctx, n.SharedConcept) {
+	if n.SharedConcept != "" && !sharedWithTheReader(ctx, n.SharedConcept) && !saysWhoReads(ctx, n.SharedConcept) {
 		return &constantBoolExpression{value: false}
 	}
 	field := strings.TrimSpace(n.Field)
@@ -1136,10 +1145,10 @@ func (e *MemQLEngine) accountScopeComparisonBase(ctx context.Context, n *Account
 		}
 		return &accountScopeMatch{field: field, everyAccount: true}
 	}
-	allowUntied := n.AllowUntied && (!n.Organization || e.organizationReadAllows(ctx, "", n.Resource))
+	allowUntied := n.AllowUntied && (!n.Organization || e.organizationReadsKind(ctx, "", n.OwnedConcept))
 	values := make([]string, 0, len(scope.accounts))
 	for account := range scope.accounts {
-		if n.Organization && !e.organizationReadAllows(ctx, account, n.Resource) {
+		if n.Organization && !e.organizationReadsKind(ctx, account, n.OwnedConcept) {
 			continue
 		}
 		values = append(values, account)

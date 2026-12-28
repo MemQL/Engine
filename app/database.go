@@ -66,6 +66,7 @@ func (a *App) databaseAndConcepts() {
 	a.checkWriteGuards()
 	a.checkOwnersStampedAtBirth()
 	a.checkOrganizationOwned()
+	a.checkShownBy()
 
 	server.RegisterConceptsEndpoint(a.mux, a.registry)
 
@@ -124,5 +125,13 @@ func (a *App) checkWriteGuards() {
 func (a *App) checkOrganizationOwned() {
 	if err := memql.CheckOrganizationOwned(a.registry); err != nil {
 		a.fatal("invalid organization ownership registration", "error", err)
+	}
+}
+
+// A kind that names a permission nobody declares would be shown to nobody, and one whose row
+// rule does not fit could not be decided about.
+func (a *App) checkShownBy() {
+	if err := memql.CheckShownBy(a.registry); err != nil {
+		a.fatal("invalid registration of who reads a kind", "error", err)
 	}
 }

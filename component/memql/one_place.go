@@ -10,6 +10,8 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
 // ONE ORGANIZATION. Where places decide (component/auth, places.go) an instance is one
@@ -20,6 +22,8 @@ import (
 //   - A record of another account than the primary one is the Owner's alone.
 //   - A record of an app is read by whoever may read data and that app. A Manager is asked
 //     for the right of the app like everybody else.
+//   - A kind can say which permissions show it, or that a row is its owner's alone
+//     (RegisterShownBy, RegisterPersonal). Then that decides, about the Owner too.
 //   - A record of no app is its own person's, whichever account its rule shares it with.
 //
 // The older ways of saying who may do what are refused (refuseOlderWay), and nobody writes
@@ -251,6 +255,12 @@ func (e *MemQLEngine) placeContentPredicate(ctx context.Context, concept string)
 	if !e.worksHere(ctx) {
 		return &constantBoolExpression{value: false}
 	}
+	return recordedInTheOrganization(ctx, concept)
+}
+
+// recordedInTheOrganization is "the row records no other account than the primary one", or
+// than the one that work in a person's name is marked for.
+func recordedInTheOrganization(ctx context.Context, concept string) ExpressionNode {
 	accounts := primaryAccountSpellings()
 	if marked := markedFor(ctx); marked != "" {
 		set := map[string]struct{}{}
@@ -258,6 +268,113 @@ func (e *MemQLEngine) placeContentPredicate(ctx context.Context, concept string)
 		accounts = append(accounts, slices.Sorted(maps.Keys(set))...)
 	}
 	return recordedAccountMatch(concept, accounts)
+}
+
+// saysWhoReads reports whether a kind says itself who reads its rows, and a place decides
+// about whoever this context acts for.
+func saysWhoReads(ctx context.Context, concept string) bool {
+	_, said := readersSaid(concept)
+	return said && goesByPlace(ctx)
+}
+
+// shownRule is what a kind says of who reads its rows, for whoever this context acts for. The
+// condition of a read and the check of each row both go by it. asked is false where the kind
+// says nothing or no place decides, and the older rules are all there is.
+func shownRule(ctx context.Context, concept string) (rule ExpressionNode, asked bool) {
+	shown, said := readersSaid(concept)
+	if !said || !goesByPlace(ctx) {
+		return nil, false
+	}
+	nobody := &constantBoolExpression{value: false}
+	subject, _ := auth.SubjectFromContext(ctx)
+	if !shown.personal {
+		if !slices.ContainsFunc(shown.permissions, func(permission string) bool { return auth.HasPermission(ctx, subject, permission) }) {
+			return nobody, true
+		}
+		return recordedInTheOrganization(ctx, concept), true
+	}
+	decl := rowAuthzDeclFor(concept)
+	if decl == nil || !auth.HasAPlace(ctx, subject) {
+		return nobody, true
+	}
+	own := contentOwnerMatch(strings.TrimSpace(decl.Owner), subject.UserId)
+	return &LogicalExpression{Op: LogicalAnd, Left: own, Right: recordedInTheOrganization(ctx, concept)}, true
+}
+
+// shownAlone reports whether the permission of a kind stands in place of its row rule: the
+// rule shares no row with the people of the account that the row states.
+func shownAlone(concept string) bool {
+	shown, said := readersSaid(concept)
+	if !said || shown.personal {
+		return false
+	}
+	decl, belongs := rowAuthzDeclFor(concept), belongsToDeclFor(concept)
+	return decl == nil || decl.Tier != langparser.RowAuthzOwned || strings.TrimSpace(decl.Account) == "" || belongs == nil || !belongs.Stated
+}
+
+// withWhatShowsIt is a kind's older rule for a read, nil for none, with what the kind says of
+// who reads it: beside the rule, or in place of it (shownAlone). The nodes are symbolic, as a
+// plan names no caller, and shownTerm says what each comes to.
+func withWhatShowsIt(concept string, older ExpressionNode) ExpressionNode {
+	if _, said := readersSaid(concept); !said || !auth.PlacesDecide() {
+		return older
+	}
+	var rule ExpressionNode = &AccountScopeExpression{ShownConcept: concept}
+	if older != nil {
+		rule = &LogicalExpression{Op: LogicalAnd, Left: older, Right: rule}
+	}
+	if !shownAlone(concept) {
+		return rule
+	}
+	return &LogicalExpression{Op: LogicalOr, Left: rule, Right: &AccountScopeExpression{ShownConcept: concept, ShownAlone: true}}
+}
+
+// shownTerm is one of the nodes of withWhatShowsIt for whoever this context acts for. Where
+// nobody's place decides, the older rule holds as it is. Elsewhere the kind's own rule stands
+// in one of the two places, and nothing gets by the other.
+func shownTerm(ctx context.Context, concept string, alone bool) ExpressionNode {
+	rule, asked := shownRule(ctx, concept)
+	if !asked {
+		return &constantBoolExpression{value: !alone}
+	}
+	if alone != shownAlone(concept) {
+		return &constantBoolExpression{value: false}
+	}
+	return rule
+}
+
+// shownRowAllowed is shownRule asked of one row.
+func shownRowAllowed(ctx context.Context, concept, id string, payload []byte) (allowed, asked bool) {
+	rule, asked := shownRule(ctx, concept)
+	if !asked {
+		return false, false
+	}
+	allowed, err := nodeMatchesExpression(memorynodes.MemoryNode{ID: id, Payload: json.RawMessage(payload)}, rule, map[string]map[string]any{})
+	return err == nil && allowed, true
+}
+
+// refuseUnreadStanding refuses a read that can lead to a kind that says who reads it, while
+// it cannot be read what the caller may do. They would be shown no row of it, which looks as
+// if there were none.
+func (e *MemQLEngine) refuseUnreadStanding(ctx context.Context, plan *QueryPlan) error {
+	if !goesByPlace(ctx) {
+		return nil
+	}
+	kinds, _ := e.kindsOfAnswer(ctx, plan)
+	names := kinds.names
+	if kinds.every {
+		names = kindsThatSay()
+	}
+	if !slices.ContainsFunc(names, func(kind string) bool { return saysWhoReads(ctx, kind) }) {
+		return nil
+	}
+	asking, failures := auth.ContextHearingReadFailures(ctx)
+	if _, read := e.standingFingerprint(asking); read {
+		return nil
+	}
+	unread := failures.Err()
+	auth.NoteReadFailure(ctx, unread)
+	return unreadRefusal(ctx, CodeAccessUnavailable, "what you may do", unread)
 }
 
 // refuseOutsideOrganization refuses a person who is not the Owner a write to a row that
