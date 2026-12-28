@@ -20,6 +20,7 @@ func (e *MemQLEngine) initBuiltinExecutorHandlers() error {
 		"accountAccess":       e.accountAccessBuiltin,
 		"accountAccessUpdate": e.accountAccessUpdateBuiltin,
 		"myAccounts":          e.myAccountsBuiltin,
+		"myPermissions":       e.myPermissionsBuiltin,
 		"accountSwitch":       e.accountSwitchBuiltin,
 		"conceptRowsSearch":   e.conceptRowsSearchBuiltin,
 		BuiltinExecutorConcepts: func(ctx context.Context, args map[string]any, target int) ([]memorynodes.MemoryNode, error) {

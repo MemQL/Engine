@@ -681,6 +681,93 @@ func LanguageStatusBuild(args LanguageStatusArgs) string {
 	return "builtin languageStatus()"
 }
 
+// MyPermissions -- What the caller may do: {place, badge, permissions: [{app, permission, says}], rights: [{verb, resource}]}. place is owner, manager or member. With a badge it is member, and the rest is what the badge gives. rights are the (verb, resource) pairs that they hold outside of an action, of those that a permission opens and those on the engine's own resources; the Owner holds any other too. For a client that decides what to offer. Whoever has no place is refused with no_place.
+type MyPermissionsArgs struct {
+}
+
+// MyPermissions calls the engine builtin myPermissions.
+func (qc *QueryClient) MyPermissions(ctx context.Context, args MyPermissionsArgs) (*Result, error) {
+	call := MyPermissionsBuild(args)
+	return qc.executeNamed(ctx, "myPermissions", call)
+}
+
+func MyPermissionsBuild(args MyPermissionsArgs) string {
+	_ = args
+	return "builtin myPermissions()"
+}
+
+// PermissionsOffered -- Every app and its permissions, for the Owner and Managers: {ok, mayChange, message, apps} as personPermissions has them, without ticked and held. `for` is team, everybody, ownerAndManager or owner; only the team's are given one by one. `mayGive` is whether the caller may give it, to the person named or to a member in general.
+type PermissionsOfferedArgs struct {
+	// The v1:identity:user that the caller wants to give one to, in either spelling. Absent: a member in general.
+	UserId string
+}
+
+// PermissionsOffered calls the engine builtin permissionsOffered.
+func (qc *QueryClient) PermissionsOffered(ctx context.Context, args PermissionsOfferedArgs) (*Result, error) {
+	call := PermissionsOfferedBuild(args)
+	return qc.executeNamed(ctx, "permissionsOffered", call)
+}
+
+func PermissionsOfferedBuild(args PermissionsOfferedArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin permissionsOffered(")
+	if args.UserId != "" {
+		b.WriteString("userId: ")
+		b.WriteString(quoteMemQL(args.UserId))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. The outer mayChange and message say the same of the person as a whole.
+type PersonPermissionsArgs struct {
+	// The v1:identity:user to answer for, in either spelling.
+	UserId string
+}
+
+// PersonPermissions calls the engine builtin personPermissions.
+func (qc *QueryClient) PersonPermissions(ctx context.Context, args PersonPermissionsArgs) (*Result, error) {
+	call := PersonPermissionsBuild(args)
+	return qc.executeNamed(ctx, "personPermissions", call)
+}
+
+func PersonPermissionsBuild(args PersonPermissionsArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personPermissions(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	b.WriteString(")")
+	return b.String()
+}
+
+// PersonPermissionsSet -- Make a member's permissions these and no others. The caller is the Owner or a Manager in a session of their own: a badge, a personal access token and an assistant's connection are refused with person_session_required. The Owner gives and takes away every permission for the team. A Manager gives and takes away those that are not money, and a money permission that the member has from the Owner stays, whether it is in the list or not. The whole save is refused, with ok false, a code and a message for the person, when somebody would change their own permissions, the Owner's or a Manager's (permissions_own, permissions_not_a_member), when the person is suspended, shut out or unknown (permissions_person_suspended, permissions_person_closed, permissions_unknown_person), when a permission is not one that is given (permission_unknown, permission_not_given) or not the caller's to give (permission_owner_only), and when one is there without the one it needs (permission_needs). `about` then names the permissions. The people and the permissions are read under the lock of all authority. Only what differs is written, with one audit entry, person_permissions_changed; a save that changes nothing leaves none. The person's next request goes by it. Returns {ok, code, message, about}, and with ok true the answer of personPermissions as well.
+type PersonPermissionsSetArgs struct {
+	// The v1:identity:user whose permissions these are, in either spelling.
+	UserId string
+	// Every permission the person is to have, as `campaigns/send`. An empty list takes all of them away that are the caller's to take.
+	Permissions []string
+}
+
+// PersonPermissionsSet calls the engine builtin personPermissionsSet.
+func (qc *QueryClient) PersonPermissionsSet(ctx context.Context, args PersonPermissionsSetArgs) (*Result, error) {
+	call := PersonPermissionsSetBuild(args)
+	return qc.executeNamed(ctx, "personPermissionsSet", call)
+}
+
+func PersonPermissionsSetBuild(args PersonPermissionsSetArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personPermissionsSet(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	if b.Len() > 29 {
+		b.WriteString(", ")
+	}
+	b.WriteString("permissions: ")
+	b.WriteString(renderMemQLValue(args.Permissions))
+	b.WriteString(")")
+	return b.String()
+}
+
 // RevokeUserSession -- End one sign-in session of a person, for an operator holding `update` on `principal`: an owner, a developer or an admin. It is the ending beside sessionsForSubjectAdmin, which lists a person's sessions to the same operators. The person is signed out there and signs in again to go on.
 // The handler rechecks the gate on every invocation, and refuses a person the caller's role may not act on: an owner may act on everybody, the others on whoever ranks below them. Whether the person is active makes no difference. A person ends a session of their own over the stream instead (RevokeCurrentSession, RevokeSession, RevokeAllSessions), which asks for no role.
 // Each refusal has a typed code, and the caller is told it.

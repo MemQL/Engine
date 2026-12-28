@@ -171,8 +171,8 @@ mutation grant deactivateGrant {
 ///
 /// @serverOnly, and actor.userId scoping would be the wrong rule rather than a missing one: the only
 /// person on the row is the one the permission is FOR, so scoping the write to them would let
-/// everybody tick for themselves. Whether the writer may give a permission is asked in Go before
-/// this is called.
+/// everybody tick for themselves. It asks nobody whether they may give the permission: what people
+/// save goes through the builtin personPermissionsSet, which does.
 @serverOnly
 mutation tick writeTick {
   args {

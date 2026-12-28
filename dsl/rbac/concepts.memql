@@ -156,7 +156,8 @@ concept grant {
 ///
 /// THE ROW IS THE DEPLOYMENT'S, as a grant is, and carries no owner field: an owned row admits its
 /// owner's INSERTS, so one owned by the person it names would let everybody tick for themselves. It
-/// is readable from admin rank and written by the server alone, through its one mutation, writeTick.
+/// is readable from admin rank and written by the server alone: by personPermissionsSet, which stores
+/// all that one save changes in one transaction, and by the mutation writeTick.
 ///
 /// THE ROW ID IS DERIVED from the person and the permission (auth.TickRowID). A permission that is
 /// ticked again or taken away is a new VERSION of one row, and only a newest version that says

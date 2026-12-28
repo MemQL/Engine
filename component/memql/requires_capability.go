@@ -337,6 +337,12 @@ func knownVerbs() []string {
 	return out
 }
 
+// coreResources is what the engine's own rights are on.
+var coreResources = []string{
+	auth.ResourceAdmission, auth.ResourceConstruct, auth.ResourceData,
+	auth.ResourceDeployment, auth.ResourceGroup, auth.ResourcePrincipal, auth.ResourceRole,
+}
+
 // knownResources reads the resource kinds any role holds a grant on.
 //
 // THREE SOURCES, UNIONED. The seed DECLARATIONS the tree loads (e.seeds, read
@@ -378,10 +384,7 @@ func (e *MemQLEngine) knownResources(_ context.Context) []string {
 	// engine's own constructs name, and a first boot -- where the catalog is
 	// being seeded by this very startup -- would otherwise refuse every one of
 	// them.
-	for _, r := range []string{
-		auth.ResourceAdmission, auth.ResourceConstruct, auth.ResourceData,
-		auth.ResourceDeployment, auth.ResourceGroup, auth.ResourcePrincipal, auth.ResourceRole,
-	} {
+	for _, r := range coreResources {
 		seen[r] = true
 	}
 	out := make([]string, 0, len(seen))

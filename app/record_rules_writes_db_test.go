@@ -41,6 +41,7 @@ var ruleSentences = []string{
 	"holds no create capability on the data plane",
 	"a client writes no credential of type",
 	"a personal access token is made and ended by its person",
+	"permissions are not given this way here", // places do not decide
 }
 
 // noSuchRow is what a tier says of a change to a row that is not there, which is

@@ -33,12 +33,20 @@ func (e *MemQLEngine) StandingOf(ctx context.Context, userID string) (auth.Stand
 // the newest version of each. A tick counts when that version says that it is active, and no
 // other does.
 func (e *MemQLEngine) readStanding(ctx context.Context, person string) (auth.Standing, error) {
+	rows, err := e.standingRows(ctx, person)
+	if err != nil {
+		return auth.Standing{}, err
+	}
+	return standingOf(rows)
+}
+
+func (e *MemQLEngine) standingRows(ctx context.Context, person string) ([]memorynodes.MemoryNode, error) {
 	if person == "" {
-		return auth.Standing{}, nil
+		return nil, nil
 	}
 	db := e.authorityReader(ctx)
 	if db == nil {
-		return auth.Standing{}, errNoDatabaseForCatalog
+		return nil, errNoDatabaseForCatalog
 	}
 	spellings := bun.In([]string{person, conceptIdentityUser + ":" + person})
 	row := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
@@ -52,9 +60,13 @@ func (e *MemQLEngine) readStanding(ctx context.Context, person string) (auth.Sta
 		OrderExpr(`id ASC, "createdAt" DESC`)
 	var rows []memorynodes.MemoryNode
 	if err := db.NewRaw("(?) UNION ALL (?)", row, ticks).Scan(ctx, &rows); err != nil {
-		return auth.Standing{}, fmt.Errorf("read the place and the ticks of a person: %w", err)
+		return nil, fmt.Errorf("read the place and the ticks of a person: %w", err)
 	}
+	return rows, nil
+}
 
+// standingOf is what the rows of a person say (standingRows).
+func standingOf(rows []memorynodes.MemoryNode) (auth.Standing, error) {
 	var standing auth.Standing
 	for _, row := range rows {
 		var payload map[string]any

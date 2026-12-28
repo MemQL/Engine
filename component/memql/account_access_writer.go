@@ -121,6 +121,8 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 	// account authority checks; no caller can choose a concept or raw payload.
 	switch concept {
 	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
+	case conceptRbacTick:
+		// What is ticked for a person, all that one save changes of it (ticks.go).
 	case conceptIdentityAuditEvent:
 		// The audit row of an operation that records itself in its own
 		// transaction (the change of a client account's owner,

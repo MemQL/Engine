@@ -89,6 +89,7 @@ var authorityOperations = map[string]bool{
 	"integration.identity.transferRowOwnership":        true,
 	"integration.rbac.grantRevoke":                     true,
 	"integration.rbac.grantSet":                        true,
+	"integration.rbac.personPermissionsSet":            true,
 	"integration.rbac.roleCreate":                      true,
 	"integration.rbac.roleDeactivate":                  true,
 	"integration.rbac.roleUpdate":                      true,

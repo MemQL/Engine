@@ -103,6 +103,9 @@ var answersOnly = []aLine{
 	}},
 	{nobody, "the people of the instance go by their role, and a client's account has a list of apps", updates("the instance's own account", "apps")},
 	{nobody, "the instance is handed on at the ownership page", updates("the instance's own account", "transfer")},
+	{nobody, "it is about places, and here a role says who may do what", []string{
+		"rbac.myPermissions", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
+	}},
 	{"owner", "it is about everybody's rows", []string{
 		"common.dataOrigins", "identity.transferRowOwnership", "platform.closedChunkCompaction", "platform.conceptRetentionSweep",
 	}},
@@ -303,6 +306,7 @@ var given = map[string][2]any{
 		map[string]any{"payload": map[string]any{"node": map[string]any{"type": "bff"}}},
 		map[string]any{"payload": map[string]any{"node": map[string]any{"type": "bff"}}},
 	},
+	"permissions": {[]any{"settings/automations"}, []any{"settings/automations"}},
 }
 
 var givenTo = map[string]map[string]any{

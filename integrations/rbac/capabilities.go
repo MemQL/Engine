@@ -163,6 +163,32 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
+			Name: "personPermissionsSet",
+			Description: "Make a member's permissions these and no others, for the Owner or a Manager in a " +
+				"session of their own. Returns {ok, code, message, about}, and the answer of personPermissions.",
+			Handler: i.handlePersonPermissionsSet,
+			ArgsSchema: map[string]string{
+				"userId":      "string (required) - the person's id, in either spelling",
+				"permissions": "array (required) - every permission they are to have, as campaigns/send",
+			},
+		},
+		{
+			Name:        "personPermissions",
+			Description: "One person's place and permissions, and which of them the caller may change.",
+			Handler:     i.handlePersonPermissions,
+			ArgsSchema: map[string]string{
+				"userId": "string (required) - the person's id, in either spelling",
+			},
+		},
+		{
+			Name:        "permissionsOffered",
+			Description: "Every app's permissions in words, and which of them the caller may give.",
+			Handler:     i.handlePermissionsOffered,
+			ArgsSchema: map[string]string{
+				"userId": "string - whom the caller wants to give one to; absent, a member in general",
+			},
+		},
+		{
 			Name:        "canCreatePrincipal",
 			Description: "The create != edit split: may an actor at actorRank create a principal at newRank? Returns {allowed: bool}.",
 			Handler:     i.handleCanCreatePrincipal,
