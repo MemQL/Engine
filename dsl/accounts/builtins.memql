@@ -217,6 +217,16 @@ builtin accountAccess {
   accountId string!
 }
 
+/// Who is on the team, for everybody on it: one row {people: [{id, name, place}]}, by name. place
+/// is owner, manager or member. Whoever is suspended or shut out is not in it, and it says nothing
+/// of addresses, permissions or invitations. name is empty where all that is stored as a person's
+/// name has an address in it. With a badge each entry has the name alone.
+///
+/// It answers where places decide (MEMQL_PLACES), and elsewhere permissions_not_used. Whoever has
+/// no place is refused with no_place. What could not be read is access_unavailable: ask again.
+@executor("teamPeople")
+builtin teamPeople { }
+
 /// The accounts the signed-in person is in, with the role each gives them, and the account their
 /// connection's session acts in. One row {accounts: [{accountId, name, primary, role}...],
 /// sessionAccountId, sessionAccountSetBy}; the two session fields are empty while the connection

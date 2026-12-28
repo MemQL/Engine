@@ -53,6 +53,9 @@ var builtinsWithoutARight = map[string]string{
 	"rbac.effectiveCapabilitiesForActor": "what the caller may do",
 	"rbac.myPermissions":                 "what the caller may do",
 
+	// What everybody on the team has.
+	"accounts.teamPeople": "its handler: whoever has a place, who is told names and places and no address",
+
 	// What shows rows as any read does.
 	"common.conceptRowsSearch": "the rows that the caller reads anyway",
 	"common.previewInsert":     "whether a row is there with exactly what the caller has written, and nothing else of it",

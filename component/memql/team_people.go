@@ -1,0 +1,97 @@
+package memql
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/MemQL/Engine/component/auth"
+	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+)
+
+// team_people.go -- who is on the team, for everybody on it.
+//
+// It stands beside accountAccess, which is for whoever manages an account: that one reads
+// the account's groups, grants and invitations and answers with addresses. This one reads the
+// people's rows alone, so that what it does not tell is never at hand.
+
+// teammate is what everybody on the team is told of somebody on it.
+type teammate struct {
+	ID    string     `json:"id,omitempty"`
+	Name  string     `json:"name"`
+	Place auth.Place `json:"place,omitempty"`
+}
+
+// teamPeopleBuiltin answers whoever has a place with the people who have one, by name. With a
+// badge it is their names alone. Whoever has no place is refused.
+//
+// Test: TestEverybodySeesWhoIsOnTheTeam.
+func (e *MemQLEngine) teamPeopleBuiltin(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	standing, err := e.standingOnCall(ctx)
+	if err != nil {
+		return nil, err
+	}
+	unread := func(err error) error {
+		auth.NoteReadFailure(ctx, err)
+		return unreadRefusal(ctx, CodeAccessUnavailable, "who is on the team", err)
+	}
+	db := e.authorityReader(ctx)
+	if db == nil {
+		return nil, unread(errNoDatabaseForCatalog)
+	}
+	rows, err := authorityRows(ctx, db, conceptIdentityUser)
+	if err != nil {
+		return nil, unread(err)
+	}
+	team, err := teamOf(rows)
+	if err != nil {
+		return nil, unread(err)
+	}
+	if standing.Badge {
+		for i := range team {
+			team[i] = teammate{Name: team[i].Name}
+		}
+	}
+	payload, err := json.Marshal(map[string]any{"people": team})
+	if err != nil {
+		return nil, fmt.Errorf("teamPeople: %w", err)
+	}
+	return []memorynodes.MemoryNode{{ID: "team-people", Concept: "account:teamPeople", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), Payload: payload}}, nil
+}
+
+// teamOf is the people among these rows who have a place, by name.
+func teamOf(rows []memorynodes.MemoryNode) ([]teammate, error) {
+	team := []teammate{}
+	for person, row := range newestOfEach(rows) {
+		var user map[string]any
+		if err := json.Unmarshal(row.Payload, &user); err != nil {
+			return nil, fmt.Errorf("read the row %s: %w", row.ID, err)
+		}
+		if place := auth.PlaceOf(user); place != auth.PlaceNone {
+			team = append(team, teammate{ID: person, Name: nameWithoutAddress(user), Place: place})
+		}
+	}
+	slices.SortFunc(team, func(a, b teammate) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
+	})
+	return team, nil
+}
+
+var anAddress = regexp.MustCompile(`\S@\S`)
+
+// nameWithoutAddress is the name of a person, and "" where all that is stored as one has an
+// address in it.
+func nameWithoutAddress(user map[string]any) string {
+	field := func(name string) string { return strings.TrimSpace(stringFromAny(user[name])) }
+	for _, name := range []string{field("displayName"), strings.TrimSpace(field("firstName") + " " + field("lastName"))} {
+		if name != "" && !anAddress.MatchString(name) {
+			return name
+		}
+	}
+	return ""
+}

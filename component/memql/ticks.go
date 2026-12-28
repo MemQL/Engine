@@ -173,24 +173,34 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 	return after, nil
 }
 
-// myPermissionsBuiltin answers whoever calls what they may do: their place, each permission
-// that is open to them, in its words, and each right that a permission opens or that is on
-// something of the engine's own. With a badge that is what the badge gives. Whoever has no
-// place is refused.
-func (e *MemQLEngine) myPermissionsBuiltin(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+// standingOnCall is the standing of whoever calls a builtin that is for everybody with a place.
+// Whoever has none is refused, and so is everybody where places do not decide.
+func (e *MemQLEngine) standingOnCall(ctx context.Context) (auth.Standing, error) {
 	if !auth.PlacesDecide() {
-		return nil, ErrNoPermissionsHere
+		return auth.Standing{}, ErrNoPermissionsHere
 	}
 	var standing auth.Standing
 	if subject, ok := auth.SubjectFromContext(ctx); ok && subject.GoesByPlace() {
 		var err error
 		if standing, err = e.StandingOf(ctx, subject.UserId); err != nil {
 			auth.NoteReadFailure(ctx, err)
-			return nil, unreadRefusal(ctx, CodeAccessUnavailable, "what you may do", err)
+			return auth.Standing{}, unreadRefusal(ctx, CodeAccessUnavailable, "what you may do", err)
 		}
 	}
 	if standing.Place == auth.PlaceNone {
-		return nil, &BuiltinRefusal{Status: 7 /* PermissionDenied */, Code: "no_place", Sentence: "you have no place in this organization"}
+		return auth.Standing{}, &BuiltinRefusal{Status: 7 /* PermissionDenied */, Code: "no_place", Sentence: "you have no place in this organization"}
+	}
+	return standing, nil
+}
+
+// myPermissionsBuiltin answers whoever calls what they may do: their place, each permission
+// that is open to them, in its words, and each right that a permission opens or that is on
+// something of the engine's own. With a badge that is what the badge gives. Whoever has no
+// place is refused.
+func (e *MemQLEngine) myPermissionsBuiltin(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	standing, err := e.standingOnCall(ctx)
+	if err != nil {
+		return nil, err
 	}
 	permissions, rights := []map[string]any{}, []map[string]any{}
 	for _, app := range auth.Permissions() {
