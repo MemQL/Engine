@@ -30,6 +30,17 @@ func insideAction(ctx context.Context, right CapabilityRequirement) (context.Con
 	return marked, func() { auth.EndAdmittedAction(marked) }
 }
 
+// outsideActions is ctx for a plan whose gates let the caller through. A plan that asked
+// for a right runs in no action, as a gated query lends nothing: a gated builtin in it sets
+// the mark of its own right when it runs (insideAction). A plan that asked for none keeps the
+// mark, and so does a call of the server's own.
+func outsideActions(ctx context.Context, plan *QueryPlan) context.Context {
+	if !auth.PlacesDecide() || len(plan.RequiredCapabilities) == 0 || auth.OriginFromContext(ctx).IsInternal() {
+		return ctx
+	}
+	return auth.ContextWithAdmittedAction(ctx, "", "", "")
+}
+
 // goesByPlace reports whether a place decides about whoever this context acts for.
 func goesByPlace(ctx context.Context) bool {
 	subject, ok := auth.SubjectFromContext(ctx)

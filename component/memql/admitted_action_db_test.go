@@ -85,7 +85,9 @@ func actionMutations() string {
 const actionBuiltins = `/// Writes letters.
 @executor("integration.letters.write")
 @requiresCapability("execute", "app:letters/write")
-builtin lettersWrite { }
+builtin lettersWrite {
+  of any
+}
 
 /// Sends letters.
 @executor("integration.letters.send")
@@ -107,6 +109,16 @@ builtin lettersLook { }
 @executor("integration.letters.review")
 @requiresCapability("execute", "app:letters/review")
 builtin lettersReview { }
+`
+
+const actionLogics = `/// Makes the round of the letters.
+@requiresCapability("execute", "app:letters/write")
+logic lettersRound {
+  args {
+    of any
+  }
+  return args.of
+}
 `
 
 // lettersApp is the app: what each of its actions does is the test's to say.
@@ -161,7 +173,7 @@ func newLettersApp(t *testing.T) *lettersApp {
 	seeds := deskSeeds + deskGives("letters-write", "app:letters/write") + deskGives("letters-send", "app:letters/send") +
 		deskGives("letters-review", "app:letters/review") +
 		"@description(\"owner: the letters.\")\nseed capability letters-see { roleSlug: \"owner\"  verb: \"read\"  resourceType: \"app:letters\"  predefined: true }\n"
-	registerPack(t, "letters", map[string]string{"concepts.memql": actionConcepts, "mutations.memql": actionMutations(), "builtins.memql": actionBuiltins, "seeds.memql": seeds})
+	registerPack(t, "letters", map[string]string{"concepts.memql": actionConcepts, "mutations.memql": actionMutations(), "builtins.memql": actionBuiltins, "logic.memql": actionLogics, "seeds.memql": seeds})
 	_, skips, err := LoadUnifiedConceptsWithSkips(nil)
 	require.NoError(t, err)
 	require.Empty(t, skips)
@@ -172,7 +184,8 @@ func newLettersApp(t *testing.T) *lettersApp {
 	e, other, _ := boundaryFixture(t)
 	a := &lettersApp{MemQLEngine: e, other: other, does: map[string]func(context.Context) error{}}
 	require.NoError(t, e.RegisterIntegration(a))
-	for _, name := range []string{"jotLetter", "writeLetter", "flooredLetter", "jotParcel", "keepNote", "pinBoard", "lettersWrite", "lettersReview"} {
+	e.SetLogicRunner(&logicsRun{})
+	for _, name := range []string{"jotLetter", "writeLetter", "flooredLetter", "jotParcel", "keepNote", "pinBoard", "lettersWrite", "lettersReview", "lettersRound"} {
 		_, ok := e.Functions().Lookup(name)
 		require.True(t, ok, "%s was not loaded", name)
 	}
@@ -296,6 +309,63 @@ func TestAnActionLendsNothingToTheNext(t *testing.T) {
 		assert.ErrorContains(t, a.makes(auth.ContextWithAccess(ctx, other), "jotLetter", "other"), notYours)
 		return nil
 	}))
+}
+
+// A gated query replaces the mark as every other gate does: what it calls runs in no action.
+func TestAGatedQueryInsideAnActionLendsNothing(t *testing.T) {
+	a := newLettersApp(t)
+	require.NoError(t, a.Functions().Upsert(&Function{Name: "lettersGlance", FunctionKind: "query", Enabled: true,
+		Expr: &FunctionCallExpression{Name: "lettersPlain"}, RequiresCapability: CapabilityRequirement{Verb: auth.VerbRead, Resource: "app:letters"}}))
+	ran := 0
+	a.does["plain"] = func(ctx context.Context) error {
+		ran++
+		return a.makes(ctx, "jotLetter", fmt.Sprintf("glanced-%d", ran))
+	}
+	require.NoError(t, a.action(a.as(t, "member"), "write", func(ctx context.Context) error {
+		assert.ErrorContains(t, a.runs(ctx, "query lettersGlance()"), notYours)
+		assert.NoError(t, a.runs(ctx, "builtin lettersPlain()"), "a call that states no right is part of the action")
+		// The server's own call was not asked, so it stays in the action.
+		assert.NoError(t, a.runs(auth.ContextWithInternalOrigin(ctx), "query lettersGlance()"))
+		return a.makes(ctx, "jotLetter", "after") // the action goes on
+	}))
+	assert.Equal(t, 3, ran)
+	assert.Nil(t, a.stored(t, actionLetter, "glanced-1"))
+}
+
+// What a gated call is given as an argument is not part of it: it is handed on as it is
+// written, or refused, and never runs. What stands beside a gated call in a text does run,
+// and outside of its action.
+func TestAGatedCallLendsItsArgumentsNothing(t *testing.T) {
+	a := newLettersApp(t)
+	wrote, ran := 0, 0
+	a.does["write"] = func(ctx context.Context) error {
+		wrote++
+		return a.makes(ctx, "jotLetter", fmt.Sprintf("own-%d", wrote))
+	}
+	a.does["plain"] = func(ctx context.Context) error {
+		ran++
+		_, marked := auth.AdmittedAction(ctx, "member")
+		assert.False(t, marked)
+		return a.makes(ctx, "jotLetter", fmt.Sprintf("lent-%d", ran))
+	}
+	for _, c := range []struct{ text, refused string }{
+		{`builtin lettersWrite(of: lettersPlain())`, ""},
+		{`mutation writeLetter(id: "given", text: lettersPlain())`, "argument validation failed"},
+		{`logic lettersRound(of: lettersPlain())`, ""},
+	} {
+		if err := a.runs(a.as(t, "member"), "%s", c.text); c.refused == "" {
+			assert.NoError(t, err, "%s", c.text)
+		} else {
+			assert.ErrorContains(t, err, c.refused, "%s", c.text)
+		}
+		assert.Zero(t, ran, "%s", c.text)
+	}
+	assert.Equal(t, 1, wrote, "the gated builtin itself writes")
+
+	assert.ErrorContains(t, a.runs(a.as(t, "member"), "lettersWrite() || lettersPlain()"), notYours)
+	assert.Equal(t, 1, ran, "the call beside it ran")
+	assert.Equal(t, 2, wrote)
+	assert.Nil(t, a.stored(t, actionLetter, "lent-1"))
 }
 
 func TestADirectWriteIsTheOwners(t *testing.T) {

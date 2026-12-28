@@ -629,6 +629,7 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	if err := e.refusePlanBelowRequiredCapability(ctx, plan); err != nil {
 		return nil, err
 	}
+	ctx = outsideActions(ctx, plan)
 
 	// Top-level multi-step Logic call: dispatch through the wired
 	// LogicRunner. When no runner is wired (e.g. tests, stripped-down
