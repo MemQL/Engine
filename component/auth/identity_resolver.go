@@ -149,6 +149,11 @@ func FallbackFromClaims(claims map[string]any) *AccessContext {
 	if !IsValidRole(role) {
 		role = RoleReader
 	}
+	role = applyBadgeRoleCeiling(claims, role)
+	if NamesAPlace(role) {
+		// A place comes from the stored row, never from what a token says.
+		role = RoleReader
+	}
 	return &AccessContext{
 		badgeCredential:   stringClaim(claims, "class") == ForwardedClassBadge,
 		terminalRole:      terminalRole(stringClaim(claims, "class"), stringClaim(claims, "role_ceiling")),
@@ -161,7 +166,7 @@ func FallbackFromClaims(claims map[string]any) *AccessContext {
 		// the only name there is. Empty is fine -- a client renders the email it
 		// already holds.
 		DisplayName: displayNameFromClaims(claims),
-		Role:        applyBadgeRoleCeiling(claims, role),
+		Role:        role,
 	}
 }
 

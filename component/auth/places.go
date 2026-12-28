@@ -1,0 +1,335 @@
+package auth
+
+// PLACES AND TICKS.
+//
+// A person on the team is its Owner, a Manager or a member. The Owner holds every
+// right. A Manager holds what the team may be given, but for money, and what is
+// for the Owner and Managers. A member holds what is ticked for them, permission by
+// permission. What each permission opens and who it is for is in the registry
+// (permissions.go); the rights that no permission opens are in Standing.Holds.
+//
+// This decides only where MEMQL_PLACES is "on". Then a person's standing, read
+// through the installed StandingSource, is the whole answer about them: their role,
+// the catalog, groups and grants are not asked. Work of the server that is in no
+// person's name goes by its role and the catalog, as it does without the setting.
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// Place is what somebody is on the team.
+type Place string
+
+const (
+	PlaceNone    Place = "" // not on the team: a shut account, or nobody stored
+	PlaceOwner   Place = "owner"
+	PlaceManager Place = "manager"
+	PlaceMember  Place = "member"
+)
+
+// The roles of the places that no older role has the name of. They are roles only
+// where places decide.
+const (
+	RoleManager Role = "manager"
+	RoleMember  Role = "member"
+)
+
+// PlacesEnv is the setting that lets places decide: "on". Anything else is off.
+const PlacesEnv = "MEMQL_PLACES"
+
+var (
+	placesFromEnv = sync.OnceValue(func() bool { return os.Getenv(PlacesEnv) == "on" })
+	placesSet     atomic.Pointer[bool] // by SetPlacesDecide
+)
+
+// PlacesDecide reports whether places and ticks say who may do what. The setting is
+// read once, at the first question.
+func PlacesDecide() bool {
+	if on := placesSet.Load(); on != nil {
+		return *on
+	}
+	return placesFromEnv()
+}
+
+// SetPlacesDecide turns the switch for a test, until undo is called.
+func SetPlacesDecide(on bool) (undo func()) {
+	before := placesSet.Swap(&on)
+	return func() { placesSet.Store(before) }
+}
+
+// PlaceOf is the place of a stored person: the field place, or without it the owner's
+// for the role owner and a member's for every other. Whoever is not said to be
+// active, is suspended or deleted has none, and so has a row whose field is no place.
+func PlaceOf(user map[string]any) Place {
+	unset := func(key string, blank any) bool { return user[key] == nil || user[key] == blank }
+	if user["active"] != true || !unset("suspendedAt", "") || !unset("deleted", false) {
+		return PlaceNone
+	}
+	if stored := user["place"]; stored != nil {
+		word, _ := stored.(string)
+		if place := Place(word); place.onTheTeam() {
+			return place
+		}
+		return PlaceNone
+	}
+	if isOwnerRung(stringField(user, "role")) {
+		return PlaceOwner
+	}
+	return PlaceMember
+}
+
+// Role is the role that somebody at this place acts with, and "" for none.
+func (p Place) Role() Role {
+	if !p.onTheTeam() {
+		return ""
+	}
+	return Role(p)
+}
+
+// NamesAPlace reports whether a role is the name of a place and of no role that somebody
+// can be given: "manager" and "member", where places decide. A place is stored in a field of
+// its own, and neither a token nor whatever writes a role says it.
+func NamesAPlace(role Role) bool {
+	role = Role(normalizeSlug(string(role)))
+	return PlacesDecide() && (role == RoleManager || role == RoleMember)
+}
+
+func (p Place) onTheTeam() bool {
+	return p == PlaceOwner || p == PlaceManager || p == PlaceMember
+}
+
+// Standing is what decides about a person: their place, what is ticked for them, and
+// whether they came with a badge.
+type Standing struct {
+	Place Place
+	Ticks []string // "campaigns/send", as stored
+	Badge bool
+}
+
+// atHand is the standing that counts. A badge is never more than a member: an Owner's or
+// a Manager's has what everybody has.
+func (s Standing) atHand() Standing {
+	if s.Badge && (s.Place == PlaceOwner || s.Place == PlaceManager) {
+		return Standing{Place: PlaceMember, Badge: true}
+	}
+	return s
+}
+
+// Holds reports whether the standing alone gives a right. Of create, update and delete
+// on data that is the Owner's; whoever else writes does so inside an action
+// (ContextWithAdmittedAction).
+func (s Standing) Holds(verb, resource string) bool {
+	if app, p, ok := PermissionThatOpens(verb, resource); ok {
+		return s.HoldsPermission(app, p.ID)
+	}
+	s = s.atHand()
+	switch {
+	case verb == VerbRead && resource == ResourceData:
+		return s.Place.onTheTeam()
+	case resource == ResourcePrincipal, verb == VerbCreate && resource == ResourceAdmission:
+		return s.Place == PlaceOwner || s.Place == PlaceManager
+	default:
+		return s.Place == PlaceOwner
+	}
+}
+
+// HoldsPermission reports whether the standing has an app's permission. A member has one
+// that is ticked for them, if they have the one that it needs as well. A tick that the
+// app does not declare gives nothing.
+func (s Standing) HoldsPermission(app, id string) bool {
+	// What is registered is never changed, so it can be read after the lock.
+	permissionsMu.RLock()
+	declared := appPermissions[app].Permissions
+	permissionsMu.RUnlock()
+	return s.atHand().has(app, declared, id)
+}
+
+func (s Standing) has(app string, declared []Permission, id string) bool {
+	at := slices.IndexFunc(declared, func(p Permission) bool { return p.ID == id })
+	if at < 0 {
+		return false
+	}
+	p := declared[at]
+	switch s.Place {
+	case PlaceOwner:
+		return true
+	case PlaceManager:
+		return p.For == ForEverybody || p.For == ForOwnerAndManager || p.For == ForTeam && p.Money == NotMoney
+	case PlaceMember:
+		if p.For == ForEverybody {
+			return true
+		}
+		return p.For == ForTeam && slices.Contains(s.Ticks, app+"/"+id) &&
+			!(s.Badge && p.Money != NotMoney) &&
+			(p.Needs == "" || s.has(app, declared, p.Needs))
+	default:
+		return false
+	}
+}
+
+// StandingSource reads a person's standing, by either spelling of their id. Whoever is
+// not stored has the zero Standing. The engine installs one.
+type StandingSource interface {
+	StandingOf(ctx context.Context, userID string) (Standing, error)
+}
+
+var installedStandingSource atomic.Pointer[StandingSource]
+
+// SetStandingSource installs the source, or clears it with nil.
+func SetStandingSource(s StandingSource) {
+	if s == nil {
+		installedStandingSource.Store(nil)
+		return
+	}
+	installedStandingSource.Store(&s)
+}
+
+// InstalledStandingSource returns the installed source, or nil.
+func InstalledStandingSource() StandingSource {
+	if p := installedStandingSource.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+type admittedActionKey struct{}
+
+type admittedAction struct{ person, app string }
+
+// ContextWithAdmittedAction marks the call of an action that the engine has just let a
+// person do, by the right it asked for. Inside it they write data, as far as the rules of
+// the rows let them. Only component/memql sets it.
+//
+// The mark is of the innermost gate. A read, a right that no permission opens and an
+// action of nobody's leave none, and end the one that was there.
+func ContextWithAdmittedAction(ctx context.Context, userID, verb, resource string) context.Context {
+	var mark admittedAction
+	if app, _, ok := PermissionThatOpens(verb, resource); ok && verb != VerbRead {
+		mark = admittedAction{person: bareUserId(userID), app: app}
+	}
+	return context.WithValue(ctx, admittedActionKey{}, mark)
+}
+
+// AdmittedAction is the app of the action that the person is in, by either spelling of
+// their id.
+func AdmittedAction(ctx context.Context, userID string) (app string, ok bool) {
+	mark, _ := ctx.Value(admittedActionKey{}).(admittedAction)
+	if mark.person == "" || mark.person != bareUserId(userID) {
+		return "", false
+	}
+	return mark.app, true
+}
+
+// Where places decide, a Decision comes from a place or from a permission. SourceId is
+// the person's place, or the permission that opens the right, as "campaigns/send".
+const (
+	SourcePlace      = "place"
+	SourcePermission = "permission"
+)
+
+var errNoStandingSource = errors.New("nothing is installed that reads a person's place")
+
+// isAPerson reports whether a place decides about the subject: a person, also where the
+// server works in their name, and a caller who came without an id.
+func (s Subject) isAPerson() bool {
+	return !s.withoutGrants() || !NamesNoPerson(s.UserId)
+}
+
+// decideByPlace is DecideFor for a person where places decide, for as many rights as are
+// asked: the standing is read once.
+func decideByPlace(ctx context.Context, subject Subject) func(verb, resource string) Decision {
+	standing := readStanding(ctx, subject.UserId)
+	_, inAction := AdmittedAction(ctx, subject.UserId)
+	mayWrite := standing.Place.onTheTeam() && (inAction || subject.Unranked)
+	return func(verb, resource string) Decision {
+		d := Decision{Verb: verb, Resource: resource, Held: standing.Holds(verb, resource), Source: SourcePlace, SourceId: string(standing.Place)}
+		if app, p, ok := PermissionThatOpens(verb, resource); ok {
+			d.Source, d.SourceId = SourcePermission, app+"/"+p.ID
+		} else if resource == ResourceData && (verb == VerbCreate || verb == VerbUpdate || verb == VerbDelete) {
+			d.Held = d.Held || mayWrite
+		}
+		return d
+	}
+}
+
+// readStanding is the person's standing, and none where it could not be read, which
+// whoever listens hears (NoteReadFailure). Nobody is asked about without an id.
+func readStanding(ctx context.Context, userID string) Standing {
+	if strings.TrimSpace(userID) == "" {
+		return Standing{}
+	}
+	src := InstalledStandingSource()
+	if src == nil {
+		NoteReadFailure(ctx, errNoStandingSource)
+		return Standing{}
+	}
+	standing, err := src.StandingOf(ctx, userID)
+	if err != nil {
+		NoteReadFailure(ctx, err)
+		return Standing{}
+	}
+	return standing
+}
+
+// everythingByPlace is EffectiveCapabilities for a person where places decide: every
+// right that a permission opens, and those of the compiled sets.
+func everythingByPlace(ctx context.Context, subject Subject) []Decision {
+	rights := map[VerbResource]struct{}{}
+	for _, app := range Permissions() {
+		for _, p := range app.Permissions {
+			for _, right := range p.Opens {
+				rights[right] = struct{}{}
+			}
+		}
+	}
+	for _, set := range capabilitySets {
+		for right := range set {
+			rights[VerbResource{Verb: right.verb, Resource: right.resource}] = struct{}{}
+		}
+	}
+	decide := decideByPlace(ctx, subject)
+	all := make([]Decision, 0, len(rights))
+	for right := range rights {
+		all = append(all, decide(right.Verb, right.Resource))
+	}
+	slices.SortFunc(all, func(a, b Decision) int {
+		return cmp.Or(cmp.Compare(a.Resource, b.Resource), cmp.Compare(a.Verb, b.Verb))
+	})
+	return all
+}
+
+// standingByPlace is roleStanding where places decide. A writer and a reader are what the
+// server's own work acts as. No other role is known.
+func standingByPlace(r Role) (rank int, known bool) {
+	switch Role(normalizeSlug(string(r))) {
+	case RoleOwner:
+		return rankOwner, true
+	case RoleManager:
+		return rankAdmin, true
+	case RoleMember, RoleReader:
+		return rankViewer, true
+	case RoleWriter:
+		return rankUser, true
+	default:
+		return rankUnknown, false
+	}
+}
+
+// roleHoldsByPlace is roleHasCapability where places decide: what a place holds with
+// nothing ticked, and of a writer and a reader what the compiled sets have. It is asked
+// of a role alone, which does not say whether a person has it.
+func roleHoldsByPlace(r Role, verb, resource string) bool {
+	switch r = Role(normalizeSlug(string(r))); r {
+	case RoleWriter, RoleReader:
+		return capabilitySets[r][vr(verb, resource)]
+	default:
+		return Standing{Place: Place(r)}.Holds(verb, resource)
+	}
+}

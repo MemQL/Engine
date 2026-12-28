@@ -1226,7 +1226,7 @@ func validateSettings(in ClusterSettings, mode, role string) (reason, message st
 		return "invalid_registration_mode",
 			`identity admin: registrationMode must be one of open, domain_restricted, invite_only, waitlist`
 	}
-	if !auth.IsValidRole(auth.Role(role)) {
+	if !auth.IsValidRole(auth.Role(role)) || auth.NamesAPlace(auth.Role(role)) {
 		return "invalid_internal_default_role",
 			"identity admin: internalDefaultRole must be a valid cluster role"
 	}

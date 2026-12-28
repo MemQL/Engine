@@ -32,12 +32,16 @@ func NoTerminalLends(role Role) bool {
 
 // terminalRole is the role that a shared terminal lends whoever holds their badge to it, by the
 // limit that the badge's grant names, and "" for a credential of any other class. It is written as
-// the instance knows it. A limit that is none (UsableBadgeCeiling) lends a reader's role.
+// the instance knows it. A limit that is none (UsableBadgeCeiling) lends a reader's role. Where
+// places decide, no terminal lends more than a member's.
 func terminalRole(class, limit string) Role {
 	if class != ForwardedClassBadge {
 		return ""
 	}
 	if role := Role(normalizeSlug(limit)); UsableBadgeCeiling(role) {
+		if PlacesDecide() && roleRank(role) > roleRank(RoleMember) {
+			return RoleMember
+		}
 		return role
 	}
 	return RoleReader

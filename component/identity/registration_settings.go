@@ -32,7 +32,13 @@ func (s *Store) RegistrationConfig(ctx context.Context, fallback Config) (Config
 	out.InternalDomains = registrationList(row.InternalDomains)
 	out.AccessRequestNotifyEmails = registrationList(row.AccessRequestNotifyEmails)
 	out.InternalDefaultRole = strings.TrimSpace(row.InternalDefaultRole)
-	if !auth.IsValidRole(auth.Role(out.InternalDefaultRole)) {
+	if role := auth.Role(strings.ToLower(out.InternalDefaultRole)); auth.PlacesDecide() && role != "" {
+		// A role that is no longer known is kept as it was saved: it gives no place, and
+		// sign-in goes on. The words that would give one are read as a reader.
+		if role == auth.RoleOwner || auth.NamesAPlace(role) {
+			out.InternalDefaultRole = string(auth.RoleReader)
+		}
+	} else if !auth.IsValidRole(auth.Role(out.InternalDefaultRole)) {
 		return Config{}, fmt.Errorf("identity: invalid saved internal role %q", row.InternalDefaultRole)
 	}
 	return out, nil

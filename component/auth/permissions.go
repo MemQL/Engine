@@ -4,9 +4,9 @@ package auth
 //
 // A gate asks for a right as a (verb, resource) pair. A permission is a name in
 // plain words for one or more of those pairs, declared by the app they belong
-// to as it is linked into the program. It changes nothing about how a call is
-// decided: it says what the app's rights are called, who each is for and
-// whether it is money.
+// to as it is linked into the program. It says what the app's rights are called,
+// who each is for and whether it is money. A call is decided by it only where
+// places decide (places.go).
 //
 // A right belongs to at most one permission, across every app. With two,
 // taking one of them away would leave the right open.

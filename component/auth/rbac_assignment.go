@@ -104,7 +104,7 @@ func MayAssignRole(
 	targetIsMember func(accountId string) bool,
 ) AssignRefusal {
 	newSlug = normalizeSlug(newSlug)
-	if !IsValidRole(Role(newSlug)) {
+	if !IsValidRole(Role(newSlug)) || NamesAPlace(Role(newSlug)) {
 		return AssignUnknownRole
 	}
 
@@ -247,6 +247,14 @@ func isOwnerRung(slug string) bool {
 // check against. That is not a fail-open: a scoped role cannot exist without
 // the rows that define it.
 func roleScope(slug string) string {
+	if PlacesDecide() {
+		return "" // a place is on the one team there is
+	}
+	return scopeInCatalog(slug)
+}
+
+// scopeInCatalog is what the catalog says of a role's scope, wherever places decide.
+func scopeInCatalog(slug string) string {
 	cat := InstalledCapabilityCatalog()
 	if cat == nil {
 		return ""
@@ -258,8 +266,12 @@ func roleScope(slug string) string {
 // Its value is configuration, never an account id supplied by a request.
 func RoleAccountScope(role Role) string { return roleScope(string(role)) }
 
-// IsClusterOperator excludes account-scoped roles regardless of their rank.
+// IsClusterOperator excludes account-scoped roles regardless of their rank. Where places
+// decide it is the Owner and the Managers.
 func IsClusterOperator(role Role) bool {
+	if PlacesDecide() {
+		return RoleRank(role) >= RoleRank(RoleManager)
+	}
 	return RoleAccountScope(role) == "" && RoleRank(role) >= RoleRank(RoleAdmin) && RoleRank(RoleAdmin) > 0
 }
 
@@ -269,7 +281,13 @@ func IsClusterOperator(role Role) bool {
 // administration, whatever its rows or a grant say: managing people, roles and
 // admission, authoring constructs, and deploying.
 func ScopedRoleMayUse(role Role, resource string) bool {
-	if RoleAccountScope(role) == "" {
+	return scopeMayUse(RoleAccountScope(role), resource)
+}
+
+// scopeMayUse is ScopedRoleMayUse for a role of that scope. The resolver asks it with
+// scopeInCatalog for whoever does not go by a place.
+func scopeMayUse(scope, resource string) bool {
+	if scope == "" {
 		return true
 	}
 	switch resource {

@@ -399,6 +399,10 @@ func migrateRole(role string) string {
 // -- a first boot, a node whose database is unreachable -- so sign-in and the
 // identity gates keep working on a cluster whose catalog has not seeded yet.
 func IsValidRole(role Role) bool {
+	if PlacesDecide() {
+		_, known := roleStanding(role)
+		return known
+	}
 	if assignable, answered := catalogAssignable(string(role)); answered {
 		return assignable
 	}

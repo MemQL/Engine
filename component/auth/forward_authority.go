@@ -280,8 +280,12 @@ func VerifyForwardedAuthority(a ForwardedAuthority, now time.Time) (*AccessConte
 		// It inherits that function's coarseness by construction: RoleLevel maps
 		// admin and developer to one level, so an admin under a developer
 		// ceiling passes -- identical to the direct path, deliberately.
-		if RoleAtMost(a.Role, a.RoleCeiling) != a.Role {
-			return nil, fmt.Errorf("%w: role %q exceeds ceiling %q", ErrForwardCeilingNotApplied, a.Role, a.RoleCeiling)
+		ceiling := a.RoleCeiling
+		if PlacesDecide() {
+			ceiling = terminalRole(a.CredentialClass, string(ceiling)) // a member's at most
+		}
+		if RoleAtMost(a.Role, ceiling) != a.Role {
+			return nil, fmt.Errorf("%w: role %q exceeds ceiling %q", ErrForwardCeilingNotApplied, a.Role, ceiling)
 		}
 		if a.ExpiresAt.IsZero() {
 			return nil, ErrForwardBadgeMissingExpiry

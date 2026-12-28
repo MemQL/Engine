@@ -57,6 +57,9 @@ func roleRank(r Role) int {
 // all, both from one catalog: a rank of 0 is a retired role's as well as that of
 // one nobody has heard of.
 func roleStanding(r Role) (rank int, known bool) {
+	if PlacesDecide() {
+		return standingByPlace(r)
+	}
 	if rank, known, answered := catalogRank(string(r)); answered {
 		return rank, known
 	}
@@ -182,6 +185,15 @@ func setOf(keys ...verbResource) map[verbResource]bool {
 // The catalog answers when one is installed; the mirror below answers only
 // before the rows are readable (epic memql#5166, D1).
 func roleHasCapability(r Role, verb, resource string) bool {
+	if PlacesDecide() {
+		return roleHoldsByPlace(r, verb, resource)
+	}
+	return roleHoldsInCatalog(r, verb, resource)
+}
+
+// roleHoldsInCatalog is what the catalog gives a role, or the mirror without one. The
+// resolver starts from it for whoever does not go by a place.
+func roleHoldsInCatalog(r Role, verb, resource string) bool {
 	if held, answered := catalogHolds(string(r), verb, resource); answered {
 		return held
 	}
@@ -266,6 +278,15 @@ func GrantsPrincipalAuthorityBeyond(actor, target Role) bool {
 // package-private one -- and merging them would mean exporting the mirror's key
 // type, which is a detail of this file rather than a contract.
 func principalGrantsOf(role Role) []VerbResource {
+	if PlacesDecide() {
+		var held []VerbResource
+		for _, verb := range []string{VerbRead, VerbCreate, VerbUpdate, VerbDelete} {
+			if roleHasCapability(role, verb, ResourcePrincipal) {
+				held = append(held, VerbResource{Verb: verb, Resource: ResourcePrincipal})
+			}
+		}
+		return held
+	}
 	if grants, answered := catalogGrants(string(role)); answered {
 		out := make([]VerbResource, 0, len(grants))
 		for _, vr := range grants {

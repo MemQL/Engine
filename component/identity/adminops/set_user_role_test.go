@@ -187,3 +187,36 @@ func TestSetUserRoleRecordsTheOldSlugOnARefusal(t *testing.T) {
 			"and the trail has to say so", audit.events[0].Detail["oldRole"])
 	}
 }
+
+// Where places decide, a place is not given as a role is: not to a person, not by an
+// invitation and not by the settings.
+func TestNoRoleThatIsWrittenIsAPlace(t *testing.T) {
+	t.Cleanup(auth.SetPlacesDecide(true))
+	for _, caller := range []auth.Role{auth.RoleOwner, auth.RoleManager} {
+		for _, word := range []string{"manager", " Manager ", "member"} {
+			for name, give := range map[string]func(*Service) Result{
+				"a person": func(s *Service) Result {
+					return s.SetUserRole(ctxAs(caller), "v1:identity:user:target", word)
+				},
+				"an invitation": func(s *Service) Result {
+					res, refused := s.refuseClusterRole(ctxAs(caller), actor{userID: "v1:identity:user:caller", role: caller}, "new@example.test", word, nil, map[string]any{})
+					if !refused {
+						return Result{OK: true}
+					}
+					return res
+				},
+				"the settings": func(s *Service) Result {
+					return s.UpdateClusterSettings(ctxAs(caller), ClusterSettings{RegistrationMode: "open", InternalDefaultRole: word})
+				},
+			} {
+				svc, eng, _ := newRoleService(t, "reader")
+				if res := give(svc); res.OK || res.Code != CodePermissionDenied && res.Code != CodeInvalidArgument || eng.wroteAUser() {
+					t.Errorf("%s gives %s the role %q: %+v", caller, name, word, res)
+				}
+			}
+		}
+	}
+	if reason, _ := validateSettings(ClusterSettings{}, "open", "manager"); reason != "invalid_internal_default_role" {
+		t.Errorf("the settings refuse the word itself, not only whoever names it: %q", reason)
+	}
+}

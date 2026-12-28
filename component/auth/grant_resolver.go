@@ -374,14 +374,17 @@ func CapableFor(ctx context.Context, subject Subject, verb, resource string) boo
 // level answered. CapableFor is this function's Held field and nothing else,
 // so the gates and the effective read cannot disagree about one caller.
 func DecideFor(ctx context.Context, subject Subject, verb, resource string) Decision {
+	if PlacesDecide() && subject.isAPerson() {
+		return decideByPlace(ctx, subject)(verb, resource)
+	}
 	role := Role(normalizeSlug(string(subject.Role)))
-	if !ScopedRoleMayUse(subject.Role, resource) {
+	if !scopeMayUse(scopeInCatalog(string(role)), resource) {
 		return Decision{Verb: verb, Resource: resource, Source: SourceRole, SourceId: string(role), Barred: true}
 	}
 	d := Decision{
 		Verb:     verb,
 		Resource: resource,
-		Held:     roleHasCapability(role, verb, resource),
+		Held:     roleHoldsInCatalog(role, verb, resource),
 		Source:   SourceRole,
 		SourceId: string(role),
 	}
@@ -450,6 +453,9 @@ func decideOver(d Decision, userId string, read grantLevels) Decision {
 // pair that only a grant of that level names is missing. Whoever shows the set
 // to somebody listens for that (ReadFailures).
 func EffectiveCapabilities(ctx context.Context, subject Subject) []Decision {
+	if PlacesDecide() && subject.isAPerson() {
+		return everythingByPlace(ctx, subject)
+	}
 	role := Role(normalizeSlug(string(subject.Role)))
 	universe := map[VerbResource]struct{}{}
 	for _, vr := range catalogUniverse(role) {
@@ -480,14 +486,14 @@ func EffectiveCapabilities(ctx context.Context, subject Subject) []Decision {
 		d := Decision{
 			Verb:     vr.Verb,
 			Resource: vr.Resource,
-			Held:     roleHasCapability(role, vr.Verb, vr.Resource),
+			Held:     roleHoldsInCatalog(role, vr.Verb, vr.Resource),
 			Source:   SourceRole,
 			SourceId: string(role),
 		}
 		if !subject.withoutGrants() {
 			d = decideOver(d, subject.UserId, read)
 		}
-		if !ScopedRoleMayUse(subject.Role, vr.Resource) {
+		if !scopeMayUse(scopeInCatalog(string(role)), vr.Resource) {
 			d.Held = false
 			d.Source = SourceRole
 			d.SourceId = string(role)
