@@ -214,6 +214,21 @@ func anAppsRunActsWithTheRoleItsPersonHas(t *testing.T) {
 		})
 	}
 
+	// They are suspended after they were found active, and before their role is read.
+	t.Run("suspended meanwhile", func(t *testing.T) {
+		role, suspends := "admin", false
+		sess, sent := f.onAppRun(t, f.appRunToken(t), auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
+			if suspends {
+				f.rows.set(func(r *streamRows) { delete(r.epochs, streamStandingUser) })
+			}
+			return aRowOf(role), nil
+		}), nil))
+		require.NotNil(t, sess.ensureAccess(sent.Context()))
+		role, suspends = "reader", true
+		assert.ErrorIs(t, sess.standingOfCurrentCredential(sent.Context()), verifier.ErrPersonInactive)
+		f.rows.set(asBefore)
+	})
+
 	// A token may name its person by the bare id. A role is found by the whole one, so such a
 	// run has none of theirs, and there is nothing to compare.
 	t.Run("named by the bare id", func(t *testing.T) {
