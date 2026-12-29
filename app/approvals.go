@@ -33,7 +33,7 @@ import (
 // ApprovalAsk is what a person is asked to approve.
 type ApprovalAsk struct {
 	Says    string   // what the person approves, at most 300 characters
-	Details []string // at most 4 lines of at most 120 characters
+	Details []string // at most 60 lines of at most 120 characters
 	Digest  string   // hex SHA-256 of exactly what is to be done
 	Subject string   // the task, such as "notices.noticeAnswer", for the audit trail
 	Number  string   // six digits that a device shows and the person types, or ""
@@ -41,8 +41,8 @@ type ApprovalAsk struct {
 
 const (
 	mostSaysCharacters   = 300
-	mostDetails          = 4
-	mostDetailCharacters = 120
+	mostDetails          = identity.MostApprovalLines
+	mostDetailCharacters = identity.MostApprovalLineCharacters
 )
 
 var (

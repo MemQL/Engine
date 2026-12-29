@@ -313,6 +313,11 @@ nothing else, such as the group, with what the person read: that your app runs w
 approved is for its digest to hold. It uses the approval up, so one touch invites one
 person.
 
+Where places decide, `Details` have the lines that `personInviteCheck` answers as `approval`,
+each unchanged, instead of the word `member`: they say every role with all that it gives. If a
+role was changed since, `personInvite` refuses the approval, and the person reads and approves
+the new lines.
+
 Run `personInviteCheck` with the same inputs before you ask for the approval, so nobody
 touches their passkey for an invitation that cannot be made. It refuses with the codes of
 `personInvite`, and writes and uses nothing. Somebody who is on the instance already is not
@@ -379,7 +384,7 @@ then: ask again a little later, with the same request.
 The digest is the app's promise. The page shows `Says` and `Details`, and the
 approval counts for `Digest`: make all three from the same call, and make the digest
 again, from the call that is about to run, before `Take`. `Says` is at most 300
-characters, and `Details` at most four lines of 120. A longer text is an error and is
+characters, and `Details` at most sixty lines of 120. A longer text is an error and is
 never cut. A name in it was chosen by somebody. The page shows it as text on one line,
 without the characters that turn the direction of text. Put a name in quotation marks,
 so that it reads as one, and shorten a long one yourself.

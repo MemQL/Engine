@@ -118,7 +118,9 @@ builtin cancelUserDeletion {
 ///
 /// An assistant's person is let in with an approval alone: an app runs this with the request
 /// that app.Approvals.With answers, and the words that the person approved have the whole
-/// address and the role in them. An approval invites one person, once. Anybody else has to be
+/// address and the role in them. Where places decide they have, besides the address, each line
+/// that personInviteCheck answers as approval, one a line and unchanged, and a role that was
+/// changed since is approved once more. An approval invites one person, once. Anybody else has to be
 /// in their own signed-in session, on an instance that sends email. It declares no capability,
 /// because a client account's manager holds none and may invite into their account.
 ///
@@ -157,7 +159,7 @@ builtin personInvite {
 /// ONE THING IT DOES NOT SAY. Into a client account it answers ok for an address that somebody
 /// on the instance has already, and personInvite refuses that with `address_not_possible`: who
 /// else is on the instance is not for a client's managers to try out.
-@description("Whether personInvite would invite somebody now, by the same inputs. Returns {ok: true, roles: [{roleId, name, permissions: [{permission, says}]}]}, with what each role holds now, or refuses with the code that personInvite would have, except those about an approval. Writes and sends nothing. Into a client account it does not say that an address is taken: personInvite does, with `address_not_possible`.")
+@description("Whether personInvite would invite somebody now, by the same inputs. Returns {ok: true, roles: [{roleId, name, permissions: [{permission, says}]}], approval: [line]}, with what each role holds now, and the lines that an approval of it has to have among its details, or refuses with the code that personInvite would have, except those about an approval. Writes and sends nothing. Into a client account it does not say that an address is taken: personInvite does, with `address_not_possible`.")
 @executor("integration.identity.personInviteCheck")
 builtin personInviteCheck {
   /// One plain email address.

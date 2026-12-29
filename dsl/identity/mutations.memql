@@ -894,7 +894,7 @@ mutation connectTicket consumeConnectTicket {
 //   requestId    (string)            - Request node ID, which is not the plain id
 //   requestHash  (string)            - SHA-256 hex of the plain id; primary lookup key
 //   says         (string)            - What the person approves
-//   details      ([]string)          - Up to four further lines
+//   details      ([]string)          - Up to sixty further lines
 //   digest       (string)            - SHA-256 hex of exactly what is to be done
 //   subject      (string)            - The task that asks, for the audit trail
 //   number       (string, optional)  - Six digits to compare with a device

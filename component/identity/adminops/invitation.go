@@ -143,8 +143,8 @@ func namesOfRoles(roles []memql.TeamRole) []string {
 // hard to redact later.
 //
 // WHERE PLACES DECIDE everybody is invited as a member (asAMember) and with at least one role of
-// the team, and only a person in their own signed-in session makes one: no badge, no token and
-// no assistant, with an approval or without.
+// the team. A person makes one in their own signed-in session, or through their assistant with an
+// approval that says each role with all that it gives (InvitePerson): no badge and no token.
 func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Result {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	role := strings.ToLower(strings.TrimSpace(in.Role))
@@ -179,7 +179,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		case !auth.ArrivesAsAMember(in.Role) || !auth.ArrivesAsAMember(in.AccountRole):
 			return refuse(CodeFailedPrecondition, reasonUnderPermissions,
 				"everybody is invited as a member; what somebody may do is done under the person's permissions when they are in")
-		case err != nil:
+		case err != nil && (in.handover == nil || !in.handover.assisted):
 			return refuse(CodePermissionDenied, auth.PersonSessionRequired, err.Error())
 		}
 		in = asAMember(in)
@@ -294,6 +294,10 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			return s.refuseRoles(ctx, act, email, detail, err)
 		}
 		detail["roles"] = rolesNoted(brings)
+		if in.handover != nil && in.handover.approval != nil && !hasReadRoles(in.handover.approval, brings) {
+			return s.refuse(ctx, CodePermissionDenied, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, reasonApprovalForAnother,
+				"identity admin: what the person approved does not say these roles with what they give now")
+		}
 	}
 
 	base, baseErr := s.invitationBaseURL(ctx)

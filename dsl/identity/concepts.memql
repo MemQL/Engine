@@ -278,7 +278,7 @@ concept connectTicket {
 concept approvalRequest {
   requestHash         string!  @description("SHA-256 hex digest of the plain id, and the key the request is looked up by. The plain id is in the page's address and with who asked, and nowhere else.")
   says                string!  @description("What the person approves, in one sentence, as the page shows it before the touch.")
-  details             []string  @description("Up to four further lines for the page, such as from when to when.")
+  details             []string  @description("Up to sixty further lines for the page, such as from when to when.")
   digest              string!  @description("SHA-256 hex digest of exactly what is to be done. An approval is given only to who shows the same digest again.")
   subject             string!  @description("The task that asks, such as notices.noticeAnswer. It is for the audit trail, and the page does not show it.")
   number              string  @description("Six digits that the device shows, and that the person has to type before the touch. The page does not say them. Empty when there are none to type.")

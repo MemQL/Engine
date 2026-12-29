@@ -44,6 +44,7 @@ func (i *IdentityIntegration) handlePersonInviteCheck(ctx context.Context, args 
 	answer := map[string]any{"ok": true}
 	if auth.PlacesDecide() {
 		answer["roles"] = rolesInWords(result.InvitationRoles, true)
+		answer["approval"] = adminops.RolesForApproval(result.InvitationRoles)
 	}
 	return appReplyNode(name, answer), nil
 }

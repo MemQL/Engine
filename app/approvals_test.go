@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -129,7 +130,7 @@ func TestAnAskThatAPageCannotShowIsRefused(t *testing.T) {
 		"no sentence":                 {func(ask *ApprovalAsk) { ask.Says = "" }, "Says"},
 		"a sentence that shows none":  {func(ask *ApprovalAsk) { ask.Says = " \u200b\n\u202e" }, "Says"},
 		"a sentence that is too long": {func(ask *ApprovalAsk) { ask.Says = strings.Repeat("é", 301) }, "Says"},
-		"too many lines":              {func(ask *ApprovalAsk) { ask.Details = []string{"a", "b", "c", "d", "e"} }, "Details"},
+		"too many lines":              {func(ask *ApprovalAsk) { ask.Details = slices.Repeat([]string{"a"}, 61) }, "Details"},
 		"a line that is too long":     {func(ask *ApprovalAsk) { ask.Details = []string{"a", strings.Repeat("é", 121)} }, "Details"},
 		"no digest":                   {func(ask *ApprovalAsk) { ask.Digest = "" }, "Digest"},
 		"half a digest":               {func(ask *ApprovalAsk) { ask.Digest = aDigest[:32] }, "Digest"},

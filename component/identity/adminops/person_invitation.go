@@ -71,6 +71,7 @@ type handover struct {
 	approval *identity.ApprovalRequestRow
 	noted    map[string]any // for the audit trail: which assistant asked, and with which approval
 	checks   bool           // somebody only asks whether the invitation would be made (CheckInvitation)
+	assisted bool           // a person's assistant asks, with this approval or to check
 }
 
 // The reasons of a refusal that are this file's own. Each is a word that apps go by.
@@ -100,8 +101,9 @@ const longestAddress = 254
 // while they wait. That none does shows only then, and calls the invitation off. A badge, a role test, a program
 // and a token of somebody's own invite nobody here.
 //
-// Where places decide an assistant invites nobody either, and what is chosen is roles of the
-// team (IssueUserInvitation).
+// Where places decide what is chosen is roles of the team (IssueUserInvitation). The approval
+// then has the address, and every line of these roles as identity.ApprovalLines says them now.
+// So a role that was changed since it was read is approved once more.
 func (s *Service) InvitePerson(ctx context.Context, in PersonInvitation) Result {
 	return s.invitePerson(ctx, in, false)
 }
@@ -158,7 +160,7 @@ func (s *Service) invitePerson(ctx context.Context, in PersonInvitation, checks 
 	}
 
 	assistant, through := auth.AssistantSession(ctx)
-	if !through || places {
+	if !through {
 		if _, err := auth.RequirePersonSession(ctx); err != nil {
 			return refuse(CodePermissionDenied, auth.PersonSessionRequired, err.Error())
 		}
@@ -190,16 +192,16 @@ func (s *Service) invitePerson(ctx context.Context, in PersonInvitation, checks 
 			return s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email, detail, "", err)
 		case approval == nil:
 			return refuse(CodeFailedPrecondition, reasonApprovalEnded, "the approval is over, or was used")
-		case email != "" && !hasRead(approval, email), !hasRead(approval, string(role)):
+		case email != "" && !hasRead(approval, email), !places && !hasRead(approval, string(role)):
 			// So an approval of something else lets nobody in.
-			return refuse(CodePermissionDenied, reasonApprovalForAnother, "what the person approved does not name this address and this role")
+			return refuse(CodePermissionDenied, reasonApprovalForAnother, "what the person approved does not name this address and who they become")
 		}
 		issue.handover.approval = approval
 	}
 	if err := s.Approvals.CanLeaveApprovalLink(); err != nil {
 		return refuse(CodeFailedPrecondition, reasonNoDelivery, "no link can be left on the page of the approval: "+err.Error())
 	}
-	issue.handover.noted = map[string]any{"assistant": assistant.Label, "approvalId": assistant.Approval}
+	issue.handover.assisted, issue.handover.noted = true, map[string]any{"assistant": assistant.Label, "approvalId": assistant.Approval}
 	return s.IssueUserInvitation(ctx, issue)
 }
 
@@ -284,6 +286,24 @@ func hasRead(approval *identity.ApprovalRequestRow, whole string) bool {
 			return strings.EqualFold(word, whole)
 		})
 	})
+}
+
+// hasReadRoles is whether the words that a person approved have every line of these roles, as
+// they are now.
+func hasReadRoles(approval *identity.ApprovalRequestRow, roles []memql.TeamRole) bool {
+	return !slices.ContainsFunc(RolesForApproval(roles), func(line string) bool { return !slices.Contains(approval.Details, line) })
+}
+
+// RolesForApproval is the lines that a person reads of roles before they approve an invitation.
+func RolesForApproval(roles []memql.TeamRole) []string {
+	said := make([]identity.RoleForApproval, len(roles))
+	for i, role := range roles {
+		said[i].Name = role.Name
+		for _, permission := range memql.PermissionsInWords(role.Permissions) {
+			said[i].Gives = append(said[i].Gives, permission["says"].(string))
+		}
+	}
+	return identity.ApprovalLines(said)
 }
 
 // plainAddress is whether a text is one email address, of visible ASCII characters. One
