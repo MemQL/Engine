@@ -54,6 +54,7 @@ type Removal struct {
 	LeavingPerson
 	// What ends of theirs, as it is counted at that moment.
 	Keys, Sessions, Connections, Invitations int
+	Passkeys                                 int // among the keys, but only in a check
 
 	BroughtIn []LeavingPerson // by a Manager, by name
 	Kept      []string        // of those, whom the Owner keeps
@@ -310,6 +311,9 @@ func (r *Removal) counts(concept string, row map[string]any) {
 	switch {
 	case concept == conceptIdentityIdentity:
 		r.Keys++
+		if row["identityType"] == "passkey" {
+			r.Passkeys++
+		}
 	case concept == conceptIdentityAuthSession && stringFromAny(row["source"]) == "assistant":
 		r.Connections++
 	case concept == conceptIdentityAuthSession:
