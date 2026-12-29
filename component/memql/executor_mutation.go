@@ -1233,10 +1233,10 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		// Where places decide, everybody new is stored as a viewer: an older title
-		// gives nothing. The role owner stays, which the store takes from the first
-		// owner alone (account_authority_store.go).
+		// gives nothing. They are a member from then on. The role owner stays, which the
+		// store takes from the first owner alone (account_authority_store.go).
 		if auth.PlacesDecide() && !meta.priorExisted && stringFromAny(payload["role"]) != string(auth.RoleOwner) {
-			payload["role"] = auth.ArrivalRole("")
+			payload["role"], payload["place"] = auth.ArrivalRole(""), string(auth.PlaceMember)
 		}
 		if err := e.refuseAddressOfSomebody(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err

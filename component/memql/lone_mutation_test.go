@@ -113,6 +113,30 @@ func TestALoneMutationIsOneCallAndNothingElse(t *testing.T) {
 	}
 }
 
+// What somebody without a place may still call is one call of the few, and nothing else.
+func TestOnlyALoneCallIsAboutOnesOwnThings(t *testing.T) {
+	e := classifierEngine(t)
+	for _, name := range OwnThings {
+		_, name, _ = strings.Cut(name, ".")
+		for _, text := range []string{"NAME()", "query NAME()", "builtin NAME()", " NAME ( ) ;", "(NAME())", "NAME() // last"} {
+			assert.True(t, e.AboutOwnThings(t.Context(), loneCallText(text, name)), "%s: %q", name, text)
+		}
+		for what, texts := range loneCallLookalikes {
+			if name == "currentUser" && what == "with something in its brackets" {
+				continue // it has no argument, so what is given for one is dropped: it runs as the lone call
+			}
+			for _, text := range texts {
+				assert.False(t, e.AboutOwnThings(t.Context(), loneCallText(text, name)), "%s, %s: %q", name, what, text)
+			}
+		}
+	}
+	for _, text := range []string{"", "()", "!!! not memql !!!", anotherWrite, "query activeUsers()", "builtin teamPeople()", "builtin whoami()",
+		"mutation clearMyAvatar()", "concept==v1:identity:user", "query currentUser() count"} {
+		assert.False(t, e.AboutOwnThings(t.Context(), text), "%q", text)
+	}
+	assert.False(t, (*MemQLEngine)(nil).AboutOwnThings(t.Context(), "currentUser()"))
+}
+
 // namesakes is what somebody else declares: a kind, and in dir a mutation over it of each of
 // the two names. use brings the kind into dir, where it is declared above it.
 func namesakes(dir, use string) map[string]string {

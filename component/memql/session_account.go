@@ -166,6 +166,15 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 	// drop a role the catalog does not know and read a row with no `active` key
 	// as active, and either would let this list disagree with the client
 	// accounts it is merged with below.
+	if auth.PlacesDecide() {
+		standing, err := e.readStanding(ctx, userID)
+		if err != nil {
+			return nil, "", fmt.Errorf("person_accounts_unreadable: reading the person: %w", err)
+		}
+		role := standing.Place.Role()
+		accounts, err := theOrganization(ctx, db, role)
+		return accounts, role, err
+	}
 	user, found, err := authorityRow(ctx, db, conceptIdentityUser, userID)
 	if err != nil {
 		return nil, "", fmt.Errorf("person_accounts_unreadable: reading the person: %w", err)
@@ -175,10 +184,6 @@ func (e *MemQLEngine) personAccounts(ctx context.Context, userID string) ([]Pers
 		return []PersonAccount{}, "", nil
 	}
 	role := auth.Role(strings.TrimSpace(string(auth.StoredRole(person))))
-	if auth.PlacesDecide() {
-		accounts, err := theOrganization(ctx, db, role)
-		return accounts, role, err
-	}
 	operator := auth.IsClusterOperator(role)
 	// A role scoped to one account bounds its holder to that account, the way
 	// resolveAccountScope drops their memberships anywhere else: the list may

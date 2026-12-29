@@ -65,16 +65,17 @@ func (e *MemQLEngine) personsTicks(ctx context.Context, userID string) (TickedPe
 		return TickedPerson{}, of, err
 	}
 	for _, row := range rows {
-		if row.Concept == conceptIdentityUser {
+		switch row.Concept {
+		case conceptIdentityUser:
 			of.user = row
-		} else {
+		case conceptRbacTick:
 			of.ticks = append(of.ticks, row)
 		}
 	}
 	if user := accountRowPayload(of.user); user != nil {
 		person.Known = true
 		person.Suspended = user["suspendedAt"] != nil && user["suspendedAt"] != ""
-		person.Place = auth.Place(auth.StoredRoleInAnyState(user))
+		person.Place = auth.PlaceInAnyState(user, belongings(rows)[bareSpelling(of.user.ID)])
 	}
 	return person, of, nil
 }
@@ -173,6 +174,10 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 	return after, nil
 }
 
+// ErrNoPlace is what somebody is told who is signed in and not on the team. A client shows them
+// a page that says so.
+var ErrNoPlace = &BuiltinRefusal{Status: 7 /* PermissionDenied */, Code: "no_place", Sentence: "you have no place in this organization"}
+
 // standingOnCall is the standing of whoever calls a builtin that is for everybody with a place.
 // Whoever has none is refused, and so is everybody where places do not decide.
 func (e *MemQLEngine) standingOnCall(ctx context.Context) (auth.Standing, error) {
@@ -188,7 +193,7 @@ func (e *MemQLEngine) standingOnCall(ctx context.Context) (auth.Standing, error)
 		}
 	}
 	if standing.Place == auth.PlaceNone {
-		return auth.Standing{}, &BuiltinRefusal{Status: 7 /* PermissionDenied */, Code: "no_place", Sentence: "you have no place in this organization"}
+		return auth.Standing{}, ErrNoPlace
 	}
 	return standing, nil
 }

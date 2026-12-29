@@ -671,7 +671,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				!strings.EqualFold(pending.Email, stringFromAny(person["primaryEmail"])) || auth.RoleAccountScope(auth.StoredRole(person)) != "" {
 				return errOwnership
 			}
-			if places && auth.StoredRole(person) == "" {
+			if places && s.storedRole(r.Actor) == "" {
 				return errOwnership // they have no place here at the moment
 			}
 			if addressNotShown(person) {
@@ -701,7 +701,12 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				}
 			}
 			if previousTech != tech && previousTech != business {
-				if err := w.writeMember(ctx, "acct-self", previousTech, "", true, nil, membershipOriginTransfer); err != nil {
+				// Where places decide, whoever was the Owner stays on the team as a member.
+				role, origin := auth.AccountRole(""), membershipOriginTransfer
+				if places {
+					role, origin = auth.AccountMember, "added"
+				}
+				if err := w.writeMember(ctx, "acct-self", previousTech, role, !places, nil, origin); err != nil {
 					return err
 				}
 			}
@@ -724,7 +729,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			}
 			// Only remove membership introduced for ownership. An independent
 			// assignment survives a handoff.
-			if named != business && named != "" && named != tech {
+			if !places && named != business && named != "" && named != tech {
 				if row, ok := s.member(named); ok && accountRowPayload(row)["origin"] == membershipOriginTransfer {
 					if err := w.writeMember(ctx, "acct-self", named, "", true, nil, membershipOriginTransfer); err != nil {
 						return err

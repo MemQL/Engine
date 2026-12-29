@@ -165,6 +165,11 @@ organization has an owner of its own, as people with a role there and without on
 one where places decide, as the Owner, a Manager, a member with nothing ticked and
 somebody with a badge.
 
+Somebody can sign in and have no place there: they were taken out of the organization, or
+belong to other accounts alone. They read their own row and the accounts they are in, may ask
+for their account to be deleted, and are answered `no_place` for everything else
+(`memql.OwnThings`). A client shows them a page that says so.
+
 ## 4. What to extend when you add something
 
 | You add | The list | The test that asks for it |

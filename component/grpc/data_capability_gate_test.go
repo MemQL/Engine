@@ -359,6 +359,8 @@ func TestDataPlaneGateExemptions_AreEnumerated(t *testing.T) {
 	want := map[string]bool{ // name -> enforced in allowDataPlaneAccess
 		"identity.scheduleMyAccountDeletion": true,
 		"identity.cancelMyScheduledDeletion": true,
+		"identity.currentUser":               true,
+		"accounts.myAccounts":                true,
 	}
 
 	got := map[string]bool{}

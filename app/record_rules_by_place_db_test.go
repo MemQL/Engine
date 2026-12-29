@@ -200,7 +200,11 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another
 		return theirs && (was == nil || callName(w.with) == "identity.revokePATIdentity")
 	case personKind:
-		if is.fields["place"] != was["place"] { // a place is given under the permissions, and a new person has none
+		before := was["place"]
+		if was == nil {
+			before = "member"
+		}
+		if is.fields["place"] != before { // a place is given under the permissions, and a new person is a member
 			return false
 		}
 		if was == nil { // a new person has a role below that of whoever makes them, and an address of their own

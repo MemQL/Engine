@@ -416,7 +416,7 @@ func TestTakingSomebodyOutEndsTheirPlace(t *testing.T) {
 	assert.NotContains(t, a.stored(t, conceptIdentityUser, "manager"), "place")
 	standing, err := e.StandingOf(context.Background(), "manager")
 	require.NoError(t, err)
-	assert.Equal(t, auth.PlaceMember, standing.Place)
+	assert.Equal(t, auth.PlaceNone, standing.Place)
 }
 
 // So it is where the two owner roles are separate, and a change in the organization leaves the
@@ -508,8 +508,13 @@ func TestOldRecordsGiveAndTakeNothing(t *testing.T) {
 	nothing := gets("bare")
 	assert.Contains(t, nothing, `"self read data":true`)
 	assert.Contains(t, nothing, `"self read app:letters":false`)
-	for _, person := range []string{"second-owner", "client-owner", "client-member", "allowed", "titled"} {
+	for _, person := range []string{"second-owner", "allowed", "titled"} {
 		assert.JSONEq(t, nothing, gets(person), person)
+	}
+	for _, person := range []string{"client-owner", "client-member"} { // of another account alone
+		outside := gets(person)
+		assert.NotContains(t, outside, `":true`, person)
+		assert.Contains(t, outside, `"in":0`, person)
 	}
 	for _, account := range []string{"self", "client"} {
 		for _, right := range asked {

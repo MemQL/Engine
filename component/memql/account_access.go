@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +27,25 @@ type accountAccessState struct {
 	users, groups, members map[string]memorynodes.MemoryNode
 	grants                 []memorynodes.MemoryNode
 	invitations            map[string]memorynodes.MemoryNode
+
+	belongs map[string]auth.Belonging // what members says, once somebody asked (belongsTo)
+}
+
+// storedRole is the role that somebody has by their row and, where places decide, by their
+// memberships (auth.PlaceIn).
+func (s *accountAccessState) storedRole(userID string) auth.Role {
+	user := accountRowPayload(s.users[BareShortId(userID)])
+	if !auth.PlacesDecide() {
+		return auth.StoredRole(user)
+	}
+	return auth.PlaceIn(user, s.belongsTo(userID)).Role()
+}
+
+func (s *accountAccessState) belongsTo(userID string) auth.Belonging {
+	if s.belongs == nil {
+		s.belongs = belongings(slices.Collect(maps.Values(s.members)))
+	}
+	return s.belongs[BareShortId(userID)]
 }
 
 // errAccountUnavailable is loadAccountAccess's answer for an account that is
@@ -193,7 +213,7 @@ func (s *accountAccessState) rowRole(userID string) auth.AccountRole {
 	if !s.split() && BareShortId(s.account.ID) == "self" {
 		// Client roles never change identity:user.role or acquire cluster
 		// capabilities.
-		role := auth.StoredRole(accountRowPayload(user))
+		role := s.storedRole(userID)
 		if auth.PlacesDecide() {
 			if role == "" {
 				return ""
@@ -227,7 +247,7 @@ func (s *accountAccessState) clusterOwner(userID string) bool {
 func (s *accountAccessState) staff(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
-	role := auth.StoredRole(p)
+	role := s.storedRole(userID)
 	// The zero-rank guard mirrors IsClusterOperator: a catalog without an active
 	// developer role must not make every unranked person staff (0 >= 0).
 	return ok && activeAuthorityUser(p) && auth.RoleAccountScope(role) == "" && auth.RoleRank(auth.RoleDeveloper) > 0 && auth.RoleRank(role) >= auth.RoleRank(auth.RoleDeveloper)
@@ -240,7 +260,7 @@ func (s *accountAccessState) staff(userID string) bool {
 func (s *accountAccessState) operator(userID string) bool {
 	u, ok := s.users[BareShortId(userID)]
 	p := accountRowPayload(u)
-	return ok && activeAuthorityUser(p) && auth.IsClusterOperator(auth.StoredRole(p))
+	return ok && activeAuthorityUser(p) && auth.IsClusterOperator(s.storedRole(userID))
 }
 
 // inAccount is the one answer to "is this person in this account", with the
@@ -403,7 +423,7 @@ func (s *accountAccessState) asker(ctx context.Context, actor, primary string) (
 		most = placeAtMost(s.manager(actor), most)
 	}
 	over := s.split() && s.clusterOwner(actor)
-	theirs := auth.StoredRole(person)
+	theirs := s.storedRole(actor)
 	person["role"] = string(badgeRole(ctx, theirs))
 	if auth.PlacesDecide() && theirs != "" {
 		// A badge is never more than a member, whatever place is stored.
@@ -852,7 +872,7 @@ func (s *accountAccessState) mayInvite(actor string, role auth.AccountRole) bool
 		return false
 	}
 	if BareShortId(s.account.ID) == primaryAccountBareId() &&
-		!auth.CanAdmitPeople(auth.UserContext{ID: actor, Role: auth.StoredRole(accountRowPayload(s.users[actor]))}) {
+		!auth.CanAdmitPeople(auth.UserContext{ID: actor, Role: s.storedRole(actor)}) {
 		return false
 	}
 	return auth.MayManageAccountMember(s.manager(actor), "", role)

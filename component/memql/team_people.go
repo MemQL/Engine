@@ -18,7 +18,8 @@ import (
 //
 // It stands beside accountAccess, which is for whoever manages an account: that one reads
 // the account's groups, grants and invitations and answers with addresses. This one reads the
-// people's rows alone, so that what it does not tell is never at hand.
+// people's rows and whether they are in the organization, and no more, so that what it does
+// not tell is never at hand.
 
 // teammate is what everybody on the team is told of somebody on it.
 type teammate struct {
@@ -44,11 +45,11 @@ func (e *MemQLEngine) teamPeopleBuiltin(ctx context.Context, _ map[string]any, _
 	if db == nil {
 		return nil, unread(errNoDatabaseForCatalog)
 	}
-	rows, err := authorityRows(ctx, db, conceptIdentityUser)
+	everybody, err := e.everybodysRows(ctx, db)
 	if err != nil {
 		return nil, unread(err)
 	}
-	team, err := teamOf(rows)
+	team, err := teamOf(everybody)
 	if err != nil {
 		return nil, unread(err)
 	}
@@ -64,16 +65,16 @@ func (e *MemQLEngine) teamPeopleBuiltin(ctx context.Context, _ map[string]any, _
 	return []memorynodes.MemoryNode{{ID: "team-people", Concept: "account:teamPeople", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), Payload: payload}}, nil
 }
 
-// teamOf is the people among these rows who have a place, by name.
-func teamOf(rows []memorynodes.MemoryNode) ([]teammate, error) {
+// teamOf is the people among everybody (everybodysRows) who have a place, by name.
+func teamOf(everybody map[string][]memorynodes.MemoryNode) ([]teammate, error) {
 	team := []teammate{}
-	for person, row := range newestOfEach(rows) {
-		var user map[string]any
-		if err := json.Unmarshal(row.Payload, &user); err != nil {
-			return nil, fmt.Errorf("read the row %s: %w", row.ID, err)
+	for person, rows := range everybody {
+		standing, err := standingOf(rows)
+		if err != nil {
+			return nil, err
 		}
-		if place := auth.PlaceOf(user); place != auth.PlaceNone {
-			team = append(team, teammate{ID: person, Name: nameWithoutAddress(user), Place: place})
+		if standing.Place != auth.PlaceNone {
+			team = append(team, teammate{ID: person, Name: nameWithoutAddress(accountRowPayload(rows[0])), Place: standing.Place})
 		}
 	}
 	slices.SortFunc(team, func(a, b teammate) int {

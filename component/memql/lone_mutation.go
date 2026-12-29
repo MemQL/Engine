@@ -13,6 +13,8 @@ package memql
 import (
 	"context"
 	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
 	memqldsl "github.com/MemQL/Engine/dsl"
@@ -78,4 +80,32 @@ func (e *MemQLEngine) LoneMutation(ctx context.Context, query string) string {
 		return ""
 	}
 	return QualifyConstruct(ConstructNamespaceForOrigin(fn.Origin), fn.Name)
+}
+
+// OwnThings are the calls that somebody without a place in the organization may still make:
+// who they are, which accounts they are in, and the deletion of their account. Each answers about whoever calls it and takes no argument.
+var OwnThings = []string{
+	"identity.currentUser",
+	"accounts.myAccounts",
+	MutationScheduleMyAccountDeletion,
+	MutationCancelMyScheduledDeletion,
+}
+
+// AboutOwnThings reports whether query is one of these calls, with nothing beside it. It is
+// read as LoneMutation reads one, but that the word in front of a builtin leaves a trace.
+func (e *MemQLEngine) AboutOwnThings(ctx context.Context, query string) bool {
+	if e == nil {
+		return false
+	}
+	planOf := func(text string) *QueryPlan {
+		plan, _ := e.parseWithFunctionsAmbient(text, e.functions, auth.OriginFromContext(ctx), buildAmbientEnvelope(ctx, e))
+		return plan
+	}
+	plan := planOf(query)
+	return plan != nil && slices.ContainsFunc(OwnThings, func(name string) bool {
+		_, call, _ := strings.Cut(name, ".")
+		fn, known := e.functions.Lookup(call)
+		return known && enginesOwn(fn) && QualifyConstruct(ConstructNamespaceForOrigin(fn.Origin), fn.Name) == name &&
+			(reflect.DeepEqual(plan, planOf(call+"()")) || reflect.DeepEqual(plan, planOf("builtin "+call+"()")))
+	})
 }

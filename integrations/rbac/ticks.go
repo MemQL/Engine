@@ -133,6 +133,8 @@ func refuseAbout(saver, person memql.TickedPerson) *tickRefusal {
 		return &tickRefusal{code: codeTicksUnknown, message: "This person is not here."}
 	case person.Suspended:
 		return &tickRefusal{code: codeTicksSuspended, message: "This person is suspended. End the suspension first, then change what they may do."}
+	case person.Place == componentAuth.PlaceNone:
+		return &tickRefusal{code: codeTicksClosed, message: "This person is not on the team, so there is nothing to change."}
 	case person.Standing.Place == componentAuth.PlaceNone:
 		return &tickRefusal{code: codeTicksClosed, message: "This person's account is closed, so there is nothing to change."}
 	case person.Standing.Place == componentAuth.PlaceOwner:

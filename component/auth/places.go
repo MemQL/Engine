@@ -29,7 +29,7 @@ import (
 type Place string
 
 const (
-	PlaceNone    Place = "" // not on the team: a shut account, or nobody stored
+	PlaceNone    Place = "" // not on the team: a shut account, somebody of other accounts, or nobody stored
 	PlaceOwner   Place = "owner"
 	PlaceManager Place = "manager"
 	PlaceMember  Place = "member"
@@ -83,13 +83,33 @@ func SetPlacesDecide(on bool) (undo func()) {
 	return func() { placesSet.Store(before) }
 }
 
-// PlaceOf is the place of a stored person. The role owner alone says who the Owner is.
+// Belonging is what the memberships of a person say of the organization.
+type Belonging int
+
+const (
+	BelongsUnsaid    Belonging = iota // nothing: they have none
+	BelongsHere                       // they are in the organization
+	BelongsElsewhere                  // they have been in other accounts alone
+	BelongsNoMore                     // they were taken out of the organization
+)
+
+// PlaceIn is the place of a stored person (PlaceOf), with what their memberships say. The
+// Owner is the Owner whatever they say. Whoever was taken out of the organization has none, and
+// so has whoever belongs to other accounts, unless a place is stored for them.
+func PlaceIn(user map[string]any, belongs Belonging) Place {
+	place := PlaceOf(user)
+	if place != PlaceOwner && (belongs == BelongsNoMore || belongs == BelongsElsewhere && user["place"] == nil) {
+		return PlaceNone
+	}
+	return place
+}
+
+// PlaceOf is what a person's row alone says of their place (PlaceIn). The role owner alone says who the Owner is.
 // Of everybody else the field place says whether they are a manager or a member, and
 // without it they are a member. Whoever is not said to be active, is suspended or
 // deleted has none, and so has a row whose field is another word.
 func PlaceOf(user map[string]any) Place {
-	unset := func(key string, blank any) bool { return user[key] == nil || user[key] == blank }
-	if user["active"] != true || !unset("suspendedAt", "") || !unset("deleted", false) {
+	if shutOut(user) {
 		return PlaceNone
 	}
 	if isOwnerRung(stringField(user, "role")) {
@@ -105,6 +125,11 @@ func PlaceOf(user map[string]any) Place {
 	}
 }
 
+func shutOut(user map[string]any) bool {
+	unset := func(key string, blank any) bool { return user[key] == nil || user[key] == blank }
+	return user["active"] != true || !unset("suspendedAt", "") || !unset("deleted", false)
+}
+
 // Role is the role that somebody at this place acts with, and "" for none.
 func (p Place) Role() Role {
 	if !p.onTheTeam() {
@@ -114,7 +139,8 @@ func (p Place) Role() Role {
 }
 
 // StoredRole is the role that a person's row gives them: the one it stores, or where
-// places decide that of its place (PlaceOf), and then "" for whoever is not active.
+// places decide that of its place (PlaceOf), and then "" for whoever is not active. Whether
+// they are on the team their memberships say as well (PlaceIn).
 func StoredRole(user map[string]any) Role {
 	if !PlacesDecide() {
 		return Role(stringField(user, "role"))
@@ -131,7 +157,19 @@ func StoredRoleInAnyState(user map[string]any) Role {
 	if len(user) == 0 {
 		return ""
 	}
-	return PlaceOf(map[string]any{"active": true, "place": user["place"], "role": user["role"]}).Role()
+	return PlaceOf(inAnyState(user)).Role()
+}
+
+// PlaceInAnyState is PlaceIn of somebody who may be suspended or shut out.
+func PlaceInAnyState(user map[string]any, belongs Belonging) Place {
+	if len(user) == 0 {
+		return PlaceNone
+	}
+	return PlaceIn(inAnyState(user), belongs)
+}
+
+func inAnyState(user map[string]any) map[string]any {
+	return map[string]any{"active": true, "place": user["place"], "role": user["role"]}
 }
 
 // NamesAPlace reports whether a role is the name of a place and of no role that somebody

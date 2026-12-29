@@ -92,6 +92,7 @@ func TestATickIsReadAtTheNextRequest(t *testing.T) {
 	a, b, _ := boundaryFixture(t)
 	firstApp(t)
 	placesDecide(t, a)
+	changePerson(t, a, "member", `{place: "member"}`)
 	signIn := signedInOn(t, a, "member")
 	publishes := func(e *MemQLEngine) bool {
 		auth.SetStandingSource(e)
@@ -131,6 +132,7 @@ func TestAStandingIsReadFromTheNewestRows(t *testing.T) {
 	standing, err := a.StandingOf(ctx, "nobody")
 	require.NoError(t, err)
 	assert.Equal(t, auth.Standing{}, standing, "somebody who is not stored")
+	changePerson(t, a, "member", `{place: "member"}`)
 
 	// A tick that does not say that it is active, and one of somebody else, give nothing. A
 	// row that names the person by the long spelling of their id is theirs too.
@@ -159,6 +161,9 @@ func TestAKeptAnswerGoesByTheTicks(t *testing.T) {
 	firstApp(t)
 	seedRowIn(t, e, catalogBoard, "inside", "ownerUserId", userRef("client-owner"), "self", map[string]any{"title": "inside", "status": "live"})
 	placesDecide(t, e)
+	for _, person := range []string{"member", "developer-a"} {
+		changePerson(t, e, person, `{place: "member"}`)
+	}
 	setTick(t, e, "member", "first/see", true)
 	ticked, unticked := signedInOn(t, e, "member"), signedInOn(t, e, "developer-a")
 	reads := func(signIn context.Context) bool {
@@ -229,6 +234,7 @@ func TestAChangedPlaceEndsWhatIsOpen(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	firstApp(t)
 	placesDecide(t, e)
+	changePerson(t, e, "member", `{place: "member"}`)
 	epoch := func() int64 {
 		n, _ := intWithOkFromAny(storedVersionOf(t, e, conceptIdentityUser, "member")["revocationEpoch"])
 		return int64(n)
@@ -421,12 +427,13 @@ func TestAHandOverLeavesAMemberAndAnOwner(t *testing.T) {
 	placesDecide(t, e)
 	handOn(t, e, "instance", "operator", "recipient")
 	for person, want := range map[string]struct {
-		role  string
-		place auth.Place
-	}{"operator": {"viewer", auth.PlaceMember}, "recipient": {"owner", auth.PlaceOwner}} {
+		role   string
+		place  auth.Place
+		stored any
+	}{"operator": {"viewer", auth.PlaceMember, "member"}, "recipient": {"owner", auth.PlaceOwner, nil}} {
 		stored := storedVersionOf(t, e, conceptIdentityUser, person)
 		assert.Equal(t, want.role, stored["role"], person)
-		assert.NotContains(t, stored, "place", person)
+		assert.Equal(t, want.stored, stored["place"], person)
 		assert.Equal(t, want.place, auth.PlaceOf(stored), person)
 	}
 }

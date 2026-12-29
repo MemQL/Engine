@@ -31,8 +31,8 @@ func (e *MemQLEngine) StandingOf(ctx context.Context, userID string) (auth.Stand
 	return auth.KeepStanding(ctx, userID, func(person string) (auth.Standing, error) { return e.readStanding(ctx, person) })
 }
 
-// readStanding reads the row and the ticks of a person, by their bare id, in one statement,
-// the newest version of each. A tick counts when that version says that it is active, and no
+// readStanding reads the row, the ticks and the memberships of a person, by their bare id, in
+// one statement, the newest version of each. A tick counts when that version says that it is active, and no
 // other does.
 func (e *MemQLEngine) readStanding(ctx context.Context, person string) (auth.Standing, error) {
 	rows, err := e.standingRows(ctx, person)
@@ -55,13 +55,15 @@ func (e *MemQLEngine) standingRows(ctx context.Context, person string) ([]memory
 		Where("concept = ?", conceptIdentityUser).
 		Where("id IN (?)", spellings).
 		OrderExpr(`"createdAt" DESC`).Limit(1)
-	ticks := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
-		DistinctOn("id").
-		Where("concept = ?", conceptRbacTick).
-		Where("payload->>'userId' IN (?)", spellings).
-		OrderExpr(`id ASC, "createdAt" DESC`)
+	theirs := func(concept string) *bun.SelectQuery {
+		return db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+			DistinctOn("id").
+			Where("concept = ?", concept).
+			Where("payload->>'userId' IN (?)", spellings).
+			OrderExpr(`id ASC, "createdAt" DESC`)
+	}
 	var rows []memorynodes.MemoryNode
-	if err := db.NewRaw("(?) UNION ALL (?)", row, ticks).Scan(ctx, &rows); err != nil {
+	if err := db.NewRaw("(?) UNION ALL (?) UNION ALL (?)", row, theirs(conceptRbacTick), theirs(conceptIdentityGroupMembership)).Scan(ctx, &rows); err != nil {
 		return nil, fmt.Errorf("read the place and the ticks of a person: %w", err)
 	}
 	return rows, nil
@@ -70,13 +72,16 @@ func (e *MemQLEngine) standingRows(ctx context.Context, person string) ([]memory
 // standingOf is what the rows of a person say (standingRows).
 func standingOf(rows []memorynodes.MemoryNode) (auth.Standing, error) {
 	var standing auth.Standing
+	belongs := belongings(rows)
 	for _, row := range rows {
 		var payload map[string]any
 		if err := json.Unmarshal(row.Payload, &payload); err != nil {
 			return auth.Standing{}, fmt.Errorf("read the row %s: %w", row.ID, err)
 		}
 		if row.Concept == conceptIdentityUser {
-			standing.Place = auth.PlaceOf(payload)
+			standing.Place = auth.PlaceIn(payload, belongs[bareSpelling(row.ID)])
+		} else if row.Concept != conceptRbacTick {
+			continue
 		} else if permission, _ := payload["permission"].(string); payload["active"] == true && permission != "" {
 			standing.Ticks = append(standing.Ticks, permission)
 		}
@@ -84,6 +89,50 @@ func standingOf(rows []memorynodes.MemoryNode) (auth.Standing, error) {
 	slices.Sort(standing.Ticks)
 	standing.Ticks = slices.Compact(standing.Ticks)
 	return standing, nil
+}
+
+// belongings is what the memberships among these rows say of each person, by their bare id: the
+// one answer to whether somebody is in the organization. The newest row of its own group is
+// what counts, and without one a group of its own. A group of no account says nothing.
+func belongings(rows []memorynodes.MemoryNode) map[string]auth.Belonging {
+	belongs, own := map[string]auth.Belonging{}, map[string]memorynodes.MemoryNode{}
+	for _, row := range rows {
+		if row.Concept != conceptIdentityGroupMembership {
+			continue
+		}
+		p := accountRowPayload(row)
+		person, group := bareSpelling(stringFromAny(p["userId"])), bareIdOf(conceptIdentityGroup, stringFromAny(p["groupId"]))
+		account, active := bareAccountId(stringFromAny(p["accountId"])), stringFromAny(p["status"]) == "active"
+		if account == "" {
+			account, _ = strings.CutPrefix(group, "acct-")
+			if account == group {
+				continue
+			}
+		}
+		before, ruled := own[person]
+		switch {
+		case group == "acct-"+primaryAccountBareId():
+			if ruled && !newerRow(row, before) {
+				continue
+			}
+			own[person], belongs[person] = row, auth.BelongsNoMore
+			if active {
+				belongs[person] = auth.BelongsHere
+			}
+		case ruled:
+		case account == primaryAccountBareId():
+			if active {
+				belongs[person] = auth.BelongsHere
+			}
+		case belongs[person] == auth.BelongsUnsaid:
+			belongs[person] = auth.BelongsElsewhere
+		}
+	}
+	return belongs
+}
+
+func newerRow(row, than memorynodes.MemoryNode) bool {
+	return row.CreatedAt.After(than.CreatedAt) || row.CreatedAt.Equal(than.CreatedAt) && row.ID > than.ID
 }
 
 // HoldersOf is who has an app's permission, as a decision about each of them says: the bare
@@ -130,30 +179,9 @@ func (e *MemQLEngine) everybodysStanding(ctx context.Context) (map[string]auth.S
 	if db == nil {
 		return nil, errNoDatabaseForCatalog
 	}
-	newest := func(concept string) *bun.SelectQuery {
-		return db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).DistinctOn("id").
-			Where("concept = ?", concept).OrderExpr(`id ASC, "createdAt" DESC`)
-	}
-	var rows []memorynodes.MemoryNode
-	if err := db.NewRaw("(?) UNION ALL (?)", newest(conceptIdentityUser), newest(conceptRbacTick)).Scan(ctx, &rows); err != nil {
+	theirs, err := e.everybodysRows(ctx, db, conceptRbacTick)
+	if err != nil {
 		return nil, fmt.Errorf("read the places and the ticks of everybody: %w", err)
-	}
-	theirs := map[string][]memorynodes.MemoryNode{}
-	for person, row := range newestOfEach(rows) {
-		theirs[person] = append(theirs[person], row)
-	}
-	for _, row := range rows {
-		if row.Concept != conceptRbacTick {
-			continue
-		}
-		var tick map[string]any
-		if err := json.Unmarshal(row.Payload, &tick); err != nil {
-			return nil, fmt.Errorf("read the row %s: %w", row.ID, err)
-		}
-		userID, _ := tick["userId"].(string)
-		if person := bareSpelling(userID); theirs[person] != nil {
-			theirs[person] = append(theirs[person], row)
-		}
 	}
 	standings := make(map[string]auth.Standing, len(theirs))
 	for person, rows := range theirs {
@@ -164,6 +192,41 @@ func (e *MemQLEngine) everybodysStanding(ctx context.Context) (map[string]auth.S
 		standings[person] = standing
 	}
 	return standings, nil
+}
+
+// everybodysRows is the row of everybody who is stored, by their bare id, with their
+// memberships and their rows of these kinds, all read in one statement.
+func (e *MemQLEngine) everybodysRows(ctx context.Context, db bun.IDB, kinds ...string) (map[string][]memorynodes.MemoryNode, error) {
+	newest := func(concept string) *bun.SelectQuery {
+		return db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).DistinctOn("id").
+			Where("concept = ?", concept).OrderExpr(`id ASC, "createdAt" DESC`)
+	}
+	text, reads := "(?)", []any{newest(conceptIdentityUser)}
+	for _, kind := range append(kinds, conceptIdentityGroupMembership) {
+		text, reads = text+" UNION ALL (?)", append(reads, newest(kind))
+	}
+	var rows []memorynodes.MemoryNode
+	if err := db.NewRaw(text, reads...).Scan(ctx, &rows); err != nil {
+		return nil, err
+	}
+	theirs := map[string][]memorynodes.MemoryNode{}
+	for person, row := range newestOfEach(rows) {
+		theirs[person] = append(theirs[person], row)
+	}
+	for _, row := range rows {
+		if row.Concept == conceptIdentityUser {
+			continue
+		}
+		var of map[string]any
+		if err := json.Unmarshal(row.Payload, &of); err != nil {
+			return nil, fmt.Errorf("read the row %s: %w", row.ID, err)
+		}
+		userID, _ := of["userId"].(string)
+		if person := bareSpelling(userID); theirs[person] != nil {
+			theirs[person] = append(theirs[person], row)
+		}
+	}
+	return theirs, nil
 }
 
 // bareSpelling is the bare id of a stored one. Nothing else of it is changed, as standingRows

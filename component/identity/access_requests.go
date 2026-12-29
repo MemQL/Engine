@@ -162,11 +162,21 @@ func (s *Store) accessRequestReviewers(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		var unread error
 		add(slices.DeleteFunc(people, func(row *memqlv1.MemoryNode) bool {
-			stands := userRowFromNode(row).Stands
-			return stands != auth.RoleOwner && stands != auth.RoleManager
+			person := userRowFromNode(row)
+			if person.Stands != auth.RoleManager {
+				return person.Stands != auth.RoleOwner
+			}
+			// Whether a Manager still is one their memberships say as well.
+			if src := auth.InstalledStandingSource(); src != nil {
+				standing, err := src.StandingOf(ctx, person.ID)
+				unread = errors.Join(unread, err)
+				return standing.Place != auth.PlaceManager
+			}
+			return false
 		}))
-		return addresses, nil
+		return addresses, unread
 	}
 	for _, role := range []string{"owner", "admin"} {
 		rows, err := s.executeAndExtract(ctx, fmt.Sprintf(`query activeUsers(role: %s)`, langparser.QuoteString(role)))
