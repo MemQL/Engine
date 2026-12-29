@@ -22,6 +22,7 @@ import (
 type InvitationLetter struct {
 	ApprovalLink
 	Invitation, Role string
+	Roles            []string // the names of the roles that it brings, where places decide
 }
 
 // letterRow ends the id of a letter's row, which begins with its request's.
@@ -30,7 +31,7 @@ const letterRow = "-letter"
 // LeaveInvitationLetter leaves a letter for the sign-in node. A request has one.
 func (s *Store) LeaveInvitationLetter(ctx context.Context, request *ApprovalRequestRow, letter InvitationLetter) error {
 	return s.leaveLink(ctx, request.ServesUntil(), sealedLink{Request: memqlengine.BareShortId(request.ID) + letterRow,
-		ApprovalLink: letter.ApprovalLink, Invitation: letter.Invitation, Role: letter.Role})
+		ApprovalLink: letter.ApprovalLink, Invitation: letter.Invitation, Role: letter.Role, Roles: letter.Roles})
 }
 
 // How long MailInvitation waits: for a sign-in node to take the letter, which looks every two
@@ -52,7 +53,7 @@ func (s *Store) MailInvitation(ctx context.Context, letter InvitationLetter) err
 	invitation := memqlengine.BareShortId(letter.Invitation)
 	id := invitation + letterRow
 	if err := s.leaveLink(ctx, time.Now().Add(letterWaits+letterIsSent), sealedLink{Request: id,
-		ApprovalLink: letter.ApprovalLink, Invitation: letter.Invitation, Role: letter.Role}); err != nil {
+		ApprovalLink: letter.ApprovalLink, Invitation: letter.Invitation, Role: letter.Role, Roles: letter.Roles}); err != nil {
 		return err
 	}
 	said := func(within time.Duration) (state string) {
@@ -114,7 +115,7 @@ func (s *Store) TakeInvitationLetters(ctx context.Context) ([]InvitationLetter, 
 		if err != nil {
 			unread = errors.Join(unread, err)
 		} else if link != nil {
-			letters = append(letters, InvitationLetter{ApprovalLink: link.ApprovalLink, Invitation: link.Invitation, Role: link.Role})
+			letters = append(letters, InvitationLetter{ApprovalLink: link.ApprovalLink, Invitation: link.Invitation, Role: link.Role, Roles: link.Roles})
 		}
 	}
 	return letters, unread

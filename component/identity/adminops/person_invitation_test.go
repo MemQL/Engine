@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -323,7 +324,7 @@ func TestWhoCannotInviteGetsNothingWritten(t *testing.T) {
 			if c.rows != nil {
 				c.rows(rows)
 			}
-			if c.in == (PersonInvitation{}) {
+			if reflect.ValueOf(c.in).IsZero() {
 				c.in = kit
 			}
 			res := svc.InvitePerson(c.ctx, c.in)

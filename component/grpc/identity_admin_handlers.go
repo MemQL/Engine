@@ -153,6 +153,9 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 			// about them in that account, asked by adminops as this caller.
 			AccountId:   p.GetAccountId(),
 			AccountRole: p.GetAccountRole(),
+			// The roles that they have from the first moment: the inviter's choice as well, and
+			// the engine says whether it is theirs to make.
+			RoleIds: p.GetRoleIds(),
 		})
 	case *memqlv1.IdentityAdminMsg_RevokeUserInvitation:
 		res = svc.RevokeUserInvitation(ctx, req.RevokeUserInvitation.GetInvitationId())
@@ -161,7 +164,7 @@ func (s *streamSession) handleIdentityAdmin(envelope *memqlv1.MemqlClientMessage
 		res = svc.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: p.GetRequestId(), Decision: p.GetDecision(), Role: p.GetRole(), Note: p.GetNote(),
 			// The account and role the approval gives: the reviewer's CHOICE, judged by
 			// IssueUserInvitation as this caller (Task E3).
-			AccountId: p.GetAccountId(), AccountRole: p.GetAccountRole()})
+			AccountId: p.GetAccountId(), AccountRole: p.GetAccountRole(), RoleIds: p.GetRoleIds()})
 	case *memqlv1.IdentityAdminMsg_SetOauthClientCorsOrigins:
 		p := req.SetOauthClientCorsOrigins
 		// The origin list is passed through verbatim. Validation lives in

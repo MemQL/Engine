@@ -29,6 +29,7 @@ type invitationPage struct {
 	InvitedBy string
 	Account   string
 	As        string
+	Roles     []string
 	Email     string
 	Until     time.Time
 	SignIn    string // where its person signs in afterwards, "" when nothing says where
@@ -115,6 +116,9 @@ func (s *Server) invitationHandler() http.HandlerFunc {
 		// its end says whose it is.
 		page.Code, page.InvitedBy, page.Account = code, identity.NameInQuotes(offer.InvitedBy), accountInvited(offer.Account)
 		page.As, page.Email, page.Until = invitedAs[offer.Role], identity.NameInQuotes(offer.Email), offer.Until.UTC()
+		for _, role := range offer.Roles {
+			page.Roles = append(page.Roles, identity.NameInQuotes(role))
+		}
 		s.render(w, r, http.StatusOK, "invitation", page)
 	}
 }

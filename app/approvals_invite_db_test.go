@@ -343,6 +343,7 @@ func TestAPersonInvitesInTheirOwnSession(t *testing.T) {
 	key, handle := claimFreshOwner(t, ctx, instance.signInHTTP)
 	session := passkeySignIn(t, ctx, instance.signInHTTP, key, string(handle), "owner").AccessToken
 	world := outside{"identity.test": instance.signInHTTP, "api.test": instance.apiHTTP}
+	role := aRoleOf(t, instance, "Reader")
 	// asks runs a builtin as the page of an app does for whoever is signed in there.
 	asks := func(run, email string) (row map[string]any, refused string) {
 		t.Helper()
@@ -352,7 +353,7 @@ func TestAPersonInvitesInTheirOwnSession(t *testing.T) {
 			}
 			Errors []json.RawMessage
 		}](t, world.post(t, "https://api.test"+memqlgrpc.GatewayPath, "Bearer "+session,
-			map[string]string{"query": rendered("builtin", run, map[string]any{"email": email, "role": "member", "accountId": "self"})}))
+			map[string]string{"query": rendered("builtin", run, map[string]any{"email": email, "accountId": "self", "roleIds": []any{role}})}))
 		if len(reply.Errors) > 0 {
 			return nil, string(reply.Errors[0])
 		}
@@ -396,14 +397,16 @@ func TestAPersonInvitesInTheirOwnSession(t *testing.T) {
 	checked, refused := asks("personInviteCheck", "kit@example.test")
 	require.Empty(t, refused)
 	require.Equal(t, true, checked["ok"], "%v", checked)
+	require.Equal(t, []any{map[string]any{"roleId": role, "name": "Reader", "permissions": []any{map[string]any{"permission": "settings/automations", "says": "See the automations"}}}}, checked["roles"])
 	made, refused := asks("personInvite", "kit@example.test")
 	require.Empty(t, refused)
 	require.Equal(t, "email", made["given"])
+	require.Equal(t, []any{map[string]any{"roleId": role, "name": "Reader"}}, made["roles"])
 	var mailed string
 	select {
 	case letter := <-mailedInvitations:
 		require.Equal(t, "kit@example.test", letter.To)
-		require.Equal(t, "a member", letter.Role)
+		require.Equal(t, "a member with the role “Reader”", letter.Role)
 		mailed = letter.Link
 	default:
 		t.Fatal("the answer came before the email went")

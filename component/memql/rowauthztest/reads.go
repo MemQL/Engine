@@ -68,7 +68,7 @@ var Shapes = map[string]string{
 	"identity.enrolmentLinkSummary": "createdAt expiresAt id invitationId issuedBy userId",
 	"identity.identitySummary":      "active id identityType label userId",
 	"identity.invitationAdminSummary": "accountId accountRole active createdAt deliveryAttemptedAt deliveryError deliveryState expiresAt groupIds id inviteeEmail inviteeId " +
-		"inviteeName inviteeRole inviterId inviterName kind respondedAt status",
+		"inviteeName inviteeRole inviterId inviterName kind respondedAt roleIds status",
 	"identity.nodeTokenSummary": "active createdAt credentials.bootstrappedAt credentials.expiresAt credentials.lastConnectAt credentials.mintedBy credentials.nodeId " +
 		"credentials.nodeType id userId",
 	"identity.oauthClientFull": "clientId clientName corsOriginsJSON createdAt grantTypes id redirectURIsJSON registeredAt responseTypes tokenEndpointAuthMethod",

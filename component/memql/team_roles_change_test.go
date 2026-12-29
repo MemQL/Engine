@@ -35,4 +35,9 @@ func TestNobodyGivesWithARoleWhatTheyDoNotHave(t *testing.T) {
 		assert.Equal(t, refused, no.Code)
 		assert.Equal(t, []string{publish}, no.About)
 	}
+	manager.Place = auth.PlaceManager
+	_, no = team.judgeInvited(manager, []string{"r"})
+	assert.Nil(t, no)
+	_, no = team.judgeInvited(TickedPerson{ID: "member", Place: auth.PlaceMember, Standing: auth.Standing{Place: auth.PlaceMember}}, []string{"r"})
+	assert.NotNil(t, no, "a member invites nobody")
 }

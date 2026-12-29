@@ -50,6 +50,7 @@ func (c ownerInvitationCast) opened(t *testing.T, cfg identity.Config) *invitati
 		},
 		Cfg:         cfg,
 		AccountName: c.eng.AccountInvitationAccountName,
+		Roles:       c.eng.RolesOfInvitation,
 	}
 }
 

@@ -93,6 +93,43 @@ type UserInvitation struct {
 	// account_role_invitation.go's.
 	AccountId   string
 	AccountRole string
+	// RoleIds are the roles that whoever is invited has from the first moment, by their ids.
+	// Where places decide it needs at least one, and they are the inviter's to give
+	// (component/memql, invite.go). Where roles decide there are none.
+	RoleIds []string
+}
+
+// RoleInviter is what an invitation needs of the engine where places decide. The engine of a
+// node is one.
+type RoleInviter interface {
+	InvitationRoles(ctx context.Context, inviter string, roles []string) ([]memql.TeamRole, error)
+	Invite(ctx context.Context, inviter string, in memql.NewInvitation) ([]memql.TeamRole, error)
+}
+
+// refuseRoles answers whoever chose roles that the invitation cannot bring.
+func (s *Service) refuseRoles(ctx context.Context, act actor, email string, detail map[string]any, err error) Result {
+	var no *memql.RoleRefusal
+	if !errors.As(err, &no) {
+		return s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email, detail, "", err)
+	}
+	return s.refuse(ctx, CodeFailedPrecondition, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, no.Code, "identity admin: "+no.Message)
+}
+
+// rolesNoted is roles as the audit trail has them.
+func rolesNoted(roles []memql.TeamRole) []any {
+	noted := make([]any, len(roles))
+	for i, role := range roles {
+		noted[i] = map[string]any{"roleId": role.ID, "name": role.Name}
+	}
+	return noted
+}
+
+func namesOfRoles(roles []memql.TeamRole) []string {
+	names := make([]string, len(roles))
+	for i, role := range roles {
+		names[i] = role.Name
+	}
+	return names
 }
 
 // IssueUserInvitation mints a user-targeted invitation and returns the link
@@ -105,9 +142,9 @@ type UserInvitation struct {
 // putting the credential itself into an append-only log would make it very
 // hard to redact later.
 //
-// WHERE PLACES DECIDE an invitation says no role (asAMember), and only a person in their own
-// signed-in session makes one: no badge, no token and no assistant, with an approval or
-// without.
+// WHERE PLACES DECIDE everybody is invited as a member (asAMember) and with at least one role of
+// the team, and only a person in their own signed-in session makes one: no badge, no token and
+// no assistant, with an approval or without.
 func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Result {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	role := strings.ToLower(strings.TrimSpace(in.Role))
@@ -245,6 +282,20 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	rowAccount := named.accountID
 	detail["accountId"] = rowAccount
 
+	var brings []memql.TeamRole
+	var inviting RoleInviter
+	if auth.PlacesDecide() {
+		var can bool
+		if inviting, can = s.Engine.(RoleInviter); !can {
+			return s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email, detail, "", errors.New("identity admin: this node cannot read the roles"))
+		}
+		if brings, err = inviting.InvitationRoles(ctx, act.userID, in.RoleIds); err != nil {
+			detail["roleIds"] = append([]string{}, in.RoleIds...)
+			return s.refuseRoles(ctx, act, email, detail, err)
+		}
+		detail["roles"] = rolesNoted(brings)
+	}
+
 	base, baseErr := s.invitationBaseURL(ctx)
 	if baseErr != "" {
 		// Refused BEFORE the row is written, for the reason IssueEnrolmentLink
@@ -277,7 +328,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			return refusal
 		}
 		if in.handover.checks {
-			return Result{OK: true}
+			return Result{OK: true, InvitationRoles: brings}
 		}
 	}
 
@@ -318,7 +369,13 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	if named.accountRole == auth.AccountOwner {
 		writeCtx = ownerInvitationContext(ctx)
 	}
-	if _, err := s.Engine.Execute(writeCtx, q); err != nil {
+	if inviting != nil {
+		// Judged once more, under the lock that every change of a role takes.
+		if brings, err = inviting.Invite(ctx, act.userID, memql.NewInvitation{ID: invitationID, Email: email, TokenHash: hash, InviterName: act.email, ExpiresAt: expiresAt, Roles: in.RoleIds}); err != nil {
+			return s.refuseRoles(ctx, act, email, detail, err)
+		}
+		detail["roles"] = rolesNoted(brings)
+	} else if _, err := s.Engine.Execute(writeCtx, q); err != nil {
 		return s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email,
 			detail, "", err)
 	}
@@ -401,7 +458,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			AccountRole: string(named.accountRole),
 		}
 		if auth.PlacesDecide() {
-			mail.AccountRole = string(auth.AccountMember) // the word that people read
+			mail.Role, mail.AccountRole, mail.Roles = "", string(auth.AccountMember), namesOfRoles(brings) // the words that people read
 		}
 		sendErr := s.SendInvitationEmail(ctx, mail)
 		if sendErr != nil {
@@ -452,7 +509,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	letter := identity.InvitationLetter{ApprovalLink: identity.ApprovalLink{URL: link, For: email, Until: expiresAt},
 		Invitation: invitationID, Role: string(named.accountRole)}
 	if auth.PlacesDecide() {
-		letter.Role = string(auth.AccountMember) // the word that people read
+		letter.Role, letter.Roles = string(auth.AccountMember), namesOfRoles(brings) // the words that people read
 	}
 	given := givenByEmail
 	var leaveErr error
@@ -527,7 +584,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	} else {
 		res.InvitationURL = link
 	}
-	res.InvitationID, res.InvitationExpiresAt = invitationID, expiresAt
+	res.InvitationID, res.InvitationExpiresAt, res.InvitationRoles = invitationID, expiresAt, brings
 	res.RegistrationMode = mode
 	res.InvitationEmailSent = emailSent
 	res.InvitationEmailError = emailErr

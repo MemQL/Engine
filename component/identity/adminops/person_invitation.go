@@ -55,7 +55,8 @@ type PersonInvitation struct {
 	Email     string
 	Role      string // the role in the account: developer, admin, member or viewer
 	AccountId string
-	GroupId   string // a group that they join as well, or ""
+	GroupId   string   // a group that they join as well, or ""
+	RoleIds   []string // the roles that they have from the first moment, where places decide
 }
 
 // Where the link of an invitation is (Result.InvitationGiven).
@@ -99,8 +100,8 @@ const longestAddress = 254
 // while they wait. That none does shows only then, and calls the invitation off. A badge, a role test, a program
 // and a token of somebody's own invite nobody here.
 //
-// Where places decide an assistant invites nobody either, and the role is no choice
-// (IssueUserInvitation).
+// Where places decide an assistant invites nobody either, and what is chosen is roles of the
+// team (IssueUserInvitation).
 func (s *Service) InvitePerson(ctx context.Context, in PersonInvitation) Result {
 	return s.invitePerson(ctx, in, false)
 }
@@ -126,7 +127,7 @@ func (unwritten) Log(context.Context, identity.AuditEvent) {}
 
 func (s *Service) invitePerson(ctx context.Context, in PersonInvitation, checks bool) Result {
 	role := auth.AccountRole(strings.ToLower(strings.TrimSpace(in.Role)))
-	issue := UserInvitation{Email: strings.TrimSpace(in.Email), AccountId: in.AccountId, AccountRole: string(role), handover: &handover{checks: checks}}
+	issue := UserInvitation{Email: strings.TrimSpace(in.Email), AccountId: in.AccountId, AccountRole: string(role), RoleIds: in.RoleIds, handover: &handover{checks: checks}}
 	if group := strings.TrimSpace(in.GroupId); group != "" {
 		issue.GroupIds = []string{group}
 	}

@@ -231,7 +231,7 @@ func (a *App) integrationsIdentity() {
 	}
 	// The page that an invitation's link opens accepts it by the same rules. Whoever has
 	// the link has not shown that the address is theirs, so nothing places them by it.
-	invitationPage := &invitation.Page{AcceptDeps: invitationSeams, Cfg: cfg, AccountName: a.engine.AccountInvitationAccountName}
+	invitationPage := &invitation.Page{AcceptDeps: invitationSeams, Cfg: cfg, AccountName: a.engine.AccountInvitationAccountName, Roles: a.engine.RolesOfInvitation}
 	invitationPage.Store, invitationPage.Enrolments = store, &enrolment.Store{Engine: a.engine, Logger: a.Logger}
 	invitationPage.PlaceInGroups = placer.placeInvitedGroups
 	mlVerifier := &magiclink.Verifier{

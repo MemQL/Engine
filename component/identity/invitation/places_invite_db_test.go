@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 // an administrator and one who was nothing more.
 type placesTeam struct {
 	ownerInvitationCast
+	role  string // one that everybody who invites may give, by its id
 	stamp string
 	mail  []adminops.InvitationEmail
 	admin *adminops.Service
@@ -56,6 +58,11 @@ func newPlacesTeam(t *testing.T) *placesTeam {
 	t.Cleanup(auth.SetPlacesDecide(true))
 	_, err := eng.Execute(auth.ContextWithInternalOrigin(c.system), fmt.Sprintf(`mutation updateUser(userId: %q, payload: {place: "manager"})`, c.id("manager")))
 	require.NoError(t, err)
+	auth.RegisterPermissions("letters", auth.Own,
+		auth.Permission{ID: "see", Says: "See the letters", For: auth.ForTeam, Money: auth.NotMoney, Opens: []auth.VerbResource{{Verb: "read", Resource: "app:letters"}}},
+		auth.Permission{ID: "send", Says: "Send letters", For: auth.ForTeam, Money: auth.NotMoney, Needs: "see", Opens: []auth.VerbResource{{Verb: "create", Resource: "app:letters"}}})
+	t.Cleanup(func() { auth.UnregisterPermissions("letters") })
+	c.role = c.makes(t, "Reader", "letters/see")
 	c.admin, err = adminops.New(&adminops.Service{
 		Engine: eng, AccessRequests: store, Holders: store, Audit: &identity.SlogAuditLogger{Logger: discardLogger()}, Logger: discardLogger(), InvitationPage: true,
 		IdentityBaseURL: func(context.Context) string { return "https://identity.example.test" },
@@ -68,12 +75,20 @@ func newPlacesTeam(t *testing.T) *placesTeam {
 	return c
 }
 
+// makes is a new role of the team, by its id.
+func (c *placesTeam) makes(t *testing.T, name string, holds ...string) string {
+	t.Helper()
+	made, err := c.eng.ChangeRoles(c.system, memqlengine.BareShortId(c.id("owner")), memqlengine.RoleChange{Does: memqlengine.RoleSaved, Name: name, Permissions: holds})
+	require.NoError(t, err)
+	return made.Role.ID
+}
+
 // emptyAfter removes what the test wrote, when it ends.
 func emptyAfter(t *testing.T, db *bun.DB) {
 	began := time.Now().UTC().Add(-time.Second)
 	t.Cleanup(func() {
 		_, err := db.NewDelete().Model((*concept.MemoryNode)(nil)).Where(`"createdAt" >= ?`, began).
-			Where("concept IN (?)", bun.In([]string{"v1:identity:user", "v1:identity:invitation", "v1:identity:enrolmentToken", "v1:identity:groupMembership", "v1:identity:accessRequest", "v1:identity:auditEvent", "v1:accounts:account"})).
+			Where("concept IN (?)", bun.In([]string{"v1:identity:user", "v1:identity:invitation", "v1:identity:enrolmentToken", "v1:identity:groupMembership", "v1:identity:accessRequest", "v1:identity:auditEvent", "v1:accounts:account", "v1:rbac:permissionSet", "v1:rbac:personSet"})).
 			Exec(context.Background())
 		require.NoError(t, err)
 	})
@@ -134,7 +149,7 @@ func TestTheOwnerAndAManagerInviteAMember(t *testing.T) {
 		for _, word := range []string{"", "member", "viewer"} {
 			n++
 			who := fmt.Sprintf("invited-%d", n)
-			asks := adminops.PersonInvitation{Email: c.address(who), Role: word, AccountId: "self"}
+			asks := adminops.PersonInvitation{Email: c.address(who), Role: word, AccountId: "self", RoleIds: []string{c.role}}
 			checked := c.admin.CheckInvitation(c.in(t, by, nil), asks)
 			require.True(t, checked.OK, "%s asks with %q: %s", by, word, checked.ErrorMessage)
 			invited := c.admin.InvitePerson(c.in(t, by, nil), asks)
@@ -145,7 +160,7 @@ func TestTheOwnerAndAManagerInviteAMember(t *testing.T) {
 			n++
 			who, request := fmt.Sprintf("asked-%d", n), fmt.Sprintf("request-%d-%s", n, c.stamp)
 			require.NoError(t, c.store.CreateAccessRequest(c.system, request, c.address(who), "", "", 0, "", "", ""))
-			approved := c.admin.ReviewAccessRequest(c.in(t, by, nil), adminops.AccessRequestReview{RequestID: request, Decision: "approve", Role: word})
+			approved := c.admin.ReviewAccessRequest(c.in(t, by, nil), adminops.AccessRequestReview{RequestID: request, Decision: "approve", Role: word, RoleIds: []string{c.role}})
 			require.True(t, approved.OK, "%s approves with %q: %s", by, word, approved.ErrorMessage)
 			accepts(who)
 		}
@@ -158,16 +173,16 @@ func TestNobodyElseInvitesAndNobodyIsInvitedAsMore(t *testing.T) {
 	require.NoError(t, c.store.CreateAccessRequest(c.system, request, c.address("waits"), "", "", 0, "", "", ""))
 	ways := map[string]func(ctx context.Context, role string) adminops.Result{
 		"InvitePerson": func(ctx context.Context, role string) adminops.Result {
-			return c.admin.InvitePerson(ctx, adminops.PersonInvitation{Email: c.address("nobody"), Role: role, AccountId: "self"})
+			return c.admin.InvitePerson(ctx, adminops.PersonInvitation{Email: c.address("nobody"), Role: role, AccountId: "self", RoleIds: []string{c.role}})
 		},
 		"CheckInvitation": func(ctx context.Context, role string) adminops.Result {
-			return c.admin.CheckInvitation(ctx, adminops.PersonInvitation{Email: c.address("nobody"), Role: role, AccountId: "self"})
+			return c.admin.CheckInvitation(ctx, adminops.PersonInvitation{Email: c.address("nobody"), Role: role, AccountId: "self", RoleIds: []string{c.role}})
 		},
 		"IssueUserInvitation": func(ctx context.Context, role string) adminops.Result {
-			return c.admin.IssueUserInvitation(ctx, adminops.UserInvitation{Email: c.address("nobody"), Role: role, AccountId: "self", AccountRole: role})
+			return c.admin.IssueUserInvitation(ctx, adminops.UserInvitation{Email: c.address("nobody"), Role: role, AccountId: "self", AccountRole: role, RoleIds: []string{c.role}})
 		},
 		"an access request": func(ctx context.Context, role string) adminops.Result {
-			return c.admin.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: request, Decision: "approve", Role: role, AccountId: "self", AccountRole: role})
+			return c.admin.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: request, Decision: "approve", Role: role, AccountId: "self", AccountRole: role, RoleIds: []string{c.role}})
 		},
 	}
 	var before int
@@ -315,11 +330,115 @@ func TestWherePlacesDecideTheSignInNodeEmailsAMember(t *testing.T) {
 	c.admin.SendInvitationEmail, c.admin.Letters = nil, node
 	for i, by := range []string{"owner", "manager"} {
 		who := "emailed-" + by
-		res := c.admin.InvitePerson(c.in(t, by, nil), adminops.PersonInvitation{Email: c.address(who), Role: "member", AccountId: "self"})
+		res := c.admin.InvitePerson(c.in(t, by, nil), adminops.PersonInvitation{Email: c.address(who), Role: "member", AccountId: "self", RoleIds: []string{c.role}})
 		require.True(t, res.OK, "%s: %s", by, res.ErrorMessage)
 		assert.Equal(t, "email", res.InvitationGiven)
 		require.Len(t, node.mailed, i+1)
 		assert.Equal(t, c.address(who), node.mailed[i].For)
 		assert.Equal(t, "member", node.mailed[i].Role, "the word that people read")
+	}
+}
+
+// AN INVITATION BRINGS THE ROLES THAT ITS INVITER CHOSE, and says them wherever it is read: to
+// whoever is invited, to whoever invites, and in the log.
+func TestAnInvitationSaysItsRoles(t *testing.T) {
+	c := newPlacesTeam(t)
+	page := c.opened(t, identity.Config{})
+	sender := c.makes(t, "Letter writer", "letters/send")
+	asks := func(who string, roles ...string) adminops.PersonInvitation {
+		return adminops.PersonInvitation{Email: c.address(who), AccountId: "self", RoleIds: roles}
+	}
+	for reason, roles := range map[string][]string{"role_missing": nil, "role_unknown": {c.role, "not-here"}} {
+		for _, by := range []string{"owner", "manager"} {
+			for _, asked := range []func(context.Context, adminops.PersonInvitation) adminops.Result{c.admin.CheckInvitation, c.admin.InvitePerson} {
+				res := asked(c.in(t, by, nil), asks("nobody", roles...))
+				assert.Equal(t, []any{false, reason}, []any{res.OK, res.Reason}, by)
+			}
+			request := fmt.Sprintf("%s-%s-%s", reason, by, c.stamp)
+			require.NoError(t, c.store.CreateAccessRequest(c.system, request, c.address("asks-"+reason+by), "", "", 0, "", "", ""))
+			res := c.admin.ReviewAccessRequest(c.in(t, by, nil), adminops.AccessRequestReview{RequestID: request, Decision: "approve", RoleIds: roles})
+			assert.Equal(t, []any{false, reason}, []any{res.OK, res.Reason}, by)
+		}
+	}
+	require.Empty(t, c.mail)
+
+	named := func(roles []memqlengine.TeamRole) (names []string) {
+		for _, role := range roles {
+			names = append(names, role.Name)
+		}
+		return names
+	}
+	both := []string{"Letter writer", "Reader"}
+	checked := c.admin.CheckInvitation(c.in(t, "manager", nil), asks("kit", c.role, sender))
+	require.True(t, checked.OK, checked.ErrorMessage)
+	assert.Equal(t, both, named(checked.InvitationRoles))
+	assert.Equal(t, []string{"letters/see", "letters/send"}, checked.InvitationRoles[0].Permissions)
+	made := c.admin.InvitePerson(c.in(t, "manager", nil), asks("kit", c.role, "v1:rbac:permissionSet:"+sender, sender))
+	require.True(t, made.OK, made.ErrorMessage)
+	assert.Equal(t, both, named(made.InvitationRoles))
+
+	require.Len(t, c.mail, 1)
+	assert.Equal(t, []any{"", "member", both}, []any{c.mail[0].Role, c.mail[0].AccountRole, c.mail[0].Roles})
+	code := tokenFromInvitationURL(t, c.mail[0].LinkURL)
+	offer, err := page.Read(c.system, code)
+	require.NoError(t, err)
+	assert.Equal(t, both, offer.Roles)
+	assert.Equal(t, auth.AccountMember, offer.Role)
+
+	for _, query := range []string{`pendingUserInvitations(search: "` + c.address("kit") + `")`, `accounts.invitationsForAccount(accountId: "self")`} {
+		listed, err := c.eng.Execute(c.in(t, "owner", nil), "query "+query)
+		require.NoError(t, err)
+		rows := slices.DeleteFunc(memqlengine.MaterializeRows(listed), func(row map[string]any) bool { return row["inviteeEmail"] != c.address("kit") })
+		require.Len(t, rows, 1, query)
+		assert.ElementsMatch(t, []any{c.role, sender}, rows[0]["roleIds"])
+		assert.NotContains(t, rows[0], "tokenHash")
+	}
+	stored, err := c.store.LookupInvitationById(c.system, made.InvitationID)
+	require.NoError(t, err)
+	assert.Equal(t, []any{"viewer", "viewer", "self", "pending", c.id("manager"), c.address("manager")},
+		[]any{stored.Role, stored.AccountRole, stored.AccountId, stored.Status, stored.InviterId, stored.InviterName})
+
+	// They are the roles of the day: one has another name, and one is not here any more.
+	owner := memqlengine.BareShortId(c.id("owner"))
+	change := func(does, role, name string, holds ...string) {
+		t.Helper()
+		asked := memqlengine.RoleChange{Does: does, Role: role, Name: name, Permissions: holds}
+		seen, err := c.eng.CheckRoles(c.system, owner, asked)
+		require.NoError(t, err)
+		asked.Revision = seen.Revision
+		_, err = c.eng.ChangeRoles(c.system, owner, asked)
+		require.NoError(t, err)
+	}
+	change(memqlengine.RoleSaved, sender, "Writer", "letters/send")
+	change(memqlengine.RoleDeleted, c.role, "")
+	offer, err = page.Read(c.system, code)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Writer"}, offer.Roles)
+}
+
+// A role that is deleted while somebody is invited with it is not in their invitation, or is
+// not deleted.
+func TestARoleIsNotDeletedUnderAnInvitation(t *testing.T) {
+	c := newPlacesTeam(t)
+	owner := memqlengine.BareShortId(c.id("owner"))
+	for i := range 12 {
+		role := c.makes(t, fmt.Sprintf("Short-lived %d", i), "letters/see")
+		gone := memqlengine.RoleChange{Does: memqlengine.RoleDeleted, Role: role}
+		seen, err := c.eng.CheckRoles(c.system, owner, gone)
+		require.NoError(t, err)
+		gone.Revision = seen.Revision
+		id := fmt.Sprintf("race-%d-%s", i, c.stamp)
+		deleted := make(chan error)
+		go func() {
+			_, err := c.eng.ChangeRoles(c.system, owner, gone)
+			deleted <- err
+		}()
+		_, invited := c.eng.Invite(c.system, owner, memqlengine.NewInvitation{ID: id, Email: c.address(id), TokenHash: invitation.Hash(id), InviterName: "O", ExpiresAt: time.Now().Add(time.Hour), Roles: []string{role}})
+		if err := <-deleted; err == nil {
+			require.ErrorContains(t, invited, "role_unknown")
+		} else {
+			require.ErrorContains(t, err, "roles_look_again")
+			require.NoError(t, invited)
+		}
 	}
 }

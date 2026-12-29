@@ -366,6 +366,8 @@ shape invitation invitationAdminSummary {
   // invitation gives and a re-send can name it again. Absent on an
   // invitation that names no account role.
   accountRole
+  // The roles that they have from the first moment, where places decide.
+  roleIds
   // The groups this person JOINS on acceptance. PROJECTED because the readers
   // of pending invitations need them: an invited person is one who has not
   // arrived yet, and a group's future members come from this same read. A

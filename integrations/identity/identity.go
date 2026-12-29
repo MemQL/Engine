@@ -89,9 +89,10 @@ func (i *IdentityIntegration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handlePersonInvite,
 			ArgsSchema: map[string]string{
 				"email":     "string",
-				"role":      "string",
+				"role":      "string?",
 				"accountId": "string",
 				"groupId":   "string?",
+				"roleIds":   "array - of role ids, where places decide",
 			},
 		},
 		{
@@ -100,9 +101,10 @@ func (i *IdentityIntegration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handlePersonInviteCheck,
 			ArgsSchema: map[string]string{
 				"email":     "string",
-				"role":      "string",
+				"role":      "string?",
 				"accountId": "string",
 				"groupId":   "string?",
+				"roleIds":   "array - of role ids, where places decide",
 			},
 		},
 		{

@@ -131,18 +131,22 @@ builtin cancelUserDeletion {
 /// in. accountAccess says beforehand at which roles the caller may invite (invites).
 ///
 /// Each refusal has a typed code, and the caller is told it.
-@description("Invite somebody by email into an account, as the caller, at a role below their own there: developer, admin, member or viewer. Returns {invitationId, expires, given}, and never the link: given is `email` when it was sent to the address, or `page` when the person who approved this in their browser finds it there and passes it on. An assistant needs that approval. Refuses, before anything is written, `approval_required`, `approval_ended`, `approval_for_another`, `connection_in_another_account`, `person_session_required`, `invitation_page_missing`, `invitation_delivery_unavailable`, `malformed_email`, `account_role_invalid`, `role_not_by_link` for a developer or an admin of the primary account, and whatever any invitation is refused for, such as `role_above_inviter`, `account_invitation_role_refused` or `domain_not_allowed`. For an address that somebody on the instance has already: into the primary account `address_in_use`, or `account_suspended` when they are suspended, and into a client account `address_not_possible` for both. `invitation_not_delivered`: nobody got the link, and the invitation was called off. Audited.")
+@description("Invite somebody by email into an account, as the caller, at a role below their own there: developer, admin, member or viewer. Returns {invitationId, expires, given, roles: [{roleId, name}]}, and never the link: given is `email` when it was sent to the address, or `page` when the person who approved this in their browser finds it there and passes it on. An assistant needs that approval. Refuses, before anything is written, `approval_required`, `approval_ended`, `approval_for_another`, `connection_in_another_account`, `person_session_required`, `invitation_page_missing`, `invitation_delivery_unavailable`, `malformed_email`, `account_role_invalid`, `role_not_by_link` for a developer or an admin of the primary account, and whatever any invitation is refused for, such as `role_above_inviter`, `account_invitation_role_refused` or `domain_not_allowed`. For an address that somebody on the instance has already: into the primary account `address_in_use`, or `account_suspended` when they are suspended, and into a client account `address_not_possible` for both. Where places decide everybody is invited as a member with roles of the team: `role_missing` without one, `role_unknown`, and `role_not_yours_to_give` for a Manager who does not have what a role holds. `invitation_not_delivered`: nobody got the link, and the invitation was called off. Audited.")
 @executor("integration.identity.personInvite")
 builtin personInvite {
   /// One plain email address.
   email      string!
   /// The role in the account: developer, admin, member or viewer. In the primary account it is
-  /// their role on the instance as well, and member or viewer alone.
-  role       string!
+  /// their role on the instance as well, and member or viewer alone. Where places decide
+  /// everybody is a member, and it is left out.
+  role       string
   /// The account they join, as its bare id or v1:accounts:account:<bare>.
   accountId  string!
   /// A group of that account that they join as well.
   groupId    string
+  /// The roles that they have from the first moment, by the ids that rolesList gives. Where places
+  /// decide it needs at least one. Where roles decide it says nothing.
+  roleIds    []string
 }
 
 /// Whether personInvite would invite somebody now, for an app to ask before its person is
@@ -153,17 +157,20 @@ builtin personInvite {
 /// ONE THING IT DOES NOT SAY. Into a client account it answers ok for an address that somebody
 /// on the instance has already, and personInvite refuses that with `address_not_possible`: who
 /// else is on the instance is not for a client's managers to try out.
-@description("Whether personInvite would invite somebody now, by the same inputs. Returns {ok: true}, or refuses with the code that personInvite would have, except those about an approval. Writes and sends nothing. Into a client account it does not say that an address is taken: personInvite does, with `address_not_possible`.")
+@description("Whether personInvite would invite somebody now, by the same inputs. Returns {ok: true, roles: [{roleId, name, permissions: [{permission, says}]}]}, with what each role holds now, or refuses with the code that personInvite would have, except those about an approval. Writes and sends nothing. Into a client account it does not say that an address is taken: personInvite does, with `address_not_possible`.")
 @executor("integration.identity.personInviteCheck")
 builtin personInviteCheck {
   /// One plain email address.
   email      string!
-  /// The role in the account: developer, admin, member or viewer.
-  role       string!
+  /// The role in the account: developer, admin, member or viewer. Left out where places decide.
+  role       string
   /// The account they would join, as its bare id or v1:accounts:account:<bare>.
   accountId  string!
   /// A group of that account that they would join as well.
   groupId    string
+  /// The roles that they would have from the first moment, by the ids that rolesList gives.
+  /// Where places decide it needs at least one. Where roles decide it says nothing.
+  roleIds    []string
 }
 
 /// Call off an invitation that nobody has accepted yet, as the caller. Its link stops working.

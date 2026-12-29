@@ -29,11 +29,14 @@ func InvitationLetters(cfg identity.Config, signIn Sender, adapter OwnerInvitati
 		if role == "" || left <= 0 || !mailbox(letter.For) || !strings.HasPrefix(letter.URL, origin+"/") || strings.ContainsAny(letter.URL, " \r\n") {
 			return errInvitationMail
 		}
+		if len(letter.Roles) > 0 {
+			role += " with " + rolesInWords(letter.Roles)
+		}
 		in := OwnerInvitation{From: browser.from, To: letter.For, Role: role, Link: letter.URL, Lifetime: time.Duration(math.Ceil(left.Hours())) * time.Hour}
 		send := adapter
 		if browser.delivery == nil {
 			send = func(ctx context.Context, in OwnerInvitation) error {
-				return browser.send(ctx, in.To, "You are invited to become "+in.Role, fmt.Sprintf("You are invited to become %s on %s. Open this link within %d hours to accept with a passkey. It works once.\r\n\r\n%s\r\n\r\nIf this was unexpected, ignore this message. Never forward this link.\r\n",
+				return browser.send(ctx, in.To, "You are invited to become "+invitedAs[letter.Role], fmt.Sprintf("You are invited to become %s on %s. Open this link within %d hours to accept with a passkey. It works once.\r\n\r\n%s\r\n\r\nIf this was unexpected, ignore this message. Never forward this link.\r\n",
 					in.Role, origin, int(in.Lifetime.Hours()), in.Link))
 			}
 		}
@@ -42,6 +45,19 @@ func InvitationLetters(cfg identity.Config, signIn Sender, adapter OwnerInvitati
 		}
 		return nil
 	}
+}
+
+// rolesInWords says the names of roles in one line. People chose them, so each is in quotation
+// marks.
+func rolesInWords(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = "“" + identity.NameInQuotes(name) + "”"
+	}
+	if last := len(quoted) - 1; last > 0 {
+		return "the roles " + strings.Join(quoted[:last], ", ") + " and " + quoted[last]
+	}
+	return "the role " + quoted[0]
 }
 
 // errInvitationMail is all that is said of a letter that did not go. What a provider answers

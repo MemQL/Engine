@@ -443,6 +443,9 @@ func (r *recordRules) toldBesides(p *rulePerson, row *madeRow) []string {
 		fields = []string{"name", "allowedApps"}
 	case row.kind.Name == invitationKind && account != "" && r.manages(p, account):
 		fields = []string{"inviteeEmail"}
+		if r.byPlace {
+			fields = append(fields, "roleIds") // what whoever invites chose
+		}
 	}
 	moves := row.kind.AccountScoped() && (account == "" || account == primaryAccount) && r.filesIn(p, account)
 	if card := row.kind.DisplayCard; moves && card != nil {

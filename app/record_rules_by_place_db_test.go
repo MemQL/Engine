@@ -375,12 +375,16 @@ func (r *recordRules) someRoles(t *testing.T) string {
 
 const aShippedRoleID = "shipped-" + aShippedRole
 
-// confirms puts the revision into a call about roles that somebody gets who looks first.
+// confirms puts the revision into a call about roles that somebody gets who looks first, and
+// a role into one that invites somebody.
 func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
 	t.Helper()
 	word := func(name string) string {
 		text, _ := args[name].(string)
 		return memqlengine.BareShortId(text)
+	}
+	if strings.HasPrefix(call, "identity.personInvite") && args["roleIds"] == nil { // nobody is invited without a role
+		args["roleIds"] = []any{r.subjects[0].rows[teamRoleKind]}
 	}
 	if call == "rbac.personRolesSet" {
 		_, revision, err := r.app.engine.PersonsRoles(t.Context(), word("userId"))
@@ -417,7 +421,7 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 		r.subjects = append(r.subjects, &aSubject{rulePerson: p, rows: map[string]string{
 			clientAccount: clientAccount + ":" + account, groupKind: group.id, teamRoleKind: role,
 			invitationKind: r.add(t, invitationKind, "", map[string]any{"active": true, "kind": "user", "status": "pending", "inviteeRole": "viewer",
-				"accountRole": "member", "accountId": account, "groupIds": []any{group.id}}).id,
+				"accountRole": "member", "accountId": account, "groupIds": []any{group.id}, "roleIds": []any{role}}).id,
 		}})
 	}
 	_, err := r.db.ExecContext(t.Context(), `INSERT INTO account_assignment_conflict (concept, row_id, kind, detail, candidates) VALUES (?, ?, ?, '', '{self}')`,
