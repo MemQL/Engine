@@ -174,3 +174,44 @@ func TestWhoeverIsLetInIsStoredAsAMember(t *testing.T) {
 	}
 	assert.NotContains(t, writes("primary-owner", false), "place")
 }
+
+// WHOEVER HANDED THE INSTANCE ON WHILE ROLES DECIDED IS A MEMBER with nothing ticked where places
+// decide, as after a hand-over there, whatever else they are in. Taken out later they have no place.
+func TestAnOwnerFromBeforeIsAMember(t *testing.T) {
+	for name, was := range map[string]string{"in the organization": "", "in no group": "acct-self", "in a client's account too": "acct-client"} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := ownerFixture(t, "")
+			ctx := context.Background()
+			switch was {
+			case "acct-self":
+				_, err := e.database().NewDelete().Model((*memorynodes.MemoryNode)(nil)).
+					Where("concept = ?", conceptIdentityGroupMembership).Where("id LIKE '%acct-self-operator'").Exec(ctx)
+				require.NoError(t, err)
+			case "acct-client":
+				seedPlaceIn(t, e, "operator", was, "client", "active")
+			}
+			handOn(t, e, "organization", "operator", "staff")
+			handOn(t, e, "instance", "operator", "recipient")
+			stands := func() auth.Standing {
+				defer auth.SetPlacesDecide(true)()
+				standing, err := e.StandingOf(ctx, "operator")
+				require.NoError(t, err)
+				return standing
+			}
+			assert.Equal(t, auth.Standing{Place: auth.PlaceMember}, stands())
+
+			require.NoError(t, e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+				if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+					return err
+				}
+				s, err := loadAccountAccess(ctx, tx, "self")
+				if err != nil {
+					return err
+				}
+				ctx, w := e.newAccountAccessWriter(ctx, tx, s, "recipient", accountAuthorityMutation{}, "test")
+				return w.writeMember(ctx, "acct-self", "operator", "", true, nil, "added")
+			}))
+			assert.Equal(t, auth.Standing{}, stands(), "taken out")
+		})
+	}
+}

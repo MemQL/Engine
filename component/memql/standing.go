@@ -116,7 +116,9 @@ func belongings(rows []memorynodes.MemoryNode) map[string]auth.Belonging {
 				continue
 			}
 			own[person], belongs[person] = row, auth.BelongsNoMore
-			if active {
+			// Whoever handed the instance on while roles decided was not taken out by that: they
+			// stay on the team. Only a hand-over stores a removed row of this origin here.
+			if active || p["origin"] == membershipOriginTransfer {
 				belongs[person] = auth.BelongsHere
 			}
 		case ruled:
