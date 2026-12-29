@@ -7,10 +7,13 @@ package memql
 // comes in calls it off.
 //
 // The day is on the row of the key: it outlasts every node and is the same at each of them. A
-// request waits while the row is active and has opensAt.
+// request waits while the row is active and has opensAt, or letterOwedAt.
 //
 //   - Asked for: askedAt and opensAt are set. Asking again changes neither.
-//   - Called off, by any sign-in of the person: opensAt is cleared, and calledOffAt says when.
+//   - Where places decide and the instance sends email, the day begins with the letter to the
+//     person: letterOwedAt is set instead, and opensAt once the sender accepted it
+//     (recoveryLetterIsOut). Whoever keeps letters from going out gets no day by it.
+//   - Called off, by any sign-in of the person: both are cleared, and calledOffAt says when.
 //     The key itself stays good, and somebody can ask with it again.
 //   - Begun anew, when the person was suspended meanwhile: they could not call it off.
 //   - Used: the row is closed, with redeemedAt.
@@ -57,10 +60,11 @@ import (
 const recoveryWait = 24 * time.Hour
 
 // RecoveryKeyUse is somebody with a recovery key: which one, what else lets its person in
-// here, the time, and from where they come.
+// here, the time, and from where they come. Letters says that the instance sends letters.
 type RecoveryKeyUse struct {
 	KeyID               string
 	Ways                WaysIn
+	Letters             bool
 	Now                 time.Time
 	SourceIP, UserAgent string
 }
@@ -69,10 +73,11 @@ type RecoveryKeyUse struct {
 // can now. Otherwise OpensAt is when they can. The call that began the day, and no other, says
 // in Tell who has to hear of it, and in Owns what the person of the key owns, the "instance",
 // its "organization" or nothing. CalledOffAt is when an earlier request was called off, if one
-// was.
+// was. LetterOwed says that the day has not begun: it does once the letter to the person is out.
 type RecoveryKeyAsked struct {
 	Opens       bool
 	OpensAt     time.Time
+	LetterOwed  bool
 	CalledOffAt time.Time
 	Tell        []ToldOfRecovery
 	Owns        string
@@ -230,37 +235,57 @@ func holdPerson(ctx context.Context, tx bun.Tx, person string) (memorynodes.Memo
 	return row, err
 }
 
-// opens reports whether the key opens now. If it does not, until is when it will, and zero
-// while nobody waits, or where the day does not count (suspendedSince). calledOff is a sign-in
-// since the request that did not take it back itself: at a node of the release before, or where
-// that could not be stored.
-func (key *recoveryKeyHeld) opens(ctx context.Context, tx bun.IDB, in RecoveryKeyUse) (opens bool, until, calledOff time.Time, err error) {
+// recoveryDay is how a request to use a key stands. The key opens now, or at until, or a day
+// after its letter is out (owed). None of them is said while nobody waits, and where the day does
+// not count (suspendedSince). calledOff is a sign-in since the request that did not take it back
+// itself: at a node of the release before, or where that could not be stored.
+type recoveryDay struct {
+	opens, owed      bool
+	until, calledOff time.Time
+}
+
+func (d recoveryDay) runs() bool { return d.owed || !d.until.IsZero() }
+
+func (key *recoveryKeyHeld) day(ctx context.Context, tx bun.IDB, in RecoveryKeyUse) (recoveryDay, error) {
 	wayIn, _, err := hasWayInBesides(ctx, tx, key.person, key.theirs, "", in.Ways)
 	if err != nil || !wayIn {
-		return err == nil, until, calledOff, err
+		return recoveryDay{opens: err == nil}, err
 	}
-	if stringFromAny(key.holds["opensAt"]) == "" {
-		return false, until, calledOff, nil
+	if !key.waits() {
+		return recoveryDay{}, nil
 	}
-	if until, err = key.time("opensAt"); err != nil {
-		return false, until, calledOff, err
+	until, err := key.time("opensAt")
+	if err != nil {
+		return recoveryDay{}, err
 	}
 	asked, err := key.time("askedAt")
 	if err != nil {
-		return false, until, calledOff, err
+		return recoveryDay{}, err
 	}
 	if away, err := suspendedSince(ctx, tx, key.person, asked); err != nil || away {
-		return false, time.Time{}, calledOff, err
+		return recoveryDay{}, err
 	}
 	touched, err := lastTouchOf(ctx, tx, key.person)
 	if err != nil {
-		return false, until, calledOff, err
+		return recoveryDay{}, err
 	}
 	if touched.After(asked) {
-		return false, time.Time{}, touched, nil
+		return recoveryDay{calledOff: touched}, nil
 	}
-	return !in.Now.Before(until), until, calledOff, nil
+	if until.IsZero() {
+		// Once the instance sends no email any more, no letter can begin the day.
+		return recoveryDay{owed: in.Letters}, nil
+	}
+	return recoveryDay{opens: !in.Now.Before(until), until: until}, nil
 }
+
+// waits reports whether somebody asked to use the key and nobody called it off.
+func (key *recoveryKeyHeld) waits() bool {
+	return stringFromAny(key.holds["opensAt"]) != "" || key.letterOwed()
+}
+
+// letterOwed reports whether the day of the key begins with a letter that is not out.
+func (key *recoveryKeyHeld) letterOwed() bool { return stringFromAny(key.holds["letterOwedAt"]) != "" }
 
 // time is a time on the key's row. One that is there and cannot be read is a failure, and not
 // a time that is over.
@@ -307,29 +332,31 @@ func lastTouchOf(ctx context.Context, tx bun.IDB, person string) (last time.Time
 func (e *MemQLEngine) AskToUseRecoveryKey(ctx context.Context, in RecoveryKeyUse) (RecoveryKeyAsked, error) {
 	var out RecoveryKeyAsked
 	err := e.whileKeyHeld(ctx, in, "recoveryKeyAsked", func(ctx context.Context, w *accountAccessWriter, key *recoveryKeyHeld) error {
-		opens, until, touched, err := key.opens(ctx, w.tx, in)
+		day, err := key.day(ctx, w.tx, in)
 		if err != nil {
 			return err
 		}
-		if out = (RecoveryKeyAsked{Opens: opens, OpensAt: until}); opens {
+		if out = (RecoveryKeyAsked{Opens: day.opens, OpensAt: day.until, LetterOwed: day.owed}); day.opens {
 			return nil
 		}
 		if out.CalledOffAt, err = key.time("calledOffAt"); err != nil {
 			return err
 		}
-		if !until.IsZero() {
+		if day.runs() {
 			return nil
 		}
-		if !touched.IsZero() {
-			out.CalledOffAt = touched
+		if !day.calledOff.IsZero() {
+			out.CalledOffAt = day.calledOff
 			// From where that sign-in came is not known here: whoever brings the key is another.
-			if err := w.callOff(ctx, key, touched, "passkey", "", ""); err != nil {
+			if err := w.callOff(ctx, key, day.calledOff, "passkey", "", ""); err != nil {
 				return err
 			}
 		}
-		if out.Tell, out.Owns, err = toldOfRecovery(ctx, w.tx, key.person); err != nil {
+		tell, people, owns, err := toldOfRecovery(ctx, w.tx, key.person)
+		if err != nil {
 			return err
 		}
+		out.Tell, out.Owns = tell, owns
 		last, err := lastTouchOf(ctx, w.tx, key.person)
 		if err != nil {
 			return err
@@ -338,12 +365,27 @@ func (e *MemQLEngine) AskToUseRecoveryKey(ctx context.Context, in RecoveryKeyUse
 		if last.After(asked) { // the clock of another node is ahead: that use was before this
 			asked = last
 		}
-		out.OpensAt = in.Now.Add(recoveryWait)
-		key.holds["askedAt"], key.holds["opensAt"] = storedTime(asked), storedTime(out.OpensAt)
+		key.holds["askedAt"] = storedTime(asked)
+		detail := map[string]any{}
+		// Without an address, or where no email goes out, no letter can begin the day.
+		if out.LetterOwed = auth.PlacesDecide() && in.Letters && slices.Contains(people, key.person); out.LetterOwed {
+			key.holds["opensAt"], key.holds["letterOwedAt"] = "", storedTime(asked)
+			detail["waitsForLetter"] = true
+		} else {
+			out.OpensAt = in.Now.Add(recoveryWait)
+			key.holds["opensAt"] = storedTime(out.OpensAt)
+			delete(key.holds, "letterOwedAt")
+			detail["opensAt"] = storedTime(out.OpensAt)
+		}
 		if err := w.appendRow(ctx, conceptIdentityIdentity, key.id, key.row); err != nil {
 			return err
 		}
-		return w.recordRecovery(ctx, key, "recovery_key_asked", in.Now, in.SourceIP, in.UserAgent, map[string]any{"opensAt": storedTime(out.OpensAt)})
+		for _, reader := range people {
+			if err := writeIdentityLetter(ctx, w.tx, LetterRecoveryKey, key.id, storedTime(asked), reader, in.Now); err != nil {
+				return err
+			}
+		}
+		return w.recordRecovery(ctx, key, "recovery_key_asked", in.Now, in.SourceIP, in.UserAgent, detail)
 	})
 	if err != nil {
 		return RecoveryKeyAsked{}, err
@@ -351,19 +393,79 @@ func (e *MemQLEngine) AskToUseRecoveryKey(ctx context.Context, in RecoveryKeyUse
 	return out, nil
 }
 
+// readRecovery is what a letter about a recovery key says, and whether that request still waits.
+func (letter *IdentityLetter) readRecovery(ctx context.Context, db bun.IDB) (stands bool, err error) {
+	row, _, err := authorityRow(ctx, db, conceptIdentityIdentity, letter.row.About)
+	if err != nil {
+		return false, err
+	}
+	key := recoveryKeyOf(row, memorynodes.MemoryNode{})
+	if !key.asksFor(letter.row.Round) {
+		return false, nil
+	}
+	if letter.OpensAt, err = key.time("opensAt"); err != nil {
+		return false, err
+	}
+	letter.Own = key.person == letter.row.Recipient
+	theirs, _, err := authorityRow(ctx, db, conceptIdentityUser, key.person)
+	if err != nil {
+		return false, err
+	}
+	organization, err := organizationOwner(ctx, db)
+	letter.Owns = whatIsOwned(key.person, accountRowPayload(theirs), organization)
+	return err == nil, err
+}
+
+// asksFor reports whether the request that was made at that time still waits.
+func (key *recoveryKeyHeld) asksFor(round string) bool {
+	return boolFromAny(key.row["active"]) && key.waits() && stringFromAny(key.holds["askedAt"]) == round
+}
+
+// recoveryLetterIsOut settles a letter about a recovery key. With the one to the person of the
+// key the day begins, if it waited for that.
+func (e *MemQLEngine) recoveryLetterIsOut(ctx context.Context, tx bun.Tx, letter identityLetterRow, now time.Time) ([]memorynodes.Node, error) {
+	theirs, err := holdPerson(ctx, tx, letter.Recipient)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockRowVersions(ctx, tx, conceptIdentityIdentity, letter.About); err != nil {
+		return nil, err
+	}
+	first, err := settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
+	if err != nil || !first {
+		return nil, err
+	}
+	row, _, err := authorityRow(ctx, tx, conceptIdentityIdentity, letter.About)
+	if err != nil {
+		return nil, err
+	}
+	key := recoveryKeyOf(row, theirs)
+	if key.person != letter.Recipient || !key.letterOwed() || !key.asksFor(letter.Round) {
+		return nil, nil
+	}
+	opens := storedTime(now.Add(recoveryWait))
+	key.holds["opensAt"] = opens
+	delete(key.holds, "letterOwedAt")
+	ctx, w := e.newAccountAccessWriter(ctx, tx, &accountAccessState{users: map[string]memorynodes.MemoryNode{key.person: theirs}}, "", accountAuthorityMutation{}, "recoveryLetterIsOut")
+	if err := w.appendRow(ctx, conceptIdentityIdentity, key.id, key.row); err != nil {
+		return nil, err
+	}
+	return w.written, w.recordRecovery(ctx, key, "recovery_key_day_began", now, "", "", map[string]any{"opensAt": opens})
+}
+
 // storedTime is a time as a row holds it.
 func storedTime(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }
 
-// toldOfRecovery is the person of a key and the owners, each of them once, and what the person
-// owns.
-func toldOfRecovery(ctx context.Context, tx bun.IDB, person string) (tell []ToldOfRecovery, owns string, err error) {
+// toldOfRecovery is the person of a key and the owners, each of them once, with their ids, and
+// what the person owns.
+func toldOfRecovery(ctx context.Context, tx bun.IDB, person string) (tell []ToldOfRecovery, ids []string, owns string, err error) {
 	organization, err := organizationOwner(ctx, tx)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	people, err := authorityRows(ctx, tx, conceptIdentityUser)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	for _, row := range people {
 		who, p := BareShortId(row.ID), accountRowPayload(row)
@@ -373,9 +475,10 @@ func toldOfRecovery(ctx context.Context, tx bun.IDB, person string) (tell []Told
 		address := strings.TrimSpace(stringFromAny(p["primaryEmail"]))
 		if address != "" && (who == person || whatIsOwned(who, p, organization) != "") {
 			tell = append(tell, ToldOfRecovery{Address: address, Own: who == person})
+			ids = append(ids, who)
 		}
 	}
-	return tell, owns, nil
+	return tell, ids, owns, nil
 }
 
 // organizationOwner is who owns the organization of the instance, "" for nobody. Where places
@@ -404,7 +507,8 @@ func whatIsOwned(who string, row map[string]any, organization string) string {
 // nothing to tell:
 //
 //   - A key waits. Its person hears of it (own), and so do both owners. The answer says when the
-//     key opens and what its person owns, and names nobody.
+//     key opens and what its person owns, and names nobody. While the day has not begun it says
+//     letterOwed in place of when.
 //   - They own the instance and have no key that anybody fetched (missing). The instance makes
 //     one by itself, whose text nobody has seen, and that is none for a person.
 //
@@ -436,7 +540,7 @@ func (e *MemQLEngine) recoveryNews(ctx context.Context, reader string) (map[stri
 		if own && stringFromAny(key.holds["claimedAt"]) != "" {
 			missing = false
 		}
-		if opens == "" || !own && owns == "" {
+		if !key.waits() || !own && owns == "" {
 			continue
 		}
 		if !own {
@@ -452,6 +556,9 @@ func (e *MemQLEngine) recoveryNews(ctx context.Context, reader string) (map[stri
 		// The reader's own comes before those of others, and then the one that opens first.
 		if news == nil || own && news["own"] != true || own == news["own"] && opens < stringFromAny(news["opensAt"]) {
 			news = map[string]any{"opensAt": opens, "own": own, "owns": whatIsOwned(key.person, key.theirs, organization)}
+			if key.letterOwed() {
+				news["letterOwed"] = true
+			}
 		}
 	}
 	if news == nil && missing {
@@ -464,6 +571,7 @@ func (e *MemQLEngine) recoveryNews(ctx context.Context, reader string) (map[stri
 func (w *accountAccessWriter) callOff(ctx context.Context, key *recoveryKeyHeld, at time.Time, how, sourceIP, userAgent string) error {
 	asked, opened := key.holds["askedAt"], key.holds["opensAt"]
 	key.holds["opensAt"], key.holds["calledOffAt"] = "", storedTime(at)
+	delete(key.holds, "letterOwedAt")
 	if err := w.appendRow(ctx, conceptIdentityIdentity, key.id, key.row); err != nil {
 		return err
 	}
@@ -485,12 +593,12 @@ func (w *accountAccessWriter) recordRecovery(ctx context.Context, key *recoveryK
 // their new passkey, in one write (the file header).
 func (e *MemQLEngine) UseRecoveryKey(ctx context.Context, in RecoveryKeyUse, passkey NewPasskey) error {
 	return e.whileKeyHeld(ctx, in, "recoveryKeyUsed", func(ctx context.Context, w *accountAccessWriter, key *recoveryKeyHeld) error {
-		opens, until, touched, err := key.opens(ctx, w.tx, in)
+		day, err := key.day(ctx, w.tx, in)
 		if err != nil {
 			return err
 		}
-		if !opens {
-			if touched.IsZero() && (!until.IsZero() || stringFromAny(key.holds["calledOffAt"]) == "") {
+		if !day.opens {
+			if day.calledOff.IsZero() && (day.runs() || stringFromAny(key.holds["calledOffAt"]) == "") {
 				return ErrRecoveryWaits
 			}
 			return ErrRecoveryCalledOff
@@ -510,7 +618,7 @@ func (e *MemQLEngine) UseRecoveryKey(ctx context.Context, in RecoveryKeyUse, pas
 			return err
 		}
 		detail := map[string]any{
-			"passkeyId": conceptIdentityIdentity + ":" + BareShortId(passkey.ID), "waited": !until.IsZero(),
+			"passkeyId": conceptIdentityIdentity + ":" + BareShortId(passkey.ID), "waited": !day.until.IsZero(),
 			"signInKeys": keys, "sessions": sessions, "connections": connections,
 		}
 		if invitation, err := w.cancelOwnerInvitation(ctx, key.person, ""); err != nil {
@@ -618,7 +726,7 @@ func recoveryKeyOf(row, theirs memorynodes.MemoryNode) *recoveryKeyHeld {
 
 // recoveryIsWaiting reports whether somebody asked to use the key and nobody called it off.
 func recoveryIsWaiting(row memorynodes.MemoryNode) bool {
-	return stringFromAny(recoveryKeyOf(row, memorynodes.MemoryNode{}).holds["opensAt"]) != ""
+	return recoveryKeyOf(row, memorynodes.MemoryNode{}).waits()
 }
 
 // recoveryKeys are all recovery keys that are still good, by id.

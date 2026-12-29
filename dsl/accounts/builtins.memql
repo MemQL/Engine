@@ -237,7 +237,8 @@ builtin teamPeople { }
 /// recoveryKey is there while a screen has something to tell the person about a recovery key.
 /// {opensAt, own, owns} says that somebody came with one and that it waits: it is told to the
 /// person whose key it is (own) and to both owners. The key opens at opensAt, unless its person
-/// signs in before it is used. owns is what that person owns, "instance", "organization" or "":
+/// signs in before it is used. With letterOwed there is no opensAt yet: the day begins once the
+/// letter to that person is out. owns is what that person owns, "instance", "organization" or "":
 /// nobody is named. {missing: true} says to the Instance Owner that they have fetched no key, or
 /// none since they used one.
 @executor("myAccounts")

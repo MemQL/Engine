@@ -399,6 +399,9 @@ func (a *App) integrationsIdentity() {
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
 	go a.sweepApprovalLinks(context.Background(), store)
+	if recoveryLetters != nil {
+		go a.sendIdentityLetters(context.Background(), httpSrv.SendLetters)
+	}
 	if send := magiclink.InvitationLetters(cfg, signIn, invite); send != nil {
 		go a.sendInvitationLetters(context.Background(), store, send)
 	}

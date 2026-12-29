@@ -189,11 +189,11 @@ func TestANewInstanceDatabaseGetsTheEngineTablesOnItsFirstStart(t *testing.T) {
 		"account_assignment_conflict", "account_assignment_progress", "account_follow_tasks", "account_last_used",
 		"account_notice", "account_required_list", "account_required_state", "account_row_moves",
 		"automation_execution_claims", "bun_migration_locks", "bun_migrations", "chunk_compaction_progress", "concept_retention_progress",
-		"identity_bootstrap_enrollment", "identity_email_transfers", "identity_first_owner", "identity_ownership", "identity_webauthn_challenges",
+		"identity_bootstrap_enrollment", "identity_email_transfers", "identity_first_owner", "identity_letter", "identity_ownership", "identity_webauthn_challenges",
 		"instance_hostnames", "memory_node_schemas", "memql_access_request_notices", "session_account"}; !slices.Equal(tables, want) {
 		t.Errorf("the first start made the tables %v, want %v", tables, want)
 	}
-	if applied := queryStrings(t, db, `SELECT name FROM bun_migrations ORDER BY name`); !slices.Equal(applied, []string{"20261210000000", "20261210100000", "20261211000000", "20261211100000", "20261211200000", "20261211210000", "20261219000000", "20261219120000", "20261219140000"}) {
+	if applied := queryStrings(t, db, `SELECT name FROM bun_migrations ORDER BY name`); !slices.Equal(applied, []string{"20261210000000", "20261210100000", "20261211000000", "20261211100000", "20261211200000", "20261211210000", "20261219000000", "20261219120000", "20261219140000", "20261229100000"}) {
 		t.Errorf("the first start applied the migrations %v, want the engine's nine", applied)
 	}
 

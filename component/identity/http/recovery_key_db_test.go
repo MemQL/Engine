@@ -57,7 +57,7 @@ func brings(t *testing.T, s *Server, key string) *httptest.ResponseRecorder {
 // waits requires that a good key opens nothing yet, and returns what whoever has it is told.
 func waits(t *testing.T, rec *httptest.ResponseRecorder) (answer recoveryWaitsResponse) {
 	t.Helper()
-	answered(t, rec, http.StatusForbidden, shape{"a key that waits", "errorCode", "error", "errorId", []string{"success", "opensAt", "calledOffAt"}}, "recovery_waits", "")
+	answered(t, rec, http.StatusForbidden, shape{"a key that waits", "errorCode", "error", "errorId", []string{"success", "opensAt", "letterOwed", "calledOffAt"}}, "recovery_waits", "")
 	setsNoCookie(t, "a key that waits", rec)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
 	return answer

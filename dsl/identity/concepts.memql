@@ -585,6 +585,7 @@ concept identity {
       redeemedFromIP   string   @description("Source IP of the redemption. The single highest-value line in the audit trail for this credential family.")
       askedAt          string   @description("When somebody asked to use the key while its person still had a way in (RFC3339Nano). Empty = nobody has. Such a key opens a day later and not at once.")
       opensAt          string   @description("When the key opens for whoever asked at askedAt. A request WAITS WHILE THIS IS SET on an active row, and it is set once: asking again does not move it. Empty = nobody waits, because nobody asked or the request was called off.")
+      letterOwedAt     string   @description("When somebody asked to use the key and its day waits for the letter to its person: the day begins once the sender accepted that letter, which sets opensAt and clears this. A request waits while this is set, too. Empty where the day begins at once.")
       calledOffAt      string   @description("When a sign-in of the key's person last called a request off (RFC3339Nano). It clears opensAt in the same write. The key stays good, and somebody can ask with it again.")
       rotatedFrom      string   @description("The v1:identity:identity.id of the row this one replaced, when it was produced by an owner rotation or by the post-redemption successor mint. Empty on the very first mint. Records lineage so an operator can follow the chain of custody without reconstructing it from timestamps.")
     }

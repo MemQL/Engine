@@ -27,7 +27,8 @@ claim mailbox sends them instead ([FIRST_OWNER.md](../FIRST_OWNER.md)).
 Letters about a recovery key that waits go the same way, with owner
 invitations on or off. An adapter takes them with `OwnerLetterDelivery`: a
 sender, a recipient, a subject and a text without a private link. An instance
-that has no mailbox and no such adapter sends none.
+that has no mailbox and no such adapter sends none. They wait in a table and are
+sent until they go ([FIRST_OWNER.md](../FIRST_OWNER.md#when-the-instance-owner-cannot-sign-in)).
 
 Whoever is invited as a developer, an admin, a member or a viewer gets the link the way of
 the owner invitations, with those on or off (`InvitationLetters`). The claim mailbox sends

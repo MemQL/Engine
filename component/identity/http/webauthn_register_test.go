@@ -239,11 +239,9 @@ type passkeyStubEngine struct {
 	// bearer needs a fresh sign-in goes by it: empty is a person with no passkey. A
 	// recovery key opens at once when it is empty, and otherwise waits its day.
 	signInRoutes []map[string]any
-	// asked is what was asked of a recovery key, and registered what it was used for. tell is
-	// who has to hear that its day has begun.
+	// asked is what was asked of a recovery key, and registered what it was used for.
 	asked      []memqlengine.RecoveryKeyUse
 	registered []memqlengine.NewPasskey
-	tell       []memqlengine.ToldOfRecovery
 
 	// sessionRevoked and sessionMissing describe the session row of the
 	// bearer that authorizes an enrolment (passkeyTestSession), as the
@@ -357,7 +355,7 @@ func (e *passkeyStubEngine) AskToUseRecoveryKey(_ context.Context, in memqlengin
 	if len(e.asked) > 1 {
 		return memqlengine.RecoveryKeyAsked{OpensAt: e.asked[0].Now.Add(24 * time.Hour)}, nil
 	}
-	return memqlengine.RecoveryKeyAsked{OpensAt: in.Now.Add(24 * time.Hour), Tell: e.tell, Owns: "instance"}, nil
+	return memqlengine.RecoveryKeyAsked{OpensAt: in.Now.Add(24 * time.Hour), Owns: "instance"}, nil
 }
 
 func (e *passkeyStubEngine) UseRecoveryKey(_ context.Context, _ memqlengine.RecoveryKeyUse, passkey memqlengine.NewPasskey) error {

@@ -17,8 +17,6 @@ package http
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,9 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/identity"
-	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
-	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // recordingAudit captures every event a handler emits.
@@ -237,75 +233,6 @@ func TestTheBreakGlassRefusalIsAudited(t *testing.T) {
 		require.NotEmpty(t, ev.SourceIP)
 	}
 	require.Contains(t, strings.Join(reasons, ","), "recovery_waits")
-}
-
-// logged is a log whose lines a test takes one by one, whoever wrote them.
-type logged chan string
-
-func (l logged) Write(line []byte) (int, error) {
-	l <- string(line)
-	return len(line), nil
-}
-
-// WHEN THE DAY OF A KEY BEGINS, its person and the owners are written to, each once. Nobody
-// waits for the letters: one that hangs holds up neither the answer nor the others, and one that
-// does not go leaves a line on the log, which names nobody. Whoever comes again while the key
-// waits sends none.
-func TestWhoeverHasToHearOfARecoveryIsWrittenTo(t *testing.T) {
-	plain, hash, err := recoverykey.Mint()
-	require.NoError(t, err)
-	s, _ := newRecoveryTestServer(t, &passkeyStubEngine{
-		user:         map[string]any{"id": passkeyTestUserId, "primaryEmail": "owner@example.test"},
-		recovery:     recoveryRow(hash, true, nil),
-		signInRoutes: []map[string]any{{"id": "v1:identity:identity:pk-1", "userId": passkeyTestUserId, "identityType": "passkey"}},
-		tell:         []memqlengine.ToldOfRecovery{{Address: "owner@example.test", Own: true}, {Address: "other@example.test"}},
-	})
-	log := make(logged, 16)
-	s.Logger = slog.New(slog.NewTextHandler(log, nil))
-	now := time.Date(2026, 5, 4, 9, 30, 0, 0, time.UTC)
-	s.Now = func() time.Time { return now }
-	letters, goes, went := make(chan magiclink.RecoveryLetter, 4), make(chan struct{}), make(chan error, 1)
-	s.RecoveryLetters = func(ctx context.Context, letter magiclink.RecoveryLetter) error {
-		letters <- letter
-		if !letter.Own {
-			return errors.New("mail not delivered")
-		}
-		select {
-		case <-goes:
-			went <- ctx.Err()
-		case <-time.After(5 * time.Second):
-			went <- errors.New("whoever brought the key waited for this letter")
-		}
-		return nil
-	}
-	for range 3 {
-		rec := driveWithScheme(t, s, "/auth/webauthn/register/begin", "Recovery "+plain, WebAuthnRegisterBeginRequest{}, s.handleWebAuthnRegisterBegin)
-		require.Equal(t, "recovery_waits", decodeBegin(t, rec).ErrorCode)
-	}
-	opens := now.Add(24 * time.Hour)
-	require.ElementsMatch(t, []magiclink.RecoveryLetter{
-		{To: "owner@example.test", Own: true, Owns: "instance", OpensAt: opens},
-		{To: "other@example.test", Owns: "instance", OpensAt: opens},
-	}, []magiclink.RecoveryLetter{comes(t, letters), comes(t, letters)})
-	close(goes)
-	require.NoError(t, comes(t, went), "a letter holds up no request, and outlives it")
-	require.Empty(t, letters)
-	for line := ""; !strings.Contains(line, "a letter about a key that waits was not sent"); {
-		line = comes(t, log)
-		require.NotContains(t, line, "other@example.test")
-		require.NotContains(t, line, plain)
-	}
-}
-
-// comes is the next of what a test waits for, which has to come soon.
-func comes[T any](t *testing.T, from <-chan T) (next T) {
-	t.Helper()
-	select {
-	case next = <-from:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("no %T came", next)
-	}
-	return next
 }
 
 // TestTheBreakGlassGateAdmitsAnOwnerWithNoRoute is the other half, and the one

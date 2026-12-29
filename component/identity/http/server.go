@@ -98,7 +98,7 @@ type Server struct {
 	OnOwnerClaimed func(ctx context.Context)
 
 	// RecoveryLetters sends a letter that somebody came with a recovery key which waits
-	// (tellOfRecovery). Nil where this instance has nothing to send letters with.
+	// (SendLetters). Nil where this instance has nothing to send letters with.
 	RecoveryLetters func(context.Context, magiclink.RecoveryLetter) error
 
 	// Access resolves the revision of a person's access that the standing

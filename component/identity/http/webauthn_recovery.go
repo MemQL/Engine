@@ -97,7 +97,7 @@ func (s *Server) requireRecoveryKey(w http.ResponseWriter, r *http.Request, deni
 
 // recoveryUse is the use of a key by a request.
 func (s *Server) recoveryUse(r *http.Request, key *recoverykey.Row) memqlengine.RecoveryKeyUse {
-	return memqlengine.RecoveryKeyUse{KeyID: key.ID, Ways: s.waysIn(), Now: s.now(), SourceIP: clientIP(r), UserAgent: r.UserAgent()}
+	return memqlengine.RecoveryKeyUse{KeyID: key.ID, Ways: s.waysIn(), Letters: s.RecoveryLetters != nil, Now: s.now(), SourceIP: clientIP(r), UserAgent: r.UserAgent()}
 }
 
 // recoveryWaitsResponse is what whoever brings a key is told while it does not open: when it
@@ -105,6 +105,7 @@ func (s *Server) recoveryUse(r *http.Request, key *recoverykey.Row) memqlengine.
 type recoveryWaitsResponse struct {
 	codedErrorResponse
 	OpensAt     string `json:"opensAt"`
+	LetterOwed  bool   `json:"letterOwed,omitempty"` // the day begins once the letter to the person is out
 	CalledOffAt string `json:"calledOffAt,omitempty"`
 }
 
@@ -123,37 +124,48 @@ func (s *Server) requireRecoveryOpen(w http.ResponseWriter, r *http.Request, enr
 	if asked.Opens {
 		return true
 	}
-	s.tellOfRecovery(r.Context(), asked)
+	for range asked.Tell {
+		go s.SendLetters(context.WithoutCancel(r.Context()))
+	}
 	refusal := memqlengine.ErrRecoveryWaits
-	answer := recoveryWaitsResponse{OpensAt: timeShown(asked.OpensAt)}
+	answer := recoveryWaitsResponse{LetterOwed: asked.LetterOwed}
+	if !asked.LetterOwed {
+		answer.OpensAt = timeShown(asked.OpensAt)
+	}
 	if !asked.CalledOffAt.IsZero() {
 		answer.CalledOffAt = timeShown(asked.CalledOffAt)
 	}
-	s.auditPasskey(r, denied, enroller.UserId, recoveryTargetId(enroller.Recovery), identity.AuditOutcomeBlocked, refusal.Code, map[string]any{"opensAt": answer.OpensAt})
+	s.auditPasskey(r, denied, enroller.UserId, recoveryTargetId(enroller.Recovery), identity.AuditOutcomeBlocked, refusal.Code, map[string]any{"opensAt": answer.OpensAt, "letterOwed": answer.LetterOwed})
 	answer.codedErrorResponse = codedErrorResponse{Error: publicerror.Message, ErrorCode: refusal.Code,
 		ErrorId: s.recordFailure(r, http.StatusForbidden, refusal.Code, refusal.Sentence)}
 	writeJSON(w, http.StatusForbidden, answer)
 	return false
 }
 
-// tellOfRecovery writes to whoever has to hear that a day has begun: the person of the key and
-// the owners. Whoever brought the key does not wait for the letters, and the day does not
-// either: each is tried once, and a screen says the same for as long as the key waits
-// (component/memql, recoveryNews).
-func (s *Server) tellOfRecovery(ctx context.Context, asked memqlengine.RecoveryKeyAsked) {
+// SendLetters sends the letters that are owed, one after the other, until there is none that is
+// due. Whoever brought a key does not wait for it, and app asks for it again and again
+// (sendIdentityLetters), so a letter that did not go is sent later, by whichever node.
+func (s *Server) SendLetters(ctx context.Context) {
 	if s.RecoveryLetters == nil {
 		return
 	}
-	for _, reader := range asked.Tell {
-		letter := magiclink.RecoveryLetter{To: reader.Address, Own: reader.Own, Owns: asked.Owns, OpensAt: asked.OpensAt}
-		go func() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-			defer cancel()
-			if err := s.RecoveryLetters(ctx, letter); err != nil {
-				s.logErr("recovery: a letter about a key that waits was not sent; a screen says so all the same", err)
-			}
-		}()
+	for more := true; more; {
+		var err error
+		if more, err = s.Store.SendLetter(ctx, s.now, s.sendLetter); err != nil {
+			s.logErr("identity: a letter was not sent; it is tried again later", err)
+			return
+		}
 	}
+}
+
+func (s *Server) sendLetter(ctx context.Context, letter memqlengine.IdentityLetter) error {
+	said := magiclink.RecoveryLetter{To: letter.To, Own: letter.Own, Owns: letter.Owns, OpensAt: letter.OpensAt}
+	if said.OpensAt.IsZero() {
+		// The day begins when the sender has this letter, so not before now. The letter says
+		// no seconds, and what it says is never later than the key opens.
+		said.OpensAt = s.now().Add(24 * time.Hour)
+	}
+	return s.RecoveryLetters(ctx, said)
 }
 
 // refuseRecovery answers a key that the engine did not take, and writes why. failed is the code

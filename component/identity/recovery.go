@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -19,6 +20,39 @@ type recoveryAuthority interface {
 	AskToUseRecoveryKey(ctx context.Context, in memqlengine.RecoveryKeyUse) (memqlengine.RecoveryKeyAsked, error)
 	UseRecoveryKey(ctx context.Context, in memqlengine.RecoveryKeyUse, passkey memqlengine.NewPasskey) error
 	CallOffRecovery(ctx context.Context, by memqlengine.RecoverySignIn) error
+}
+
+// letterAuthority is the engine, which keeps the letters that something waits for.
+type letterAuthority interface {
+	ClaimIdentityLetters(ctx context.Context, now time.Time, limit int) ([]memqlengine.IdentityLetter, error)
+	SettleIdentityLetter(ctx context.Context, letter memqlengine.IdentityLetter, now time.Time) error
+}
+
+// SendLetter takes the letter that has been due the longest, has send send it, and says so. It
+// answers whether there was one. A letter that did not go is owed for as long as something waits
+// for it (component/memql, identity_letters.go).
+func (s *Store) SendLetter(ctx context.Context, now func() time.Time, send func(context.Context, memqlengine.IdentityLetter) error) (bool, error) {
+	engine, ok := s.Engine.(letterAuthority)
+	if !ok {
+		return false, errors.New("identity.store: this node has no engine that keeps letters")
+	}
+	letters, err := engine.ClaimIdentityLetters(ctx, now(), 1)
+	if err != nil {
+		return true, err
+	}
+	for _, letter := range letters {
+		// Within the minute after which another node may take it.
+		sending, cancel := context.WithTimeout(ctx, 20*time.Second)
+		err := send(sending, letter)
+		cancel()
+		if err == nil {
+			err = engine.SettleIdentityLetter(context.WithoutCancel(ctx), letter, now())
+		}
+		if err != nil {
+			return true, fmt.Errorf("identity.store: letter %s (%s): %w", letter.ID, letter.Kind, err)
+		}
+	}
+	return len(letters) > 0, nil
 }
 
 func (s *Store) recoveries() (recoveryAuthority, error) {
@@ -77,6 +111,7 @@ func (s *Store) recoveryWaits(ctx context.Context, person string) (bool, error) 
 		return false, err
 	}
 	return slices.ContainsFunc(keys, func(key *memqlv1.MemoryNode) bool {
-		return key.GetPayload().GetFields()["credentials"].GetStructValue().GetFields()["opensAt"].GetStringValue() != ""
+		holds := key.GetPayload().GetFields()["credentials"].GetStructValue().GetFields()
+		return holds["opensAt"].GetStringValue() != "" || holds["letterOwedAt"].GetStringValue() != ""
 	}), nil
 }

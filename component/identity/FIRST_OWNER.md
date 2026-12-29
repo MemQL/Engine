@@ -263,9 +263,16 @@ the key opens a day after somebody first came with it. The day is stored with th
 key: it is the same at every node, and coming again neither begins another nor
 makes it shorter. Whether it is over goes by the clock of the node that is asked.
 
-As the day begins, the person of the key and both owners are written to, each once
-([README.md](magiclink/README.md)). The day does not wait for the letters: one that
-could not be sent leaves a line on the node's log. As long as the key waits,
+The person of the key and both owners are written to ([README.md](magiclink/README.md)).
+A letter is stored with the request, and one that did not go is sent again after a
+minute, then after two and so on up to half an hour, for as long as the key waits
+(`component/memql/identity_letters.go`). Where roles decide the day does not wait for
+the letters. Where places decide it begins once the sender accepted the one to the
+person of the key, so nobody gains a day by keeping letters from going out. Whether it
+arrived nobody here knows. An instance with nothing to send email with, and a person
+without an address, go by the time of the request. Where email is set up and doesn't
+work, no day begins. Whoever runs the instance repairs it, or starts the sign-in nodes
+without it, and then the next request begins the day at once. As long as the key waits,
 `accounts.myAccounts` has `recoveryKey` for the same people, so a screen says it
 wherever they are signed in. Neither names anybody, only the role that the person of
 the key has. `myAccounts` also tells the Instance Owner while they have fetched no
@@ -293,8 +300,9 @@ They bring the key to `/recover` on the sign-in address, in a browser that can m
 passkey. The page is on the issuer's host alone, to which passkeys belong, and is there
 without assistants too. It sends the key as `Authorization: Recovery KEY` to
 `POST /auth/webauthn/register/begin`, which answers `recovery_waits` with `opensAt`,
-and with `calledOffAt` when a sign-in called off the request before. The audit log
-has `recovery_key_asked`, `recovery_key_called_off` and `recovery_key_used`, and
+or with `letterOwed` while the day has not begun, and with `calledOffAt` when a sign-in
+called off the request before. The audit log has `recovery_key_asked`,
+`recovery_key_day_began` with the letter, `recovery_key_called_off` and `recovery_key_used`, and
 `recovery_key_revoked` when a handover ended the key.
 
 ## An installation that already has its owner

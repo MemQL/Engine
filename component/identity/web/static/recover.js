@@ -46,7 +46,13 @@ function show(news, ...more) {
 
 // waits is the end of the page while the key opens nothing. A day that nobody says when it
 // is over is a failure, and not a day that is.
-function waits({ opensAt, calledOffAt }) {
+function waits({ opensAt, letterOwed, calledOffAt }) {
+	if (letterOwed) {
+		show(paragraph("ask", "This key opens nothing yet."),
+			paragraph("", "As far as this instance knows, you can still sign in without it. So it waits for a day, which begins once the letter that tells you so has gone out. It has not yet, and it is tried again and again."),
+			paragraph("", "Come back here with the same key later, to read when it opens. If no letter goes out at all, tell whoever runs the instance."));
+		return;
+	}
 	if (!opensAt) {
 		throw new Error("the answer has no time");
 	}
