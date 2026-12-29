@@ -368,6 +368,9 @@ func TestWhatARoleMayBe(t *testing.T) {
 		w.refusesRole("role_name_missing", by, "save", role(" \t", see))
 		w.refusesRole("role_name_long", by, "save", role(strings.Repeat("a", 61), see))
 		w.refusesRole("role_name_letters", by, "save", role("Se\u200ber", see))
+		for _, place := range []string{"Owner", " MANAGER", "man ager"} {
+			assert.Contains(t, w.refusesRole("role_name_place", by, "save", role(place, see)), "is not a role")
+		}
 		// The money is in no role, whoever saves it.
 		assert.Contains(t, w.refusesRole("role_money", by, "save", role("Rich", see, stamp)), "“Buy stamps” is about money")
 		assert.Contains(t, w.refusesRole("permission_needs", by, "save", role("Franker", frank)), "“Print postage” needs “Buy stamps”, which is about money")
@@ -396,6 +399,7 @@ func TestWhatARoleMayBe(t *testing.T) {
 	}
 	w.refusesRole("role_name_taken", w.owner, "save", with(role("Post", see), "roleId", id))
 	w.does(w.owner, "save", with(role("POST Office", see), "roleId", id)) // its own
+	w.refusesRole("role_name_place", w.owner, "save", with(role("owner", see), "roleId", id))
 	assert.Equal(t, "POST Office", w.theRole(id)["name"])
 
 	// The same permissions as another are told of, before the save and after, and stop nothing.

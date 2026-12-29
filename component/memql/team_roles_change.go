@@ -525,6 +525,8 @@ func (t *wholeTeam) judgeSaved(by TickedPerson, before TeamRole, change RoleChan
 		return role, roleRefused("role_name_long", fmt.Sprintf("The name of a role has at most %d letters.", longestRoleName))
 	case strings.ContainsFunc(role.Name, func(letter rune) bool { return !unicode.IsGraphic(letter) }):
 		return role, roleRefused("role_name_letters", "The name has a letter that nobody can see. Type it anew.")
+	case auth.CalledLikeAPlace(role.Name):
+		return role, roleRefused("role_name_place", fmt.Sprintf("“%s” is not a role: the Owner and Managers have none. Take another name.", role.Name))
 	case len(change.Permissions) == 0:
 		return role, roleRefused("role_empty", "A role has at least one permission.")
 	}

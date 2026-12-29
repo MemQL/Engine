@@ -47,6 +47,9 @@ func RegisterTeamRole(slug, name string, permissions ...string) {
 	if name == "" || name != strings.Join(strings.Fields(name), " ") {
 		refuse("a role needs a name, with single spaces inside and none around it")
 	}
+	if CalledLikeAPlace(name) {
+		refuse("this is the name of a place, not of a role")
+	}
 	if len(permissions) == 0 {
 		refuse("a role has at least one permission")
 	}
@@ -89,6 +92,13 @@ func ShippedTeamRoles() map[string]TeamRole {
 // capitals and every space.
 func TeamRoleNameKey(name string) string {
 	return strings.ToLower(strings.Join(strings.Fields(name), ""))
+}
+
+// CalledLikeAPlace reports whether a role by this name would read as a place in the team, the Owner's
+// or a Manager's. No role has such a name.
+func CalledLikeAPlace(name string) bool {
+	key := TeamRoleNameKey(name)
+	return key == string(PlaceOwner) || key == string(PlaceManager)
 }
 
 // SortedPermissions is a list of permissions as a role keeps it.

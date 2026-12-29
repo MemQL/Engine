@@ -21,13 +21,14 @@ func TestARoleThatComesWithTheProgram(t *testing.T) {
 	}
 
 	for why, register := range map[string]func(){
-		"no slug":           func() { RegisterTeamRole("", "A", "letters/see") },
-		"a slug with words": func() { RegisterTeamRole("Post room", "A", "letters/see") },
-		"no name":           func() { RegisterTeamRole("a", " ", "letters/see") },
-		"no permission":     func() { RegisterTeamRole("a", "A") },
-		"half a permission": func() { RegisterTeamRole("a", "A", "letters") },
-		"the slug twice":    func() { RegisterTeamRole("post-room", "A", "letters/see") },
-		"the name twice":    func() { RegisterTeamRole("a", "POSTROOM", "letters/see") },
+		"no slug":             func() { RegisterTeamRole("", "A", "letters/see") },
+		"a slug with words":   func() { RegisterTeamRole("Post room", "A", "letters/see") },
+		"no name":             func() { RegisterTeamRole("a", " ", "letters/see") },
+		"the name of a place": func() { RegisterTeamRole("a", "Man Ager", "letters/see") },
+		"no permission":       func() { RegisterTeamRole("a", "A") },
+		"half a permission":   func() { RegisterTeamRole("a", "A", "letters") },
+		"the slug twice":      func() { RegisterTeamRole("post-room", "A", "letters/see") },
+		"the name twice":      func() { RegisterTeamRole("a", "POSTROOM", "letters/see") },
 	} {
 		func() {
 			defer func() {
