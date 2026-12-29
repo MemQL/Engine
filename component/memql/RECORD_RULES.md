@@ -216,6 +216,10 @@ the owner before, there too. After a hand-over by roles and then one by places t
 accounts of an owner from before both stay theirs, until the owner of the instance transfers
 them.
 
+Stored roles, grants and groups count again, also for somebody whom the owner left with less
+where places decide. Whoever came in meanwhile has the role viewer, and permissions that were
+ticked count for nothing. So look at who is there before the setting changes.
+
 An instance that was set up or opened where places decide needs `owner-roles separate` with
 `off`, and before an earlier version takes over, or nobody can hand it on. What to do when the
 setting changes in the middle of a setup is in
