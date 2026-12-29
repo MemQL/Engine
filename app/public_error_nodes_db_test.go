@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -75,7 +76,9 @@ func startPublicWriteTest(t *testing.T, role string) (context.Context, *App, *lo
 	}}
 	writer := auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(context.Background()))
 	user := "v1:identity:user:" + id.NewShortId()
-	require.NoError(t, store.CreateUserOnFirstLogin(writer, user, role, role+"-"+id.NewShortId()+"@example.test", role, false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(writer, user, role, role+"-"+id.NewShortId()+"@example.test", role, false, identity.UserProfileSeed{})
+	}))
 	row, err := store.LookupUserById(ctx, user)
 	require.NoError(t, err)
 	require.NotNil(t, row)

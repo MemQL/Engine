@@ -29,12 +29,16 @@ type addedByHand struct {
 	written []memorynodes.Node // besides the person
 }
 
-// addsSomebody is the person whom this write adds, or nil where it adds nobody or comes from the
-// server's own code. It puts on the row who brought them in. A first owner has no roles, and
-// the store takes one from nobody else.
+// addsSomebody is the person whom this write adds, or nil where it adds nobody. It puts on the
+// row who brought them in. A first owner has no roles, and the store takes one from nobody
+// else. The server's own code gives nobody a role, so it adds nobody but a first owner: whoever
+// comes in by it comes by LetIn.
 func (e *MemQLEngine) addsSomebody(ctx context.Context, concept, id string, roles []string, payload map[string]any, meta writeMeta) (*addedByHand, error) {
-	if concept != conceptIdentityUser || !auth.PlacesDecide() || meta.priorExisted || auth.OriginFromContext(ctx).IsInternal() || auth.StoredRoleInAnyState(payload) == auth.RoleOwner {
+	if concept != conceptIdentityUser || !auth.PlacesDecide() || meta.priorExisted || auth.StoredRoleInAnyState(payload) == auth.RoleOwner {
 		return nil, nil
+	}
+	if auth.OriginFromContext(ctx).IsInternal() {
+		return nil, &BuiltinRefusal{Status: 9 /* FailedPrecondition */, Code: "role_missing", Sentence: "Somebody new comes in with at least one role."}
 	}
 	by, err := auth.RequirePersonSession(ctx) // as whoever gives a role
 	if err != nil {
@@ -98,7 +102,7 @@ func (w *accountAccessWriter) letHave(ctx context.Context, place auth.Place, per
 		if err := w.giveRole(ctx, person, role.ID); err != nil {
 			return err
 		}
-		gains = append(gains, role.Permissions...)
+		gains = append(gains, slices.DeleteFunc(slices.Clone(role.Permissions), func(name string) bool { return !auth.GivenByARole(name) })...)
 	}
 	slices.Sort(gains)
 	if err := w.recordRolesOf(ctx, place, RoleEffect{ID: person, Gains: slices.Compact(gains)}, roles, nil); err != nil {

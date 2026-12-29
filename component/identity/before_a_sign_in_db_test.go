@@ -17,6 +17,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
@@ -66,7 +67,9 @@ func TestWhatASignInPresentsIsFoundWhileNobodyIsSignedIn(t *testing.T) {
 	// of is a name that no other row has, and hash what is stored of a secret.
 	of := func(what string) string { return what + "-" + mark }
 	hash := func(what string) string { return identity.HashSessionToken(of(what)) }
-	require.NoError(t, store.CreateUserOnFirstLogin(server, person, "Person", email, "reader", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(server, person, "Person", email, "reader", false, identity.UserProfileSeed{})
+	}))
 
 	for _, tc := range []struct {
 		what  string

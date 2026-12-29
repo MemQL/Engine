@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/memql"
@@ -220,7 +221,9 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 	store := &identity.Store{Engine: node.engine, Logger: node.Logger}
 	suspends := func(person, address string) {
 		t.Helper()
-		require.NoError(t, store.CreateUserOnFirstLogin(server, person, "Suspended", address, "viewer", false, identity.UserProfileSeed{}))
+		require.NoError(t, authtest.FromBefore(func() error {
+			return store.CreateUserOnFirstLogin(server, person, "Suspended", address, "viewer", false, identity.UserProfileSeed{})
+		}))
 		_, err := node.engine.Execute(server, rendered("mutation", "updateUser", map[string]any{"userId": person,
 			"payload": map[string]any{"active": false, "suspendedAt": time.Now().UTC().Format(time.RFC3339Nano)}}))
 		require.NoError(t, err)
@@ -234,7 +237,9 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 	suspends("suspended-before", "Suspended@example.test")
 	refused("account_suspended", owner.AccessToken, map[string]any{"action": "invite", "scope": "organization", "email": "suspended@example.test"})
 	// So it is with the address of somebody active who has it in other letters.
-	require.NoError(t, store.CreateUserOnFirstLogin(server, "in-other-letters", "Somebody", "Somebody@example.test", "viewer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(server, "in-other-letters", "Somebody", "Somebody@example.test", "viewer", false, identity.UserProfileSeed{})
+	}))
 	refused("address_in_use", owner.AccessToken, map[string]any{"action": "invite", "scope": "organization", "email": "somebody@example.test"})
 
 	mailed := func() (invitation magiclink.OwnerInvitation, proof string) {
@@ -257,7 +262,9 @@ func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
 		_, err := node.BunDB().ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || ?::jsonb WHERE id = 'v1:identity:user:came-by-a-link'`, fields)
 		require.NoError(t, err)
 	}
-	require.NoError(t, store.CreateUserOnFirstLogin(server, "came-by-a-link", "Linked", "linked@example.test", "viewer", false, identity.UserProfileSeed{LetInBy: "an-invitation"}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(server, "came-by-a-link", "Linked", "linked@example.test", "viewer", false, identity.UserProfileSeed{LetInBy: "an-invitation"})
+	}))
 	toTheLinked := func(scope string) map[string]any {
 		return map[string]any{"action": "invite", "scope": scope, "email": "linked@example.test"}
 	}

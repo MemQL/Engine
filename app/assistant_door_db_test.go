@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -74,7 +75,9 @@ func newDoorNode(t *testing.T) *doorNode {
 	t.Cleanup(func() {
 		_, _ = n.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, n.user)
 	})
-	require.NoError(t, n.store.CreateUserOnFirstLogin(standingWriter(), n.user, "Ana", "ana-"+id.NewShortId()+"@example.test", "admin", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return n.store.CreateUserOnFirstLogin(standingWriter(), n.user, "Ana", "ana-"+id.NewShortId()+"@example.test", "admin", false, identity.UserProfileSeed{})
+	}))
 	n.connect(t, "s1", n.user)
 	return n
 }

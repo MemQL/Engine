@@ -14,6 +14,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -45,7 +46,9 @@ func newPlacesTeam(t *testing.T) *placesTeam {
 	}}
 	emptyAfter(t, db)
 	for who, role := range map[string]string{"owner": "owner", "manager": "viewer", "former": "admin", "member": "viewer"} {
-		require.NoError(t, store.CreateUserOnFirstLogin(c.system, c.id(who), who, c.address(who), role, false, identity.UserProfileSeed{}))
+		require.NoError(t, authtest.FromBefore(func() error {
+			return store.CreateUserOnFirstLogin(c.system, c.id(who), who, c.address(who), role, false, identity.UserProfileSeed{})
+		}))
 	}
 	seedPrimaryAccountNaming(t, db, c.id("owner"))
 	grants, members, standings := auth.InstalledGrantSource(), auth.InstalledMembershipSource(), auth.InstalledStandingSource()
@@ -307,7 +310,9 @@ func TestLettersAboutAccessRequestsGoToTheOwnerAndTheManagers(t *testing.T) {
 	// More people than one page of the read has.
 	for i := range 60 {
 		who := fmt.Sprintf("many-%d", i)
-		require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, c.id(who), who, c.address(who), "viewer", false, identity.UserProfileSeed{}))
+		require.NoError(t, authtest.FromBefore(func() error {
+			return c.store.CreateUserOnFirstLogin(c.system, c.id(who), who, c.address(who), "viewer", false, identity.UserProfileSeed{})
+		}))
 	}
 	assert.ElementsMatch(t, []string{c.address("owner"), c.address("manager")}, sent())
 	t.Cleanup(auth.SetPlacesDecide(false))

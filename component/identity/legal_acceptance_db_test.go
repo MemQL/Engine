@@ -14,6 +14,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -156,7 +157,9 @@ func TestRecordLegalAcceptanceAgainstARealEngine(t *testing.T) {
 	// The identity service's requests carry the system actor (middleware.go),
 	// which is what createdBy stamping needs on this path too.
 	ctx := ContextWithSystemCredentialActor(context.Background())
-	if err := store.CreateUserOnFirstLogin(ctx, userId, "Legal Tester", "legal-"+stamp+"@example.test", "reader", false, UserProfileSeed{}); err != nil {
+	if err := authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(ctx, userId, "Legal Tester", "legal-"+stamp+"@example.test", "reader", false, UserProfileSeed{})
+	}); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
 

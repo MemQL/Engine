@@ -57,6 +57,29 @@ func TestWhoeverIsAddedByHandHasARole(t *testing.T) {
 	require.Error(t, add(request(e, badge), "by-a-badge", both))
 }
 
+// THE LOG SAYS WHAT SOMEBODY NEW GAINED, which is what their roles give, and not what a role
+// only names: money, or a permission that no app here declares.
+func TestTheLogSaysWhatSomebodyNewGained(t *testing.T) {
+	e, _, _ := boundaryFixture(t)
+	firstApp(t)
+	placesDecide(t, e)
+	role := teamRole(t, e, "primary-owner", "Reads", "first/publish", "first/see")
+	_, err := e.database().ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{permissions}', '["first/publish", "first/see", "gone/see"]') WHERE id = ?`, conceptTeamRole+":"+role)
+	require.NoError(t, err)
+	declared := func(money auth.MoneyAnswer) auth.Permission {
+		return auth.Permission{ID: "publish", Says: "Publish", For: auth.ForTeam, Money: money, Opens: []auth.VerbResource{{Verb: auth.VerbExecute, Resource: "app:first/publish"}}}
+	}
+	auth.UnregisterPermissions("first")
+	auth.RegisterPermissions("first", auth.Own, declared(auth.IsMoney),
+		auth.Permission{ID: "see", Says: "See", For: auth.ForTeam, Money: auth.NotMoney, Opens: []auth.VerbResource{{Verb: "read", Resource: "app:first"}}})
+	_, err = e.Execute(request(e, signedInOn(t, e, "primary-owner")), fmt.Sprintf(`mutation createUser(userId: "kit", displayName: "Kit", primaryEmail: "kit@example.test", roleIds: [%q])`, role))
+	require.NoError(t, err)
+	var gained string
+	require.NoError(t, e.database().QueryRowContext(context.Background(), `SELECT payload->'detail'->>'gained' FROM "MemoryNodes"
+		WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = ? AND payload->'detail'->>'userId' = 'kit'`, personRolesChanged).Scan(&gained))
+	assert.JSONEq(t, `["first/see"]`, gained)
+}
+
 // Somebody new who takes the instance over is its Owner from the first moment, or nobody.
 func TestTheInstanceIsHandedToSomebodyNew(t *testing.T) {
 	eachStoredInstance(t, func(t *testing.T, e, _ *MemQLEngine, _, _ string) {

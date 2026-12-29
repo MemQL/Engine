@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -459,11 +460,15 @@ func TestALinkThatIsOverIsAnsweredLikeOneThatNeverWas(t *testing.T) {
 			c.changed(t, "v1:identity:user:"+c.clientOwner, `{"active": false, "suspendedAt": "2026-05-02T08:00:00Z"}`)
 		}},
 		"somebody has the address": {opens: true, reason: "address_in_use", change: func(t *testing.T, c ownerInvitationCast, _ string) {
-			require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, "holder-"+c.account, "Holder", c.invitee, "viewer", false, identity.UserProfileSeed{}))
+			require.NoError(t, authtest.FromBefore(func() error {
+				return c.store.CreateUserOnFirstLogin(c.system, "holder-"+c.account, "Holder", c.invitee, "viewer", false, identity.UserProfileSeed{})
+			}))
 		}},
 		"its person is suspended": {opens: true, reason: "account_suspended", change: func(t *testing.T, c ownerInvitationCast, _ string) {
 			holder := "holder-" + c.account
-			require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, holder, "Holder", c.invitee, "viewer", false, identity.UserProfileSeed{}))
+			require.NoError(t, authtest.FromBefore(func() error {
+				return c.store.CreateUserOnFirstLogin(c.system, holder, "Holder", c.invitee, "viewer", false, identity.UserProfileSeed{})
+			}))
 			t.Cleanup(func() {
 				_, err := c.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, "v1:identity:user:"+holder)
 				require.NoError(t, err)

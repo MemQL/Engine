@@ -215,7 +215,7 @@ builtin admit {
 				for range 2 {
 					call, person := s.onePerson(t)
 					people = append(people, person)
-					if _, err := p.engine.Execute(as(ctx), call); err != nil {
+					if err := authtest.FromBefore(func() error { _, err := p.engine.Execute(as(ctx), call); return err }); err != nil {
 						return err
 					}
 					s.rows.set(func(r *streamRows) { r.revoked[streamStandingSession] = true })

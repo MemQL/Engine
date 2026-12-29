@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -116,7 +117,9 @@ func TestNoSettingMakesAnOwner(t *testing.T) {
 	assert.Equal(t, auth.Standing{Place: auth.PlaceMember, Ticks: []string{"settings/automations"}, Roles: []string{made.Role.Name}}, standing)
 
 	places()
-	require.NoError(t, store.CreateUserOnFirstLogin(ctx, "places-off-"+stamp, "Off", "off-"+stamp+"@team.test", "developer", true, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(ctx, "places-off-"+stamp, "Off", "off-"+stamp+"@team.test", "developer", true, identity.UserProfileSeed{})
+	}))
 	off, err := store.LookupUserById(ctx, "places-off-"+stamp)
 	require.NoError(t, err)
 	assert.Equal(t, "developer", off.Role, "where places do not decide, the role is the one that is named")

@@ -18,11 +18,20 @@ import (
 // it that whoever comes in there has a role.
 var everyWayIn = map[string]string{
 	// where a row is stored
-	"component/memql/let_in.go: appendRow(ctx, conceptIdentityUser, who.UserID": "LetIn: the first Owner, and the member whom an invitation invites with its roles",
-	"component/memql/ownership.go: s.putNewcomer(":                              "a handover to somebody new: the ownership stores them as the Owner",
-	"component/memql/executor_mutation.go: addsSomebody(":                       "createUser of a client: refused without a role",
-	"dsl/identity/mutations.memql: mutation user createUser {":                  "the Owner or a Manager adds somebody by hand, with roles",
-	"dsl/identity/mutations.memql: mutation user createUserOnFirstLogin {":      "only where roles decide (CreateUserOnFirstLogin)",
+	"component/memql/let_in.go: appendRow(ctx, conceptIdentityUser, who.UserID, who.row(auth.RoleOwner": "LetIn: the first Owner",
+	"component/memql/let_in.go: appendRow(ctx, conceptIdentityUser, who.UserID, person":                 "LetIn: the member whom an invitation invites, with its roles",
+	"component/memql/ownership.go: s.putNewcomer(":                                                      "a handover to somebody new: the ownership stores them as the Owner",
+	"component/memql/executor_mutation.go: addsSomebody(":                                               "createUser and insert: refused without a role",
+	"dsl/identity/mutations.memql: mutation user createUser {":                                          "the Owner or a Manager adds somebody by hand, with roles",
+	"dsl/identity/mutations.memql: mutation user createUserOnFirstLogin {":                              "only where roles decide (CreateUserOnFirstLogin)",
+
+	// where somebody who is there is changed, so that nobody comes in
+	"component/memql/account_access_writer.go: appendRow(ctx, conceptIdentityUser, userID, p":         "another role of before",
+	"component/memql/account_access_writer.go: appendRow(ctx, conceptIdentityUser, userID, person":    "another place: whoever is let in again by an account has one of before, or none",
+	"component/memql/account_placement.go: appendRow(wctx, conceptIdentityUser, userID, p":            "somebody without an account is put into one",
+	"component/memql/address_shown.go: appendRow(ctx, conceptIdentityUser, userID, person":            "their address is shown to be theirs",
+	"component/memql/ownership.go: appendRow(ctx, conceptIdentityUser, x.uid, u":                      "a handover: the Owner, and whoever was",
+	"component/memql/recovery_key_use.go: appendRow(ctx, conceptIdentityUser, key.person, key.theirs": "a recovery key is used",
 
 	// who asks for it
 	"component/identity/store.go: .LetIn(":                                "the one call of the engine, for the two below",
@@ -38,7 +47,7 @@ var everyWayIn = map[string]string{
 
 var (
 	storesSomebody = regexp.MustCompile(`\.LetIn\(|\.LetInByInvitation\(|\.CreateUserOnFirstLogin\(|\.CreateFirstOwner\(|\baddsSomebody\(|Newcomer = |mutation createUser(OnFirstLogin)?\(|` +
-		`insert\("?v1:identity:user"|appendRow\(ctx, conceptIdentityUser, who\.UserID|s\.putNewcomer\(|"createUser(OnFirstLogin)?"`)
+		`insert\("?v1:identity:user"|appendRow\([^,]*, conceptIdentityUser, [^,]*, [^)]*|s\.putNewcomer\(|"createUser(OnFirstLogin)?"`)
 	personMutation = regexp.MustCompile(`(?ms)^(mutation user \w+ \{).*?^\}`)
 	insertsARow    = regexp.MustCompile(`(?m)^\s+insert \{`)
 )

@@ -261,8 +261,13 @@ func theDeployment(ctx context.Context) context.Context {
 // form (`mutation <name>(k: v, ...)`): each arg value is JSON-encoded
 // (valid MemQL for literals/objects/arrays) and the keys are sorted for a
 // deterministic call string. Returns the stored (canonical) id of the row.
+//
+// Whoever a test adds with it is from before places decided, and has no role.
 func runMutation(t *testing.T, ctx context.Context, eng *MemQLEngine, name string, args map[string]any) string {
 	t.Helper()
+	if strings.HasPrefix(name, "createUser") {
+		defer auth.SetPlacesDecide(false)()
+	}
 	keys := make([]string, 0, len(args))
 	for k := range args {
 		keys = append(keys, k)

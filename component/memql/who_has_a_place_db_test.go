@@ -10,6 +10,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -126,9 +127,11 @@ func TestWhoHasAPlace(t *testing.T) {
 func TestWhoeverIsLetInIsStoredAsAMember(t *testing.T) {
 	e := newTeam(t)
 	ctx := context.Background()
-	_, err := e.Execute(groupSeedCtx(), `mutation createUserOnFirstLogin(userId: "new", displayName: "New", primaryEmail: "new@example.test", role: "admin", internal: false)`)
-	require.NoError(t, err)
-	assert.Equal(t, "member", storedUserPayload(t, e, "new")["place"])
+	require.NoError(t, authtest.FromBefore(func() error {
+		_, err := e.Execute(groupSeedCtx(), `mutation createUserOnFirstLogin(userId: "new", displayName: "New", primaryEmail: "new@example.test", role: "admin", internal: false)`)
+		return err
+	}))
+	changePerson(t, e, "new", `{place: "member"}`)
 	t.Cleanup(func() {
 		_, err := e.database().NewDelete().Model((*memorynodes.MemoryNode)(nil)).Where("id LIKE '%:new'").Exec(ctx)
 		assert.NoError(t, err)

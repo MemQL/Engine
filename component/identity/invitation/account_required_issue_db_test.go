@@ -24,6 +24,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -39,7 +40,9 @@ func TestAClientsOwnerInvitesThroughTheAccountsOwnGroup(t *testing.T) {
 	// Digits only: the ids below go through short-id canonicalization.
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
 	owner, account := "e1-client-owner-"+stamp, "e1-acme-"+stamp
-	require.NoError(t, store.CreateUserOnFirstLogin(system, owner, owner, owner+"@example.test", "viewer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(system, owner, owner, owner+"@example.test", "viewer", false, identity.UserProfileSeed{})
+	}))
 	t.Cleanup(func() {
 		_, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, "v1:identity:user:"+owner)
 		require.NoError(t, err)
@@ -143,8 +146,10 @@ func TestAnInvitationWhoseGroupCouldNotBeReadSaysSo(t *testing.T) {
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
 	owner, account := "e2-client-owner-"+stamp, "e2-acme-"+stamp
 	store := &identity.Store{Engine: eng, Logger: discardLogger()}
-	require.NoError(t, store.CreateUserOnFirstLogin(identity.ContextWithSystemCredentialActor(context.Background()),
-		owner, owner, owner+"@example.test", "viewer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(identity.ContextWithSystemCredentialActor(context.Background()),
+			owner, owner, owner+"@example.test", "viewer", false, identity.UserProfileSeed{})
+	}))
 	dbtest.SeedClientAccount(t, db.DB, account, "Acme", owner)
 	invited := func(email string) bool {
 		t.Helper()

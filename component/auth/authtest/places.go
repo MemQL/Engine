@@ -40,3 +40,10 @@ func EverybodyIs(t testing.TB, place auth.Place) {
 	t.Cleanup(func() { auth.SetStandingSource(before) })
 	t.Cleanup(auth.SetPlacesDecide(true))
 }
+
+// FromBefore stores somebody whom an instance has had since before places decided: they have no
+// role. The server's own code stores nobody like that where places decide.
+func FromBefore(store func() error) error {
+	defer auth.SetPlacesDecide(false)()
+	return store()
+}

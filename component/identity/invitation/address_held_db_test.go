@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -35,7 +36,9 @@ func TestAnAddressThatSomebodyHasIsNotInvited(t *testing.T) {
 	person := func(name, role string) string {
 		t.Helper()
 		id := "v1:identity:user:held-" + name + "-" + stamp
-		require.NoError(t, store.CreateUserOnFirstLogin(system, id, name, address(name), role, false, identity.UserProfileSeed{}))
+		require.NoError(t, authtest.FromBefore(func() error {
+			return store.CreateUserOnFirstLogin(system, id, name, address(name), role, false, identity.UserProfileSeed{})
+		}))
 		t.Cleanup(func() {
 			_, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id)
 			require.NoError(t, err)

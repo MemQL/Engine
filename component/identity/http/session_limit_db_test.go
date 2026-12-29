@@ -20,6 +20,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -122,8 +123,10 @@ func newLimitFixture(t *testing.T, limit int) *limitFixture {
 
 	f.person = "v1:identity:user:" + id.NewShortId()
 	write := auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(context.Background()))
-	if err := f.servers[0].Store.CreateUserOnFirstLogin(write, f.person, "Limit",
-		"limit-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{}); err != nil {
+	if err := authtest.FromBefore(func() error {
+		return f.servers[0].Store.CreateUserOnFirstLogin(write, f.person, "Limit",
+			"limit-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
