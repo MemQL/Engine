@@ -59,8 +59,9 @@ mutation globalSecret setGlobalSecret {
 // over the wire.
 //
 // Where places decide, the right to change how the instance is built lends its
-// holder this write, so a manager makes it as well with this mutation. Where
-// roles decide, the mutation asks for the owner's rank
+// holder this write, so a manager makes it as well with this mutation. A
+// variable about people and how they sign in (MEMQL_IDENTITY_..., IDENTITY_...)
+// is the owner's all the same. Where roles decide, the mutation asks for the owner's rank
 // (component/memql/running_the_instance.go).
 
 /// Persist an instance-wide (global) plaintext variable row in v1:platform:globalVariable.

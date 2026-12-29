@@ -901,6 +901,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			}
 		}
 		if existed {
+			if err := refuseVariableOfTheOwner(ctx, conceptMeta.Name, priorPayload); err != nil {
+				return nil, meta, err
+			}
 			// A ROW WITH NO ACCOUNT THE ASSIGNMENT JOB HAS JUDGED is changed only
 			// by those a read shows it to: its owner, the primary owner and the
 			// cluster acting for itself (unplaced_rows_write.go). Here, before
@@ -982,6 +985,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		if err := refuseClusterOwnerTierCreate(ctx, conceptMeta.Name); err != nil {
 			return nil, meta, err
 		}
+	}
+	if err := refuseVariableOfTheOwner(ctx, conceptMeta.Name, payload); err != nil {
+		return nil, meta, err
 	}
 
 	if err := e.validateOrganizationOwnership(ctx, conceptName, payload, meta.priorExisted); err != nil {

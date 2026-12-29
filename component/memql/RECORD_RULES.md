@@ -99,10 +99,11 @@ nothing. A right that everybody holds, like `read` on `data`, counts, and shows 
 to everybody.
 
 Where places decide, a mutation, a logic or a builtin that asks for a right to change
-`construct` or `deployment` lends its caller the write of the engine's own kinds of the
-domains `platform` and `cluster` (but for `@serverWritten` ones that the owner does not
-write either), and of nothing else. That is how a manager looks after how the instance
-runs. A rank lends nothing.
+`construct` or `deployment` lends its caller the write of the two kinds of variables, and of
+nothing else: no secret, no node, nothing that says who signs in. `lentKinds` in
+`running_the_instance.go` is that list, and a new kind is lent when it stands there. That is
+how a manager looks after how the instance runs. A rank lends nothing. A variable about
+people, whose name begins with `MEMQL_IDENTITY_` or `IDENTITY_`, is the owner's all the same.
 
 - A **query** about other people says one of them, and its kind says `gatedQueries`.
   Then it shows the rows it picks, unless its caller puts a `sort` or a `refine` around

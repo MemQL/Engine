@@ -291,7 +291,7 @@ func unstatedWriterProblems(all []*memorynodes.Concept, fns *FunctionRegistry) [
 		}
 		c := written[fn.MutationTemplate.Concept]
 		if c == nil || writtenThrough(c, key) ||
-			c.ClusterOwnerWritten && (strings.TrimSpace(fn.RequiresRank) == string(auth.RoleOwner) || isOfTheInstance(c) && changesTheInstance(fn.RequiresCapability)) {
+			c.ClusterOwnerWritten && (strings.TrimSpace(fn.RequiresRank) == string(auth.RoleOwner) || isLent(c) && changesTheInstance(fn.RequiresCapability)) {
 			return true
 		}
 		todo := "mark it @serverOnly"

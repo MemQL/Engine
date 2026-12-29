@@ -155,7 +155,7 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 	if fn.MutationTemplate != nil && refuseClusterOwnerTierCreate(ctx, fn.MutationTemplate.Concept) != nil {
 		// Its right may lend the write (running_the_instance.go).
 		kind, err := e.Concepts().Get(fn.MutationTemplate.Concept)
-		if err != nil || !goesByPlace(ctx) || !changesTheInstance(gate) || !isOfTheInstance(kind) {
+		if err != nil || !goesByPlace(ctx) || !changesTheInstance(gate) || !isLent(kind) {
 			return nil, false
 		}
 	}
