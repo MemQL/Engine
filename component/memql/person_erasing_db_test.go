@@ -30,6 +30,17 @@ func removedDaysAgo(t *testing.T, e *MemQLEngine, person string, days int) {
 	require.NoError(t, err)
 	changed, _ := done.RowsAffected()
 	require.NotZero(t, changed)
+	olderBy(t, e, fmt.Sprintf("%d days", days), `id = ? AND coalesce(payload->>'removedAt', '') = ''`, userRef(person)) // what was stored of them before it
+}
+
+// olderBy has the rows of the condition be so much older. A row does not move between the parts
+// of the table, so it is stored anew.
+func olderBy(t *testing.T, e *MemQLEngine, by, where string, args ...any) {
+	t.Helper()
+	const columns = `id, "createdBy", schema, payload, metadata, "type", concept, provenance`
+	_, err := e.database().ExecContext(context.Background(), `WITH gone AS (DELETE FROM "MemoryNodes" WHERE `+where+` RETURNING *)
+		INSERT INTO "MemoryNodes" ("createdAt", `+columns+`) SELECT "createdAt" - ?::interval, `+columns+` FROM gone`, append(args, by)...)
+	require.NoError(t, err)
 }
 
 // tablesNaming are the tables that have this text in a row, in small letters or not.
@@ -83,6 +94,10 @@ func somebodyToErase(t *testing.T) (e, other *MemQLEngine, reads string) {
 	seed("v1:identity:authActivity", "of-then", entry)
 	seed("v1:platform:outboundRequest", "letter", map[string]any{"medium": "email", "target": theirAddress, "subject": "Hello Mia", "body": "Dear Mia, " + theirAddress, "status": "sent"})
 	seed("v1:platform:inboundRequest", "letter", map[string]any{"medium": "email", "source": "mail", "body": `{"from":"` + theirAddress + `"}`, "status": "processed"})
+	seed("v1:platform:globalVariable", "WRITE_TO", map[string]any{"name": "WRITE_TO", "value": "then: " + theirAddress})
+	seed("v1:platform:globalVariable", "WRITE_TO", map[string]any{"name": "WRITE_TO", "value": theirAddress})
+	seed("v1:platform:globalVariable", "WROTE_TO", map[string]any{"name": "WROTE_TO", "value": theirAddress})
+	seed("v1:platform:globalVariable", "WROTE_TO", map[string]any{"name": "WROTE_TO", "value": "her-" + theirAddress})
 	seed(conceptAccount, "a-client", map[string]any{"name": "A client", "ownerUserId": userRef("primary-owner"), "primaryContactName": "Mia", "primaryContactEmail": theirAddress, "status": "active"})
 	seed(conceptIdentityAccount, "note", map[string]any{"ownerUserId": "member", "name": "A customer", "status": "active"})
 	seed(conceptIdentityAccount, "handed-on", map[string]any{"ownerUserId": "member", "name": "Another", "status": "active"})
@@ -111,7 +126,79 @@ func somebodyToErase(t *testing.T) (e, other *MemQLEngine, reads string) {
 	_, err := removes(e, "stranger", "member", nil)
 	require.NoError(t, err)
 	removedDaysAgo(t, e, "member", 31)
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error { return nil })
 	return e, other, reads
+}
+
+// answersErasing has an app answer for erasing somebody, with their files.
+func answersErasing(t *testing.T, how Erases) {
+	t.Helper()
+	UnregisterErasing("first")
+	RegisterErasing("first", ErasingAnswer{Files: true, Erases: how})
+	t.Cleanup(func() { UnregisterErasing("first") })
+}
+
+// NOBODY IS ERASED, NOR MARKED, while a kind in the store has no answer from any app of this
+// node, or nobody deletes the files that they uploaded. That there is nothing to erase is one.
+func TestNobodyIsErasedWithoutAnAnswerForEveryKind(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	ctx := context.Background()
+	const kind = "v1:letterbox:letter"
+	seedAuthorityFixture(t, e, kind, "one", map[string]any{"to": "somebody"})
+	versions := allRowVersions(t, e)
+	waits := func(what string) {
+		t.Helper()
+		erased, err := e.EraseWhoeverIsDue(ctx)
+		require.ErrorContains(t, err, what)
+		require.Zero(t, erased)
+		require.Equal(t, versions, allRowVersions(t, e))
+	}
+	seedAuthorityFixture(t, e, "v1:platform:siteAccess", "old", map[string]any{"email": theirAddress}) // the Engine had it once
+	versions = allRowVersions(t, e)
+	waits(kind)
+	RegisterErasing("letterbox", ErasingAnswer{Kinds: []string{kind}})
+	t.Cleanup(func() { UnregisterErasing("letterbox") })
+	UnregisterErasing("first")
+	waits("files")
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error { return nil })
+	erased, err := e.EraseWhoeverIsDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+	require.Empty(t, storedVersionOf(t, e, "v1:platform:siteAccess", "old")["email"])
+}
+
+// A name of before that a program declares now is asked about like any other: the list is for
+// what nothing declares.
+func TestAKindOfBeforeThatIsDeclaredNeedsAnAnswer(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	ctx := context.Background()
+	const kind = "v1:platform:siteAccess"
+	seedAuthorityFixture(t, e, kind, "now", map[string]any{"email": theirAddress})
+	registry := memorynodes.DefaultRegistry().(*memorynodes.MemoryRegistry)
+	registry.MergeAll(map[string]*memorynodes.Concept{kind: {Name: kind}})
+	t.Cleanup(func() { registry.Remove(kind) })
+	erased, err := e.EraseWhoeverIsDue(ctx)
+	require.ErrorContains(t, err, kind)
+	require.Zero(t, erased)
+	RegisterErasing("sites", ErasingAnswer{Kinds: []string{kind}})
+	t.Cleanup(func() { UnregisterErasing("sites") })
+	erased, err = e.EraseWhoeverIsDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+	require.Equal(t, theirAddress, storedVersionOf(t, e, kind, "now")["email"], "what becomes of it is the app's to say")
+}
+
+// Whoever is marked and is active again by whatever way is left alone.
+func TestWhoeverIsActiveIsNotErasedAfterTheMark(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	row := storedVersionOf(t, e, conceptIdentityUser, "member")
+	row["erasedAt"], row["active"] = row["removedAt"], true
+	seedAuthorityFixture(t, e, conceptIdentityUser, "member", row)
+	versions := allRowVersions(t, e)
+	did, err := e.eraseMarked(context.Background(), "member")
+	require.NoError(t, err)
+	require.False(t, did)
+	require.Equal(t, versions, allRowVersions(t, e))
 }
 
 // AFTER THIRTY DAYS ONLY THE NAME IS LEFT: of the person one version with their id and name, and
@@ -120,7 +207,7 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 	e, other, reads := somebodyToErase(t)
 	ctx := context.Background()
 	asked := 0
-	RegisterErasing("first", func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error {
+	answersErasing(t, func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error {
 		asked++
 		assert.Equal(t, []any{"member", []string{"member@example.test", theirAddress, "mia.old@example.test"}}, []any{person, addresses})
 		var notes int
@@ -130,7 +217,6 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 		assert.Equal(t, 2, notes, "their rows are there still") // one of them is a version of a row that is another's now
 		return nil
 	})
-	t.Cleanup(func() { UnregisterErasing("first") })
 	erased, err := e.EraseWhoeverIsDue(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []int{1, 1}, []int{erased, asked})
@@ -147,7 +233,15 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 	for _, text := range []string{"mia.old@example.test", "0123 456", "2000-01-02", "mia.o%2Bx%40example.test"} {
 		assert.Empty(t, tablesNaming(t, e, text), text)
 	}
+	// Settings that count stay as they are, and the log names them for somebody to change.
+	holds := []any{map[string]any{"kind": conceptAccount, "id": "a-client"}, map[string]any{"kind": "v1:identity:clusterSettings", "id": "of-then"}, map[string]any{"kind": "v1:platform:globalVariable", "id": "WRITE_TO"}}
+	require.Equal(t, holds, logged(t, e, personErased)[0]["detail"].(map[string]any)["settings"])
+	require.Equal(t, theirAddress, storedVersionOf(t, e, conceptAccount, "a-client")["primaryContactEmail"])
+	require.Equal(t, theirAddress, storedVersionOf(t, e, "v1:platform:globalVariable", "WRITE_TO")["value"])
 	for _, still := range tablesNaming(t, e, theirAddress) {
+		if strings.Contains(still, "a-client") || strings.Contains(still, "of-then") && strings.Contains(still, "clusterSettings") || strings.Contains(still, "WRITE_TO") && !strings.Contains(still, "then: ") {
+			continue
+		}
 		assert.True(t, strings.Contains(still, "her-"+theirAddress) || strings.Contains(still, theirAddress+".org"), still)
 		assert.NotContains(t, strings.ReplaceAll(strings.ReplaceAll(still, "her-"+theirAddress, ""), theirAddress+".org", ""), theirAddress)
 	}
@@ -178,7 +272,7 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 	require.Len(t, said, 1)
 	require.Equal(t, []any{"member", ""}, []any{BareShortId(stringFromAny(said[0]["targetId"])), said[0]["targetEmail"]})
 	require.Equal(t, "Dear Mia, ", storedVersionOf(t, e, "v1:platform:outboundRequest", "letter")["body"])
-	require.Equal(t, ",her-"+theirAddress, storedVersionOf(t, e, "v1:identity:clusterSettings", "of-then")["accessRequestNotifyEmails"])
+	require.Equal(t, theirAddress+",her-"+theirAddress, storedVersionOf(t, e, "v1:identity:clusterSettings", "of-then")["accessRequestNotifyEmails"])
 
 	// They have no place on any node, nobody brings them back, and the address is free.
 	for _, node := range []*MemQLEngine{e, other} {
@@ -334,13 +428,12 @@ func TestErasingStopsHalfwayAndIsBegunAgain(t *testing.T) {
 	people, _, err := e.PeopleOffTheTeam(ctx)
 	require.NoError(t, err)
 	stops := true
-	RegisterErasing("first", func(context.Context, *sql.Tx, string, []string) error {
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error {
 		if stops {
 			return errors.New("the node stopped")
 		}
 		return nil
 	})
-	t.Cleanup(func() { UnregisterErasing("first") })
 	for range 2 {
 		erased, err := e.EraseWhoeverIsDue(ctx)
 		require.ErrorContains(t, err, "the node stopped")
@@ -348,6 +441,10 @@ func TestErasingStopsHalfwayAndIsBegunAgain(t *testing.T) {
 		require.Equal(t, 1, versionsLeft(t, e, conceptIdentityAccount, "note"))
 		require.Equal(t, theirAddress, strings.ToLower(stringFromAny(storedVersionOf(t, e, conceptIdentityUser, "member")["primaryEmail"])))
 	}
+	marked, _, err := e.PeopleOffTheTeam(ctx)
+	require.NoError(t, err)
+	require.Len(t, marked, 1, "they are shown until it is through")
+	require.Equal(t, []bool{false, true}, []bool{people[0].BeingErased, marked[0].BeingErased})
 	_, err = e.BringBack(ctx, "stranger", "member", []string{reads}, people[0].Revision)
 	refusedWith(t, "return_erased", err)
 	seedAuthorityFixture(t, e, conceptIdentityInvitation, "again", map[string]any{
@@ -376,6 +473,18 @@ func TestAnAddressThatIsSomebodyElsesNowStays(t *testing.T) {
 	require.Equal(t, []any{"", "mia.old@example.test"}, []any{entry["actorEmail"], entry["targetEmail"]})
 	require.NotNil(t, storedVersionOf(t, e, "v1:identity:accessRequest", "theirs"))
 	require.Equal(t, "mia.old@example.test", storedVersionOf(t, e, conceptIdentityUser, "client-owner")["primaryEmail"])
+}
+
+// An address that somebody else had before them goes from the older versions of that row too.
+func TestAnAddressGoesFromOlderVersionsOfAnother(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	changePerson(t, e, "client-owner", `{primaryEmail: "Mia.old@example.test"}`)
+	changePerson(t, e, "client-owner", `{primaryEmail: "other@example.test"}`)
+	erased, err := e.EraseWhoeverIsDue(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+	require.Empty(t, tablesNaming(t, e, "mia.old@example.test"))
+	require.Equal(t, "other@example.test", storedVersionOf(t, e, conceptIdentityUser, "client-owner")["primaryEmail"])
 }
 
 // Whoever had no name but their address is somebody who left.

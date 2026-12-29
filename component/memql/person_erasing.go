@@ -25,13 +25,14 @@ import (
 //
 // THIS CAN'T BE UNDONE. Of their row the id and the name stay, and nothing else. Their keys,
 // sign-ins, invitations and personal rows are deleted, with every earlier version. Their
-// address goes from every row of the Engine's own kinds; in the log the name stays. What an app
+// address goes from every row of the Engine's own kinds, but for settings that count now, which
+// the log names (inSettings); in the log the name stays. What an app
 // keeps of the organization's work is the app's (RegisterErasing). whatBecomes and
 // whatBecomesOfTables say it kind by kind.
 //
 // WHO IS DUE carries the day of a removal, and nobody else is: whoever was taken out before
 // such a day was kept has none. The day has to be past by the clock of the database and by the
-// node's own, so that one clock that jumps erases nobody. It is judged again under the lock of
+// node's own, and the clocks and the log have to be believed (erasing_waits.go). It is judged again under the lock of
 // all authority, and the Owner, a Manager, whoever has a place and whoever belongs to a
 // client's account are left alone.
 //
@@ -105,7 +106,7 @@ var whatBecomes = map[string]afterErasing{
 	"v1:rbac:grant":                {person: []string{"subjectId"}, why: "what they might once do"},
 	"v1:platform:globalSecret":     {why: "the organization's; who added it stays, by the id"},
 	"v1:platform:partitionSecret":  {why: "the organization's; who added it stays, by the id"},
-	"v1:platform:globalVariable":   {why: "the organization's"},
+	"v1:platform:globalVariable":   {why: "the organization's, as it is (inSettings)"},
 	"v1:platform:partitionVariable": {
 		why: "the organization's"},
 	"v1:platform:outboundRequest": {why: "what was sent stays, without their address"},
@@ -118,6 +119,36 @@ var whatBecomes = map[string]afterErasing{
 	"v1:cluster:node":             {why: "names nobody"},
 	"v1:cluster:nodeType":         {why: "names nobody"},
 	"v1:cluster:spawnEvent":       {why: "names nobody"},
+}
+
+// kindsOfBefore are kinds that an older store has rows of and no program declares any more, so
+// that no app can answer for them: their names are the Engine's own. The address goes from them.
+// The database notes in the last one what was done to its tables (component/database).
+//
+// Whoever takes over an older store asks it for more of them:
+//
+//	SELECT concept, count(*), max("createdAt") FROM "MemoryNodes" GROUP BY 1 ORDER BY 1;
+//	SELECT concept, count(*), max("createdAt") FROM "SecretMemoryNodes" GROUP BY 1 ORDER BY 1;
+//
+// A kind that is not in whatBecomes and not an app's belongs here. One that a program declares
+// after all, or an app answers for, is asked about like any other (undeclaredKinds).
+var kindsOfBefore = []string{
+	"v1:cluster:deployment", "v1:platform:accountFrontDoor", "v1:platform:siteAccess", "v1:platform:siteAccessCode",
+	"v1:platform:siteAccessSession", "v1:platform:sitePreviewGrant", "system.migration",
+}
+
+// undeclaredKinds is those of kindsOfBefore that nothing on this node declares or answers for.
+func undeclaredKinds() []string {
+	answers := erasingAnswers()
+	return slices.DeleteFunc(slices.Clone(kindsOfBefore), func(kind string) bool {
+		for _, answer := range answers {
+			if slices.Contains(answer.Kinds, kind) {
+				return true
+			}
+		}
+		_, err := memorynodes.DefaultRegistry().Get(kind)
+		return err == nil
+	})
 }
 
 // whatBecomesOfTables has every other table of the Engine.
@@ -138,6 +169,7 @@ var whatBecomesOfTables = map[string]afterErasing{
 	"identity_first_owner":          {why: "whoever set the instance up"},
 	"identity_ownership":            {why: "who was asked to take the instance over"},
 	"identity_webauthn_challenges":  {why: "a touch that is waited for, for some minutes"},
+	"erasing_waits":                 {why: "that erasing waited; who let it go on stays, by the id"},
 	"identity_email_transfers":      {why: "names nobody"},
 	"instance_hostnames":            {why: "names nobody"},
 	"automation_execution_claims":   {why: "names nobody"},
@@ -160,21 +192,42 @@ var tablesWithText = map[string][]string{
 // Erases takes somebody out of what an app stores beside its personal kinds, which the Engine
 // deletes itself. It is asked within the transaction that erases them, and once more where that
 // was not stored. Their personal rows are still there, for an app that keeps files with them.
-// What it can't do is an error, and then nothing is erased yet. person is the
+// What it can't do is an error, and then nothing is erased yet. So what a transaction does not
+// take back, such as deleting a file, has to bear being done again: a file that is gone already
+// is no error. person is the
 // bare id, and addresses are those that were theirs alone.
 type Erases func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error
 
-var erases = map[string]Erases{} // under goesOnMu
+// ErasingAnswer is what an app says about erasing somebody. Nobody is erased while the store
+// has rows of a kind that no app on the node has answered for.
+type ErasingAnswer struct {
+	Kinds  []string // of the app that Erases takes care of, and those that hold nothing about a person
+	Files  bool     // Erases also deletes the files of what they uploaded (v1:common:attachment)
+	Erases Erases   // nil where there is nothing to erase
+}
 
-// RegisterErasing says how an app takes somebody out. Call it before the node starts, on every
-// kind of node.
-func RegisterErasing(app string, how Erases) {
+var erases = map[string]ErasingAnswer{} // under goesOnMu
+
+// RegisterErasing gives an app's answer. A kind that is personal (RegisterPersonal) needs none.
+// Call it before the node starts, on every kind of node.
+func RegisterErasing(app string, answer ErasingAnswer) {
+	for _, kind := range answer.Kinds {
+		if !namesAnAppConcept(kind) && !slices.Contains(kindsOfBefore, kind) {
+			panic(fmt.Sprintf("memql.RegisterErasing: %q must name an app concept", kind))
+		}
+	}
 	goesOnMu.Lock()
 	defer goesOnMu.Unlock()
-	if _, twice := erases[app]; twice || app == "" || how == nil {
-		panic(fmt.Sprintf("memql.RegisterErasing: %q needs one way to do it, once", app))
+	if _, twice := erases[app]; twice || app == "" || answer.Erases == nil && (answer.Files || len(answer.Kinds) == 0) {
+		panic(fmt.Sprintf("memql.RegisterErasing: %q needs one answer, once", app))
 	}
-	erases[app] = how
+	erases[app] = answer
+}
+
+func erasingAnswers() map[string]ErasingAnswer {
+	goesOnMu.RLock()
+	defer goesOnMu.RUnlock()
+	return maps.Clone(erases)
 }
 
 // UnregisterErasing removes a test's RegisterErasing.
@@ -191,9 +244,18 @@ func (e *MemQLEngine) EraseWhoeverIsDue(caller context.Context) (erased int, err
 	if err != nil || !on || !auth.PlacesDecide() {
 		return 0, err
 	}
-	due, err := e.dueByTheDatabase(caller, removalDay, RemovedDataStays)
-	if err != nil {
-		return 0, err
+	clock := e.clockHolds(caller)
+	err = e.removedInTheFuture(caller)
+	due, unread := e.dueByTheDatabase(caller, removalDay, RemovedDataStays)
+	if unread != nil || len(due) == 0 {
+		return 0, errors.Join(err, unread)
+	}
+	if clock != nil {
+		return 0, errors.Join(err, clock)
+	}
+	// This reads much, so it is asked once and before any lock.
+	if not, unread := unansweredKinds(caller, e.database()); not != nil || unread != nil {
+		return 0, errors.Join(err, not, unread)
 	}
 	for _, person := range due {
 		did, one := e.erase(caller, person)
@@ -211,8 +273,9 @@ const removalDay = `coalesce(payload->>'removedAt', '')`
 
 func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error) {
 	marked := false
+	var not error // why they are not erased though they are due
 	if err := e.saveAbout(caller, "", []string{person}, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
-		marked = false
+		marked, not = false, nil
 		team, err := e.readTeam(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -225,6 +288,20 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 		if err != nil || !may {
 			return nil, nil, err
 		}
+		waits, err := e.ErasingWaits(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if waits != nil {
+			not = fmt.Errorf("it waits for the Owner since %s: %s", waits.Since.UTC().Format(time.RFC3339), waits.Why)
+			return nil, nil, nil
+		}
+		if not, err = dayHolds(ctx, tx, person, accountRowPayload(s.users[person])["removedAt"]); not != nil || err != nil {
+			return nil, nil, err
+		}
+		if not, err = filesUnanswered(ctx, tx, person); not != nil || err != nil {
+			return nil, nil, err
+		}
 		marked = true
 		p := accountRowPayload(s.users[person])
 		if stringFromAny(p["erasedAt"]) != "" {
@@ -235,13 +312,54 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 		err = w.appendRow(ctx, conceptIdentityUser, person, p)
 		return w.written, nil, err
 	}); err != nil || !marked {
-		return false, err
+		return false, errors.Join(err, not)
 	}
 	return e.eraseMarked(caller, person)
 }
 
+// unansweredKinds says what is stored that nobody would erase, or nil.
+func unansweredKinds(ctx context.Context, db bun.IDB) (not, err error) {
+	answered := append(personalKinds(), undeclaredKinds()...)
+	for _, answer := range erasingAnswers() {
+		answered = append(answered, answer.Kinds...)
+	}
+	var stored []string
+	if err := db.NewRaw(`SELECT DISTINCT concept FROM "MemoryNodes" UNION SELECT DISTINCT concept FROM "SecretMemoryNodes" ORDER BY 1`).Scan(ctx, &stored); err != nil {
+		return nil, err
+	}
+	stored = slices.DeleteFunc(stored, func(concept string) bool {
+		_, ours := whatBecomes[concept]
+		return ours || slices.Contains(answered, concept)
+	})
+	if len(stored) > 0 {
+		not = fmt.Errorf("no app on this node says what becomes of %s (memql.RegisterErasing)", strings.Join(stored, ", "))
+	}
+	return not, nil
+}
+
+// filesUnanswered is an error where they uploaded something and no app deletes the files.
+func filesUnanswered(ctx context.Context, db bun.IDB, person string) (not, err error) {
+	for _, answer := range erasingAnswers() {
+		if answer.Files {
+			return nil, nil
+		}
+	}
+	const uploads = "v1:common:attachment"
+	decl := rowAuthzDeclFor(uploads)
+	if decl == nil {
+		return nil, fmt.Errorf("whose a row of %s is can't be told on this node", uploads)
+	}
+	var has bool
+	err = db.NewRaw(`SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept = ? AND payload->>? IN (?))`,
+		uploads, strings.TrimSpace(decl.Owner), bun.In([]string{person, conceptIdentityUser + ":" + person})).Scan(ctx, &has)
+	if err == nil && has {
+		not = errors.New("no app on this node deletes the files that they uploaded (memql.RegisterErasing)")
+	}
+	return not, err
+}
+
 // mayBeErased judges by what is stored now.
-func (e *MemQLEngine) mayBeErased(ctx context.Context, tx bun.Tx, team *wholeTeam, s *accountAccessState, person string) (bool, error) {
+func (e *MemQLEngine) mayBeErased(ctx context.Context, tx bun.IDB, team *wholeTeam, s *accountAccessState, person string) (bool, error) {
 	still, err := e.dueByTheDatabase(ctx, removalDay, RemovedDataStays)
 	if err != nil || !slices.Contains(still, person) {
 		return false, err
@@ -290,14 +408,18 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 			return err
 		}
 		is := accountRowPayload(row)
-		if !there || stringFromAny(is["erasedAt"]) == "" || stringFromAny(is["removedAt"]) == "" {
+		if !there || is["active"] != false || stringFromAny(is["erasedAt"]) == "" || stringFromAny(is["removedAt"]) == "" {
 			return nil
 		}
 		x := &erasing{tx: tx, person: person, ids: []string{person, conceptIdentityUser + ":" + person}}
-		if x.addresses, err = x.theirAddresses(ctx); err != nil {
+		if x.addresses, err = theirAddresses(ctx, tx, x.ids); err != nil {
 			return err
 		}
 		if err := errors.Join(x.askTheApps(ctx), x.deleteTheirs(ctx), x.eraseFromSettings(ctx)); err != nil {
+			return err
+		}
+		holds, err := settingsHolding(ctx, tx, x.addresses)
+		if err != nil {
 			return err
 		}
 		if err := x.eraseTheAddress(ctx); err != nil {
@@ -316,7 +438,7 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 			conceptIdentityUser, bun.In(x.ids), w.s.users[person].CreatedAt); err != nil {
 			return err
 		}
-		if err := w.record(ctx, personErased, "user", person, map[string]any{"userId": person, "removedAt": is["removedAt"]}); err != nil {
+		if err := w.record(ctx, personErased, "user", person, map[string]any{"userId": person, "removedAt": is["removedAt"], "settings": holds}); err != nil {
 			return err
 		}
 		var versions int
@@ -352,14 +474,45 @@ type erasing struct {
 
 // theirAddresses are the addresses that any version of the person's row had, but for one that
 // is somebody else's by now.
-func (x *erasing) theirAddresses(ctx context.Context) (addresses []string, err error) {
-	err = x.tx.NewRaw(`WITH theirs AS (
+func theirAddresses(ctx context.Context, db bun.IDB, ids []string) (addresses []string, err error) {
+	err = db.NewRaw(`WITH theirs AS (
 			SELECT DISTINCT lower(trim(payload->>'primaryEmail')) AS address FROM "MemoryNodes" WHERE concept = ? AND id IN (?)
 		), others AS (
 			SELECT DISTINCT ON (id) lower(trim(payload->>'primaryEmail')) AS address FROM "MemoryNodes" WHERE concept = ? AND id NOT IN (?) ORDER BY id, "createdAt" DESC
 		) SELECT address FROM theirs WHERE address <> '' AND address NOT IN (SELECT address FROM others WHERE address IS NOT NULL) ORDER BY address`,
-		conceptIdentityUser, bun.In(x.ids), conceptIdentityUser, bun.In(x.ids)).Scan(ctx, &addresses)
+		conceptIdentityUser, bun.In(ids), conceptIdentityUser, bun.In(ids)).Scan(ctx, &addresses)
 	return addresses, err
+}
+
+// inSettings are the kinds by which the instance runs, or which say whom it writes to. What such
+// a row says now stays as it is: without the address it would do something else. Whoever
+// removes somebody is told of it, and changes it.
+var inSettings = []string{conceptAccount, "v1:identity:clusterSettings", "v1:platform:globalVariable", "v1:platform:partitionVariable"}
+
+// HoldsAddress is a setting that has the address of somebody in it.
+type HoldsAddress struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+func settingsHolding(ctx context.Context, db bun.IDB, addresses []string) ([]HoldsAddress, error) {
+	holds := []HoldsAddress{}
+	if len(addresses) == 0 {
+		return holds, nil
+	}
+	patterns := make([]string, len(addresses))
+	for i, address := range addresses {
+		var err error
+		if patterns[i], err = addressInText(address); err != nil {
+			return nil, err
+		}
+	}
+	err := db.NewRaw(`SELECT concept AS kind, id FROM (SELECT DISTINCT ON (concept, id) concept, id, payload FROM "MemoryNodes" WHERE concept IN (?) ORDER BY concept, id, "createdAt" DESC) newest
+		WHERE payload::text ~* ANY(?) ORDER BY 1, 2`, bun.In(inSettings), pgdialect.Array(patterns)).Scan(ctx, &holds)
+	for i := range holds {
+		holds[i].ID = BareShortId(holds[i].ID)
+	}
+	return holds, err
 }
 
 func personalKinds() []string {
@@ -425,7 +578,7 @@ func (x *erasing) deleteTheirs(ctx context.Context) error {
 }
 
 // eraseFromSettings takes out what the settings have of whoever set the instance up, but for
-// the name. The address goes from them with every other.
+// the name. The address stays (inSettings).
 func (x *erasing) eraseFromSettings(ctx context.Context) error {
 	if len(x.addresses) == 0 {
 		return nil
@@ -436,21 +589,22 @@ func (x *erasing) eraseFromSettings(ctx context.Context) error {
 }
 
 func (x *erasing) askTheApps(ctx context.Context) error {
-	goesOnMu.RLock()
-	asked := maps.Clone(erases)
-	goesOnMu.RUnlock()
+	asked := erasingAnswers()
 	for _, app := range slices.Sorted(maps.Keys(asked)) {
-		if err := asked[app](ctx, x.tx.Tx, x.person, slices.Clone(x.addresses)); err != nil {
+		if asked[app].Erases == nil {
+			continue
+		}
+		if err := asked[app].Erases(ctx, x.tx.Tx, x.person, slices.Clone(x.addresses)); err != nil {
 			return fmt.Errorf("what %s stores: %w", app, err)
 		}
 	}
 	return nil
 }
 
-// eraseTheAddress takes it out of every row of the Engine's kinds that stays, in each version.
+// eraseTheAddress takes it out of every row of the Engine's kinds that stays, in each version, but
+// for what a setting says now. Somebody else may have had it before them.
 func (x *erasing) eraseTheAddress(ctx context.Context) error {
-	kinds := slices.Sorted(maps.Keys(whatBecomes))
-	kinds = slices.DeleteFunc(kinds, func(concept string) bool { return concept == conceptIdentityUser })
+	kinds := append(slices.Sorted(maps.Keys(whatBecomes)), undeclaredKinds()...)
 	// An entry about them has their address also where it is somebody else's by now.
 	for field, id := range map[string]string{"actorEmail": "actorUserId", "targetEmail": "targetId"} {
 		if _, err := x.tx.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, ARRAY[?], '""') WHERE concept IN (?) AND payload->>? IN (?) AND payload->>? <> ''`,
@@ -471,8 +625,10 @@ func (x *erasing) eraseTheAddress(ctx context.Context) error {
 		for _, table := range []string{memorynodes.MemoryNodesTable, memorynodes.SecretMemoryNodesTable} {
 			for _, column := range []string{"payload", "metadata", "provenance"} {
 				set, args := without(column, "jsonb")
-				args = append(append([]any{bun.Ident(table)}, args...), pgdialect.Array(kinds), bun.Ident(column), part, bun.Ident(column), pattern)
-				if _, err := x.tx.ExecContext(ctx, `UPDATE ? SET `+set+` WHERE concept = ANY(?) AND ?::text ILIKE ? AND ?::text ~* ?`, args...); err != nil {
+				args = append(append([]any{bun.Ident(table)}, args...), pgdialect.Array(kinds), conceptIdentityUser, bun.In(x.ids), bun.In(inSettings), bun.Ident(table), bun.Ident(column), part, bun.Ident(column), pattern)
+				if _, err := x.tx.ExecContext(ctx, `UPDATE ? AS n SET `+set+` WHERE concept = ANY(?) AND NOT (concept = ? AND id IN (?))
+					AND NOT (concept IN (?) AND "createdAt" = (SELECT max(v."createdAt") FROM ? v WHERE v.concept = n.concept AND v.id = n.id))
+					AND ?::text ILIKE ? AND ?::text ~* ?`, args...); err != nil {
 					return fmt.Errorf("the address in %s: %w", table, err)
 				}
 			}

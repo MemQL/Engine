@@ -458,6 +458,8 @@ func (e *Executor) executeWithEvent(ctx context.Context, automation *Automation,
 		return nil, err
 	}
 
+	triggeringEvent = toldTo(automation, triggeringEvent)
+
 	exec := NewExecution(automation.Name, triggeredBy)
 	// Internal origin requires a trusted SOURCE and a trigger payload the
 	// caller did not supply. See ExecuteWithClientEvent for why the source

@@ -233,6 +233,10 @@ Stored roles, grants and groups count again, also for somebody whom the owner le
 where places decide. Whoever came in meanwhile has the role viewer, and permissions that were
 ticked count for nothing. So look at who is there before the setting changes.
 
+The addresses of people who were removed stay held there: nobody new gets one of them, and nobody
+is erased, so that does not end by itself. Bring back whom you want to let in again before the
+setting changes.
+
 An instance that was set up or opened where places decide needs `owner-roles separate` with
 `off`, and before an earlier version takes over, or nobody can hand it on. What to do when the
 setting changes in the middle of a setup is in
@@ -248,13 +252,31 @@ owner of the instance transfers it to somebody who is active.
 Somebody who is removed or leaves loses all access at once. For 30 days they can be brought
 back, and nobody else gets their address. Then the sign-in nodes erase them: of their row the id
 and the name stay, their keys, sign-ins, invitations and personal rows are deleted in every
-version, and their address goes from every row of the Engine's kinds. That can't be undone.
+version, and their address goes from every row of the Engine's kinds. Settings stay as they are:
+the instance's own, variables and accounts. `personRemoveCheck` and the entry `person_erased` name
+those that hold an address of theirs. That can't be undone.
 
 - `MEMQL_ERASE_REMOVED_PEOPLE=off` on every sign-in node keeps everything. A node erases nobody
   in its first hour.
 - Nobody is erased who has a place, who belongs to a client's account or owns one, or who was
   taken out before the day of a removal was kept.
+- The days go by clocks. While the clock of a node went more than five minutes further or less
+  than the node ran, that node erases nobody. A host that slept for less than a day does not
+  count, if its clock is the database's. Where a node starts and the newest entry of the
+  log from more than an hour before is older than a day, the store is a backup or the instance
+  stood still, and all nodes wait until the Owner says that it goes on (`erasingGoOn`; `peopleRemoved` shows it, and nothing else tells them). So does a quiet instance that is
+  started anew after a day without an entry. A removal whose
+  day is before what was stored of the person before it, or in the future, counts for nobody's
+  days. Each pass with somebody who is due says in the log of the program why it erased nobody,
+  and `peopleRemoved` says it of whoever is three hours past their day (`overdue`).
+- An older store can have rows of kinds that no program declares any more. `kindsOfBefore` in
+  `person_erasing.go` has them, and the question that finds them. It counts only for what nothing
+  on the node declares.
 - What becomes of each kind and each table stands in `person_erasing.go`, and a test fails for
-  one that is missing there. An app says with `memql.RegisterErasing` what else it deletes, and
-  with `memql.RegisterGoesOn` what goes on through somebody who is about to be removed. Its rows
-  of kinds that are personal (`memql.RegisterPersonal`) go without that.
+  one that is missing there. An app answers with `memql.RegisterErasing` for each of its kinds,
+  also for one that holds nothing about a person, and for the files of what somebody uploaded.
+  While the store has rows of a kind without an answer, nobody is erased, and the log of the
+  program names the kind. Rows of kinds that are personal (`memql.RegisterPersonal`) go without
+  an answer.
+- An app says with `memql.RegisterGoesOn` what goes on through somebody who is about to be
+  removed.

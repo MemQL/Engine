@@ -350,6 +350,30 @@ func TestSomebodyIsBroughtBack(t *testing.T) {
 	refusedWith(t, "return_not_removed", err)
 }
 
+// WHOM THE OWNER REMOVED the Owner alone brings back, also whoever went with a Manager and
+// after the instance was handed on.
+func TestWhomTheOwnerRemovedTheOwnerBringsBack(t *testing.T) {
+	e, _, reads, _ := teamToLeave(t)
+	ctx := context.Background()
+	_, err := removes(e, "primary-owner", "stranger", []string{})
+	require.NoError(t, err)
+	changePerson(t, e, "client-owner", `{place: "manager"}`)
+	seedPlaceIn(t, e, "client-owner", "acct-self", "self", "active")
+	for _, person := range []string{"stranger", "member"} {
+		back := func(by string) error {
+			removed, _, err := e.PeopleOffTheTeam(ctx)
+			require.NoError(t, err)
+			is := removed[slices.IndexFunc(removed, func(one RemovedPerson) bool { return one.ID == person })]
+			require.True(t, is.OwnerBringsBack, person)
+			_, err = e.BringBack(ctx, by, person, []string{reads}, is.Revision)
+			return err
+		}
+		refusedWith(t, "return_owner_alone", back("client-owner"))
+		require.NoError(t, back("primary-owner"))
+		require.Nil(t, storedUserPayload(t, e, person)["removedByPlace"])
+	}
+}
+
 // A role of then that is deleted by now is not shown any more.
 func TestOnlyRolesThatThereAreAreShownOfThen(t *testing.T) {
 	e, _, _, publishes := teamToLeave(t)

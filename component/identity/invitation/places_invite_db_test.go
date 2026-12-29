@@ -568,3 +568,44 @@ func TestAnAddressIsInvitedOnceAtATime(t *testing.T) {
 	}
 	assert.Equal(t, 1, invited)
 }
+
+// One that nobody can accept stands in nobody's way, and ends when there is another: from before
+// invitations brought a role, or with a role that is not there any more.
+func TestAnInvitationThatNobodyCanAcceptMakesWay(t *testing.T) {
+	c := newPlacesTeam(t)
+	open := func(address string) (ids []string) {
+		t.Helper()
+		require.NoError(t, c.db.NewRaw(`SELECT id FROM (SELECT DISTINCT ON (id) id, payload FROM "MemoryNodes" WHERE concept = 'v1:identity:invitation' ORDER BY id, "createdAt" DESC) newest
+			WHERE payload->>'inviteeEmail' = ? AND payload->>'status' = 'pending' AND payload->>'active' = 'true'`, address).Scan(t.Context(), &ids))
+		return ids
+	}
+	for name, was := range map[string]string{
+		"before":     `payload - 'roleIds'`,
+		"no-role":    `payload || '{"roleIds": []}'`,
+		"role-gone":  `payload || '{"roleIds": ["gone"]}'`,
+		"as-another": `payload || '{"inviteeRole": "admin", "accountRole": "admin"}'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			asks := adminops.PersonInvitation{Email: c.address(name), AccountId: "self", RoleIds: []string{c.role}}
+			first := c.admin.InvitePerson(c.in(t, "owner", nil), asks)
+			require.True(t, first.OK, first.ErrorMessage)
+			old := "v1:identity:invitation:" + memqlengine.BareShortId(first.InvitationID)
+			_, err := c.db.ExecContext(t.Context(), `UPDATE "MemoryNodes" SET payload = `+was+` WHERE id = ?`, old)
+			require.NoError(t, err)
+
+			checked := c.admin.CheckInvitation(c.in(t, "manager", nil), asks)
+			require.True(t, checked.OK, checked.ErrorMessage)
+			assert.Equal(t, []string{old}, open(asks.Email), "a question ends nothing")
+			second := c.admin.InvitePerson(c.in(t, "manager", nil), asks)
+			require.True(t, second.OK, second.ErrorMessage)
+			assert.Equal(t, []string{"v1:identity:invitation:" + memqlengine.BareShortId(second.InvitationID)}, open(asks.Email))
+			var status, replacedBy string
+			require.NoError(t, c.db.QueryRowContext(t.Context(), `SELECT payload->>'status' FROM "MemoryNodes" WHERE id = ? ORDER BY "createdAt" DESC LIMIT 1`, old).Scan(&status))
+			assert.Equal(t, "dismissed", status)
+			require.NoError(t, c.db.QueryRowContext(t.Context(), `SELECT payload->'detail'->>'replacedBy' FROM "MemoryNodes" WHERE concept = 'v1:identity:auditEvent' AND payload->>'action' = 'user_invitation_revoked' AND payload->>'targetId' = ?`,
+				memqlengine.BareShortId(old)).Scan(&replacedBy))
+			assert.Equal(t, memqlengine.BareShortId(second.InvitationID), replacedBy)
+			assert.Equal(t, "address_invited", c.admin.InvitePerson(c.in(t, "owner", nil), asks).Reason)
+		})
+	}
+}

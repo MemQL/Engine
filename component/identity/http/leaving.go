@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -21,6 +22,8 @@ import (
 //
 //	{}                                     what it comes to, and a challenge for their passkey
 //	{"revision", "challenge", "credential"} leaves, when that is still what it comes to
+//
+// Whoever has no passkey gets no challenge, and is told whom to ask instead.
 //
 // All their access ends with it, also the sign-in that asked. The Owner can't leave. Where roles
 // decide there is no such call.
@@ -46,9 +49,18 @@ type leavingAnswer struct {
 	BroughtIn       []string             `json:"broughtIn"` // whom they brought in, by name
 	DaysToKeep      int                  `json:"daysToKeep"`
 	DaysToBringBack int                  `json:"daysToBringBack"`
-	Revision        string               `json:"revision"`
-	Challenge       string               `json:"challenge"`
-	Options         any                  `json:"options"`
+	// What ends of theirs, as it is counted now, and after how many days their data is
+	// erased, 0 where the instance keeps it. Says has it in sentences.
+	SignInKeys      int      `json:"signInKeys"`
+	Sessions        int      `json:"sessions"`
+	Connections     int      `json:"connections"`
+	Invitations     int      `json:"invitations"`
+	ErasedAfterDays int      `json:"erasedAfterDays"`
+	Says            []string `json:"says"`
+	Revision        string   `json:"revision"`
+	HasPasskey      bool     `json:"hasPasskey"` // without one there is no challenge
+	Challenge       string   `json:"challenge"`
+	Options         any      `json:"options"`
 }
 
 func (s *Server) leavingRequest(w http.ResponseWriter, r *http.Request) {
@@ -109,20 +121,36 @@ func (s *Server) leavingRequest(w http.ResponseWriter, r *http.Request) {
 			s.refuseLeaving(w, r, err)
 			return
 		}
-		challenge, err := ceremony.BeginOwnership(binding(is.Revision))
-		if err != nil {
-			s.refuseLeaving(w, r, err)
-			return
-		}
 		answer := leavingAnswer{Place: string(is.Place), Roles: []string{}, GoesOn: append([]memqlengine.GoesOn{}, is.GoesOn...), BroughtIn: []string{},
 			DaysToKeep: int(memqlengine.StaysWithoutManager.Hours() / 24), DaysToBringBack: int(memqlengine.RemovedDataStays.Hours() / 24),
-			Revision: is.Revision, Challenge: challenge.ChallengeId, Options: challenge.Options}
+			SignInKeys: is.Keys, Sessions: is.Sessions, Connections: is.Connections, Invitations: is.Invitations,
+			Says:     []string{"All your access ends at once: your passkeys and tokens, your sign-ins, the connections of your agent providers, and the invitations that you sent and nobody has accepted yet."},
+			Revision: is.Revision, HasPasskey: is.Passkeys > 0}
+		if erases, err := memqlengine.ErasingIsOn(); err == nil && erases {
+			answer.ErasedAfterDays = answer.DaysToBringBack
+			answer.Says = append(answer.Says, fmt.Sprintf("After %d days your data is erased. Your name stays, with what you did for the organization.", answer.ErasedAfterDays))
+		}
 		for _, role := range is.Roles {
 			answer.Roles = append(answer.Roles, role.Name)
 		}
 		for _, one := range is.BroughtIn {
 			answer.BroughtIn = append(answer.BroughtIn, one.Name)
 		}
+		if !answer.HasPasskey {
+			whom := "the Owner or a Manager"
+			if is.Place == auth.PlaceManager {
+				whom = "the Owner"
+			}
+			answer.Says = append(answer.Says, "Leaving needs a passkey, and you have none. Add one first, or ask "+whom+" to remove you from the team.")
+			writeJSON(w, http.StatusOK, answer)
+			return
+		}
+		challenge, err := ceremony.BeginOwnership(binding(is.Revision))
+		if err != nil {
+			s.refuseLeaving(w, r, err)
+			return
+		}
+		answer.Challenge, answer.Options = challenge.ChallengeId, challenge.Options
 		writeJSON(w, http.StatusOK, answer)
 		return
 	}

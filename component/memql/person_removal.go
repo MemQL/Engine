@@ -22,6 +22,11 @@ import (
 // this does not, so nothing of it works again for whoever is brought back (person_return.go).
 // The person's row stays, with the day, who did it and the roles of then.
 //
+// The directory's link (createOidcIdentity) is not among what ends, because none is ever stored:
+// v1:identity:identity has no variant `oidc` of credentials. Whoever adds that has the link end
+// here and in bringBack. It is not one of accessOfPeople, since the sign-in that shows an
+// address makes it.
+//
 // WHOM A MANAGER BROUGHT IN is on the team by their word. When the Owner takes the Manager off
 // they say who of them stays, and the others go with the Manager. Where nobody said it yet,
 // because the Manager left, they have StaysWithoutManager for the Owner to keep them.
@@ -55,9 +60,11 @@ type Removal struct {
 	LeavingPerson
 	// What ends of theirs, as it is counted at that moment.
 	Keys, Sessions, Connections, Invitations int
+	Passkeys                                 int // among the keys, but only in a check
 
 	BroughtIn []LeavingPerson // by a Manager, by name
 	Kept      []string        // of those, whom the Owner keeps
+	Settings  []HoldsAddress  // with an address of theirs, which stay as they are when their data is erased
 	Revision  string
 }
 
@@ -108,6 +115,13 @@ func (e *MemQLEngine) checkRemoval(ctx context.Context, judge func(*wholeTeam) (
 		for _, row := range rows {
 			is.counts(access.concept, accountRowPayload(row))
 		}
+	}
+	addresses, err := theirAddresses(ctx, db, []string{person.ID, conceptIdentityUser + ":" + person.ID})
+	if err != nil {
+		return Removal{}, unread(err)
+	}
+	if is.Settings, err = settingsHolding(ctx, db, addresses); err != nil {
+		return Removal{}, unread(err)
 	}
 	invitations, err := authorityRows(ctx, db, conceptIdentityInvitation)
 	if err != nil {
@@ -197,7 +211,7 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 	if err != nil {
 		return Removal{}, err
 	}
-	done.Revision = ""
+	done.Revision, done.Settings = "", seen.Settings
 	return done, nil
 }
 
@@ -322,6 +336,9 @@ func (r *Removal) counts(concept string, row map[string]any) {
 	switch {
 	case concept == conceptIdentityIdentity:
 		r.Keys++
+		if row["identityType"] == "passkey" {
+			r.Passkeys++
+		}
 	case concept == conceptIdentityAuthSession && stringFromAny(row["source"]) == "assistant":
 		r.Connections++
 	case concept == conceptIdentityAuthSession:
@@ -368,6 +385,10 @@ func (w *accountAccessWriter) takeOffTheTeam(ctx context.Context, team *wholeTea
 	p["active"], p["revocationEpoch"], p["signInPolicy"] = false, epoch+1, "any"
 	p["suspendedAt"], p["suspendedReason"], p["deletionScheduledAt"], p["leavesAt"] = "", "", "", ""
 	p["removedAt"], p["removedBy"] = now, w.actor
+	delete(p, "removedByPlace")
+	if by := team.person(w.actor); by.ID != person && (by.Place == auth.PlaceOwner || by.Place == auth.PlaceManager) {
+		p["removedByPlace"] = string(by.Place)
+	}
 	p["removedRoles"], p["removedPermissions"] = append(roleIDs(is.Roles), is.Unknown...), namesOf(is.Ticks)
 	if delete(p, "removedPlace"); is.Place == auth.PlaceManager || is.Place == auth.PlaceMember {
 		p["removedPlace"] = string(is.Place)

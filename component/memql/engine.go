@@ -31,6 +31,7 @@ type MemQLEngine struct {
 	// (front_door_account.go, session_account_binding.go). Zero values work.
 	liveDoors     liveDoorSet
 	boundSessions boundSessionCache
+	erasing       erasingClock // erasing_waits.go
 	// accountRecordExecutor is a test seam for activity/audit write failures.
 	// Nil in production: recordSwitch and recordRefusedSwitch call Execute.
 	accountRecordExecutor func(context.Context, string) (*ExecuteResult, error)

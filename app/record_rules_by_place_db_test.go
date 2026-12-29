@@ -325,7 +325,7 @@ var answeredByPlace = calledByPlace{
 		// a logic that asks for no right is for whoever writes data
 		"cluster.bootstrapCluster", "cluster.clusterInfraRefresh", "cluster.pruneStaleClusterNodes",
 		"rbac.governanceCanCreatePrincipal", "rbac.governanceCanManagePrincipal",
-		"rbac.peopleKeep",
+		"rbac.erasingGoOn", "rbac.peopleKeep",
 	}},
 	{runsIt, []string{
 		"accounts.accountAccess", "common.automationGraph", "common.languageStatus",
@@ -347,6 +347,7 @@ var leftByPlace = map[string][]string{
 	"identity.personInvite":            {invitationKind},
 	"identity.revokeUserSession":       {sessionKind},
 	"identity.setUserDisplayName":      {personKind},
+	"rbac.erasingGoOn":                 {"erasing_waits"},
 	"rbac.peopleKeep":                  {personKind},
 	"rbac.personBringBack":             {personKind, membershipKind, personsRoleKind, clientAccount, sessionKind},
 	"rbac.personPermissionsSet":        {"v1:rbac:tick"},
@@ -399,6 +400,10 @@ func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
 		removed, _, err := r.app.engine.PeopleOffTheTeam(t.Context())
 		require.NoError(t, err)
 		args["userId"], args["revision"] = removed[0].ID, removed[0].Revision
+	case "rbac.erasingGoOn":
+		waits, err := r.app.engine.ErasingWaits(t.Context())
+		require.NoError(t, err)
+		args["since"] = waits.Since.Format(time.RFC3339Nano)
 	case "rbac.peopleKeep":
 		_, leaving, err := r.app.engine.PeopleOffTheTeam(t.Context())
 		require.NoError(t, err)
@@ -444,6 +449,8 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 	}
 	_, err := r.db.ExecContext(t.Context(), `INSERT INTO account_assignment_conflict (concept, row_id, kind, detail, candidates) VALUES (?, ?, ?, '', '{self}')`,
 		attachmentKind, r.about(r.subjects[0], attachmentKind), aConflict)
+	require.NoError(t, err)
+	_, err = r.db.ExecContext(t.Context(), `INSERT INTO erasing_waits (since, why) VALUES (now(), 'A test.')`)
 	require.NoError(t, err)
 	leaving := r.others[1]
 	r.change(t, leaving.user, map[string]any{"deletionScheduledAt": aTime})

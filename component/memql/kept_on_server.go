@@ -2,7 +2,7 @@ package memql
 
 // WHAT THE SERVER KEEPS FOR ITSELF. Some fields of a row are there for what the server does with
 // them. They leave it with no row, whoever reads it: not with a read, the answer to a write, or
-// the event of a change. What of them somebody may know, a call of its own tells whom it names:
+// the event of a change, nor with that to an automation that people write. What of them somebody may know, a call of its own tells whom it names:
 // the list before somebody is taken off the team, the list of those who were, and the log.
 //
 // A question about such a field tells as much as an answer that holds it. So a client's read
@@ -20,7 +20,8 @@ import (
 )
 
 var keptOnServer = map[string][]string{
-	conceptIdentityUser: {"broughtInBy", "leavesAt", "removedAt", "removedBy", "removedPlace", "removedRoles", "removedPermissions", "erasedAt"},
+	conceptIdentityUser:            {"broughtInBy", "leavesAt", "removedAt", "removedBy", "removedByPlace", "removedPlace", "removedRoles", "removedPermissions", "erasedAt"},
+	conceptIdentityGroupMembership: {"removedAt", "removedBy"},
 }
 
 // KeptOnServer is the fields of a kind that the server keeps for itself.

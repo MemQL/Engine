@@ -20,6 +20,8 @@ type teamKeeper interface {
 	RemovePerson(ctx context.Context, saver string, request memql.RemovalRequest) (memql.Removal, error)
 	KeepPeople(ctx context.Context, saver string, people []string) error
 	PeopleOffTheTeam(ctx context.Context) ([]memql.RemovedPerson, []memql.WhoeverLeaves, error)
+	ErasingWaits(ctx context.Context) (*memql.ErasingWait, error)
+	LetErasingGoOn(ctx context.Context, saver, since string) error
 	BringBack(ctx context.Context, saver, userID string, roles []string, revision string) (memql.TickedPerson, error)
 }
 
@@ -109,15 +111,34 @@ func (i *Integration) handlePeopleRemoved(ctx context.Context, _ map[string]any,
 	people, going := make([]map[string]any, len(removed)), make([]map[string]any, len(leaving))
 	for i, one := range removed {
 		people[i] = map[string]any{
-			"userId": one.ID, "name": one.Name, "address": one.Address, "place": string(one.Place), "left": one.Left,
-			"removedAt": dayInWords(one.RemovedAt), "removedBy": one.RemovedBy, "erasedAt": dayInWords(one.Erased),
+			"userId": one.ID, "name": one.Name, "address": one.Address, "place": string(one.Place), "left": one.Left, "ownerBringsBack": one.OwnerBringsBack,
+			"removedAt": dayInWords(one.RemovedAt), "removedBy": one.RemovedBy, "erasedAt": dayInWords(one.Erased), "beingErased": one.BeingErased, "overdue": one.Overdue,
 			"roles": rolesInWords(one.Roles), "permissions": permissionsInWords(one.Permissions, words), "revision": one.Revision,
 		}
 	}
 	for i, one := range leaving {
 		going[i] = map[string]any{"userId": one.ID, "name": one.Name, "leavesAt": dayInWords(one.LeavesAt), "broughtInBy": one.BroughtBy}
 	}
-	return roleNodes(said(map[string]any{"people": people, "leaving": going})), nil
+	waits, err := keeper.ErasingWaits(ctx)
+	if err != nil {
+		return nil, accessUnread(ctx, "whether erasing waits", err)
+	}
+	erasing := map[string]any{"waits": waits != nil, "since": "", "why": ""}
+	if waits != nil {
+		erasing["since"], erasing["why"] = waits.Since.UTC().Format(time.RFC3339Nano), waits.Why
+	}
+	return roleNodes(said(map[string]any{"people": people, "leaving": going, "erasing": erasing})), nil
+}
+
+func (i *Integration) handleErasingGoOn(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	keeper, saver, err := i.changesTheTeam(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := keeper.LetErasingGoOn(ctx, saver, stringArg(args, "since")); err != nil {
+		return roleRefusedOr(err)
+	}
+	return roleNodes(said(nil)), nil
 }
 
 func (i *Integration) handlePersonBringBack(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -168,6 +189,6 @@ func removalInWords(is memql.Removal) map[string]any {
 	answer["broughtIn"], answer["kept"] = brought, append([]string{}, is.Kept...)
 	answer["signInKeys"], answer["sessions"], answer["connections"], answer["invitations"] = is.Keys, is.Sessions, is.Connections, is.Invitations
 	answer["daysToKeep"], answer["daysToBringBack"] = int(memql.StaysWithoutManager.Hours()/24), int(memql.RemovedDataStays.Hours()/24)
-	answer["revision"] = is.Revision
+	answer["revision"], answer["settings"] = is.Revision, append([]memql.HoldsAddress{}, is.Settings...)
 	return answer
 }

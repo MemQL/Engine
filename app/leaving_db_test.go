@@ -63,10 +63,32 @@ func TestSomebodyLeavesTheTeamWithTheirPasskey(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, status)
 
 	token := passkeySignIn(t, ctx, first, theirs, manager, "leaves").AccessToken
+	_, err = node.BunDB().ExecContext(ctx, `INSERT INTO "MemoryNodes" (id, "createdAt", "createdBy", schema, payload, concept) VALUES ('v1:identity:invitation:sent', now(), 'test', '{}',
+		'{"kind": "user", "status": "pending", "active": true, "inviterId": "v1:identity:user:who-leaves", "inviteeEmail": "next@example.test", "tokenHash": "h"}', 'v1:identity:invitation')`)
+	require.NoError(t, err)
+
+	// Whoever has no passkey is told whom to ask, and not to touch one.
+	passkeys := func(active string) {
+		_, err := node.BunDB().ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{active}', ?::jsonb) WHERE concept = 'v1:identity:identity' AND payload->>'identityType' = 'passkey' AND payload->>'userId' LIKE '%who-leaves'`, active)
+		require.NoError(t, err)
+	}
+	passkeys("false")
+	status, answer = leavingOnNode(t, first, token, map[string]any{})
+	require.Equal(t, http.StatusOK, status, answer)
+	says := answer["says"].([]any)
+	require.Equal(t, []any{false, "", nil, "Leaving needs a passkey, and you have none. Add one first, or ask the Owner to remove you from the team."}, []any{answer["hasPasskey"], answer["challenge"], answer["options"], says[len(says)-1]}, answer)
+	passkeys("true")
+
 	begin := func(address string) map[string]any {
 		status, answer := leavingOnNode(t, address, token, map[string]any{})
 		require.Equal(t, http.StatusOK, status, answer)
 		require.Equal(t, []any{"manager", float64(7), float64(30)}, []any{answer["place"], answer["daysToKeep"], answer["daysToBringBack"]})
+		require.Equal(t, []any{float64(1), float64(0), float64(1), float64(30)}, []any{answer["signInKeys"], answer["connections"], answer["invitations"], answer["erasedAfterDays"]})
+		require.NotZero(t, answer["sessions"])
+		require.Equal(t, []any{
+			"All your access ends at once: your passkeys and tokens, your sign-ins, the connections of your agent providers, and the invitations that you sent and nobody has accepted yet.",
+			"After 30 days your data is erased. Your name stays, with what you did for the organization.",
+		}, answer["says"])
 		return answer
 	}
 	touch := func(passkey *nodesPasskey, who string, shown map[string]any) map[string]any {
