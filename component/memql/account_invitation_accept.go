@@ -207,7 +207,9 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 		if err != nil {
 			return fmt.Errorf("account_invitation_unreadable: %w", err)
 		}
-		if len(team.broughtBy(inv)) == 0 {
+		if brings, err := team.broughtBy(inv); err != nil {
+			return fmt.Errorf("account_invitation_unreadable: %w", err)
+		} else if len(brings) == 0 {
 			return ErrInvitationWithoutRole
 		}
 	}

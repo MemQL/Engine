@@ -152,6 +152,31 @@ func TestAnInvitationIsJudgedOnTheDayThatItIsAccepted(t *testing.T) {
 	nobody("inviter-gone", id, code)
 }
 
+// A NODE THAT DOES NOT KNOW A ROLE OF THE INVITATION LETS NOBODY IN with the others alone. The
+// role comes with another version of the program, so they are told to try again, and not to ask
+// for another invitation.
+func TestARoleThatThisNodeDoesNotKnowKeepsTheInvitation(t *testing.T) {
+	c := newPlacesTeam(t)
+	page := c.opened(t, identity.Config{})
+	for who, roles := range map[string]string{"beside": `["shipped-letters-later", "` + c.role + `"]`, "alone": `["shipped-letters-later"]`} {
+		id, code := c.invites(t, "owner", who, c.role)
+		_, err := c.db.ExecContext(t.Context(), `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{roleIds}', ?::jsonb) WHERE id = ?`, roles, "v1:identity:invitation:"+id)
+		require.NoError(t, err)
+		_, reads := page.Read(c.system, code)
+		_, accepts := page.Accept(c.system, code, "")
+		_, confirms := invitation.PrepareConfirmed(c.system, page.AcceptDeps, id, c.address(who))
+		comes := c.eng.LetIn(c.system, memqlengine.Arrival{UserID: "new-" + who, DisplayName: "New", Email: c.address(who), Invitation: id})
+		for way, err := range map[string]error{"reads": reads, "accepts": accepts, "confirms": confirms, "comes": comes} {
+			require.Error(t, err, "%s %s", who, way)
+			require.NotErrorIs(t, err, invitation.ErrNotRedeemable, "%s %s", who, way)
+			require.NotErrorIs(t, err, identity.ErrInvitationLapsed, "%s %s", who, way)
+		}
+		person, _ := c.cameIn(t, who)
+		assert.Empty(t, person, who)
+		assert.Equal(t, "pending", c.field(t, "v1:identity:invitation:"+id, "status"), who)
+	}
+}
+
 // failsAtRow fails the row of this number that is stored, once it is armed.
 type failsAtRow struct {
 	armed  atomic.Bool

@@ -284,6 +284,11 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 
 	var brings []memql.TeamRole
 	var inviting RoleInviter
+	approved := in.handover != nil && in.handover.approval != nil
+	notAsRead := func() Result {
+		return s.refuse(ctx, CodePermissionDenied, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, reasonApprovalForAnother,
+			"identity admin: what the person approved does not say these roles with what they give now")
+	}
 	if auth.PlacesDecide() {
 		var can bool
 		if inviting, can = s.Engine.(RoleInviter); !can {
@@ -294,9 +299,8 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 			return s.refuseRoles(ctx, act, email, detail, err)
 		}
 		detail["roles"] = rolesNoted(brings)
-		if in.handover != nil && in.handover.approval != nil && !hasReadRoles(in.handover.approval, brings) {
-			return s.refuse(ctx, CodePermissionDenied, "user_invitation_issued", act, "", email, detail, identity.AuditOutcomeBlocked, reasonApprovalForAnother,
-				"identity admin: what the person approved does not say these roles with what they give now")
+		if approved && !hasReadRoles(in.handover.approval, brings) {
+			return notAsRead()
 		}
 	}
 
@@ -375,7 +379,14 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 	}
 	if inviting != nil {
 		// Judged once more, under the lock that every change of a role takes.
-		if brings, err = inviting.Invite(ctx, act.userID, memql.NewInvitation{ID: invitationID, Email: email, TokenHash: hash, InviterName: act.email, ExpiresAt: expiresAt, Roles: in.RoleIds}); err != nil {
+		// What a person approved is what goes out: they read the roles as brings has them.
+		asked := memql.NewInvitation{ID: invitationID, Email: email, TokenHash: hash, InviterName: act.email, ExpiresAt: expiresAt, Roles: in.RoleIds}
+		if approved {
+			asked.AsRead = brings
+		}
+		if brings, err = inviting.Invite(ctx, act.userID, asked); errors.Is(err, memql.ErrRoleNotAsRead) {
+			return notAsRead()
+		} else if err != nil {
 			return s.refuseRoles(ctx, act, email, detail, err)
 		}
 		detail["roles"] = rolesNoted(brings)

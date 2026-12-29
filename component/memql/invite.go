@@ -28,7 +28,15 @@ type NewInvitation struct {
 	ID, Email, TokenHash, InviterName string
 	ExpiresAt                         time.Time
 	Roles                             []string // their bare ids
+
+	// AsRead is these roles as somebody approved them, or nil where nobody had to. If one is
+	// called something else by now or holds something else, nobody is invited (ErrRoleNotAsRead).
+	AsRead []TeamRole
 }
+
+// ErrRoleNotAsRead is the answer for an invitation with a role that has changed since somebody
+// approved it.
+var ErrRoleNotAsRead = errors.New("a role has changed since it was approved")
 
 // InvitationRoles is the roles by these ids, in the order of their names, if inviter may invite
 // somebody with them now. Otherwise the error is a RoleRefusal. Nothing is written.
@@ -65,6 +73,11 @@ func (e *MemQLEngine) Invite(caller context.Context, inviter string, in NewInvit
 		judged, no := team.judgeInvited(team.person(inviter), in.Roles)
 		if no != nil {
 			return nil, no, nil
+		}
+		if in.AsRead != nil && !slices.EqualFunc(judged, in.AsRead, func(is, read TeamRole) bool {
+			return is.ID == read.ID && is.Name == read.Name && slices.Equal(is.Permissions, read.Permissions)
+		}) {
+			return nil, ErrRoleNotAsRead, nil
 		}
 		if _, there, err := authorityRow(ctx, tx, conceptIdentityInvitation, in.ID); err != nil {
 			return nil, nil, err
@@ -131,27 +144,47 @@ func (e *MemQLEngine) RolesOfInvitation(ctx context.Context, invitationID string
 	if err != nil {
 		return nil, err
 	}
+	brings, err := team.broughtBy(accountRowPayload(row))
+	if err != nil {
+		return nil, err
+	}
 	var names []string
-	for _, role := range team.broughtBy(accountRowPayload(row)) {
+	for _, role := range brings {
 		names = append(names, role.Name)
 	}
 	return names, nil
 }
 
+// errRoleOfAnotherVersion is the answer of a node that does not know a role which comes with
+// the program. Another node may run a version that has it, so nothing is lost by waiting.
+var errRoleOfAnotherVersion = errors.New("this node does not know a role of the invitation, which comes with another version of the program; try again")
+
 // broughtBy is the roles that an invitation brings, of those that there still are.
-func (t *wholeTeam) broughtBy(invitation map[string]any) []TeamRole {
+func (t *wholeTeam) broughtBy(invitation map[string]any) ([]TeamRole, error) {
 	ids := accessStrings(invitation["roleIds"])
-	return slices.DeleteFunc(inOrder(t.roles), func(role TeamRole) bool { return !slices.Contains(ids, role.ID) })
+	for _, id := range ids {
+		if _, known := t.roles[id]; !known && auth.ShippedRole(id) {
+			return nil, errRoleOfAnotherVersion
+		}
+	}
+	return slices.DeleteFunc(inOrder(t.roles), func(role TeamRole) bool { return !slices.Contains(ids, role.ID) }), nil
 }
 
-// PermissionsInWords is these permissions as their apps say them, of those that an app here
-// declares: [{permission, says}].
+// PermissionsInWords is what a role with these permissions gives, as its apps say it:
+// [{permission, says}]. A permission of an app that is not here is among them, by its name: it
+// gives something as soon as the app is. What no role gives is not.
 func PermissionsInWords(names []string) []map[string]any {
 	declared, out := declaredPermissions(), []map[string]any{}
 	for _, name := range names {
-		if p, known := declared[name]; known {
-			out = append(out, map[string]any{"permission": name, "says": p.Says})
+		p, known := declared[name]
+		if known && !auth.GivenByARole(name) {
+			continue
 		}
+		says := p.Says
+		if !known {
+			says = name + ", of an app that is not here"
+		}
+		out = append(out, map[string]any{"permission": name, "says": says})
 	}
 	return out
 }

@@ -867,3 +867,19 @@ func TestAnInvitationThroughAnAssistantIsLeftToBeEmailed(t *testing.T) {
 		})
 	}
 }
+
+// WHAT A PERSON READS BEFORE THEY APPROVE is all that a role gives, a permission of an app
+// that is not here too, and nothing that it only names: money, or what is the Owner's.
+func TestWhatIsReadOfARoleIsWhatItGives(t *testing.T) {
+	t.Cleanup(func() { auth.UnregisterPermissions("letters") })
+	one := func(id, says string, to auth.PermissionFor, money auth.MoneyAnswer) auth.Permission {
+		return auth.Permission{ID: id, Says: says, For: to, Money: money, Opens: []auth.VerbResource{{Verb: "read", Resource: "app:letters/" + id}}}
+	}
+	auth.RegisterPermissions("letters", auth.Own, one("see", "See the letters", auth.ForTeam, auth.NotMoney),
+		one("prices", "See the prices", auth.ForTeam, auth.IsMoney), one("setup", "Set the letters up", auth.ForOwner, auth.NotMoney))
+	role := func(name string, permissions ...string) memqlengine.TeamRole {
+		return memqlengine.TeamRole{TeamRole: auth.TeamRole{ID: name, Name: name, Permissions: permissions}}
+	}
+	require.Equal(t, []string{"Role “Desk”: gone/see, of an app that is not here; See the letters.", "Role “Money” gives nothing here."},
+		RolesForApproval([]memqlengine.TeamRole{role("Desk", "gone/see", "letters/prices", "letters/see", "letters/setup"), role("Money", "letters/prices")}))
+}

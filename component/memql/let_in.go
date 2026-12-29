@@ -177,7 +177,7 @@ func (e *MemQLEngine) letAMemberIn(ctx context.Context, tx bun.Tx, team *wholeTe
 	}
 	s.invitations = map[string]memorynodes.MemoryNode{}
 	brings, refusal := team.acceptable(s, invitation)
-	if refusal != nil {
+	if refusal != nil { // or a role that this node does not know, for which they try again
 		return "", nil, refusal, nil
 	}
 	by = BareShortId(stringFromAny(invitation["inviterId"]))
@@ -214,9 +214,9 @@ func (t *wholeTeam) acceptable(s *accountAccessState, invitation map[string]any)
 		!s.mayInvite(BareShortId(stringFromAny(invitation["inviterId"])), auth.AccountRole(stringFromAny(invitation["accountRole"]))) {
 		return nil, ErrAccountInvitationLapsed
 	}
-	brings := t.broughtBy(invitation)
-	if len(brings) == 0 {
-		return nil, ErrInvitationWithoutRole
+	brings, err := t.broughtBy(invitation)
+	if err == nil && len(brings) == 0 {
+		err = ErrInvitationWithoutRole
 	}
-	return brings, nil
+	return brings, err
 }

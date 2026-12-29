@@ -424,6 +424,65 @@ func TestAnInvitationSaysItsRoles(t *testing.T) {
 	assert.Equal(t, []string{"Writer"}, offer.Roles)
 }
 
+// approvedOnce is an approval that a person gave for an invitation. Something can happen while
+// it is used up.
+type approvedOnce struct {
+	row   identity.ApprovalRequestRow
+	while func()
+}
+
+func (a *approvedOnce) LookupApprovalRequestById(context.Context, string) (*identity.ApprovalRequestRow, error) {
+	row := a.row
+	return &row, nil
+}
+func (a *approvedOnce) UseApprovalRequest(context.Context, *identity.ApprovalRequestRow, time.Time) error {
+	a.while()
+	return nil
+}
+func (*approvedOnce) CanLeaveApprovalLink() error { return nil }
+func (*approvedOnce) LeaveApprovalLink(context.Context, *identity.ApprovalRequestRow, identity.ApprovalLink) error {
+	return nil
+}
+
+// WHAT IS SENT IS WHAT THE PERSON READ. A role that is changed at the last moment, after what
+// they approved was compared with it, goes out in no invitation.
+func TestARoleThatChangesUnderAnApprovalIsNotSent(t *testing.T) {
+	c := newPlacesTeam(t)
+	owner := memqlengine.BareShortId(c.id("owner"))
+	changes := func(name string, holds ...string) func() {
+		return func() {
+			asked := memqlengine.RoleChange{Does: memqlengine.RoleSaved, Role: c.role, Name: name, Permissions: holds}
+			seen, err := c.eng.CheckRoles(c.system, owner, asked)
+			require.NoError(t, err)
+			asked.Revision = seen.Revision
+			_, err = c.eng.ChangeRoles(c.system, owner, asked)
+			require.NoError(t, err)
+		}
+	}
+	for i, tc := range []struct {
+		while func()
+		sent  bool
+	}{{func() {}, true}, {changes("Reader", "letters/see", "letters/send"), false}, {changes("Another", "letters/see", "letters/send"), false}, {changes("Another", "letters/see"), false}} {
+		who := fmt.Sprintf("under-approval-%d", i)
+		roles, err := c.eng.InvitationRoles(c.system, owner, []string{c.role})
+		require.NoError(t, err)
+		c.admin.Approvals = &approvedOnce{while: tc.while, row: identity.ApprovalRequestRow{ID: "v1:identity:approvalRequest:q1", Says: "Invite " + c.address(who), Details: adminops.RolesForApproval(roles),
+			UserId: c.id("owner"), SessionId: "s1", Account: "self", State: identity.ApprovalTaken, ReaderHash: "x", ExpiresAt: time.Now().Add(time.Minute)}}
+		c.mail = nil
+		ctx := auth.ContextWithAssistantSession(c.in(t, "owner", nil), auth.AssistantCaller{UserID: c.id("owner"), SessionID: "s1", Label: "An assistant", Account: "self", Approval: "q1"})
+		res := c.admin.InvitePerson(ctx, adminops.PersonInvitation{Email: c.address(who), AccountId: "self", RoleIds: []string{c.role}})
+		var stored int
+		require.NoError(t, c.db.QueryRowContext(t.Context(), `SELECT count(DISTINCT id) FROM "MemoryNodes" WHERE concept = 'v1:identity:invitation' AND payload->>'inviteeEmail' = ?`, c.address(who)).Scan(&stored))
+		if tc.sent {
+			require.True(t, res.OK, res.ErrorMessage)
+			assert.Equal(t, []int{1, 1}, []int{len(c.mail), stored}, who)
+			continue
+		}
+		assert.Equal(t, []any{false, "approval_for_another"}, []any{res.OK, res.Reason}, who)
+		assert.Equal(t, []int{0, 0}, []int{len(c.mail), stored}, who)
+	}
+}
+
 // A role that is deleted while somebody is invited with it is not in their invitation, or is
 // not deleted.
 func TestARoleIsNotDeletedUnderAnInvitation(t *testing.T) {

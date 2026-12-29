@@ -50,7 +50,7 @@ func (i *IdentityIntegration) handlePersonInviteCheck(ctx context.Context, args 
 }
 
 // rolesInWords is the roles of an invitation for an app, and with holds each permission that
-// they hold in the words of its app. One that no app here declares gives nothing and has none.
+// they give in the words of its app.
 func rolesInWords(roles []memql.TeamRole, holds bool) []map[string]any {
 	out := make([]map[string]any, len(roles))
 	for i, role := range roles {
