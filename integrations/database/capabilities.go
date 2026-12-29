@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,8 @@ type DatabaseIntegration struct {
 	dbGetter func() *bun.DB
 	// Logger is the node's log, and slog.Default() where it is nil.
 	Logger *slog.Logger
+	// NodeID says which node this is, and is nil where nobody knows.
+	NodeID func() string
 }
 
 // NewDatabaseIntegration creates a database integration.
@@ -108,6 +111,9 @@ func (d *DatabaseIntegration) nodesDiffer(ctx context.Context, db *bun.DB) strin
 	if err != nil {
 		d.logger().WarnContext(ctx, "database health check: how the nodes decide could not be read", slog.String("error", err.Error()))
 		return ""
+	}
+	if d.NodeID != nil {
+		nodes = slices.DeleteFunc(nodes, func(node string) bool { return node == d.NodeID() })
 	}
 	if len(nodes) == 0 {
 		return ""

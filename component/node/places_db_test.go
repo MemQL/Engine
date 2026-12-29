@@ -67,6 +67,10 @@ func TestNodesThatDecideDifferentlyAreNamedOnce(t *testing.T) {
 	}
 	here, other, older := node("here"), node("other"), node("older")
 
+	// Only what was stored of late is read: a row of an hour ago is no node that is there.
+	_, err = db.ExecContext(ctx, `INSERT INTO "MemoryNodes" (id, concept, type, schema, payload, metadata, provenance, "createdBy", "createdAt") VALUES ('v1:cluster:node:decides-long-ago', 'v1:cluster:node', 'object', '{}', ?::jsonb, '{}', '{}', 'test', now() - interval '1 hour')`,
+		fmt.Sprintf(`{"nodeType": "bff", "address": "a:1", "health": "healthy", "lastSeen": %q, "mesh": {"places": "off"}}`, time.Now().UTC().Format(time.RFC3339)))
+	require.NoError(t, err)
 	says(here, true)
 	says(other, true)
 	call, err := buildUpdateNodeHealthCall(older.nodeID, older.nodeType, older.address, "healthy", time.Now().UTC().Format(time.RFC3339), map[string]any{"receives": true})

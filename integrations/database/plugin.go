@@ -9,6 +9,7 @@ func init() {
 	memql.RegisterPlugin("database", func(pctx memql.PluginContext) (memql.IntegrationProvider, error) {
 		d := NewDatabaseIntegration(pctx.BunDB)
 		d.Logger = pctx.Logger
+		d.NodeID = pctx.NodeID
 		return d, nil
 	})
 }

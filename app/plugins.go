@@ -53,7 +53,13 @@ func (a *App) materializePlugins() {
 // context.
 func (a *App) pluginContext() memql.PluginContext {
 	return memql.PluginContext{
-		Logger:            a.Logger,
+		Logger: a.Logger,
+		NodeID: func() string {
+			if a.nodeIdentity == nil {
+				return ""
+			}
+			return a.nodeIdentity.ID
+		},
 		Concepts:          a.engine.Concepts(),
 		InvalidateConcept: a.engine.InvalidateCacheForConcept,
 		Engine:            a.engine,

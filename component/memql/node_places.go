@@ -25,6 +25,9 @@ const (
 	meshPlaces = "places"
 	// nodeIsHeard is for how long a node counts that has said nothing. It reports every minute.
 	nodeIsHeard = 3 * time.Minute
+	// nodesAnswerWithin is for how long the question about the others may take. Nothing waits
+	// for its answer.
+	nodesAnswerWithin = 2 * time.Second
 )
 
 // SayHowPlacesDecide adds to a node's report how this one decides.
@@ -40,7 +43,8 @@ func howPlacesDecide(places bool) string {
 }
 
 // NodesThatDecideDifferently is which nodes that are there say that they decide otherwise
-// than this one, sorted. One that does not say is unknown and not among them.
+// than this one, sorted. One that does not say is unknown and not among them. This node is
+// left to the caller, who knows its id: its own row may be from before it was started again.
 func (e *MemQLEngine) NodesThatDecideDifferently(ctx context.Context) ([]string, error) {
 	return NodesThatDecideDifferently(ctx, e.authorityReader(ctx))
 }
@@ -50,9 +54,13 @@ func NodesThatDecideDifferently(ctx context.Context, db bun.IDB) ([]string, erro
 	if db == nil {
 		return nil, errNoDatabaseForCatalog
 	}
+	ctx, cancel := context.WithTimeout(ctx, nodesAnswerWithin)
+	defer cancel()
 	var rows []memorynodes.MemoryNode
 	if err := db.NewSelect().Model(&rows).DistinctOn("id").
-		Where("concept = ?", conceptClusterNode).OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+		Where("concept = ?", conceptClusterNode).
+		Where(`"createdAt" > ?`, time.Now().Add(-nodeIsHeard)).
+		OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
 		return nil, fmt.Errorf("read how the other nodes decide: %w", err)
 	}
 	var differ []string

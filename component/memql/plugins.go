@@ -53,6 +53,9 @@ type IntegrationEngineAccess interface {
 type PluginContext struct {
 	Logger *slog.Logger
 
+	// NodeID is the id of this node in v1:cluster:node, "" on one that has none.
+	NodeID func() string
+
 	// Concepts exposes the live declaration registry.
 	Concepts memorynodes.Registry
 	// InvalidateConcept evicts cached reads of a concept on every replica.

@@ -192,7 +192,9 @@ func TestTheHealthCheckSaysThatNodesDecideDifferently(t *testing.T) {
 	})
 	says := func(ctx context.Context) any {
 		t.Helper()
-		nodes, err := handleOf(db).handleHealthCheck(ctx, nil, 0)
+		d := handleOf(db)
+		d.NodeID = func() string { return "health-here" }
+		nodes, err := d.handleHealthCheck(ctx, nil, 0)
 		_, payload := onePayload(t, nodes, err)
 		require.Equal(t, "healthy", payload["status"])
 		return payload["warning"]
@@ -201,7 +203,8 @@ func TestTheHealthCheckSaysThatNodesDecideDifferently(t *testing.T) {
 
 	authtest.EverybodyIs(t, auth.PlaceOwner)
 	node("health-one", "on")
-	require.Nil(t, says(ctx), "they agree")
+	node("health-here", "off") // from before it was started again
+	require.Nil(t, says(ctx), "they agree, and this one is no other")
 	node("health-two", "off")
 	require.Equal(t, sentence, says(ctx))
 	require.Nil(t, says(context.Background()), "nobody asks")
