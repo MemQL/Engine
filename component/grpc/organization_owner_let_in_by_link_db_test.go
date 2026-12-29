@@ -20,12 +20,19 @@ import (
 // address, and nothing from before that is left to sign in as them with. A later sign-in
 // by a letter ends nothing: what the owners made since is kept.
 func TestWhomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, whomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore)
+}
+
+func whomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 	p := newPlacedPeople(t)
 	ctx := context.Background()
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
 	require.NoError(t, p.engine.StartOwnership(ctx, "a-owner", ""))
+	if auth.PlacesDecide() { // the instance is handed on, by whoever has the organization
+		_, err := p.engine.Ownership(ctx, memqlengine.OwnershipRequest{Actor: "a-owner", Action: "claim"})
+		require.NoError(t, err)
+	}
 	p.place(t, "invited", "viewer", true)
 	p.write(t, "v1:identity:user", "invited", map[string]any{
 		"displayName": "invited", "primaryEmail": "invited@example.test", "role": "viewer", "active": true, "letInBy": "an-invitation",
@@ -33,9 +40,7 @@ func TestWhomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 
 	made := func(person, role string) map[string]adminops.Result {
 		t.Helper()
-		caller := auth.ContextWithToken(auth.ContextWithAccess(ctx, &auth.AccessContext{
-			UserId: "v1:identity:user:" + person, PrimaryEmail: person + "@example.test", Role: auth.Role(role),
-		}), &auth.TokenInfo{Subject: "v1:identity:user:" + person})
+		caller := as(person, role)
 		answers := map[string]adminops.Result{}
 		for name, way := range waysToLetSomebodyIn {
 			answers[name] = way.make(p.page, caller, "v1:identity:user:invited")
@@ -53,7 +58,7 @@ func TestWhomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 		require.NoError(t, err)
 		return n
 	}
-	offer := memqlengine.OwnershipRequest{Actor: "a-owner", Action: "invite", Scope: "organization", Email: "invited@example.test", Subject: "invited", Digest: "for-invited"}
+	offer := memqlengine.OwnershipRequest{Actor: "a-owner", Action: "invite", Scope: ownerRoles()[0], Email: "invited@example.test", Subject: "invited", Digest: "for-invited"}
 	letter := memqlengine.AddressShownBy{Address: "invited@example.test", How: "letter"}
 
 	for name, res := range made("a-admin", "admin") {
@@ -73,11 +78,19 @@ func TestWhomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 	_, err = p.engine.Ownership(ctx, memqlengine.OwnershipRequest{Actor: "invited", Action: "accept", Digest: "for-invited"})
 	require.NoError(t, err)
 
+	by := "a-owner"
+	if auth.PlacesDecide() {
+		by = "invited" // they are the Owner, whom a Manager never acts on
+	}
 	for name, res := range made("a-admin", "admin") {
-		require.Equal(t, "organization_owner", res.Reason, "%s: %+v", name, res)
+		require.False(t, res.OK, name)
+		require.EqualValues(t, adminops.CodePermissionDenied, res.Code, "%s: %+v", name, res)
+		if !auth.PlacesDecide() {
+			require.Equal(t, "organization_owner", res.Reason, "%s: %+v", name, res)
+		}
 	}
 	require.Zero(t, good())
-	for name, res := range made("a-owner", "owner") {
+	for name, res := range made(by, "owner") {
 		require.True(t, res.OK, "%s: %s", name, res.ErrorMessage)
 	}
 	require.EqualValues(t, 3, good())

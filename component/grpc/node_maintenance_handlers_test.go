@@ -108,9 +108,12 @@ func TestNodeMaintenance_OwnerTriggersDrain(t *testing.T) {
 // TestNodeMaintenance_AdminTriggersDrain: admin is also allowed (the gate
 // is owner OR admin).
 func TestNodeMaintenance_AdminTriggersDrain(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, nodeMaintenance_AdminTriggersDrain)
+}
+
+func nodeMaintenance_AdminTriggersDrain(t *testing.T) {
 	h := &fakeMaintenanceHandler{nodeID: "identity-1", state: "draining"}
-	s, cs := newMaintenanceSession(t, auth.RoleAdmin, h)
+	s, cs := newMaintenanceSession(t, actsAs("admin"), h)
 
 	require.NoError(t, dispatchMaintenance(s, "drain", ""))
 

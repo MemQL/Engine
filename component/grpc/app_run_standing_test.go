@@ -288,9 +288,12 @@ func whatAnAppsRunStoresNamesItsPerson(t *testing.T) {
 // stores, and does nothing more for it once its token has ended. It starts no work that goes
 // on without it.
 func TestAnAppsRunIsOneOnTheNodeThatCarriesItsCallOut(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, anAppsRunIsOneOnTheNodeThatCarriesItsCallOut)
+}
+
+func anAppsRunIsOneOnTheNodeThatCarriesItsCallOut(t *testing.T) {
 	f := newStreamStandingFixture(t)
-	sess, _ := f.onAppRun(t, f.appRunToken(t), aPersonsRow(map[string]any{"role": "owner", "primaryEmail": "somebody@example.test"}))
+	sess, _ := f.onAppRun(t, f.appRunToken(t), aPersonsRow(map[string]any{"role": "owner", "active": true, "primaryEmail": "somebody@example.test"}))
 	here, _ := sess.callerContext()
 
 	says, _ := auth.ForwardedAuthorityFromContext(here)
