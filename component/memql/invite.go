@@ -39,26 +39,55 @@ type NewInvitation struct {
 // approved it.
 var ErrRoleNotAsRead = errors.New("a role has changed since it was approved")
 
-// refuseInvitedAddress refuses an address that has an invitation into the organization which can
-// still be accepted: whoever wants another one calls that off first. An address that is not one
-// yet has none.
-func (e *MemQLEngine) refuseInvitedAddress(ctx context.Context, email string) (refused, err error) {
+// refuseInvitedAddress refuses an address that has an invitation which can still be accepted:
+// whoever wants another one calls that off first. lapsed is the other open ones for it, which
+// nobody can accept: they end when there is a new one. An address that is not one yet has none.
+func (e *MemQLEngine) refuseInvitedAddress(ctx context.Context, team *wholeTeam, email string) (lapsed []memorynodes.MemoryNode, refused, err error) {
 	db := e.authorityReader(ctx)
 	if db == nil {
-		return nil, errNoDatabaseForCatalog
+		return nil, nil, errNoDatabaseForCatalog
 	}
 	rows, err := authorityRows(ctx, db, conceptIdentityInvitation)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	rows = slices.DeleteFunc(rows, func(row memorynodes.MemoryNode) bool {
+		p := accountRowPayload(row)
+		return p["kind"] != "user" || p["active"] != true || p["status"] != "pending" || !sameAddress(stringFromAny(p["inviteeEmail"]), email)
+	})
+	if len(rows) == 0 {
+		return nil, nil, nil
+	}
+	s, err := loadAccountAccess(ctx, db, primaryAccountBareId())
+	if err != nil {
+		return nil, nil, err
 	}
 	for _, row := range rows {
 		p := accountRowPayload(row)
-		if p["kind"] == "user" && p["active"] == true && p["status"] == "pending" && !runsOut(p) &&
-			BareShortId(stringFromAny(p["accountId"])) == primaryAccountBareId() && sameAddress(stringFromAny(p["inviteeEmail"]), email) {
-			return roleRefused("address_invited", "This address has an open invitation already. Call that one off first, or wait until it ends."), nil
+		if runsOut(p) {
+			continue
+		}
+		if _, no := team.acceptable(s, p); no == nil || errors.Is(no, errRoleOfAnotherVersion) {
+			return nil, roleRefused("address_invited", "This address has an open invitation already. Call that one off first, or wait until it ends."), nil
 		}
 	}
-	return nil, nil
+	return rows, nil, nil
+}
+
+// endLapsed ends invitations that another one takes the place of.
+func (w *accountAccessWriter) endLapsed(ctx context.Context, lapsed []memorynodes.MemoryNode, replacedBy string) error {
+	for _, row := range lapsed {
+		p := accountRowPayload(row)
+		p["active"], p["status"], p["respondedAt"] = false, "dismissed", time.Now().UTC().Format(time.RFC3339Nano)
+		if err := w.appendRow(ctx, conceptIdentityInvitation, row.ID, p); err != nil {
+			return err
+		}
+		id := BareShortId(row.ID)
+		if err := w.record(ctx, "user_invitation_revoked", "invitation", id, map[string]any{"invitationId": id, "replacedBy": replacedBy}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sameAddress(a, b string) bool {
@@ -79,7 +108,7 @@ func (e *MemQLEngine) InvitationRoles(ctx context.Context, inviter, email string
 	if refused != nil {
 		return nil, refused
 	}
-	invited, err := e.refuseInvitedAddress(ctx, email)
+	_, invited, err := e.refuseInvitedAddress(ctx, team, email)
 	if err != nil {
 		return nil, unreadRefusal(ctx, CodeAccessUnavailable, "who is invited", err)
 	}
@@ -113,7 +142,8 @@ func (e *MemQLEngine) Invite(caller context.Context, inviter string, in NewInvit
 		}) {
 			return nil, ErrRoleNotAsRead, nil
 		}
-		if refused, err = e.refuseInvitedAddress(ctx, in.Email); refused != nil || err != nil {
+		lapsed, refused, err := e.refuseInvitedAddress(ctx, team, in.Email)
+		if refused != nil || err != nil {
 			return nil, refused, err
 		}
 		if _, there, err := authorityRow(ctx, tx, conceptIdentityInvitation, in.ID); err != nil {
@@ -125,6 +155,9 @@ func (e *MemQLEngine) Invite(caller context.Context, inviter string, in NewInvit
 		state := team.state(inviter)
 		state.invitations = map[string]memorynodes.MemoryNode{}
 		ctx, w := e.newAccountAccessWriter(ctx, tx, state, inviter, accountAuthorityMutation{}, "invite")
+		if err := w.endLapsed(ctx, lapsed, in.ID); err != nil {
+			return nil, nil, err
+		}
 		err = w.appendRow(ctx, conceptIdentityInvitation, in.ID, map[string]any{
 			"kind": "user", "status": "pending", "active": true, "deliveryState": "not_attempted",
 			"inviteeEmail": in.Email, "inviteeRole": auth.ArrivalRole(""), "tokenHash": in.TokenHash,
