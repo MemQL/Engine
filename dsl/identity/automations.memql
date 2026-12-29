@@ -138,10 +138,12 @@ automation accountDeletionReminder7Days {
 // ONE PERSON AT A TIME, AND EACH BY THEMSELVES. A deletion that fails
 // is logged with the person's id and leaves the others to be done. The
 // engine refuses the last owner's (last_owner_deletion_validation.go)
-// and that of whoever owns a client account that is active
-// (account_authority_store.go), every night until they have handed it
-// on. And the person is read again right before theirs, because a
-// request can be called off after the list was read.
+// every night until they have handed it on. Where roles decide it does
+// the same with whoever owns a client account that is active
+// (account_authority_store.go). Where places decide nobody hands a
+// client account on, so its owner is deleted like anybody else, and the
+// account keeps their id. And the person is read again right before
+// theirs, because a request can be called off after the list was read.
 /// Daily 03:00 UTC sweep: hard-delete users past MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS. `decide`
 /// (pure) returns the users whose cooldown has elapsed; the `for` loop over them hard-deletes each
 /// via deleteUserHard, unless the request has been called off meanwhile. One that fails is logged

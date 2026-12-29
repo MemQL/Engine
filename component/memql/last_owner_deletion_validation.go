@@ -67,8 +67,9 @@ import (
 // promise what the sweep then refuses every night, so it is refused as well, in
 // a sentence that says what to do first. A request already on the row changes
 // nothing about its other edits: only a write that puts one there is refused.
-// Somebody who owns a client account is refused both as well, by the store
-// (account_authority_store.go).
+// Where roles decide, somebody who owns a client account is refused both as
+// well, by the store (account_authority_store.go). Where places decide they are
+// not, because nobody could hand it on.
 
 const conceptIdentityUser = "v1:identity:user"
 

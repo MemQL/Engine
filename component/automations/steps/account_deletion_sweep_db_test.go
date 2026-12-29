@@ -234,6 +234,27 @@ func TestAccountDeletionSweep_HardDeletesExpiredUser_DBAcceptance(t *testing.T) 
 	s.stays(t, calledOffForThem, "an administrator called the request off")
 }
 
+// Where places decide the owner of a client's account is deleted when it is time, like
+// anybody else.
+func TestAccountDeletionSweepDeletesTheOwnerOfAClientsAccountWherePlacesDecide(t *testing.T) {
+	s := startDeletionSweep(t)
+	uid, id := s.due(t, "owns-a-clients-account")
+	undo := auth.SetPlacesDecide(false)
+	t.Cleanup(undo)
+	s.call(t, "updateUser", map[string]any{"userId": uid, "payload": map[string]any{"role": "admin"}})
+	as := auth.ContextWithAccess(auth.ContextWithUserActor(context.Background(), id), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin})
+	if _, err := s.eng.Execute(as, `mutation createClientAccount(accountId: "of-`+uid+`", name: "Client")`); err != nil {
+		t.Fatal(err)
+	}
+	s.run(t, "accountDeletionSweep")
+	s.stays(t, id, "roles decide, and they own a client's account")
+	undo()
+	s.run(t, "accountDeletionSweep")
+	if userActive(t, s.ctx, s.db, id) {
+		t.Error("they were due and are still active")
+	}
+}
+
 // A waiting time under a day counts for nobody: the sweep takes the default of 30 days.
 func TestAccountDeletionSweepKeepsTheDefaultForAWaitingTimeUnderADay(t *testing.T) {
 	s := startDeletionSweep(t)

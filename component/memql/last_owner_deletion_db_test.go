@@ -131,3 +131,25 @@ func TestAnAlreadyDeactivatedOwnerDoesNotCount(t *testing.T) {
 	current := newOwner(t, eng, ctx, "current-owner")
 	require.Error(t, tryMutation(t, ctx, eng, "deleteUserHard", map[string]any{"userId": current}))
 }
+
+// WHERE PLACES DECIDE THE OWNER OF A CLIENT'S ACCOUNT IS DELETED LIKE ANYBODY ELSE, because
+// nobody could hand the account on: they ask, and the sweep's write goes through. Where roles
+// decide again the account is refused every edit until the instance's owner has transferred it.
+func TestTheOwnerOfAClientsAccountIsDeletedWherePlacesDecide(t *testing.T) {
+	a := newLettersApp(t)
+	e := a.MemQLEngine
+	renamed := func() error {
+		return a.runs(a.as(t, "primary-owner"), `mutation updateClientAccount(accountId: "client", name: "Another name")`)
+	}
+	require.NoError(t, a.runs(a.as(t, "client-owner"), `mutation scheduleMyAccountDeletion()`))
+	require.NoError(t, a.runs(auth.ContextWithInternalOrigin(groupSeedCtx()), `mutation deleteUserHard(userId: "client-owner")`))
+	require.Equal(t, false, a.stored(t, conceptIdentityUser, "client-owner")["active"])
+	require.Equal(t, "client-owner", BareShortId(stringFromAny(a.stored(t, conceptAccount, "client")["ownerUserId"])), "the account keeps their id")
+
+	t.Cleanup(auth.SetPlacesDecide(false))
+	require.ErrorContains(t, renamed(), CodeAccountOwnerRequired)
+	_, err := accessChange(t, e, "primary-owner", auth.RoleOwner, "client", map[string]any{"operation": "transfer", "userId": "member"})
+	require.NoError(t, err)
+	require.NoError(t, renamed())
+	require.Equal(t, "Another name", a.stored(t, conceptAccount, "client")["name"])
+}

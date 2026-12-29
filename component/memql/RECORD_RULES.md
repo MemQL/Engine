@@ -202,3 +202,11 @@ that says who may do what.
 - What the other messages of the client stream do, beside statements, calls and
   subscriptions. Which of them a badge does not send, and for which everybody else is
   asked whether their sign-in still holds, stands in `component/grpc/message_kinds.go`.
+
+## 6. Going back to where roles decide
+
+`MEMQL_PLACES=off` on every node is the way back, and what is stored needs no change. One
+thing is left to do by hand. Where places decide, the owner of a client's account is deleted
+like anybody else, because nobody could hand the account on. Where roles decide again, an
+account whose owner is gone is refused every edit with `account_owner_required`, until the
+owner of the instance transfers it to somebody who is active.
