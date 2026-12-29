@@ -526,8 +526,10 @@ func TestAccountMovePlacesRowsWithNoAccount(t *testing.T) {
 
 	// The organization rules tie a membership to its group (organizationReferences).
 	// Both memberships are placed; the first carries its group, which has no
-	// account, and the second leaves its group, which has one.
+	// account, and the second leaves its group, which has one. Where places decide no membership
+	// is placed (TestNobodyIsLetInByMovingARow).
 	t.Run("a stated root carries the rows tied to it that have none", func(t *testing.T) {
+		t.Cleanup(auth.SetPlacesDecide(false))
 		unplaced := f.group(t, db, "unplaced-group", "")
 		placed := f.group(t, db, "placed-group", f.c)
 		membership := func(id, group string) string {

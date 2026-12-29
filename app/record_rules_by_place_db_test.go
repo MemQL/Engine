@@ -340,7 +340,7 @@ var answeredByPlace = calledByPlace{
 // leftByPlace is what each of them writes besides the trail. The others write nothing.
 var leftByPlace = map[string][]string{
 	"accounts.accountConflictLeaveOut": {"account_assignment_conflict"},
-	"accounts.accountRowsMove":         {"account_row_moves", "account_follow_tasks", "account_assignment_conflict", attachmentKind, membershipKind},
+	"accounts.accountRowsMove":         {"account_row_moves", "account_follow_tasks", "account_assignment_conflict", attachmentKind},
 	"accounts.accountSwitch":           {"session_account", "account_last_used"},
 	"identity.cancelUserDeletion":      {personKind},
 	"identity.personInvitationCallOff": {invitationKind},

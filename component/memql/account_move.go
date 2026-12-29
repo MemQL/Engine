@@ -11,7 +11,8 @@ package memql
 //
 //	cluster_wide        a kind declared @belongsTo(cluster): its rows are in no account
 //	undeclared          a kind that declares nothing, or one the registry does not know
-//	stays               a kind whose rows never leave the cluster (`stays=`)
+//	stays               a kind whose rows never leave the cluster (`stays=`), and a
+//	                    membership where places decide: it says who is on the team
 //	follows_parent      a row whose parent is in the same account: move the parent.
 //	                    For a placement "the same account" is none: a row whose
 //	                    parent has no account either is placed by placing the parent
@@ -94,6 +95,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -318,7 +320,8 @@ func (e *MemQLEngine) judgeMoveRoot(ctx context.Context, q AccountQuerier, ref A
 	if !meta.AccountScoped() {
 		return moveRoot{}, moveRefusedUndeclared, nil
 	}
-	if meta.Stays() != "" {
+	// Where places decide, a membership says who is on the team, and no move lets anybody in.
+	if meta.Stays() != "" || meta.Name == conceptIdentityGroupMembership && auth.PlacesDecide() {
 		return moveRoot{}, moveRefusedStays, nil
 	}
 	row, found, err := newestRowOf(ctx, q, meta.Name, ref.ID)

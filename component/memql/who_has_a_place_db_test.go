@@ -215,3 +215,20 @@ func TestAnOwnerFromBeforeIsAMember(t *testing.T) {
 		})
 	}
 }
+
+// A row of no account is placed in one by whoever sorts the records. A membership is not: it says
+// who is on the team.
+func TestNobodyIsLetInByMovingARow(t *testing.T) {
+	engine, db := recordingEngine(t)
+	f := newMoveFixture(t, db, t.Name())
+	membership := f.row(t, db, conceptIdentityGroupMembership, "membership", map[string]any{
+		"groupId": f.group(t, db, "loose", ""), "userId": conceptIdentityUser + ":member-" + f.s, "ownerUserId": "", "origin": "added", "status": "active"})
+	sheet := f.row(t, db, catalogSheet, "sheet", map[string]any{"ownerUserId": f.owner, "title": "t"})
+	t.Cleanup(auth.SetPlacesDecide(true))
+	res, err := engine.MoveAccountRows(moveAsTheCluster(), db, MoveRequest{Rows: []AccountRowRef{
+		{Concept: conceptIdentityGroupMembership, ID: membership}, {Concept: catalogSheet, ID: sheet}}, To: f.b, By: f.owner})
+	require.NoError(t, err)
+	assert.Equal(t, []MoveRefusal{{Concept: conceptIdentityGroupMembership, ID: membership, Reason: "stays"}}, res.Refused)
+	assert.Equal(t, []MoveLine{{Concept: catalogSheet, Rows: 1}}, res.Moved)
+	assert.NotContains(t, newestPayload(t, db, membership), "accountId")
+}
