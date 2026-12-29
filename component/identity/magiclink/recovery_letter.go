@@ -18,9 +18,13 @@ type RecoveryLetter struct {
 	Own     bool
 	Owns    string
 	OpensAt time.Time
+	// About is another letter than one about a key: "way-back" tells the Owner that the Manager
+	// started a way back for them, and "way-back-link" has the Link, which is good until OpensAt.
+	About, Link string
 }
 
-// OwnerLetterDelivery sends an owner words alone, with no private link. A mail adapter offers
+// OwnerLetterDelivery sends an owner words, in one letter a link for a passkey among them. So it
+// stores, tracks and logs none of them. A mail adapter offers
 // one beside its sign-in Delivery, and one that does not is never handed such a letter.
 type OwnerLetterDelivery = func(ctx context.Context, from, to, subject, text string) error
 
@@ -66,6 +70,20 @@ func RecoveryLetters(cfg identity.Config, signIn Sender, adapter OwnerLetterDeli
 // which role the key's person has.
 func (in RecoveryLetter) words(at string) (subject, text string) {
 	opens := in.OpensAt.UTC().Format("2 January 2006, 15:04 MST")
+	switch in.About {
+	case "way-back":
+		return "You are being helped back in", fmt.Sprintf(`The Manager of %[1]s says that you cannot sign in there. A day after this letter another one comes to this address, with a link that adds a passkey for you. Nobody else gets that link.
+
+If you can sign in, do so before that, at %[1]s/passkeys or where you always do. That stops it.
+`, at)
+	case "way-back-link":
+		return "Your link for a new passkey", fmt.Sprintf(`This link adds a passkey for you at %[1]s. It works once, and until %[2]s. Never forward it.
+
+%[3]s
+
+If you can sign in without it, do so at %[1]s/passkeys or where you always do. That ends the link.
+`, at, opens, in.Link)
+	}
 	if in.Own {
 		return "Somebody used your recovery key", fmt.Sprintf(`Somebody came to %[1]s/recover with your recovery key. As far as this instance knows, you can still sign in without it. So the key opens nothing before %[2]s.
 

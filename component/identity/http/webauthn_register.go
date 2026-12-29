@@ -510,8 +510,20 @@ func (s *Server) finishPasskey(w http.ResponseWriter, r *http.Request, body WebA
 	// -- recoverable, and recoverable in the direction that does not leave a
 	// spent credential usable.
 	if enroller.Enrolment != nil {
-		if err := (&enrolment.Store{Engine: s.Store.Engine, Logger: s.Logger}).
-			Consume(ctx, enroller.Enrolment.ID, sourceIP, time.Now().UTC()); err != nil {
+		// The link of a way back is spent by the engine, which asks whether the way still stands.
+		// A sign-in of the Owner at this moment ends it first, or comes after.
+		spent, err := s.Store.SpendWayBackLink(ctx, enroller.Enrolment.ID, memqlengine.WayBackAct{Now: s.now(), SourceIP: sourceIP, UserAgent: r.UserAgent()})
+		if errors.Is(err, memqlengine.ErrWayBackOver) {
+			status, code := enrolmentRejectionCode(enrolment.StateRevoked)
+			s.auditPasskey(r, "passkey_registration_denied", userId, enrolmentTargetId(enroller.Enrolment), identity.AuditOutcomeBlocked, "way_back_over", nil)
+			s.writeCodedError(w, r, status, code, enrolmentRejectionMessage(enrolment.StateRevoked))
+			return
+		}
+		if err == nil && !spent {
+			err = (&enrolment.Store{Engine: s.Store.Engine, Logger: s.Logger}).
+				Consume(ctx, enroller.Enrolment.ID, sourceIP, time.Now().UTC())
+		}
+		if err != nil {
 			s.auditPasskey(r, "passkey_registration_denied", userId, enrolmentTargetId(enroller.Enrolment),
 				identity.AuditOutcomeFailure, "enrolment_consume_failed", nil)
 			s.writeCodedError(w, r, http.StatusInternalServerError, "persist_failed", "enrolment consume",

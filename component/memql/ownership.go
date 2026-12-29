@@ -750,6 +750,9 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 					if err := w.endRecoveryKeysOf(ctx, previousTech, tech, now); err != nil {
 						return err
 					}
+					if err := w.endWaysBackOf(ctx, previousTech, "another-owner", WayBackAct{Actor: tech, Now: now}); err != nil {
+						return err
+					}
 				}
 			}
 			if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{

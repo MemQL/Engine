@@ -241,6 +241,12 @@ builtin teamPeople { }
 /// letter to that person is out. owns is what that person owns, "instance", "organization" or "":
 /// nobody is named. {missing: true} says to the Instance Owner that they have fetched no key, or
 /// none since they used one.
+///
+/// waysBack is there for the Owner and the Manager while a way back stands that the Manager
+/// started for the Owner: [{kind: "link", askedAt, letterAt, letterOwed, linkAt, linkSent,
+/// linkEndsAt}]. The day begins at letterAt, once the Owner was written to. With letterOwed a
+/// letter is due that has not gone out, and nothing goes on before it does. The link
+/// goes to the Owner's address at linkAt, or went then with linkSent. A sign-in of the Owner ends it.
 @executor("myAccounts")
 builtin myAccounts { }
 

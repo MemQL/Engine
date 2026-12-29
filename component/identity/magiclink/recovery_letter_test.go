@@ -53,8 +53,26 @@ Ask them now whether it was them. If it was not, they sign in before that time, 
 The audit log says who it is. Ask them now whether it was them. If it was not, they sign in before that time, which calls it off.
 `},
 		}, got)
+		got = nil
+		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "way-back"}))
+		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "way-back-link", Link: "https://os.example.test/identity/enroll#code=c", OpensAt: opens}))
+		require.Equal(t, []letter{
+			{"signin@example.test", "owner@example.test", "You are being helped back in",
+				`The Manager of https://identity.example.test says that you cannot sign in there. A day after this letter another one comes to this address, with a link that adds a passkey for you. Nobody else gets that link.
+
+If you can sign in, do so before that, at https://identity.example.test/passkeys or where you always do. That stops it.
+`},
+			{"signin@example.test", "owner@example.test", "Your link for a new passkey",
+				`This link adds a passkey for you at https://identity.example.test. It works once, and until 6 May 2026, 07:08 UTC. Never forward it.
+
+https://os.example.test/identity/enroll#code=c
+
+If you can sign in without it, do so at https://identity.example.test/passkeys or where you always do. That ends the link.
+`},
+		}, got)
+		got = got[:0]
 		require.Error(t, send(ctx, RecoveryLetter{To: "Owner <owner@example.test>", OpensAt: opens}))
-		require.Len(t, got, 3)
+		require.Empty(t, got)
 		answer = errors.New("no such mailbox: owner@example.test")
 		err = send(ctx, own)
 		require.Error(t, err)

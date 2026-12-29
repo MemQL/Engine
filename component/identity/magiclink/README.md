@@ -29,6 +29,8 @@ invitations on or off. An adapter takes them with `OwnerLetterDelivery`: a
 sender, a recipient, a subject and a text without a private link. An instance
 that has no mailbox and no such adapter sends none. They wait in a table and are
 sent until they go ([FIRST_OWNER.md](../FIRST_OWNER.md#when-the-instance-owner-cannot-sign-in)).
+The letters of a way back that the Manager starts go the same way. One of them has a link
+for a passkey, so an adapter stores, tracks and logs nothing of such a letter.
 
 Whoever is invited as a developer, an admin, a member or a viewer gets the link the way of
 the owner invitations, with those on or off (`InvitationLetters`). The claim mailbox sends

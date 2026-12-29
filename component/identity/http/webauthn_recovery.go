@@ -159,6 +159,9 @@ func (s *Server) SendLetters(ctx context.Context) {
 }
 
 func (s *Server) sendLetter(ctx context.Context, letter memqlengine.IdentityLetter) error {
+	if letter.Kind != memqlengine.LetterRecoveryKey {
+		return s.sendWayBack(ctx, letter)
+	}
 	said := magiclink.RecoveryLetter{To: letter.To, Own: letter.Own, Owns: letter.Owns, OpensAt: letter.OpensAt}
 	if said.OpensAt.IsZero() {
 		// The day begins when the sender has this letter, so not before now. The letter says

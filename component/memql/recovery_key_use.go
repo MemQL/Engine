@@ -617,6 +617,9 @@ func (e *MemQLEngine) UseRecoveryKey(ctx context.Context, in RecoveryKeyUse, pas
 		if err != nil {
 			return err
 		}
+		if err := w.endWaysBackOf(ctx, key.person, "recovered", WayBackAct{Actor: key.person, Now: in.Now, SourceIP: in.SourceIP, UserAgent: in.UserAgent}); err != nil {
+			return err
+		}
 		detail := map[string]any{
 			"passkeyId": conceptIdentityIdentity + ":" + BareShortId(passkey.ID), "waited": !day.until.IsZero(),
 			"signInKeys": keys, "sessions": sessions, "connections": connections,
@@ -640,8 +643,9 @@ func (e *MemQLEngine) UseRecoveryKey(ctx context.Context, in RecoveryKeyUse, pas
 	})
 }
 
-// CallOffRecovery is for a sign-in of somebody with a recovery key that waits, before anything
-// is made for it. It takes back whatever waits, also once its day is over. An error means that
+// CallOffRecovery is for a sign-in of somebody for whom a way back waits, before anything
+// is made for it. It takes back whatever waits, also once its day is over, and ends a way back
+// that the Manager started for them (way_back.go). An error means that
 // the sign-in must not go on: whoever signed in would think that they had stopped it.
 func (e *MemQLEngine) CallOffRecovery(ctx context.Context, by RecoverySignIn) error {
 	db := e.database()
@@ -679,6 +683,9 @@ func (e *MemQLEngine) CallOffRecovery(ctx context.Context, by RecoverySignIn) er
 			if err := w.callOff(ctx, recoveryKeyOf(row, theirs), by.Now, by.How, by.SourceIP, by.UserAgent); err != nil {
 				return err
 			}
+		}
+		if err := w.endWaysBackOf(ctx, person, "signed-in", WayBackAct{Actor: person, Now: by.Now, SourceIP: by.SourceIP, UserAgent: by.UserAgent}); err != nil {
+			return err
 		}
 		written = w.written
 		return nil

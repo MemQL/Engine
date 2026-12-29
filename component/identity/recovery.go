@@ -13,7 +13,8 @@ import (
 
 // recovery.go -- what the sign-in node does about a recovery key. The engine says when one
 // opens (component/memql, recovery_key_use.go). Whoever brings the key asks for it and uses it
-// (http/webauthn_recovery.go), and every sign-in of its person calls off what waits for it.
+// (http/webauthn_recovery.go), and every sign-in of its person calls off what waits for it,
+// a way back that the Manager started for them (way_back.go) as well.
 
 // recoveryAuthority is the engine, which keeps the day that a key waits and what a use ends.
 type recoveryAuthority interface {
@@ -86,6 +87,9 @@ func (s *Store) UseRecoveryKey(ctx context.Context, in memqlengine.RecoveryKeyUs
 // recovery for stopped. ErrAccessEnded says that the key was used first, and their passkey ended.
 func (s *Store) CallOffRecovery(ctx context.Context, by memqlengine.RecoverySignIn) error {
 	waits, err := s.recoveryWaits(ctx, by.Person)
+	if err == nil && !waits {
+		waits, err = s.wayBackWaits(ctx, by.Person)
+	}
 	if err == nil && waits {
 		var engine recoveryAuthority
 		if engine, err = s.recoveries(); err == nil {

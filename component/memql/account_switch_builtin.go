@@ -82,7 +82,8 @@ func accountBuiltinRow(key string, payload map[string]any) ([]memorynodes.Memory
 // myAccountsBuiltin answers {accounts, sessionAccountId, sessionAccountSetBy}.
 // The two session fields are empty while the connection binds no account,
 // which is an answer and not a failure. recoveryKey is there as well while
-// there is something to tell about one (recoveryNews).
+// there is something to tell about one (recoveryNews), and waysBack for the Owner and the
+// Manager while the Manager has started a way back (WaysBack).
 func (e *MemQLEngine) myAccountsBuiltin(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	user, _, err := personSessionWithSid(ctx)
 	if err != nil {
@@ -107,6 +108,13 @@ func (e *MemQLEngine) myAccountsBuiltin(ctx context.Context, _ map[string]any, _
 	}
 	if news != nil {
 		answer["recoveryKey"] = news
+	}
+	ways, err := e.WaysBack(ctx, user, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if len(ways) > 0 {
+		answer["waysBack"] = ways
 	}
 	return accountBuiltinRow("my-accounts:"+user, answer)
 }

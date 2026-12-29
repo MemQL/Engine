@@ -36,14 +36,15 @@ const LetterRecoveryKey = "recovery-key"
 
 // identityLetterKinds are the letters that this release can write. A node leaves any other to
 // one that knows it.
-var identityLetterKinds = []string{LetterRecoveryKey}
+var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink}
 
 // IdentityLetter is a letter that a node has taken, with what it says.
 type IdentityLetter struct {
 	ID, Kind, To string
 
 	// Of a recovery key: whether it is the reader's own, what its person owns, and when it
-	// opens. Zero while the day begins with this letter.
+	// opens. Zero while the day begins with this letter. A letter of a way back (way_back.go)
+	// has none of these.
 	Own     bool
 	Owns    string
 	OpensAt time.Time
@@ -87,7 +88,7 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	var letters []IdentityLetter
 	var unread error
 	for _, row := range rows {
-		letter, stands, err := e.readIdentityLetter(ctx, db, row)
+		letter, stands, err := e.readIdentityLetter(ctx, db, row, now)
 		if err == nil && !stands {
 			_, err = settleIdentityLetter(ctx, db, row.ID, "over", now)
 		}
@@ -102,11 +103,13 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 
 // readIdentityLetter is what a letter says now, and whether anything still waits for it. A
 // person who has no address at the moment is an error: the letter stays owed.
-func (e *MemQLEngine) readIdentityLetter(ctx context.Context, db bun.IDB, row identityLetterRow) (letter IdentityLetter, stands bool, err error) {
+func (e *MemQLEngine) readIdentityLetter(ctx context.Context, db bun.IDB, row identityLetterRow, now time.Time) (letter IdentityLetter, stands bool, err error) {
 	letter = IdentityLetter{ID: row.ID, Kind: row.Kind, row: row}
 	switch row.Kind {
 	case LetterRecoveryKey:
 		stands, err = letter.readRecovery(ctx, db)
+	case LetterWayBack, LetterWayBackLink:
+		stands, err = letter.readWayBack(ctx, db, now)
 	}
 	if err != nil || !stands {
 		return letter, false, err
@@ -133,6 +136,8 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 		switch letter.Kind {
 		case LetterRecoveryKey:
 			written, err = e.recoveryLetterIsOut(ctx, tx, letter.row, now)
+		case LetterWayBack, LetterWayBackLink:
+			written, err = e.wayBackLetterIsOut(ctx, tx, letter.row, now)
 		}
 		return err
 	})

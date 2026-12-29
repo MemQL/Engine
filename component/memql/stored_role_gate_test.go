@@ -30,6 +30,7 @@ var roleAsStored = map[string]struct {
 	"accountAccessWriter.endWaysInOthersMade":                  {1, "an audit entry"},
 	"accountAccessWriter.record":                               {1, "an audit entry"},
 	"accountAccessWriter.recordRecovery":                       {1, "an audit entry"},
+	"accountAccessWriter.recordWayBack":                        {1, "an audit entry"},
 	"MemQLEngine.AddressShown":                                 {1, "an audit entry"},
 	"MemQLEngine.changeAccountAccess":                          {2, "an argument of the call: a place in the account"},
 	"MemQLEngine.executeWrite":                                 {3, "keeps the role from before a write, and stores somebody new as a viewer"},

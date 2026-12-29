@@ -305,6 +305,28 @@ called off the request before. The audit log has `recovery_key_asked`,
 `recovery_key_day_began` with the letter, `recovery_key_called_off` and `recovery_key_used`, and
 `recovery_key_revoked` when a handover ended the key.
 
+## When the Manager helps the Owner back in
+
+Where places decide, the Manager can start a way back for an Owner who cannot sign in
+and has no recovery key at hand (`component/memql/way_back.go`):
+`POST /auth/way-back` with `{"action": "start", "kind": "link"}`, from the instance's own
+page and in the Manager's own session. The Owner is written to at once. A day after the
+sender accepted that letter, a link that adds a passkey goes to the Owner's address and
+works for a day. The Manager reads when, and never the link or where it went: it is made
+as its letter is sent, and only its hash is stored.
+
+Any sign-in of the Owner ends it, and so does either of the two with `end`. It is over as
+well when the Manager is one no more or the instance has another Owner. The next one
+starts a day after the last letter at the earliest. `read`, and `waysBack` in
+`accounts.myAccounts`, tell the two how it stands. The link adds a passkey and ends
+nothing else: the Owner removes the one that is lost afterwards.
+
+As long as a letter that is due has not gone out they read `letterOwed`, and nothing
+goes on. The Manager
+ends the way, repairs what sends the letters, and starts anew. An instance that sends no
+email refuses with `way_back_no_letters`. Then the recovery key remains, and whoever
+installed the instance.
+
 ## An installation that already has its owner
 
 An installation claimed before owner invitations has one owner of both the

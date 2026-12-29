@@ -350,6 +350,8 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /.well-known/webauthn", wrap(s.handleWebAuthnOrigins))
 	s.mountFirstOwner(mux, wrap)
+	mux.HandleFunc("OPTIONS /auth/way-back", wrap(s.cors(s.handleOptions)))
+	mux.HandleFunc("POST /auth/way-back", wrap(s.cors(s.wayBackRequest)))
 	s.mountBrowserEmail(mux, wrap)
 
 	// POST /auth/magic-link, outside in: cors(), the media-type check, the
