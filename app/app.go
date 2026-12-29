@@ -77,7 +77,8 @@ type App struct {
 	overrides Overrides
 
 	// licensor is what this node was told about a licensor, empty without one.
-	licensor license.Settings
+	licensor       license.Settings
+	licenseFetcher *memql.LicenseFetcher
 
 	// verifierRequired is false on the sign-in node only: it is the key set's
 	// authority and verifies no bearer itself, so it has no HTTP auth

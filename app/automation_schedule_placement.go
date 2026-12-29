@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/MemQL/Engine/component/automations"
+	"github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/node"
 )
 
@@ -19,7 +20,7 @@ type placedSchedule struct {
 // lock: the schedule would fire only where the native holder happened to be
 // placed, and the native work would sit on that schedule's node type. So the
 // placement refuses it at boot, naming the holder.
-var nativeLeaseScopes = map[string]string{}
+var nativeLeaseScopes = map[string]string{memql.LicenseLease: "the fetch of this instance's license"}
 
 // Placement is authored beside the schedule. Go validates the deployment role
 // and provides the shared PostgreSQL lease; no workflow names are encoded here.

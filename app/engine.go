@@ -10,6 +10,7 @@ import (
 	"github.com/MemQL/Engine/component/bus"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/node"
 )
 
 // engineAndBus creates the MemQL engine, the component bus wiring and the
@@ -103,6 +104,10 @@ func (a *App) engineAndBus() {
 	// from under the held lock. Unchanged when DIRECT_DSN is unset.
 	cronLeader := automations.NewCronLeader(a.directDBGetter(), a.Logger)
 	a.Dependencies = append(a.Dependencies, cronLeader)
+	if a.licensor.Named() && a.nodeType == node.NodeTypeBFF {
+		a.licenseFetcher = memql.NewLicenseFetcher(a.engine, a.licensor, cronLeader.ScopedGate(memql.LicenseLease), a.Logger)
+		a.Dependencies = append(a.Dependencies, a.licenseFetcher)
+	}
 
 	// #561: cross-replica idempotency for EVENT-triggered automations. When a
 	// node-type runs >=2 replicas an event can reach more than one (the
