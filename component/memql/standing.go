@@ -121,10 +121,12 @@ func personIn(person string, rows []memorynodes.MemoryNode, roles map[string]Tea
 			set, _ := payload["setId"].(string)
 			if role, there := roles[set]; there && payload["active"] == true {
 				has[role.ID] = role
+			} else if payload["active"] == true && auth.ShippedRole(set) {
+				is.Unknown = append(is.Unknown, set)
 			}
 		}
 	}
-	is.Ticks = auth.SortedPermissions(is.Ticks)
+	is.Ticks, is.Unknown = auth.SortedPermissions(is.Ticks), auth.SortedPermissions(is.Unknown)
 	if is.Place == auth.PlaceMember {
 		is.Roles = inOrder(has)
 	}

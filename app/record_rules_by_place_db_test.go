@@ -331,7 +331,7 @@ var answeredByPlace = calledByPlace{
 		"identity.cancelUserDeletion", "identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck",
 		"identity.revokeUserSession", "identity.setUserDisplayName",
 		"rbac.effectiveAccessForSubject", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
-		"rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
+		"rbac.personRolesCheck", "rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{inPerson, []string{"accounts.accountSwitch", "accounts.myAccounts"}},
 }

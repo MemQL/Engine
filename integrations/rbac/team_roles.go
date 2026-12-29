@@ -23,10 +23,11 @@ import (
 // roleKeeper is what the engine does about roles.
 type roleKeeper interface {
 	tickKeeper
-	TeamRoles(ctx context.Context) ([]memql.RoleInUse, error)
+	TeamRoles(ctx context.Context) (roles []memql.RoleInUse, without []memql.TickedPerson, err error)
 	CheckRoles(ctx context.Context, asker string, change memql.RoleChange) (memql.RoleOutcome, error)
 	ChangeRoles(ctx context.Context, saver string, change memql.RoleChange) (memql.RoleOutcome, error)
-	GiveRoles(ctx context.Context, saver, userID string, roles []string, revision string) (memql.TickedPerson, string, error)
+	CheckRolesOf(ctx context.Context, asker, userID string, roles []string) (memql.GivenRoles, error)
+	GiveRoles(ctx context.Context, saver, userID string, roles []string, revision string) (memql.GivenRoles, error)
 }
 
 var _ roleKeeper = (*memql.MemQLEngine)(nil)
@@ -50,7 +51,7 @@ func (i *Integration) handleRolesList(ctx context.Context, _ map[string]any, _ i
 	if err != nil {
 		return nil, err
 	}
-	all, err := keeper.TeamRoles(ctx)
+	all, without, err := keeper.TeamRoles(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +61,7 @@ func (i *Integration) handleRolesList(ctx context.Context, _ map[string]any, _ i
 		roles[i] = roleInWords(role.TeamRole, words)
 		roles[i]["people"], roles[i]["sameAs"] = peopleInWords(role.People), rolesInWords(role.Same)
 	}
-	answer := map[string]any{"ok": true, "code": "", "message": "", "about": []string{}, "mayChange": blocked == nil, "roles": roles}
+	answer := map[string]any{"ok": true, "code": "", "message": "", "about": []string{}, "mayChange": blocked == nil, "roles": roles, "withoutRole": peopleInWords(without)}
 	if blocked != nil {
 		answer["message"] = "Sign in as yourself to change roles."
 	}
@@ -76,7 +77,7 @@ func (i *Integration) handleRoleCheck(ctx context.Context, args map[string]any, 
 	change := memql.RoleChange{Does: stringArg(args, "change"), Role: roleArg(args, "roleId"), Replacement: roleArg(args, "replacementRoleId")}
 	if change.Does == memql.RoleSaved {
 		change.Name = stringArg(args, "name")
-		if change.Permissions, err = permissionsIn(args); err != nil {
+		if change.Permissions, change.Drops, err = permissionsIn(args); err != nil {
 			return roleRefusedOr(err)
 		}
 	}
@@ -88,9 +89,9 @@ func (i *Integration) handleRoleCheck(ctx context.Context, args map[string]any, 
 }
 
 func (i *Integration) handleRoleSave(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	permissions, unsaid := permissionsIn(args)
+	permissions, drops, unsaid := permissionsIn(args)
 	return i.changeRole(ctx, memql.RoleChange{
-		Does: memql.RoleSaved, Role: roleArg(args, "roleId"), Name: stringArg(args, "name"), Permissions: permissions, Revision: stringArg(args, "revision"),
+		Does: memql.RoleSaved, Role: roleArg(args, "roleId"), Name: stringArg(args, "name"), Permissions: permissions, Drops: drops, Revision: stringArg(args, "revision"),
 	}, unsaid)
 }
 
@@ -126,6 +127,23 @@ func (i *Integration) changeRole(ctx context.Context, change memql.RoleChange, u
 	return roleNodes(answer), nil
 }
 
+func (i *Integration) handlePersonRolesCheck(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	keeper, err := i.roles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := rolesIn(args)
+	if err != nil {
+		return roleRefusedOr(err)
+	}
+	subject, _ := componentAuth.SubjectFromContext(ctx)
+	is, err := keeper.CheckRolesOf(ctx, subject.UserId, stringArg(args, "userId"), roles)
+	if err != nil {
+		return roleRefusedOr(err)
+	}
+	return roleNodes(givenInWords(is)), nil
+}
+
 func (i *Integration) handlePersonRolesSet(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	keeper, err := i.roles(ctx)
 	if err != nil {
@@ -135,30 +153,50 @@ func (i *Integration) handlePersonRolesSet(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
-	roles, ok := namesIn(args["roleIds"])
-	if !ok {
-		return roleRefusedOr(&memql.RoleRefusal{Code: "roles_invalid", Message: "Say which roles this person is to have."})
-	}
-	for i := range roles {
-		roles[i] = bareRole(roles[i])
-	}
-	after, revision, err := keeper.GiveRoles(ctx, saver, stringArg(args, "userId"), roles, stringArg(args, "revision"))
+	roles, err := rolesIn(args)
 	if err != nil {
 		return roleRefusedOr(err)
 	}
-	return roleNodes(map[string]any{
-		"ok": true, "code": "", "message": "", "about": []string{}, "userId": after.ID, "roles": rolesInWords(after.Roles), "rolesRevision": revision,
-	}), nil
+	is, err := keeper.GiveRoles(ctx, saver, stringArg(args, "userId"), roles, stringArg(args, "revision"))
+	if err != nil {
+		return roleRefusedOr(err)
+	}
+	return roleNodes(givenInWords(is)), nil
 }
 
-// permissionsIn is the list of permissions that a role is to have, and a refusal where the
-// call has none.
-func permissionsIn(args map[string]any) ([]string, error) {
-	permissions, ok := namesIn(args["permissions"])
+func givenInWords(is memql.GivenRoles) map[string]any {
+	answer := effectInWords(is.Effect, declaredPermissions())
+	answer["ok"], answer["code"], answer["message"], answer["about"] = true, "", "", []string{}
+	answer["roles"], answer["kept"] = rolesInWords(is.Person.Roles), append([]string{}, is.Person.Unknown...)
+	answer["rolesRevision"] = is.Revision
+	return answer
+}
+
+// rolesIn is the bare ids of the roles that somebody is to have, and a refusal where the call
+// has no list of them.
+func rolesIn(args map[string]any) ([]string, error) {
+	named, ok := namesIn(args["roleIds"])
 	if !ok {
-		return nil, &memql.RoleRefusal{Code: "role_invalid", Message: "Say which permissions the role is to have."}
+		return nil, &memql.RoleRefusal{Code: "roles_invalid", Message: "Say which roles this person is to have."}
 	}
-	return permissions, nil
+	roles := make([]string, len(named))
+	for i, role := range named {
+		roles[i] = bareRole(role)
+	}
+	return roles, nil
+}
+
+// permissionsIn is the list of permissions that a role is to have and the one of those that it
+// is to lose though no app here declares them, and a refusal where the call has no list.
+func permissionsIn(args map[string]any) (permissions, drops []string, err error) {
+	permissions, ok := namesIn(args["permissions"])
+	if args["drop"] != nil && ok {
+		drops, ok = namesIn(args["drop"])
+	}
+	if !ok {
+		return nil, nil, &memql.RoleRefusal{Code: "role_invalid", Message: "Say which permissions the role is to have."}
+	}
+	return permissions, drops, nil
 }
 
 // roleArg is the bare id of the role that an argument names, in either spelling.
@@ -171,7 +209,7 @@ func bareRole(id string) string {
 func roleRefusedOr(err error) ([]memorynodes.MemoryNode, error) {
 	var no *memql.RoleRefusal
 	if errors.As(err, &no) {
-		return roleNodes(map[string]any{"ok": false, "code": no.Code, "message": no.Message, "about": append([]string{}, no.About...)}), nil
+		return roleNodes(map[string]any{"ok": false, "code": no.Code, "message": no.Message, "about": append([]string{}, no.About...), "people": effectsInWords(no.People)}), nil
 	}
 	return nil, err
 }
@@ -211,12 +249,24 @@ func peopleInWords(people []memql.TickedPerson) []map[string]any {
 	return out
 }
 
+func effectsInWords(people []memql.RoleEffect) []map[string]any {
+	words := declaredPermissions()
+	out := make([]map[string]any, len(people))
+	for i, one := range people {
+		out[i] = effectInWords(one, words)
+	}
+	return out
+}
+
+// effectInWords is what somebody gains and loses, and which of it is money that ends for good.
+func effectInWords(one memql.RoleEffect, words map[string]componentAuth.Permission) map[string]any {
+	return map[string]any{"userId": one.ID, "name": one.Name, "gains": permissionsInWords(one.Gains, words),
+		"loses": permissionsInWords(one.Loses, words), "ends": permissionsInWords(one.Ends, words)}
+}
+
 func outcomeInWords(outcome memql.RoleOutcome) map[string]any {
 	words := declaredPermissions()
-	people, only := make([]map[string]any, len(outcome.People)), make([]map[string]any, len(outcome.OnlyThis))
-	for i, one := range outcome.People {
-		people[i] = map[string]any{"userId": one.ID, "name": one.Name, "gains": permissionsInWords(one.Gains, words), "loses": permissionsInWords(one.Loses, words)}
-	}
+	only := make([]map[string]any, len(outcome.OnlyThis))
 	for i, one := range outcome.OnlyThis {
 		only[i] = map[string]any{"userId": one.ID, "name": one.Name}
 	}
@@ -230,7 +280,7 @@ func outcomeInWords(outcome memql.RoleOutcome) map[string]any {
 	}
 	return map[string]any{
 		"ok": true, "code": "", "message": message, "about": []string{}, "role": roleInWords(outcome.Role, words), "sameAs": rolesInWords(outcome.Same),
-		"people": people, "onlyThisRole": only, "invitations": outcome.Invitations, "needsReplacement": outcome.NeedsReplacement(), "revision": outcome.Revision,
+		"people": effectsInWords(outcome.People), "stayed": append([]string{}, outcome.Stayed...), "onlyThisRole": only, "invitations": outcome.Invitations, "needsReplacement": outcome.NeedsReplacement(), "revision": outcome.Revision,
 	}
 }
 

@@ -34,6 +34,7 @@ type TickedPerson struct {
 	Place     auth.Place    // also while they are suspended
 	Ticks     []string      // what is ticked for them alone, beside their roles
 	Roles     []TeamRole    // a member's
+	Unknown   []string      // roles of theirs that come with another version of the program, and give nothing here
 	Standing  auth.Standing // what counts: no place while they are suspended or shut out
 }
 

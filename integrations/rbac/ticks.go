@@ -211,6 +211,15 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 		}
 		return nil, &tickRefusal{code: codeTickNeeds, message: message, about: []string{name, needed}}
 	}
+	// What needs something else comes to life with it. The money is the Owner's to turn on.
+	after := componentAuth.Standing{Place: to, Ticks: slices.Concat(byRoles, want)}
+	for _, name := range want {
+		p := declared[name]
+		app, id, _ := strings.Cut(name, "/")
+		if p.Money != componentAuth.NotMoney && !mayGive(place, to, p) && after.HoldsPermission(app, id) && !person.Standing.HoldsPermission(app, id) {
+			return nil, &tickRefusal{code: codeTickOwnerOnly, message: fmt.Sprintf("This would turn on “%s”, which is about money. %s", p.Says, onlyTheOwnerGivesThis), about: []string{name}}
+		}
+	}
 	return want, nil
 }
 
@@ -329,7 +338,7 @@ var forInWords = map[componentAuth.PermissionFor]string{
 func personsAnswer(asker, person memql.TickedPerson, blocked *tickRefusal) map[string]any {
 	answer := offerAnswer(asker, person.Place, &person, blocked)
 	answer["userId"], answer["place"], answer["suspended"] = person.ID, person.Place, person.Suspended
-	answer["roles"] = rolesInWords(person.Roles)
+	answer["roles"], answer["unknownRoles"] = rolesInWords(person.Roles), append([]string{}, person.Unknown...)
 	return answer
 }
 

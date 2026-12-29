@@ -49,6 +49,7 @@ const longestRoleName = 60
 type RoleRefusal struct {
 	Code, Message string
 	About         []string
+	People        []RoleEffect // whom it concerns, where it is about people
 }
 
 func (r *RoleRefusal) Error() string { return r.Code + ": " + r.Message }
@@ -71,14 +72,17 @@ type RoleChange struct {
 	Role        string   // its bare id, "" for a new one
 	Name        string   // of a role that is saved
 	Permissions []string // the same, all of them
+	Drops       []string // what no app here declares and the role is to lose all the same
 	Replacement string   // the role for whoever has only the one that is deleted
 	Revision    string   // the outcome's that somebody confirmed. A new role does without one
 }
 
 // RoleEffect is what one person gains and loses by a change, as permissions that they hold.
+// Ends is the money among it that was ticked for them, which ends with what it needs: it does
+// not come back when somebody gives them that again.
 type RoleEffect struct {
-	ID, Name     string
-	Gains, Loses []string
+	ID, Name           string
+	Gains, Loses, Ends []string
 }
 
 // RoleOutcome is what a change comes to.
@@ -88,6 +92,7 @@ type RoleOutcome struct {
 	Same        []TeamRole   // those with exactly the same permissions
 	People      []RoleEffect // who gains or loses something, by name
 	OnlyThis    []RoleEffect // who has no role but the deleted one, by name
+	Stayed      []string     // what no app here declares, and the save did not name
 	Invitations int          // open invitations that bring the role
 	InvitedOnly int          // and those that bring no other one than the deleted
 	Revision    string
@@ -109,13 +114,13 @@ type RoleInUse struct {
 	Same   []TeamRole     // others with exactly the same permissions
 }
 
-// TeamRoles is every role that there is, by name.
-func (e *MemQLEngine) TeamRoles(ctx context.Context) ([]RoleInUse, error) {
+// TeamRoles is every role that there is, by name, and every member who has none that counts
+// here, because the program no longer brings the one that they had.
+func (e *MemQLEngine) TeamRoles(ctx context.Context) (all []RoleInUse, without []TickedPerson, err error) {
 	team, err := e.readTeam(ctx)
 	if err != nil {
-		return nil, unreadRefusal(ctx, CodeAccessUnavailable, "the roles", err)
+		return nil, nil, unreadRefusal(ctx, CodeAccessUnavailable, "the roles", err)
 	}
-	var all []RoleInUse
 	for _, role := range inOrder(team.roles) {
 		one := RoleInUse{TeamRole: role, Same: team.sameAs(role)}
 		for _, person := range team.byName() {
@@ -125,7 +130,12 @@ func (e *MemQLEngine) TeamRoles(ctx context.Context) ([]RoleInUse, error) {
 		}
 		all = append(all, one)
 	}
-	return all, nil
+	for _, person := range team.byName() {
+		if person.Place == auth.PlaceMember && len(person.Roles) == 0 && !person.shutOut() {
+			without = append(without, person)
+		}
+	}
+	return all, without, nil
 }
 
 // PersonsRoles is PersonsTicks with the revision that a change of their roles has to come with.
@@ -217,35 +227,60 @@ func (e *MemQLEngine) ChangeRoles(caller context.Context, saver string, change R
 
 var errNotWhatWasToBeSaved = errors.New("what is stored is not what was to be saved")
 
-// GiveRoles makes a member's roles these and no others, in one transaction under the lock of
-// all authority, and answers how they stand after it with their next revision. revision is the
-// one that PersonsRoles gave. saver is somebody in their own session, which the caller has
-// asked. It answers a RoleRefusal where that is not done for a reason that a person is told.
-func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, roles []string, revision string) (after TickedPerson, next string, err error) {
+// GivenRoles is what giving somebody these roles comes to.
+type GivenRoles struct {
+	Person   TickedPerson // as they are after it
+	Effect   RoleEffect
+	Revision string // for the next change
+
+	want         []string
+	given, taken []TeamRole
+}
+
+// CheckRolesOf is what GiveRoles would come to now. Nothing is written.
+func (e *MemQLEngine) CheckRolesOf(ctx context.Context, asker, userID string, roles []string) (GivenRoles, error) {
 	if !auth.PlacesDecide() {
-		return TickedPerson{}, "", ErrNoPermissionsHere
+		return GivenRoles{}, ErrNoPermissionsHere
 	}
-	err = e.saveUnderAuthority(caller, saver, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
+	team, err := e.readTeam(ctx)
+	if err != nil {
+		return GivenRoles{}, unreadRefusal(ctx, CodeAccessUnavailable, "the roles", err)
+	}
+	person := team.person(userID)
+	is, refused := team.judgeRolesOf(team.person(asker), person, roles, team.revisionOf(person))
+	if refused != nil {
+		return GivenRoles{}, refused
+	}
+	return is, nil
+}
+
+// GiveRoles makes a member's roles these and no others, in one transaction under the lock of
+// all authority. A role that this program does not know stays (TickedPerson.Unknown). revision
+// is the one that PersonsRoles gave. saver is somebody in their own session, which the caller
+// has asked. It answers a RoleRefusal where that is not done for a reason that a person is told.
+func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, roles []string, revision string) (GivenRoles, error) {
+	if !auth.PlacesDecide() {
+		return GivenRoles{}, ErrNoPermissionsHere
+	}
+	var done GivenRoles
+	err := e.saveUnderAuthority(caller, saver, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
 		team, err := e.readTeam(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
 		by, person := team.person(saver), team.person(userID)
-		want, no := team.judgeRolesOf(by, person, roles, revision)
+		is, no := team.judgeRolesOf(by, person, roles, revision)
 		if no != nil {
 			return nil, no, nil
 		}
 		ctx, w := e.newAccountAccessWriter(ctx, tx, team.state(by.ID, person.ID), by.ID, accountAuthorityMutation{}, "personRolesSet")
-		if err := w.putRoles(ctx, team, person.ID, want); err != nil {
+		if err := w.putRoles(ctx, team, person.ID, is.want); err != nil {
 			return nil, nil, err
 		}
-		roles := make([]TeamRole, len(want))
-		for i, role := range want {
-			roles[i] = team.roles[role]
+		if err := w.recordRolesOf(ctx, by.Place, is.Effect, is.given, is.taken); err != nil {
+			return nil, nil, err
 		}
-		effect := RoleEffect{ID: person.ID, Name: person.Name}
-		effect.Gains, effect.Loses = person.changedBy(roles, declaredPermissions())
-		if err := w.recordRolesOf(ctx, by.Place, effect, rolesBeside(roles, person.Roles), rolesBeside(person.Roles, roles)); err != nil {
+		if err := w.endMoney(ctx, team, by.Place, is.Effect); err != nil {
 			return nil, nil, err
 		}
 		if len(w.written) > 0 {
@@ -253,17 +288,18 @@ func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, ro
 				return nil, nil, err
 			}
 		}
-		after = team.person(person.ID)
-		next = team.revisionOf(after)
-		if !slices.Equal(roleIDs(after.Roles), want) {
+		done = is
+		done.Person = team.person(person.ID)
+		done.Revision = team.revisionOf(done.Person)
+		if !slices.Equal(roleIDs(done.Person.Roles), is.want) {
 			return nil, nil, errNotWhatWasToBeSaved
 		}
 		return w.written, nil, nil
 	})
 	if err != nil {
-		return TickedPerson{}, "", err
+		return GivenRoles{}, err
 	}
-	return after, next, nil
+	return done, nil
 }
 
 // saveUnderAuthority runs a save in one transaction under the lock of all authority, and
@@ -376,9 +412,9 @@ func (t *wholeTeam) sameAs(role TeamRole) []TeamRole {
 	})
 }
 
-// revisionOf moves with somebody's place and roles, and with every role that there is.
+// revisionOf moves with somebody's place, ticks and roles, and with every role that there is.
 func (t *wholeTeam) revisionOf(person TickedPerson) string {
-	return digestOfJSON("person", person.ID, person.Place, person.Suspended, person.Standing.Place, roleIDs(person.Roles), inOrder(t.roles))
+	return digestOfJSON("person", person.ID, person.Place, person.Suspended, person.Standing.Place, person.Ticks, roleIDs(person.Roles), person.Unknown, inOrder(t.roles))
 }
 
 func digestOfJSON(parts ...any) string {
@@ -406,45 +442,83 @@ func refusedAsNotHad(by TickedPerson, permissions []string, declared map[string]
 	return nil
 }
 
-// judgeRolesOf is the ids of the roles that the person is to have, sorted, when the saver asks
-// for these, or why they are not to.
-func (t *wholeTeam) judgeRolesOf(by, person TickedPerson, asked []string, revision string) ([]string, *RoleRefusal) {
+// refusedOverMoney refuses a Manager a change by which somebody gains or loses a permission for
+// money. Only the Owner turns money on and off, and what it needs turns it on and off as well.
+func refusedOverMoney(by TickedPerson, effects []RoleEffect, declared map[string]auth.Permission) *RoleRefusal {
+	if by.Standing.Place == auth.PlaceOwner {
+		return nil
+	}
+	var money, says, names []string
+	var people []RoleEffect
+	for _, one := range effects {
+		moved := slices.DeleteFunc(slices.Concat(one.Gains, one.Loses), func(name string) bool { return declared[name].Money == auth.NotMoney })
+		if len(moved) == 0 {
+			continue
+		}
+		money, names, people = append(money, moved...), append(names, one.Name), append(people, one)
+	}
+	if len(people) == 0 {
+		return nil
+	}
+	money = auth.SortedPermissions(money)
+	for _, name := range money {
+		says = append(says, "“"+declared[name].Says+"”")
+	}
+	no := roleRefused("role_moves_money", fmt.Sprintf("This would change who has %s, which is about money, for %s. The Owner can make this change.",
+		strings.Join(says, " and "), strings.Join(names, " and ")), money...)
+	no.People = people
+	return no
+}
+
+// judgeRolesOf is what it comes to when the saver gives the person these roles, or why they
+// may not.
+func (t *wholeTeam) judgeRolesOf(by, person TickedPerson, asked []string, revision string) (GivenRoles, *RoleRefusal) {
 	if no := refusedAsNotTheirs(by); no != nil {
-		return nil, no
+		return GivenRoles{}, no
 	}
 	switch {
 	case person.ID == by.ID:
-		return nil, roleRefused("roles_own", "Nobody changes their own roles.")
+		return GivenRoles{}, roleRefused("roles_own", "Nobody changes their own roles.")
 	case !person.Known:
-		return nil, roleRefused("roles_unknown_person", "This person is not here.")
+		return GivenRoles{}, roleRefused("roles_unknown_person", "This person is not here.")
 	case person.Suspended:
-		return nil, roleRefused("roles_person_suspended", "This person is suspended. End the suspension first, then change their roles.")
+		return GivenRoles{}, roleRefused("roles_person_suspended", "This person is suspended. End the suspension first, then change their roles.")
 	case person.shutOut():
-		return nil, roleRefused("roles_person_closed", "This person's account is closed, so there is nothing to change.")
+		return GivenRoles{}, roleRefused("roles_person_closed", "This person's account is closed, so there is nothing to change.")
 	case person.Place == auth.PlaceOwner:
-		return nil, roleRefused("roles_not_a_member", "This person is the Owner, who may do everything and has no roles.")
+		return GivenRoles{}, roleRefused("roles_not_a_member", "This person is the Owner, who may do everything and has no roles.")
 	case person.Place == auth.PlaceManager:
-		return nil, roleRefused("roles_not_a_member", "This person is a Manager, and a Manager has no roles.")
+		return GivenRoles{}, roleRefused("roles_not_a_member", "This person is a Manager, and a Manager has no roles.")
 	case revision != t.revisionOf(person):
-		return nil, refusedToLookAgain()
+		return GivenRoles{}, refusedToLookAgain()
 	}
 	declared := declaredPermissions()
 	want := slices.Compact(slices.Sorted(slices.Values(asked)))
 	for _, role := range want {
 		is, there := t.roles[role]
 		if !there {
-			return nil, refusedAsUnknownRole()
+			return GivenRoles{}, refusedAsUnknownRole()
 		}
 		if !person.hasRole(role) {
 			if no := refusedAsNotHad(by, is.Permissions, declared); no != nil {
-				return nil, no
+				return GivenRoles{}, no
 			}
 		}
 	}
 	if len(want) == 0 {
-		return nil, roleRefused("roles_last", "A person has at least one role. Give them another one before you take this one away.")
+		return GivenRoles{}, roleRefused("roles_last", "A person has at least one role. Give them another one before you take this one away.")
 	}
-	return want, nil
+	is := GivenRoles{want: want, Person: person, Revision: revision}
+	is.Person.Roles = nil
+	for _, role := range want {
+		is.Person.Roles = append(is.Person.Roles, t.roles[role])
+	}
+	is.given, is.taken = rolesBeside(is.Person.Roles, person.Roles), rolesBeside(person.Roles, is.Person.Roles)
+	is.Effect = person.changedBy(is.Person.Roles, declared)
+	if no := refusedOverMoney(by, []RoleEffect{is.Effect}, declared); no != nil {
+		return GivenRoles{}, no
+	}
+	return is, nil
 }
 
 // declaredPermissions is every permission by its name, as "campaigns/send".
@@ -478,11 +552,16 @@ func (t *wholeTeam) judge(by TickedPerson, change RoleChange, invitations []memo
 		out.Role, no = t.judgeSaved(by, out.Before, change, declared)
 	case RoleReset:
 		original, shipped := auth.ShippedTeamRoles()[change.Role]
+		if !shipped && out.Before.Shipped {
+			return RoleOutcome{}, roleRefused("role_original_away", "The original of this role is not here at the moment. It comes with an app or a version of the program that this one is not.")
+		}
 		if !shipped {
 			return RoleOutcome{}, roleRefused("role_not_shipped", "This role was made here, so there is no original to go back to.")
 		}
 		out.Role = TeamRole{TeamRole: original, Shipped: true}
-		if no = t.refusedAsTaken(out.Before, out.Role); no == nil {
+		if no = t.refusedAsTaken(out.Before, out.Role); no != nil {
+			no.Message += " Give that one another name, and then put this one back."
+		} else {
 			no = refusedAsNotHad(by, missingFrom(original.Permissions, out.Before.Permissions), declared)
 		}
 	case RoleDeleted:
@@ -507,15 +586,26 @@ func (t *wholeTeam) judge(by TickedPerson, change RoleChange, invitations []memo
 	if change.Does != RoleDeleted {
 		out.Same = t.sameAs(out.Role)
 	}
+	if change.Does == RoleSaved {
+		out.Stayed = slices.DeleteFunc(slices.Clone(out.Role.Permissions), func(name string) bool {
+			_, known := declared[name]
+			return known || slices.Contains(change.Permissions, name)
+		})
+	}
 	t.reach(&out, change.Does == RoleDeleted, declared)
 	t.reachInvited(&out, change.Does == RoleDeleted, invitations)
+	if !out.NeedsReplacement() { // with one, it is another change
+		if no := refusedOverMoney(by, out.holders, declared); no != nil {
+			return RoleOutcome{}, no
+		}
+	}
 	out.Revision = out.digest(change.Does)
 	return out, nil
 }
 
 // judgeSaved is the role that a save makes of these permissions and this name. What a
 // permission needs comes along. What the role has and no app declares stays, said or not:
-// whoever saves may not have been shown it, and its app can come back.
+// whoever saves may not have been shown it, and its app can come back. To drop it they name it.
 func (t *wholeTeam) judgeSaved(by TickedPerson, before TeamRole, change RoleChange, declared map[string]auth.Permission) (TeamRole, *RoleRefusal) {
 	role := TeamRole{TeamRole: auth.TeamRole{ID: before.ID, Name: strings.Join(strings.Fields(change.Name), " ")}, Shipped: before.Shipped}
 	switch {
@@ -534,7 +624,7 @@ func (t *wholeTeam) judgeSaved(by TickedPerson, before TeamRole, change RoleChan
 		return role, no
 	}
 	for _, name := range before.Permissions {
-		if _, known := declared[name]; !known {
+		if _, known := declared[name]; !known && !slices.Contains(change.Drops, name) {
 			role.Permissions = append(role.Permissions, name)
 		}
 	}
@@ -547,7 +637,7 @@ func (t *wholeTeam) judgeSaved(by TickedPerson, before TeamRole, change RoleChan
 		p, known := declared[name]
 		switch {
 		case !known && slices.Contains(before.Permissions, name):
-			continue
+			continue // it is there already, or is dropped
 		case !known:
 			return role, roleRefused("permission_unknown", "One of these permissions does not exist here.", name)
 		case p.Money != auth.NotMoney:
@@ -605,7 +695,7 @@ func missingFrom(list, from []string) []string {
 
 // changedBy is what somebody gains and loses by having these roles instead of their own. Whoever
 // is suspended or shut out is judged as if they were not.
-func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permission) (gains, loses []string) {
+func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permission) RoleEffect {
 	held := func(roles []TeamRole) []string {
 		standing := standingWith(p.Place, p.Ticks, roles)
 		var holds []string
@@ -618,7 +708,11 @@ func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permi
 		return holds
 	}
 	had, has := held(p.Roles), held(roles)
-	return missingFrom(has, had), missingFrom(had, has)
+	effect := RoleEffect{ID: p.ID, Name: p.Name, Gains: missingFrom(has, had), Loses: missingFrom(had, has)}
+	effect.Ends = slices.DeleteFunc(slices.Clone(effect.Loses), func(name string) bool {
+		return declared[name].Money == auth.NotMoney || !slices.Contains(p.Ticks, name)
+	})
+	return effect
 }
 
 // reach works out whom the change reaches, and what each of them gains and loses. Whoever is
@@ -629,7 +723,6 @@ func (t *wholeTeam) reach(out *RoleOutcome, deleted bool, declared map[string]au
 			continue
 		}
 		roles := slices.DeleteFunc(slices.Clone(person.Roles), func(role TeamRole) bool { return role.ID == out.Before.ID })
-		only := RoleEffect{ID: person.ID, Name: person.Name}
 		switch {
 		case !deleted:
 			roles = append(roles, out.Role)
@@ -639,13 +732,13 @@ func (t *wholeTeam) reach(out *RoleOutcome, deleted bool, declared map[string]au
 				roles = append(roles, out.replacement)
 			}
 			if !person.shutOut() {
-				out.OnlyThis = append(out.OnlyThis, only)
+				out.OnlyThis = append(out.OnlyThis, RoleEffect{ID: person.ID, Name: person.Name})
 			}
 		}
-		only.Gains, only.Loses = person.changedBy(roles, declared)
-		out.holders = append(out.holders, only)
-		if len(only.Gains)+len(only.Loses) > 0 && !person.shutOut() {
-			out.People = append(out.People, only)
+		effect := person.changedBy(roles, declared)
+		out.holders = append(out.holders, effect)
+		if len(effect.Gains)+len(effect.Loses) > 0 && !person.shutOut() {
+			out.People = append(out.People, effect)
 		}
 	}
 }
@@ -670,9 +763,9 @@ func (t *wholeTeam) reachInvited(out *RoleOutcome, deleted bool, invitations []m
 
 // digest moves with everything that whoever confirms the change was told of it.
 func (o RoleOutcome) digest(does string) string {
-	facts := []any{does, o.Before, o.Role, o.replacement}
+	facts := []any{does, o.Before, o.Role, o.replacement, o.Same, o.Stayed}
 	for _, one := range o.People {
-		facts = append(facts, "gains", one.ID, one.Gains, one.Loses)
+		facts = append(facts, "gains", one.ID, one.Gains, one.Loses, one.Ends)
 	}
 	for _, one := range o.OnlyThis {
 		facts = append(facts, "only", one.ID)
@@ -701,8 +794,16 @@ func (e *MemQLEngine) writeRole(ctx context.Context, tx bun.Tx, team *wholeTeam,
 	}); err != nil {
 		return nil, err
 	}
-	if err := w.recordRole(ctx, by, does, out); err != nil || does != RoleDeleted {
-		return w.written, err
+	if err := w.recordRole(ctx, by, does, out); err != nil {
+		return nil, err
+	}
+	for _, holder := range out.holders {
+		if err := w.endMoney(ctx, team, by.Place, holder); err != nil {
+			return nil, err
+		}
+	}
+	if does != RoleDeleted {
+		return w.written, nil
 	}
 	// Only what this role gave ends. One whose app is away for now stays with whoever has it.
 	var ends []memorynodes.MemoryNode
@@ -744,6 +845,22 @@ func (t *wholeTeam) bringsNoOther(roles []string, role string) bool {
 	return !slices.ContainsFunc(roles, func(other string) bool { return other != role && t.roles[other].ID != "" })
 }
 
+// endMoney ends what is ticked for somebody about money and lost what it needs by this change,
+// and records it. Slept on, it would come back with whoever gives them that again.
+func (w *accountAccessWriter) endMoney(ctx context.Context, team *wholeTeam, by auth.Place, person RoleEffect) error {
+	if len(person.Ends) == 0 {
+		return nil
+	}
+	if err := w.end(ctx, conceptRbacTick, slices.DeleteFunc(slices.Clone(team.rows[person.ID].ticks), func(row memorynodes.MemoryNode) bool {
+		return !slices.Contains(person.Ends, stringFromAny(accountRowPayload(row)["permission"]))
+	}), w.actor); err != nil {
+		return err
+	}
+	return w.record(ctx, personPermissionsChanged, "user", person.ID, map[string]any{
+		"userId": person.ID, "given": []string{}, "taken": namesOf(person.Ends), "actorPlace": string(by),
+	})
+}
+
 func (w *accountAccessWriter) giveRole(ctx context.Context, person, role string) error {
 	return w.appendRow(ctx, conceptPersonsRole, auth.PersonsRoleRowID(person, role), map[string]any{
 		"userId": person, "setId": role, "givenBy": w.actor, "active": true,
@@ -751,15 +868,17 @@ func (w *accountAccessWriter) giveRole(ctx context.Context, person, role string)
 }
 
 // putRoles stores that somebody has these roles and no others, of what differs. What gives
-// nothing any more, as a role that is not there, ends with it.
+// nothing any more, as a role that was deleted, ends with it. One that comes with another
+// version of the program stays: this one cannot say what it is.
 func (w *accountAccessWriter) putRoles(ctx context.Context, team *wholeTeam, person string, want []string) error {
 	var ends []memorynodes.MemoryNode
 	had := map[string]bool{}
 	for _, row := range team.rows[person].roles {
 		p := accountRowPayload(row)
-		if role := stringFromAny(p["setId"]); p["active"] == true && slices.Contains(want, role) {
+		switch role := stringFromAny(p["setId"]); {
+		case p["active"] == true && slices.Contains(want, role):
 			had[role] = true
-		} else {
+		case !slices.Contains(team.people[person].Unknown, role):
 			ends = append(ends, row)
 		}
 	}

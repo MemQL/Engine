@@ -202,6 +202,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 				"roleId":            "string - the role; absent, a new one is saved",
 				"name":              "string - for save",
 				"permissions":       "array - for save, as campaigns/send",
+				"drop":              "array - for save, what no app here declares and the role is to lose",
 				"replacementRoleId": "string - for delete, the role for whoever has only this one",
 			},
 		},
@@ -213,6 +214,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 				"roleId":      "string - the role; absent, a new one is made",
 				"name":        "string (required) - what people call it",
 				"permissions": "array (required) - every permission it gives, as campaigns/send",
+				"drop":        "array - what no app here declares and the role is to lose",
 				"revision":    "string - from roleCheck; a new role does without it",
 			},
 		},
@@ -236,13 +238,22 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
+			Name:        "personRolesCheck",
+			Description: "What giving a member these roles would do: what they gain and lose.",
+			Handler:     i.handlePersonRolesCheck,
+			ArgsSchema: map[string]string{
+				"userId":  "string (required) - the person's id, in either spelling",
+				"roleIds": "array (required) - every role they are to have",
+			},
+		},
+		{
 			Name:        "personRolesSet",
 			Description: "Make a member's roles these and no others. A person has at least one.",
 			Handler:     i.handlePersonRolesSet,
 			ArgsSchema: map[string]string{
 				"userId":   "string (required) - the person's id, in either spelling",
 				"roleIds":  "array (required) - every role they are to have",
-				"revision": "string (required) - rolesRevision from personPermissions",
+				"revision": "string (required) - rolesRevision from personRolesCheck or personPermissions",
 			},
 		},
 		{

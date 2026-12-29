@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,6 +255,7 @@ func TestWhoMakesAndGivesRoles(t *testing.T) {
 	}{
 		{"rolesList", func() map[string]any { return nil }, reads},
 		{"roleCheck", func() map[string]any { return map[string]any{"change": "reset", "roleId": post} }, reads},
+		{"personRolesCheck", func() map[string]any { return map[string]any{"userId": w.other, "roleIds": []string{post}} }, reads},
 		{"roleSave", func() map[string]any {
 			return map[string]any{"name": w.id(fmt.Sprint(time.Now().UnixNano())), "permissions": []string{see}}
 		}, saves},
@@ -505,19 +507,147 @@ func TestARoleThatComesWithTheProgramIsChangedAndPutBack(t *testing.T) {
 	// Its name can be another role's by then.
 	w.does(w.owner, "save", edit)
 	made := w.makes(w.owner, "Post", see)
-	assert.Contains(t, w.refusesRole("role_name_taken", w.owner, "reset", back), "“Post”")
+	taken := w.refusesRole("role_name_taken", w.owner, "reset", back)
+	assert.Contains(t, taken, "“Post”")
+	assert.Contains(t, taken, "Give that one another name")
 	assert.Contains(t, w.refusesRole("role_not_shipped", w.owner, "reset", map[string]any{"roleId": made}), "original")
 	w.does(w.owner, "delete", map[string]any{"roleId": made})
 	w.does(w.owner, "reset", back)
 
-	// A program that brings the role no more leaves what was made of it, which is then one of the
-	// instance's own.
+	// A program that brings the role no more leaves what was made of it. It is still no role of
+	// the instance's own: another node can have it.
 	w.does(w.owner, "save", edit)
 	componentAuth.UnregisterTeamRole("post")
-	assert.Equal(t, []any{false, false}, []any{w.theRole(post)["shipped"], w.theRole(post)["edited"]})
+	assert.Equal(t, []any{true, true}, []any{w.theRole(post)["shipped"], w.theRole(post)["edited"]})
 	assert.Equal(t, []string{see, send}, w.holds(w.member))
-	w.does(w.owner, "delete", map[string]any{"roleId": post, "replacementRoleId": w.makes(w.owner, "Seer", see)})
+	w.refusesRole("role_shipped", w.owner, "delete", map[string]any{"roleId": post, "replacementRoleId": w.makes(w.owner, "Seer", see)})
+	assert.Contains(t, w.refusesRole("role_original_away", w.owner, "reset", back), "not here at the moment")
+	w.does(w.owner, "save", with(edit, "name", "Letters too"))
+	assert.Equal(t, []any{"Letters too", true}, []any{w.theRole(post)["name"], w.theRole(post)["edited"]})
 	componentAuth.RegisterTeamRole("post", "Post", see)
+}
+
+// A node of another version of the program does not have every role that people have. What it
+// does not know it leaves as it is, and says so.
+func TestARoleOfAnotherVersionStaysWithItsPeople(t *testing.T) {
+	w := newRoleWorld(t)
+	sender := w.makes(w.owner, "Sender", send)
+	w.gives(w.owner, w.member, post)
+	w.gives(w.owner, w.other, post, sender)
+	assert.Empty(t, w.asks(w.owner, "rolesList", nil)["withoutRole"])
+	componentAuth.UnregisterTeamRole("post")
+	assert.Equal(t, []string{w.member}, each(w.asks(w.manager, "rolesList", nil)["withoutRole"], "userId"))
+	assert.Equal(t, []any{post}, w.asks(w.owner, "personPermissions", map[string]any{"userId": w.member})["unknownRoles"])
+	assert.Empty(t, w.holds(w.member))
+	assert.Equal(t, []any{post}, w.gives(w.manager, w.member, sender)["kept"])
+	w.gives(w.owner, w.other, sender)
+	assert.Empty(t, w.asks(w.owner, "rolesList", nil)["withoutRole"])
+	componentAuth.RegisterTeamRole("post", "Post", see, send)
+	for _, person := range []string{w.member, w.other} {
+		assert.ElementsMatch(t, []string{post, sender}, w.rolesOf(person))
+	}
+	assert.Empty(t, w.gives(w.owner, w.member, sender)["kept"])
+	assert.Equal(t, []string{sender}, w.rolesOf(w.member), "now it is known, and was left out")
+}
+
+// ONLY THE OWNER TURNS MONEY ON AND OFF. It is ticked for one person and needs something that a
+// role may give, so whoever takes that away or gives it would do so too.
+func TestMoneyIsNotTurnedOnOrOffThroughRoles(t *testing.T) {
+	w := newRoleWorld(t)
+	componentAuth.RegisterPermissions("parcels", componentAuth.Own, componentAuth.Permission{ID: "see", Says: "See the parcels", For: componentAuth.ForTeam,
+		Money: componentAuth.NotMoney, Opens: []componentAuth.VerbResource{{Verb: "read", Resource: "app:parcels"}}})
+	t.Cleanup(func() { componentAuth.UnregisterPermissions("parcels") })
+	const parcels = "parcels/see"
+	seer, packer := w.makes(w.owner, "Seer", see), w.makes(w.owner, "Packer", parcels)
+	w.gives(w.owner, w.member, seer)
+	w.saves(w.owner, w.member, []string{stamp}, stamp)
+
+	// A Manager is refused, whichever way they go.
+	moves := func(message string) {
+		t.Helper()
+		for _, word := range []string{"“Buy stamps”", "about money", "member", "The Owner can"} {
+			assert.Contains(t, message, word)
+		}
+	}
+	other := map[string]any{"roleId": seer, "name": "Seer", "permissions": []string{parcels}}
+	gone := map[string]any{"roleId": seer, "replacementRoleId": packer}
+	for _, suspendedAt := range []string{"", "2026-01-01T00:00:00Z"} {
+		w.change(w.member, fmt.Sprintf(`{suspendedAt: %q}`, suspendedAt))
+		moves(w.refusesRole("role_moves_money", w.manager, "save", other))
+		moves(w.refusesRole("role_moves_money", w.manager, "delete", gone))
+	}
+	w.change(w.member, `{suspendedAt: ""}`)
+	moves(w.refusesToGive("role_moves_money", w.manager, w.member, packer))
+	told := w.asks(w.manager, "personRolesCheck", map[string]any{"userId": w.member, "roleIds": []string{packer}})
+	assert.Equal(t, []any{false, "role_moves_money", []any{stamp}}, []any{told["ok"], told["code"], told["about"]})
+	assert.Equal(t, []string{w.member}, each(told["people"], "userId"))
+	assert.Equal(t, true, w.checks(w.manager, "delete", map[string]any{"roleId": seer})["needsReplacement"], "they can still choose another one")
+	w.does(w.owner, "save", map[string]any{"roleId": post, "name": "Post", "permissions": []string{see}})
+	componentAuth.UnregisterTeamRole("post")
+	componentAuth.RegisterTeamRole("post", "Post", parcels)
+	w.gives(w.manager, w.member, post) // it gives the same, so nothing moves
+	moves(w.refusesRole("role_moves_money", w.manager, "reset", map[string]any{"roleId": post}))
+	assert.Equal(t, []string{see, stamp}, w.holds(w.member))
+
+	// By the Owner's change it ends, which they are told before, and does not come back with
+	// what it needs.
+	told = w.asks(w.owner, "personRolesCheck", map[string]any{"userId": w.member, "roleIds": []string{packer}})
+	assert.Equal(t, []string{see, stamp}, each(told["loses"], "permission"))
+	assert.Equal(t, []string{stamp}, each(told["ends"], "permission"))
+	entries := len(w.entries(w.member))
+	did := w.gives(w.owner, w.member, packer)
+	assert.Equal(t, []string{stamp}, each(did["ends"], "permission"))
+	assert.Empty(t, w.ticks(w.member))
+	require.Len(t, w.entries(w.member), entries+1)
+	assert.Equal(t, map[string]any{"userId": w.member, "given": []any{}, "taken": []any{stamp}, "actorPlace": "owner"}, w.entries(w.member)[entries]["detail"])
+	w.gives(w.manager, w.member, seer)
+	assert.Equal(t, []string{see}, w.holds(w.member))
+	for _, change := range []struct {
+		does string
+		args map[string]any
+	}{{"save", other}, {"delete", gone}} {
+		w.does(w.owner, "save", with(other, "permissions", []string{see}))
+		w.saves(w.owner, w.member, []string{refund, stamp}, refund, stamp)
+		people := w.does(w.owner, change.does, change.args)["people"].([]any)
+		require.Len(t, people, 1)
+		assert.Equal(t, []string{refund, stamp}, each(people[0].(map[string]any)["ends"], "permission"), change.does)
+		assert.Empty(t, w.ticks(w.member), change.does)
+	}
+
+	// One that sleeps all the same is not woken by a Manager either.
+	w.gives(w.owner, w.other, packer)
+	w.exec(fmt.Sprintf(`insert("v1:rbac:tick", id=%q, payload={"userId": %q, "permission": %q, "givenBy": %q, "active": true})`,
+		componentAuth.TickRowID(w.other, stamp), w.other, stamp, w.owner))
+	w.refusesToGive("role_moves_money", w.manager, w.other, post, packer, w.makes(w.owner, "Looker", see))
+	assert.Contains(t, w.refuses("permission_owner_only", w.manager, w.other, see), "“Buy stamps”")
+	w.gives(w.owner, w.other, sameAs(w, see))
+	assert.Equal(t, []string{see, stamp}, w.holds(w.other))
+}
+
+// sameAs is a role that gives exactly this.
+func sameAs(w *tickWorld, permission string) string {
+	w.t.Helper()
+	for _, role := range w.asks(w.owner, "rolesList", nil)["roles"].([]any) {
+		if role := role.(map[string]any); slices.Equal([]string{permission}, each(role["permissions"], "permission")) {
+			return role["roleId"].(string)
+		}
+	}
+	require.Fail(w.t, "there is no such role")
+	return ""
+}
+
+// What a role has and no app here declares stays until somebody names it to take it out.
+func TestWhatNoAppDeclaresIsTakenOutByName(t *testing.T) {
+	w := newRoleWorld(t)
+	edit := map[string]any{"roleId": post, "name": "Post", "permissions": []string{see}}
+	has := func() []string { return each(w.theRole(post)["permissions"], "permission") }
+	assert.Equal(t, []any{"gone/pack"}, w.does(w.manager, "save", edit)["stayed"])
+	assert.Equal(t, []string{"gone/pack", see}, has())
+	assert.Empty(t, w.does(w.manager, "save", with(edit, "permissions", []string{"gone/pack", see}))["stayed"], "whoever says it knows of it")
+	assert.Empty(t, w.does(w.manager, "save", with(edit, "drop", []string{"gone/pack"}))["stayed"])
+	assert.Equal(t, []string{see}, has())
+	answer, err := w.ask(w.as(w.owner, nil), `roleSave(roleId: "shipped-post", name: "Post", permissions: ["letters/see"], drop: [1], revision: "any")`)
+	assert.True(t, err != nil || answer["ok"] == false)
 }
 
 func TestADeletedRoleIsReplacedWhereItIsTheOnlyOne(t *testing.T) {
@@ -696,6 +826,7 @@ func TestAChangeThatIsNoLongerWhatWasSeen(t *testing.T) {
 		w.does(w.manager, "save", map[string]any{"roleId": seer, "name": "Looker", "permissions": []string{see}})
 	})
 	again("roleSave", seen(), func() { w.saves(w.owner, w.member, []string{see, send}, see, send) })
+	again("roleSave", seen(), func() { w.makes(w.manager, "The same", send) })
 	again("roleSave", with(seen(), "permissions", []string{see}), func() {})
 	again("roleSave", save, func() {})
 	again("roleSave", map[string]any{"name": "New", "permissions": []string{see}, "revision": "of something else"}, func() {})
@@ -765,6 +896,40 @@ func TestARoleThatCannotBeSavedLeavesNothing(t *testing.T) {
 			assert.Equal(t, []string{seer}, w.rolesOf(w.member))
 		}
 	}
+	// Whichever of its rows cannot be stored, the ones before it are not either.
+	calls := map[string]func(*Integration) ([]memorynodes.MemoryNode, error){
+		"personRolesSet": func(n *Integration) ([]memorynodes.MemoryNode, error) {
+			return n.handlePersonRolesSet(signIn, give, 0)
+		},
+		"roleDelete": func(n *Integration) ([]memorynodes.MemoryNode, error) {
+			gone["revision"] = w.checks(w.owner, "delete", gone)["revision"]
+			return n.handleRoleDelete(signIn, gone, 0)
+		},
+	}
+	for _, name := range []string{"personRolesSet", "roleDelete"} {
+		call := calls[name]
+		if name == "roleDelete" {
+			w.gives(w.owner, w.member, seer)
+		}
+		give["revision"], before = w.revision(w.member), w.roleRows()
+		for fails := int32(1); ; fails++ {
+			require.Less(t, fails, int32(20))
+			hook := &failsAtRow{at: fails}
+			n := New(replicaThatFails(t, hook), nil)
+			componentAuth.SetStandingSource(w.eng)
+			_, err := call(n)
+			if hook.stored.Load() < fails {
+				require.NoError(t, err)
+				assert.Greater(t, fails, int32(3), "%s stores several rows", name)
+				assert.Greater(t, w.roleRows(), before)
+				break
+			}
+			require.ErrorContains(t, err, "try again", "%s, row %d", name, fails)
+			assert.Equal(t, before, w.roleRows(), "%s, row %d", name, fails)
+			assert.Equal(t, []string{seer}, w.rolesOf(w.member))
+		}
+	}
+	seer = w.makes(w.owner, "Seer", see)
 	hook := &failsOn{names: "v1:rbac:permissionSet"}
 	n := New(replicaThatFails(t, hook), nil)
 	componentAuth.SetStandingSource(w.eng)
@@ -774,11 +939,28 @@ func TestARoleThatCannotBeSavedLeavesNothing(t *testing.T) {
 	hook.armed.Store(false)
 }
 
+// failsAtRow fails the row of this number that is stored.
+type failsAtRow struct {
+	at     int32
+	stored atomic.Int32
+}
+
+func (f *failsAtRow) BeforeQuery(ctx context.Context, q *bun.QueryEvent) context.Context {
+	if strings.HasPrefix(q.Query, `INSERT INTO "MemoryNodes"`) && f.stored.Add(1) == f.at {
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		return gone
+	}
+	return ctx
+}
+
+func (*failsAtRow) AfterQuery(context.Context, *bun.QueryEvent) {}
+
 func TestWithoutPlacesThereAreNoRoles(t *testing.T) {
 	w := newRoleWorld(t)
 	t.Cleanup(componentAuth.SetPlacesDecide(false))
 	for name, args := range map[string]map[string]any{
-		"rolesList": nil, "roleCheck": {"change": "reset", "roleId": post}, "roleSave": {"name": "A", "permissions": []string{see}},
+		"rolesList": nil, "personRolesCheck": {"userId": w.member, "roleIds": []string{post}}, "roleCheck": {"change": "reset", "roleId": post}, "roleSave": {"name": "A", "permissions": []string{see}},
 		"roleReset": {"roleId": post, "revision": "any"}, "roleDelete": {"roleId": post, "revision": "any"},
 		"personRolesSet": {"userId": w.member, "roleIds": []string{post}, "revision": "any"},
 	} {
@@ -789,7 +971,7 @@ func TestWithoutPlacesThereAreNoRoles(t *testing.T) {
 	}
 	_, err := w.eng.ChangeRoles(context.Background(), w.owner, memql.RoleChange{Does: memql.RoleSaved, Name: "A", Permissions: []string{see}})
 	require.ErrorIs(t, err, memql.ErrNoPermissionsHere)
-	_, _, err = w.eng.GiveRoles(context.Background(), w.owner, w.member, []string{post}, "")
+	_, err = w.eng.GiveRoles(context.Background(), w.owner, w.member, []string{post}, "")
 	require.ErrorIs(t, err, memql.ErrNoPermissionsHere)
 	assert.Zero(t, w.roleRows())
 }

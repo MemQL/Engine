@@ -19,7 +19,7 @@ import (
 // TeamRole is a role as it counts now.
 type TeamRole struct {
 	auth.TeamRole
-	Shipped bool // it comes with this program
+	Shipped bool // it comes with the program, this version of it or another
 	Edited  bool // and what is stored counts in place of what comes with the program
 }
 
@@ -46,7 +46,7 @@ func teamRolesIn(rows []memorynodes.MemoryNode) (map[string]TeamRole, error) {
 			continue
 		}
 		id := bareIdOf(conceptTeamRole, row.ID)
-		shipped := roles[id].Shipped
+		shipped := auth.ShippedRole(id)
 		roles[id] = TeamRole{
 			TeamRole: auth.TeamRole{ID: id, Name: stored.Name, Permissions: auth.SortedPermissions(stored.Permissions)},
 			Shipped:  shipped, Edited: shipped,

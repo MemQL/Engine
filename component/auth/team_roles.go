@@ -29,6 +29,10 @@ type TeamRole struct {
 // shippedRoleID begins the id of every role that comes with a program, and of no other.
 const shippedRoleID = "shipped-"
 
+// ShippedRole reports whether a role comes with the program, by its bare id. This version of the
+// program may not have it: another node can run another one.
+func ShippedRole(id string) bool { return strings.HasPrefix(id, shippedRoleID) }
+
 var (
 	teamRolesMu  sync.RWMutex
 	teamRoles    = map[string]TeamRole{}

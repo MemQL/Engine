@@ -719,7 +719,7 @@ func PermissionsOfferedBuild(args PermissionsOfferedArgs) string {
 	return b.String()
 }
 
-// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, roles: [{roleId, name}], rolesRevision, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. rolesRevision goes with personRolesSet. The outer mayChange and message say the same of the person as a whole.
+// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, roles: [{roleId, name}], unknownRoles, rolesRevision, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. unknownRoles come with another version of the program and give nothing here. rolesRevision goes with personRolesSet. The outer mayChange and message say the same of the person as a whole.
 type PersonPermissionsArgs struct {
 	// The v1:identity:user to answer for, in either spelling.
 	UserId string
@@ -768,13 +768,41 @@ func PersonPermissionsSetBuild(args PersonPermissionsSetArgs) string {
 	return b.String()
 }
 
-// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. The log gets person_roles_changed with the roles given and taken and what was gained and lost. Returns {ok, code, message, about, userId, roles, rolesRevision}, with the revision for the next change.
+// PersonRolesCheck -- What personRolesSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, roles: [{roleId, name}], kept, gains, loses, ends, rolesRevision}: what the person gains and loses by it, and in ends the money that was ticked for them and ends for good, because what it needs goes. A change that would be refused answers ok false as the save does.
+type PersonRolesCheckArgs struct {
+	// The v1:identity:user whose roles these would be, in either spelling.
+	UserId string
+	// Every role the person would have.
+	RoleIds []string
+}
+
+// PersonRolesCheck calls the engine builtin personRolesCheck.
+func (qc *QueryClient) PersonRolesCheck(ctx context.Context, args PersonRolesCheckArgs) (*Result, error) {
+	call := PersonRolesCheckBuild(args)
+	return qc.executeNamed(ctx, "personRolesCheck", call)
+}
+
+func PersonRolesCheckBuild(args PersonRolesCheckArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personRolesCheck(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	if b.Len() > 25 {
+		b.WriteString(", ")
+	}
+	b.WriteString("roleIds: ")
+	b.WriteString(renderMemQLValue(args.RoleIds))
+	b.WriteString(")")
+	return b.String()
+}
+
+// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), a Manager's change that turns money on or off for the person (role_moves_money), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. The log gets person_roles_changed with the roles given and taken and what was gained and lost. A role that comes with another version of the program stays too, and kept names it. Returns what personRolesCheck returns, with the revision for the next change.
 type PersonRolesSetArgs struct {
 	// The v1:identity:user whose roles these are, in either spelling.
 	UserId string
 	// Every role the person is to have. At least one.
 	RoleIds []string
-	// rolesRevision from personPermissions.
+	// rolesRevision from personRolesCheck, or from personPermissions.
 	Revision string
 }
 
@@ -826,7 +854,7 @@ func RevokeUserSessionBuild(args RevokeUserSessionArgs) string {
 	return b.String()
 }
 
-// RoleCheck -- What a change of a role would do, without doing it. Returns {ok, code, message, about, role, sameAs, people: [{userId, name, gains, loses}], onlyThisRole: [{userId, name}], invitations, needsReplacement, revision}. role is the role as it would be, with what its permissions need, or the one to be deleted. sameAs are the roles with exactly the same permissions, which message names; that stops nobody. people is who gains or loses something that they hold, counting their other roles. For a deletion, onlyThisRole is who has no other role, and needsReplacement whether another one has to be chosen for them or for an open invitation; ask again with it. invitations is how many open ones bring the role. revision goes with the save. A change that would be refused answers ok false as the save does.
+// RoleCheck -- What a change of a role would do, without doing it. Returns {ok, code, message, about, role, sameAs, stayed, people: [{userId, name, gains, loses, ends}], onlyThisRole: [{userId, name}], invitations, needsReplacement, revision}. role is the role as it would be, with what its permissions need, or the one to be deleted. sameAs are the roles with exactly the same permissions, which message names; that stops nobody. people is who gains or loses something that they hold, counting their other roles; ends is the money among it, which was ticked for them and ends for good, because what it needs goes. stayed is what no app here declares and the save did not name: name it in drop to take it out. For a deletion, onlyThisRole is who has no other role, and needsReplacement whether another one has to be chosen for them or for an open invitation; ask again with it. invitations is how many open ones bring the role. revision goes with the save. While the nodes of an instance run versions of the program with different roles, a save can ask to look again although nobody changed anything; it passes when all run the same. A change that would be refused answers ok false as the save does.
 type RoleCheckArgs struct {
 	// What is to be done: roleSave, roleReset or roleDelete.
 	// Enum: save | reset | delete
@@ -837,6 +865,8 @@ type RoleCheckArgs struct {
 	Name string
 	// For save, as roleSave takes them.
 	Permissions []string
+	// For save, as roleSave takes it.
+	Drop []string
 	// For delete, as roleDelete takes it.
 	ReplacementRoleId string
 }
@@ -872,6 +902,13 @@ func RoleCheckBuild(args RoleCheckArgs) string {
 		}
 		b.WriteString("permissions: ")
 		b.WriteString(renderMemQLValue(args.Permissions))
+	}
+	if args.Drop != nil {
+		if b.Len() > 18 {
+			b.WriteString(", ")
+		}
+		b.WriteString("drop: ")
+		b.WriteString(renderMemQLValue(args.Drop))
 	}
 	if args.ReplacementRoleId != "" {
 		if b.Len() > 18 {
@@ -965,7 +1002,7 @@ func RoleDeactivateBuild(args RoleDeactivateArgs) string {
 	return b.String()
 }
 
-// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped). The log gets team_role_deleted, and person_roles_changed for each person who had it. Returns what roleCheck returns, without the revision.
+// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped), and a Manager's deletion does not turn money on or off for anybody (role_moves_money). The log gets team_role_deleted, and person_roles_changed for each person who had it. Returns what roleCheck returns, without the revision.
 type RoleDeleteArgs struct {
 	// The role to delete.
 	RoleId string
@@ -1002,7 +1039,7 @@ func RoleDeleteBuild(args RoleDeleteArgs) string {
 	return b.String()
 }
 
-// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), and where another role has the original name by now (role_name_taken). The log gets team_role_reset. Returns what roleCheck returns, without the revision.
+// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), while this version of the program does not have the original (role_original_away), for a Manager where it turns money on or off for somebody (role_moves_money), and where another role has the original name by now (role_name_taken). The log gets team_role_reset. Returns what roleCheck returns, without the revision.
 type RoleResetArgs struct {
 	// The role to put back.
 	RoleId string
@@ -1030,7 +1067,7 @@ func RoleResetBuild(args RoleResetArgs) string {
 	return b.String()
 }
 
-// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken) or that is Owner or Manager (role_name_place), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), and a role that is not there (role_unknown). What the role has and no app declares stays. Exactly the permissions of another role are saved, and sameAs and message name it. The log gets team_role_created or team_role_changed with who gained and lost what. Returns what roleCheck returns, without the revision.
+// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken) or that is Owner or Manager (role_name_place), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), a Manager's change that turns money on or off for somebody (role_moves_money, with people), and a role that is not there (role_unknown). What the role has and no app declares stays, unless drop names it, and stayed says so. Exactly the permissions of another role are saved, and sameAs and message name it. The log gets team_role_created or team_role_changed with who gained and lost what. Returns what roleCheck returns, without the revision.
 type RoleSaveArgs struct {
 	// The role to change. Absent: a new one is made.
 	RoleId string
@@ -1038,6 +1075,8 @@ type RoleSaveArgs struct {
 	Name string
 	// Every permission that it is to give, as `campaigns/send`. At least one.
 	Permissions []string
+	// What no app here declares and the role is to lose. What an app declares is left out of permissions instead.
+	Drop []string
 	// From roleCheck with the same arguments. A new role does without it.
 	Revision string
 }
@@ -1065,6 +1104,13 @@ func RoleSaveBuild(args RoleSaveArgs) string {
 	}
 	b.WriteString("permissions: ")
 	b.WriteString(renderMemQLValue(args.Permissions))
+	if args.Drop != nil {
+		if b.Len() > 17 {
+			b.WriteString(", ")
+		}
+		b.WriteString("drop: ")
+		b.WriteString(renderMemQLValue(args.Drop))
+	}
 	if args.Revision != "" {
 		if b.Len() > 17 {
 			b.WriteString(", ")
@@ -1143,7 +1189,7 @@ func RoleUpdateBuild(args RoleUpdateArgs) string {
 	return b.String()
 }
 
-// RolesList -- Every role that there is, for the Owner and Managers: {ok, mayChange, message, roles: [{roleId, name, shipped, edited, permissions: [{permission, app, says, gives}], people: [{userId, name, suspended}], sameAs: [{roleId, name}]}]}, by name. A shipped role comes with the program: it can be changed, which is edited, and put back, and never deleted. A permission with gives false gives nothing: its app is not there, or does not leave it to a role any more. sameAs are the roles with exactly the same permissions. A member learns the names of their own roles from myPermissions.
+// RolesList -- Every role that there is, for the Owner and Managers: {ok, mayChange, message, roles: [{roleId, name, shipped, edited, permissions: [{permission, app, says, gives}], people: [{userId, name, suspended}], sameAs: [{roleId, name}]}], withoutRole: [{userId, name, suspended}]}, by name. A shipped role comes with the program: it can be changed, which is edited, and put back, and never deleted. A permission with gives false gives nothing: its app is not there, or does not leave it to a role any more. sameAs are the roles with exactly the same permissions. withoutRole are the members who have no role that counts here, as after a role that came with an app went with it: give them one. A member learns the names of their own roles from myPermissions.
 type RolesListArgs struct {
 }
 
