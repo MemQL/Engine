@@ -166,6 +166,27 @@ func TestNobodyIsErasedWithoutAnAnswerForEveryKind(t *testing.T) {
 	require.Empty(t, storedVersionOf(t, e, "v1:platform:siteAccess", "old")["email"])
 }
 
+// A name of before that a program declares now is asked about like any other: the list is for
+// what nothing declares.
+func TestAKindOfBeforeThatIsDeclaredNeedsAnAnswer(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	ctx := context.Background()
+	const kind = "v1:platform:siteAccess"
+	seedAuthorityFixture(t, e, kind, "now", map[string]any{"email": theirAddress})
+	registry := memorynodes.DefaultRegistry().(*memorynodes.MemoryRegistry)
+	registry.MergeAll(map[string]*memorynodes.Concept{kind: {Name: kind}})
+	t.Cleanup(func() { registry.Remove(kind) })
+	erased, err := e.EraseWhoeverIsDue(ctx)
+	require.ErrorContains(t, err, kind)
+	require.Zero(t, erased)
+	RegisterErasing("sites", ErasingAnswer{Kinds: []string{kind}})
+	t.Cleanup(func() { UnregisterErasing("sites") })
+	erased, err = e.EraseWhoeverIsDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+	require.Equal(t, theirAddress, storedVersionOf(t, e, kind, "now")["email"], "what becomes of it is the app's to say")
+}
+
 // Whoever is marked and is active again by whatever way is left alone.
 func TestWhoeverIsActiveIsNotErasedAfterTheMark(t *testing.T) {
 	e, _, _ := somebodyToErase(t)

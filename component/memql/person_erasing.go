@@ -130,10 +130,25 @@ var whatBecomes = map[string]afterErasing{
 //	SELECT concept, count(*), max("createdAt") FROM "MemoryNodes" GROUP BY 1 ORDER BY 1;
 //	SELECT concept, count(*), max("createdAt") FROM "SecretMemoryNodes" GROUP BY 1 ORDER BY 1;
 //
-// A kind that is not in whatBecomes and not an app's belongs here.
+// A kind that is not in whatBecomes and not an app's belongs here. One that a program declares
+// after all, or an app answers for, is asked about like any other (undeclaredKinds).
 var kindsOfBefore = []string{
 	"v1:cluster:deployment", "v1:platform:accountFrontDoor", "v1:platform:siteAccess", "v1:platform:siteAccessCode",
 	"v1:platform:siteAccessSession", "v1:platform:sitePreviewGrant", "system.migration",
+}
+
+// undeclaredKinds is those of kindsOfBefore that nothing on this node declares or answers for.
+func undeclaredKinds() []string {
+	answers := erasingAnswers()
+	return slices.DeleteFunc(slices.Clone(kindsOfBefore), func(kind string) bool {
+		for _, answer := range answers {
+			if slices.Contains(answer.Kinds, kind) {
+				return true
+			}
+		}
+		_, err := memorynodes.DefaultRegistry().Get(kind)
+		return err == nil
+	})
 }
 
 // whatBecomesOfTables has every other table of the Engine.
@@ -195,7 +210,7 @@ var erases = map[string]ErasingAnswer{} // under goesOnMu
 // Call it before the node starts, on every kind of node.
 func RegisterErasing(app string, answer ErasingAnswer) {
 	for _, kind := range answer.Kinds {
-		if !namesAnAppConcept(kind) {
+		if !namesAnAppConcept(kind) && !slices.Contains(kindsOfBefore, kind) {
 			panic(fmt.Sprintf("memql.RegisterErasing: %q must name an app concept", kind))
 		}
 	}
@@ -302,7 +317,7 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 
 // unansweredKinds says what is stored that nobody would erase, or nil.
 func unansweredKinds(ctx context.Context, db bun.IDB) (not, err error) {
-	answered := personalKinds()
+	answered := append(personalKinds(), undeclaredKinds()...)
 	for _, answer := range erasingAnswers() {
 		answered = append(answered, answer.Kinds...)
 	}
@@ -312,7 +327,7 @@ func unansweredKinds(ctx context.Context, db bun.IDB) (not, err error) {
 	}
 	stored = slices.DeleteFunc(stored, func(concept string) bool {
 		_, ours := whatBecomes[concept]
-		return ours || slices.Contains(kindsOfBefore, concept) || slices.Contains(answered, concept)
+		return ours || slices.Contains(answered, concept)
 	})
 	if len(stored) > 0 {
 		not = fmt.Errorf("no app on this node says what becomes of %s (memql.RegisterErasing)", strings.Join(stored, ", "))
@@ -587,7 +602,7 @@ func (x *erasing) askTheApps(ctx context.Context) error {
 // eraseTheAddress takes it out of every row of the Engine's kinds that stays, in each version, but
 // for what a setting says now. Somebody else may have had it before them.
 func (x *erasing) eraseTheAddress(ctx context.Context) error {
-	kinds := append(slices.Sorted(maps.Keys(whatBecomes)), kindsOfBefore...)
+	kinds := append(slices.Sorted(maps.Keys(whatBecomes)), undeclaredKinds()...)
 	// An entry about them has their address also where it is somebody else's by now.
 	for field, id := range map[string]string{"actorEmail": "actorUserId", "targetEmail": "targetId"} {
 		if _, err := x.tx.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, ARRAY[?], '""') WHERE concept IN (?) AND payload->>? IN (?) AND payload->>? <> ''`,

@@ -29,7 +29,8 @@ import (
 //     that long, and whoever was to be brought back in that time could not be. All nodes wait
 //     then, until the Owner says that it goes on. So they do for a clock that went ahead by as
 //     much. The hour is for what this node or another has written since. An instance where
-//     nobody did anything for a day waits as well.
+//     nobody did anything for a day waits as well when it is started anew: that is on the safe
+//     side, and only peopleRemoved tells the Owner.
 //   - The day of a removal is not before what was stored of the person before it, and not in
 //     the future.
 //
