@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,9 +28,48 @@ func (e *MemQLEngine) SeparateOwnership(ctx context.Context, record func(context
 }
 
 // UndoSeparateOwnership makes the two roles one again and leaves the
-// organization's row as SeparateOwnership found it. record is as there.
+// organization's row as SeparateOwnership found it. record is as there. Where they are one
+// and the page was opened by OpenOwnershipPage, it closes that.
 func (e *MemQLEngine) UndoSeparateOwnership(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
-	return e.installOwnership(ctx, "ownership_undo", record)
+	err := e.installOwnership(ctx, "ownership_undo", record)
+	if errors.Is(err, errRolesTogether) {
+		if closed := e.installOwnershipPage(ctx, "ownership_close", record); !errors.Is(closed, errPageNotOpen) {
+			return closed
+		}
+	}
+	return err
+}
+
+var (
+	errRolesApart    = errors.New("the two owner roles are separate")
+	errRolesTogether = errors.New("the two owner roles are not separate")
+	errPageNotOpen   = errors.New("the ownership page is not open")
+)
+
+// takeOwnershipRows deletes the settings of the ownership page, those from where places decide and
+// those from where roles do, and answers whether there were any. While an invitation is open in
+// either it is an error.
+func takeOwnershipRows(ctx context.Context, tx bun.Tx) (found bool, err error) {
+	rows, err := tx.QueryContext(ctx, "DELETE FROM identity_ownership WHERE account_id IN ('self','instance') RETURNING state")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return false, err
+		}
+		var state ownerSettings
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return false, err
+		}
+		if state.Pending.Scope != "" && time.Now().Before(state.Pending.Expires) {
+			return false, errors.New("an owner invitation is open: cancel it first")
+		}
+		found = true
+	}
+	return found, rows.Err()
 }
 
 func (e *MemQLEngine) installOwnership(ctx context.Context, action string, record func(context.Context, *sql.Tx) error) error {
@@ -48,7 +88,7 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		case separate && s.rolesAreApart():
 			return errors.New("the two owner roles are already separate")
 		case !separate && !s.rolesAreApart():
-			return errors.New("the two owner roles are not separate")
+			return errRolesTogether
 		case owner == "":
 			return errors.New("there has to be exactly one active Instance Owner")
 		case s.namedOwner() != owner:
@@ -72,18 +112,14 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 				roles[user] = as.role(user)
 			}
 			account["separateOwnership"] = true
-			_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self','{}')")
+			// An invitation to everything is over once the roles are apart.
+			_, err = tx.ExecContext(ctx, "UPDATE identity_ownership SET state=state-'Pending' WHERE account_id='instance'")
+			if err == nil {
+				_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self','{}')")
+			}
 		} else {
-			var state ownerSettings
-			var raw []byte
-			if err := tx.QueryRowContext(ctx, "DELETE FROM identity_ownership WHERE account_id='self' RETURNING state").Scan(&raw); err != nil {
+			if _, err := takeOwnershipRows(ctx, tx); err != nil {
 				return err
-			}
-			if err := json.Unmarshal(raw, &state); err != nil {
-				return err
-			}
-			if state.Pending.Scope != "" && time.Now().Before(state.Pending.Expires) {
-				return errors.New("an owner invitation is open: cancel it first")
 			}
 			if s.managesWithoutInstanceRole() {
 				return errors.New("somebody is an Admin or Developer of the organization and not of the instance: make them Member or Viewer first")
@@ -167,12 +203,10 @@ func (e *MemQLEngine) OpenOwnershipPage(ctx context.Context, record func(context
 func (e *MemQLEngine) CloseOwnershipPage(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
 	err := e.installOwnershipPage(ctx, "ownership_close", record)
 	if errors.Is(err, errRolesApart) {
-		return e.UndoSeparateOwnership(ctx, record)
+		return e.installOwnership(ctx, "ownership_undo", record)
 	}
 	return err
 }
-
-var errRolesApart = errors.New("the two owner roles are separate")
 
 func (e *MemQLEngine) installOwnershipPage(ctx context.Context, action string, record func(context.Context, *sql.Tx) error) error {
 	open := action == "ownership_open"
@@ -192,37 +226,20 @@ func (e *MemQLEngine) installOwnershipPage(ctx context.Context, action string, r
 		if owner == "" {
 			return errors.New("there has to be exactly one active Owner")
 		}
-		var raw []byte
-		err = tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=? FOR UPDATE", s.ownershipRow()).Scan(&raw)
-		isOpen := err == nil
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
 		if open {
-			if isOpen {
-				return errors.New("the ownership page is already open")
-			}
 			state, err := json.Marshal(ownerSettings{Revision: id.NewShortId()})
 			if err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES (?,?::jsonb)", s.ownershipRow(), string(state)); err != nil {
+			added, err := tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES (?,?::jsonb) ON CONFLICT DO NOTHING", s.ownershipRow(), string(state))
+			if err != nil {
 				return err
 			}
-		} else {
-			if !isOpen {
-				return errors.New("the ownership page is not open")
+			if n, err := added.RowsAffected(); err != nil || n == 0 {
+				return cmp.Or(err, errors.New("the ownership page is already open"))
 			}
-			var state ownerSettings
-			if err := json.Unmarshal(raw, &state); err != nil {
-				return err
-			}
-			if state.Pending.Scope != "" && time.Now().Before(state.Pending.Expires) {
-				return errors.New("an owner invitation is open: cancel it first")
-			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM identity_ownership WHERE account_id=?", s.ownershipRow()); err != nil {
-				return err
-			}
+		} else if was, err := takeOwnershipRows(ctx, tx); err != nil || !was {
+			return cmp.Or(err, errPageNotOpen)
 		}
 		ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{}, "ownership")
 		w.by = "installer"

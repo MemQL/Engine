@@ -382,6 +382,65 @@ func TestClosingTheOwnershipPageOfSeparateRoles(t *testing.T) {
 	require.Zero(t, settings)
 }
 
+// The way back takes what both ways of deciding have stored of the page, and waits for an
+// invitation in either.
+func TestTheWayBackTakesBothPages(t *testing.T) {
+	const page, one = "not open", "not separate"
+	for name, places := range map[string]bool{"where places decide": true, "where roles decide": false} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := claimedInstance(t)
+			ctx := context.Background()
+			undo, nothing := e.UndoSeparateOwnership, one
+			if places {
+				undo, nothing = e.CloseOwnershipPage, page
+			}
+			openIn := func(row, until string) {
+				t.Helper()
+				_, err := e.database().ExecContext(ctx, `UPDATE identity_ownership SET state = state || jsonb_build_object('Pending', jsonb_build_object('Scope', 'instance', 'Expires', ?::text)) WHERE account_id = ?`, until, row)
+				require.NoError(t, err)
+			}
+			for _, apart := range []bool{false, true} {
+				back := auth.SetPlacesDecide(true)
+				require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord))
+				back()
+				rows := []string{"instance"}
+				if apart {
+					require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+					rows = append(rows, "self")
+				}
+				back = auth.SetPlacesDecide(places)
+				for _, row := range rows {
+					openIn(row, "2099-01-01T00:00:00Z")
+					versions, settings := installerLeaves(t, e)
+					require.ErrorContains(t, undo(ctx, nothingToRecord), "cancel it first", row)
+					versionsAfter, settingsAfter := installerLeaves(t, e)
+					require.Equal(t, []any{versions, settings}, []any{versionsAfter, settingsAfter})
+					openIn(row, "2020-01-01T00:00:00Z")
+				}
+				require.NoError(t, undo(ctx, nothingToRecord))
+				_, settings := installerLeaves(t, e)
+				require.Zero(t, settings)
+				require.Nil(t, storedVersionOf(t, e, conceptAccount, "self")["separateOwnership"])
+				require.ErrorContains(t, undo(ctx, nothingToRecord), nothing)
+				back()
+			}
+		})
+	}
+}
+
+// Once the roles are apart nobody can cancel an invitation to everything, so it is over.
+func TestSeparatingTheRolesEndsAnInvitationToEverything(t *testing.T) {
+	e, _ := claimedInstance(t)
+	ctx := context.Background()
+	back := auth.SetPlacesDecide(true)
+	require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord))
+	_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof"})
+	require.NoError(t, err)
+	back()
+	require.NoError(t, e.SeparateOwnership(ctx, nothingToRecord))
+	require.NoError(t, e.UndoSeparateOwnership(ctx, nothingToRecord))
+}
+
 // Whom the organization names beside the Owner is written to as no owner.
 func TestOnlyTheOwnerHearsOfARecoveryKey(t *testing.T) {
 	e, _ := claimedInstance(t)

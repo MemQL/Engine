@@ -307,7 +307,8 @@ request reaches it. Other nodes follow within a minute.
 With `MEMQL_PLACES=off` the command gives the one owner both roles, separately.
 Give it the setting that the nodes have. An instance that was set up, or whose
 page was opened, where places decide needs the command again with that setting,
-before anybody hands one role on.
+before anybody hands one role on. An invitation that is still open from there ends
+with it.
 Whoever opened the organization by their instance role keeps that role in it,
 recorded as the owner's approval. Everybody else in it has the role there that
 their instance role names, and a Viewer's if theirs is one that was made on the
@@ -321,8 +322,8 @@ Identity does not start and says what to do. The replicas already running
 keep serving.
 
 `owner-roles undo` closes the page, and makes two roles that are separate one
-again, which an earlier version needs. A page that was opened where places
-decide is closed there too:
+again, which an earlier version needs. It does both whatever `MEMQL_PLACES` was
+when the page was opened, and `separate` opens it again afterwards:
 
 1. Unset the setting on Sites, then on Identity, and wait for every replica.
    An undone claim with the setting on would shut everybody out. In the same

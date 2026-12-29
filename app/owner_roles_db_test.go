@@ -3,17 +3,21 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 // nodesShellOrigin is the origin of the shell in these tests, where an owner
@@ -212,4 +216,82 @@ func anOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
 	})
 	run = separate()
 	require.Equal(t, 0, run.code, run.output)
+}
+
+// THE COMMAND LEAVES NO DEAD END, whatever MEMQL_PLACES was at each run of it: after every order of
+// the four commands the page can be opened and closed, with either setting.
+func TestTheOwnershipPageOpensAndClosesAfterEveryOrder(t *testing.T) {
+	keepProcessState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	olderInstance(t, ctx)
+	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(os.Getenv("MEMQL_DATABASE_DSN"))))
+	defer func() { require.NoError(t, db.Close()) }()
+	run := func(places, act string) programRun {
+		t.Helper()
+		t.Setenv(auth.PlacesEnv, places)
+		return runNodeProgram(ctx, "owner-roles", act)
+	}
+	done := func(places, act, after string) {
+		t.Helper()
+		got := run(places, act)
+		require.Equal(t, 0, got.code, "MEMQL_PLACES=%s %s, after %s: %s", places, act, after, got.output)
+	}
+	// stored is what the command has left: whether the claim names its address, which rows the
+	// page has, and whether the two roles are apart.
+	stored := func() (is string) {
+		t.Helper()
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT concat_ws(' ',
+			(SELECT 'named' FROM identity_bootstrap_enrollment WHERE reserved AND payload->>'FirstOwnerOrigin' IS NOT NULL),
+			(SELECT string_agg(account_id, ' ' ORDER BY account_id) FROM identity_ownership),
+			(SELECT 'apart' FROM (SELECT payload FROM "MemoryNodes" WHERE concept = 'v1:accounts:account' AND id LIKE '%:self' ORDER BY "createdAt" DESC LIMIT 1) a
+				WHERE payload->>'separateOwnership' = 'true'))`).Scan(&is))
+		return is
+	}
+	opensAndCloses := func(after string) {
+		t.Helper()
+		for _, places := range []string{"on", "off"} {
+			if is := stored(); is != "" {
+				require.Contains(t, is, "named", "after %s", after)
+				done(places, "undo", after)
+			}
+			require.Empty(t, stored(), "after %s", after)
+			done(places, "separate", after)
+			require.Contains(t, stored(), "named", "after %s", after)
+			done(places, "undo", after)
+			require.Empty(t, stored(), "after %s", after)
+		}
+	}
+
+	// Opened where places decide, then separated and undone where roles do.
+	for _, step := range [][2]string{{"on", "separate"}, {"off", "separate"}, {"off", "undo"}, {"on", "separate"}, {"on", "undo"}} {
+		done(step[0], step[1], "the one before")
+	}
+
+	// What a command does goes by what is stored, so each is run once from everything that the
+	// others can leave.
+	type step struct{ places, act string }
+	four := []step{{"on", "separate"}, {"off", "separate"}, {"on", "undo"}, {"off", "undo"}}
+	seen := map[string]bool{}
+	var orders func(before []step)
+	orders = func(before []step) {
+		for _, next := range four {
+			for _, one := range before {
+				run(one.places, one.act)
+			}
+			run(next.places, next.act)
+			path, is := append(slices.Clone(before), next), stored()
+			require.Equal(t, next.act == "undo", is == "", "after %v: %s", path, is)
+			if seen[is] {
+				run("on", "undo")
+				require.Empty(t, stored(), "after %v", path)
+				continue
+			}
+			seen[is] = true
+			opensAndCloses(fmt.Sprint(path))
+			orders(path)
+		}
+	}
+	orders(nil)
+	require.Len(t, seen, 4, "%v", seen)
 }
