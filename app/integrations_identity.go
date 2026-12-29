@@ -399,6 +399,9 @@ func (a *App) integrationsIdentity() {
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
 	go a.removesWhoeverIsDue(context.Background())
+	if err := a.engine.BeginErasing(context.Background()); err != nil {
+		a.Logger.Warn("identity: whether erasing has to wait is not known yet; the first pass asks again", "error", err, "component", identity.ComponentName)
+	}
 	go a.erasesWhoeverIsDue(context.Background(), time.Hour)
 	go a.sweepApprovalLinks(context.Background(), store)
 	if send := magiclink.InvitationLetters(cfg, signIn, invite); send != nil {
@@ -500,7 +503,7 @@ func (a *App) erasesWhoeverIsDue(ctx context.Context, every time.Duration) {
 		}
 		erased, err := a.engine.EraseWhoeverIsDue(ctx)
 		if err != nil {
-			a.Logger.Warn("identity: somebody who was removed is not erased yet; it is tried again", "error", err, "component", identity.ComponentName)
+			a.Logger.Warn("identity: somebody who was removed is not erased; it is tried again", "error", err, "component", identity.ComponentName)
 		}
 		if erased > 0 {
 			a.Logger.Info("identity: people who were removed are erased but for the name", "erased", erased, "component", identity.ComponentName)

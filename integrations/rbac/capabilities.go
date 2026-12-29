@@ -298,6 +298,14 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handlePeopleRemoved,
 		},
 		{
+			Name:        "erasingGoOn",
+			Description: "Let the data of people who were removed be erased again, after it waited for the Owner.",
+			Handler:     i.handleErasingGoOn,
+			ArgsSchema: map[string]string{
+				"since": "string (required) - erasing.since from peopleRemoved",
+			},
+		},
+		{
 			Name:        "personBringBack",
 			Description: "Bring somebody back who was taken off the team, as a member with these roles.",
 			Handler:     i.handlePersonBringBack,

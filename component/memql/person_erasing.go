@@ -32,7 +32,7 @@ import (
 //
 // WHO IS DUE carries the day of a removal, and nobody else is: whoever was taken out before
 // such a day was kept has none. The day has to be past by the clock of the database and by the
-// node's own, so that one clock that jumps erases nobody. It is judged again under the lock of
+// node's own, and the clocks and the log have to be believed (erasing_waits.go). It is judged again under the lock of
 // all authority, and the Owner, a Manager, whoever has a place and whoever belongs to a
 // client's account are left alone.
 //
@@ -137,6 +137,7 @@ var whatBecomesOfTables = map[string]afterErasing{
 	"identity_first_owner":          {why: "whoever set the instance up"},
 	"identity_ownership":            {why: "who was asked to take the instance over"},
 	"identity_webauthn_challenges":  {why: "a touch that is waited for, for some minutes"},
+	"erasing_waits":                 {why: "that erasing waited; who let it go on stays, by the id"},
 	"identity_email_transfers":      {why: "names nobody"},
 	"instance_hostnames":            {why: "names nobody"},
 	"automation_execution_claims":   {why: "names nobody"},
@@ -209,9 +210,14 @@ func (e *MemQLEngine) EraseWhoeverIsDue(caller context.Context) (erased int, err
 	if err != nil || !on || !auth.PlacesDecide() {
 		return 0, err
 	}
-	due, err := e.dueByTheDatabase(caller, removalDay, RemovedDataStays)
-	if err != nil {
-		return 0, err
+	clock := e.clockHolds(caller)
+	err = e.removedInTheFuture(caller)
+	due, unread := e.dueByTheDatabase(caller, removalDay, RemovedDataStays)
+	if unread != nil || len(due) == 0 {
+		return 0, errors.Join(err, unread)
+	}
+	if clock != nil {
+		return 0, errors.Join(err, clock)
 	}
 	for _, person := range due {
 		did, one := e.erase(caller, person)
@@ -242,6 +248,17 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 		}
 		may, err := e.mayBeErased(ctx, tx, team, s, person)
 		if err != nil || !may {
+			return nil, nil, err
+		}
+		waits, err := e.ErasingWaits(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if waits != nil {
+			not = fmt.Errorf("it waits for the Owner since %s: %s", waits.Since.UTC().Format(time.RFC3339), waits.Why)
+			return nil, nil, nil
+		}
+		if not, err = dayHolds(ctx, tx, person, accountRowPayload(s.users[person])["removedAt"]); not != nil || err != nil {
 			return nil, nil, err
 		}
 		if not, err = nobodyAnswersFor(ctx, tx, person); not != nil || err != nil {

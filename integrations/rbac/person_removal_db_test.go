@@ -65,6 +65,7 @@ func TestAPageRemovesSomebodyAndBringsThemBack(t *testing.T) {
 	people := list["people"].([]any)
 	require.Len(t, people, 1)
 	is := people[0].(map[string]any)
+	require.Equal(t, []any{map[string]any{"waits": false, "since": "", "why": ""}, false}, []any{list["erasing"], is["beingErased"]})
 	require.Equal(t, []any{w.member, "member", false, check["roles"], check["permissions"]}, []any{is["userId"], is["place"], is["left"], is["roles"], is["permissions"]})
 	require.NotEmpty(t, is["address"])
 	require.NotEmpty(t, is["erasedAt"])
@@ -107,4 +108,23 @@ func TestAPageSaysWhoStaysAfterAManager(t *testing.T) {
 	is, err := w.eng.PersonsTicks(t.Context(), w.member)
 	require.NoError(t, err)
 	require.Equal(t, memql.TickedPerson{ID: w.member, Name: is.Name, Known: true, BroughtIn: w.manager}, is)
+}
+
+// Erasing waits, and the Owner lets it go on with what the page showed.
+func TestAPageShowsThatErasingWaits(t *testing.T) {
+	w := newOrganization(t)
+	_, err := accessEngineState.db.ExecContext(t.Context(), `INSERT INTO erasing_waits (since, why) VALUES (now(), 'Why.')`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := accessEngineState.db.ExecContext(context.Background(), `DELETE FROM erasing_waits`)
+		require.NoError(t, err)
+	})
+	erasing := w.asks(w.manager, "peopleRemoved", nil)["erasing"].(map[string]any)
+	require.Equal(t, []any{true, "Why."}, []any{erasing["waits"], erasing["why"]})
+	since := map[string]any{"since": erasing["since"]}
+	require.Equal(t, "erasing_not_yours", w.asks(w.manager, "erasingGoOn", since)["code"])
+	_, err = w.ask(w.as(w.owner, map[string]any{"class": "assistant"}), called("erasingGoOn", since))
+	require.ErrorContains(t, err, componentAuth.PersonSessionRequired)
+	require.Equal(t, true, w.asks(w.owner, "erasingGoOn", since)["ok"])
+	require.Equal(t, false, w.asks(w.owner, "peopleRemoved", nil)["erasing"].(map[string]any)["waits"])
 }

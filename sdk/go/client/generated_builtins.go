@@ -427,6 +427,27 @@ func EffectiveCapabilitiesForActorBuild(args EffectiveCapabilitiesForActorArgs) 
 	return "builtin effectiveCapabilitiesForActor()"
 }
 
+// ErasingGoOn -- Let the data of people who were removed be erased again, once whoever is on the list of peopleRemoved is there rightly. Whoever's day is over is erased within the hour, and that can't be undone. For the Owner alone (erasing_not_yours). Refused where nothing waits (erasing_not_waiting), or where since is not the one that was shown (roles_look_again). The log gets erasing_goes_on. Returns {ok, code, message, about}.
+type ErasingGoOnArgs struct {
+	// erasing.since from peopleRemoved.
+	Since string
+}
+
+// ErasingGoOn calls the engine builtin erasingGoOn.
+func (qc *QueryClient) ErasingGoOn(ctx context.Context, args ErasingGoOnArgs) (*Result, error) {
+	call := ErasingGoOnBuild(args)
+	return qc.executeNamed(ctx, "erasingGoOn", call)
+}
+
+func ErasingGoOnBuild(args ErasingGoOnArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin erasingGoOn(")
+	b.WriteString("since: ")
+	b.WriteString(quoteMemQL(args.Since))
+	b.WriteString(")")
+	return b.String()
+}
+
 // GrantRevoke -- Revoke one grant by its id: writes active:false as a new version of the same row, so the decision and its reversal are both history. The same rules a set applies, because lifting a deny is handing somebody the app and lifting an allow is barring them from it. A grant of somebody who is not active is revoked like anybody's, though nothing is granted to them. An id naming no active grant is grant_not_found. Audited as grant_revoked. Returns {ok, grantId, code, message}.
 type GrantRevokeArgs struct {
 	// The grant's derived row id, as grantsForSubject / grantsForResource / grantSet report it.
@@ -717,7 +738,7 @@ func PeopleKeepBuild(args PeopleKeepArgs) string {
 	return b.String()
 }
 
-// PeopleRemoved -- Who was taken off the team and can be brought back, for the Owner and Managers: {ok, people: [{userId, name, address, place, left, removedAt, removedBy, erasedAt, roles: [{roleId, name}], permissions: [{permission, app, says}], revision}], leaving: [{userId, name, leavesAt, broughtInBy}]}, the last removed first. place, roles and permissions are of then; roles are those that there still are. They give nothing: a page can put the roles in for personBringBack, and the permissions are given again one by one, money by the Owner alone. left says that they went by themselves. erasedAt is the day on which their data is erased. It and removedAt are empty for whoever was taken out before the day was kept; nothing of theirs is erased. leaving are people whose Manager is gone, with the day on which they go unless the Owner keeps them (peopleKeep).
+// PeopleRemoved -- Who was taken off the team and can be brought back, for the Owner and Managers: {ok, people: [{userId, name, address, place, left, removedAt, removedBy, erasedAt, roles: [{roleId, name}], beingErased, permissions: [{permission, app, says}], revision}], leaving: [{userId, name, leavesAt, broughtInBy}], erasing: {waits, since, why}}, the last removed first. place, roles and permissions are of then; roles are those that there still are. They give nothing: a page can put the roles in for personBringBack, and the permissions are given again one by one, money by the Owner alone. left says that they went by themselves. erasedAt is the day on which their data is erased. It and removedAt are empty for whoever was taken out before the day was kept; nothing of theirs is erased. leaving are people whose Manager is gone, with the day on which they go unless the Owner keeps them (peopleKeep). beingErased says that erasing has begun, so nobody brings them back. erasing.waits says that nobody's data is erased for now, since when and why: the instance stood still or was restored from a backup, or a clock was wrong. The Owner lets it go on (erasingGoOn).
 type PeopleRemovedArgs struct {
 }
 

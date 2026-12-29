@@ -32,6 +32,7 @@ type RemovedPerson struct {
 	Left              bool       // they did it themselves
 	Roles             []TeamRole // of then, those that there still are
 	Permissions       []string   // that were ticked for them alone then
+	BeingErased       bool       // the pass has begun with them, and nobody brings them back
 	Erased            time.Time  // when their data is erased; zero for nobody has said so
 	Revision          string     // for BringBack
 }
@@ -43,8 +44,8 @@ type WhoeverLeaves struct {
 	BroughtBy string // the name of the Manager
 }
 
-// PeopleOffTheTeam is everybody who can be brought back, and everybody who is about to go. Whose
-// data is erased is not among them, nor whoever belongs to a client alone.
+// PeopleOffTheTeam is everybody who can be brought back or whose data is being erased, and
+// everybody who is about to go. Whose data is erased is not among them, nor whoever belongs to a client alone.
 func (e *MemQLEngine) PeopleOffTheTeam(ctx context.Context) (removed []RemovedPerson, leaving []WhoeverLeaves, err error) {
 	if !auth.PlacesDecide() {
 		return nil, nil, ErrNoPermissionsHere
@@ -55,7 +56,7 @@ func (e *MemQLEngine) PeopleOffTheTeam(ctx context.Context) (removed []RemovedPe
 	}
 	for _, person := range team.byName() {
 		row := accountRowPayload(team.rows[person.ID].user)
-		if team.canComeBack(person) {
+		if team.canComeBack(person) || beingErased(row) {
 			removed = append(removed, team.removedPerson(person))
 		} else if at, set := dayOf(row["leavesAt"]); set && person.Place == auth.PlaceMember && !person.shutOut() {
 			leaving = append(leaving, WhoeverLeaves{TickedPerson: person, LeavesAt: at, BroughtBy: team.person(stringFromAny(row["broughtInBy"])).Name})
@@ -63,6 +64,11 @@ func (e *MemQLEngine) PeopleOffTheTeam(ctx context.Context) (removed []RemovedPe
 	}
 	slices.SortStableFunc(removed, func(a, b RemovedPerson) int { return b.RemovedAt.Compare(a.RemovedAt) })
 	return removed, leaving, nil
+}
+
+// beingErased reports whether somebody is marked and the last step is not through.
+func beingErased(row map[string]any) bool {
+	return stringFromAny(row["erasedAt"]) != "" && stringFromAny(row["removedAt"]) != ""
 }
 
 func dayOf(value any) (time.Time, bool) {
@@ -83,7 +89,7 @@ func (t *wholeTeam) canComeBack(person TickedPerson) bool {
 func (t *wholeTeam) removedPerson(person TickedPerson) RemovedPerson {
 	row := accountRowPayload(t.rows[person.ID].user)
 	is := RemovedPerson{ID: person.ID, Name: person.Name, Address: strings.TrimSpace(stringFromAny(row["primaryEmail"])),
-		Place: auth.Place(stringFromAny(row["removedPlace"])), Permissions: accessStrings(row["removedPermissions"])}
+		Place: auth.Place(stringFromAny(row["removedPlace"])), Permissions: accessStrings(row["removedPermissions"]), BeingErased: beingErased(row)}
 	if at, kept := dayOf(row["removedAt"]); kept {
 		by := BareShortId(stringFromAny(row["removedBy"]))
 		is.RemovedAt, is.Erased, is.Left, is.RemovedBy = at, at.Add(RemovedDataStays), by == person.ID, t.person(by).Name

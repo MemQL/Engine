@@ -30,6 +30,17 @@ func removedDaysAgo(t *testing.T, e *MemQLEngine, person string, days int) {
 	require.NoError(t, err)
 	changed, _ := done.RowsAffected()
 	require.NotZero(t, changed)
+	olderBy(t, e, fmt.Sprintf("%d days", days), `id = ? AND coalesce(payload->>'removedAt', '') = ''`, userRef(person)) // what was stored of them before it
+}
+
+// olderBy has the rows of the condition be so much older. A row does not move between the parts
+// of the table, so it is stored anew.
+func olderBy(t *testing.T, e *MemQLEngine, by, where string, args ...any) {
+	t.Helper()
+	const columns = `id, "createdBy", schema, payload, metadata, "type", concept, provenance`
+	_, err := e.database().ExecContext(context.Background(), `WITH gone AS (DELETE FROM "MemoryNodes" WHERE `+where+` RETURNING *)
+		INSERT INTO "MemoryNodes" ("createdAt", `+columns+`) SELECT "createdAt" - ?::interval, `+columns+` FROM gone`, append(args, by)...)
+	require.NoError(t, err)
 }
 
 // tablesNaming are the tables that have this text in a row, in small letters or not.
@@ -405,6 +416,10 @@ func TestErasingStopsHalfwayAndIsBegunAgain(t *testing.T) {
 		require.Equal(t, 1, versionsLeft(t, e, conceptIdentityAccount, "note"))
 		require.Equal(t, theirAddress, strings.ToLower(stringFromAny(storedVersionOf(t, e, conceptIdentityUser, "member")["primaryEmail"])))
 	}
+	marked, _, err := e.PeopleOffTheTeam(ctx)
+	require.NoError(t, err)
+	require.Len(t, marked, 1, "they are shown until it is through")
+	require.Equal(t, []bool{false, true}, []bool{people[0].BeingErased, marked[0].BeingErased})
 	_, err = e.BringBack(ctx, "stranger", "member", []string{reads}, people[0].Revision)
 	refusedWith(t, "return_erased", err)
 	seedAuthorityFixture(t, e, conceptIdentityInvitation, "again", map[string]any{
