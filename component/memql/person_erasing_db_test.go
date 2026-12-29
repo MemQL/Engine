@@ -110,7 +110,55 @@ func somebodyToErase(t *testing.T) (e, other *MemQLEngine, reads string) {
 	_, err := removes(e, "stranger", "member", nil)
 	require.NoError(t, err)
 	removedDaysAgo(t, e, "member", 31)
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error { return nil })
 	return e, other, reads
+}
+
+// answersErasing has an app answer for erasing somebody, with their files.
+func answersErasing(t *testing.T, how Erases) {
+	t.Helper()
+	UnregisterErasing("first")
+	RegisterErasing("first", ErasingAnswer{Files: true, Erases: how})
+	t.Cleanup(func() { UnregisterErasing("first") })
+}
+
+// NOBODY IS ERASED, NOR MARKED, while a kind in the store has no answer from any app of this
+// node, or nobody deletes the files that they uploaded. That there is nothing to erase is one.
+func TestNobodyIsErasedWithoutAnAnswerForEveryKind(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	ctx := context.Background()
+	const kind = "v1:letterbox:letter"
+	seedAuthorityFixture(t, e, kind, "one", map[string]any{"to": "somebody"})
+	versions := allRowVersions(t, e)
+	waits := func(what string) {
+		t.Helper()
+		erased, err := e.EraseWhoeverIsDue(ctx)
+		require.ErrorContains(t, err, what)
+		require.Zero(t, erased)
+		require.Equal(t, versions, allRowVersions(t, e))
+	}
+	waits(kind)
+	RegisterErasing("letterbox", ErasingAnswer{Kinds: []string{kind}})
+	t.Cleanup(func() { UnregisterErasing("letterbox") })
+	UnregisterErasing("first")
+	waits("files")
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error { return nil })
+	erased, err := e.EraseWhoeverIsDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+}
+
+// Whoever is marked and is active again by whatever way is left alone.
+func TestWhoeverIsActiveIsNotErasedAfterTheMark(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	row := storedVersionOf(t, e, conceptIdentityUser, "member")
+	row["erasedAt"], row["active"] = row["removedAt"], true
+	seedAuthorityFixture(t, e, conceptIdentityUser, "member", row)
+	versions := allRowVersions(t, e)
+	did, err := e.eraseMarked(context.Background(), "member")
+	require.NoError(t, err)
+	require.False(t, did)
+	require.Equal(t, versions, allRowVersions(t, e))
 }
 
 // AFTER THIRTY DAYS ONLY THE NAME IS LEFT: of the person one version with their id and name, and
@@ -119,7 +167,7 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 	e, other, reads := somebodyToErase(t)
 	ctx := context.Background()
 	asked := 0
-	RegisterErasing("first", func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error {
+	answersErasing(t, func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error {
 		asked++
 		assert.Equal(t, []any{"member", []string{"member@example.test", theirAddress, "mia.old@example.test"}}, []any{person, addresses})
 		var notes int
@@ -129,7 +177,6 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 		assert.Equal(t, 2, notes, "their rows are there still") // one of them is a version of a row that is another's now
 		return nil
 	})
-	t.Cleanup(func() { UnregisterErasing("first") })
 	erased, err := e.EraseWhoeverIsDue(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []int{1, 1}, []int{erased, asked})
@@ -333,13 +380,12 @@ func TestErasingStopsHalfwayAndIsBegunAgain(t *testing.T) {
 	people, _, err := e.PeopleOffTheTeam(ctx)
 	require.NoError(t, err)
 	stops := true
-	RegisterErasing("first", func(context.Context, *sql.Tx, string, []string) error {
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error {
 		if stops {
 			return errors.New("the node stopped")
 		}
 		return nil
 	})
-	t.Cleanup(func() { UnregisterErasing("first") })
 	for range 2 {
 		erased, err := e.EraseWhoeverIsDue(ctx)
 		require.ErrorContains(t, err, "the node stopped")

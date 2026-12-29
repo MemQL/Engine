@@ -255,6 +255,10 @@ version, and their address goes from every row of the Engine's kinds. That can't
 - Nobody is erased who has a place, who belongs to a client's account or owns one, or who was
   taken out before the day of a removal was kept.
 - What becomes of each kind and each table stands in `person_erasing.go`, and a test fails for
-  one that is missing there. An app says with `memql.RegisterErasing` what else it deletes, and
-  with `memql.RegisterGoesOn` what goes on through somebody who is about to be removed. Its rows
-  of kinds that are personal (`memql.RegisterPersonal`) go without that.
+  one that is missing there. An app answers with `memql.RegisterErasing` for each of its kinds,
+  also for one that holds nothing about a person, and for the files of what somebody uploaded.
+  While the store has rows of a kind without an answer, nobody is erased, and the log of the
+  program names the kind. Rows of kinds that are personal (`memql.RegisterPersonal`) go without
+  an answer.
+- An app says with `memql.RegisterGoesOn` what goes on through somebody who is about to be
+  removed.

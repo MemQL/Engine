@@ -162,17 +162,36 @@ var tablesWithText = map[string][]string{
 // bare id, and addresses are those that were theirs alone.
 type Erases func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error
 
-var erases = map[string]Erases{} // under goesOnMu
+// ErasingAnswer is what an app says about erasing somebody. Nobody is erased while the store
+// has rows of a kind that no app on the node has answered for.
+type ErasingAnswer struct {
+	Kinds  []string // of the app that Erases takes care of, and those that hold nothing about a person
+	Files  bool     // Erases also deletes the files of what they uploaded (v1:common:attachment)
+	Erases Erases   // nil where there is nothing to erase
+}
 
-// RegisterErasing says how an app takes somebody out. Call it before the node starts, on every
-// kind of node.
-func RegisterErasing(app string, how Erases) {
+var erases = map[string]ErasingAnswer{} // under goesOnMu
+
+// RegisterErasing gives an app's answer. A kind that is personal (RegisterPersonal) needs none.
+// Call it before the node starts, on every kind of node.
+func RegisterErasing(app string, answer ErasingAnswer) {
+	for _, kind := range answer.Kinds {
+		if !namesAnAppConcept(kind) {
+			panic(fmt.Sprintf("memql.RegisterErasing: %q must name an app concept", kind))
+		}
+	}
 	goesOnMu.Lock()
 	defer goesOnMu.Unlock()
-	if _, twice := erases[app]; twice || app == "" || how == nil {
-		panic(fmt.Sprintf("memql.RegisterErasing: %q needs one way to do it, once", app))
+	if _, twice := erases[app]; twice || app == "" || answer.Erases == nil && (answer.Files || len(answer.Kinds) == 0) {
+		panic(fmt.Sprintf("memql.RegisterErasing: %q needs one answer, once", app))
 	}
-	erases[app] = how
+	erases[app] = answer
+}
+
+func erasingAnswers() map[string]ErasingAnswer {
+	goesOnMu.RLock()
+	defer goesOnMu.RUnlock()
+	return maps.Clone(erases)
 }
 
 // UnregisterErasing removes a test's RegisterErasing.
@@ -209,8 +228,9 @@ const removalDay = `coalesce(payload->>'removedAt', '')`
 
 func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error) {
 	marked := false
+	var not error // why they are not erased though they are due
 	if err := e.saveAbout(caller, "", []string{person}, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
-		marked = false
+		marked, not = false, nil
 		team, err := e.readTeam(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -223,6 +243,9 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 		if err != nil || !may {
 			return nil, nil, err
 		}
+		if not, err = nobodyAnswersFor(ctx, tx, person); not != nil || err != nil {
+			return nil, nil, err
+		}
 		marked = true
 		p := accountRowPayload(s.users[person])
 		if stringFromAny(p["erasedAt"]) != "" {
@@ -233,9 +256,44 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 		err = w.appendRow(ctx, conceptIdentityUser, person, p)
 		return w.written, nil, err
 	}); err != nil || !marked {
-		return false, err
+		return false, errors.Join(err, not)
 	}
 	return e.eraseMarked(caller, person)
+}
+
+// nobodyAnswersFor says what is stored that nobody would erase, or nil.
+func nobodyAnswersFor(ctx context.Context, tx bun.Tx, person string) (not, err error) {
+	answered := personalKinds()
+	files := false
+	for _, answer := range erasingAnswers() {
+		answered, files = append(answered, answer.Kinds...), files || answer.Files
+	}
+	var stored []string
+	if err := tx.NewRaw(`SELECT DISTINCT concept FROM "MemoryNodes" UNION SELECT DISTINCT concept FROM "SecretMemoryNodes" ORDER BY 1`).Scan(ctx, &stored); err != nil {
+		return nil, err
+	}
+	stored = slices.DeleteFunc(stored, func(concept string) bool {
+		_, ours := whatBecomes[concept]
+		return ours || slices.Contains(answered, concept)
+	})
+	if len(stored) > 0 {
+		return fmt.Errorf("no app on this node says what becomes of %s (memql.RegisterErasing)", strings.Join(stored, ", ")), nil
+	}
+	if files {
+		return nil, nil
+	}
+	const uploads = "v1:common:attachment"
+	decl := rowAuthzDeclFor(uploads)
+	if decl == nil {
+		return nil, fmt.Errorf("whose a row of %s is can't be told on this node", uploads)
+	}
+	var has bool
+	err = tx.NewRaw(`SELECT EXISTS (SELECT 1 FROM "MemoryNodes" WHERE concept = ? AND payload->>? IN (?))`,
+		uploads, strings.TrimSpace(decl.Owner), bun.In([]string{person, conceptIdentityUser + ":" + person})).Scan(ctx, &has)
+	if err == nil && has {
+		not = errors.New("no app on this node deletes the files that they uploaded (memql.RegisterErasing)")
+	}
+	return not, err
 }
 
 // mayBeErased judges by what is stored now.
@@ -288,7 +346,7 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 			return err
 		}
 		is := accountRowPayload(row)
-		if !there || stringFromAny(is["erasedAt"]) == "" || stringFromAny(is["removedAt"]) == "" {
+		if !there || is["active"] != false || stringFromAny(is["erasedAt"]) == "" || stringFromAny(is["removedAt"]) == "" {
 			return nil
 		}
 		x := &erasing{tx: tx, person: person, ids: []string{person, conceptIdentityUser + ":" + person}}
@@ -434,11 +492,12 @@ func (x *erasing) eraseFromSettings(ctx context.Context) error {
 }
 
 func (x *erasing) askTheApps(ctx context.Context) error {
-	goesOnMu.RLock()
-	asked := maps.Clone(erases)
-	goesOnMu.RUnlock()
+	asked := erasingAnswers()
 	for _, app := range slices.Sorted(maps.Keys(asked)) {
-		if err := asked[app](ctx, x.tx.Tx, x.person, slices.Clone(x.addresses)); err != nil {
+		if asked[app].Erases == nil {
+			continue
+		}
+		if err := asked[app].Erases(ctx, x.tx.Tx, x.person, slices.Clone(x.addresses)); err != nil {
 			return fmt.Errorf("what %s stores: %w", app, err)
 		}
 	}
