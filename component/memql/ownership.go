@@ -739,6 +739,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 					return err
 				}
 				is := team.handsOver(state)
+				is.goesOn(seen.GoesOn)
 				if is.Revision != seen.Revision {
 					return refusedToLookAgain()
 				}

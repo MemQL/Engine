@@ -2,8 +2,10 @@ package memql
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -368,4 +370,80 @@ func TestTheTeamStaysWhenTheFormerOwnerLeaves(t *testing.T) {
 		row := storedUserPayload(t, e, one)
 		require.Equal(t, []any{"member", "member", ""}, []any{row["broughtInBy"], row["place"], stringFromAny(row["leavesAt"])}, one)
 	}
+}
+
+// Whom the Owner ticked is the former Owner's team, also where the Manager who stops had brought
+// them in: then nobody has seven days. Whom the new Owner did not keep goes all the same.
+func TestTheOwnTeamAndAManagerWhoStops(t *testing.T) {
+	for name, is := range map[string]struct {
+		keep []string
+		gone bool
+	}{"nothing said of them": {nil, false}, "kept": {[]string{"cy"}, false}, "left out": {[]string{"di"}, true}} {
+		t.Run(name, func(t *testing.T) {
+			e, _, reads, _ := teamToHandOn(t)
+			withManager(t, e, "boss", reads)
+			require.NoError(t, handsTo(e, "member", "cy"))
+			require.NoError(t, answersIt(e, "member", HandOverAnswer{Former: AfterHandOver{Is: BecomesManager}, Manager: AfterHandOver{Is: BecomesNobody, Keep: is.keep}}))
+			row := storedUserPayload(t, e, "cy")
+			require.Equal(t, is.gone, stringFromAny(row["removedAt"]) != "")
+			require.Equal(t, "", stringFromAny(row["leavesAt"]))
+			if is.gone {
+				require.Empty(t, broughtIn(t, e, "primary-owner"))
+			} else {
+				require.Equal(t, []string{"cy"}, broughtIn(t, e, "primary-owner"))
+			}
+			require.Equal(t, is.keep == nil, stringFromAny(storedUserPayload(t, e, "di")["leavesAt"]) != "", "the other one, who is nobody's own team")
+		})
+	}
+}
+
+// A former Owner who is gone has nothing left: their invitations and their recovery key end, and
+// the client account that was theirs is the new Owner's.
+func TestAFormerOwnerWhoIsGoneHasNothingLeft(t *testing.T) {
+	e, _, reads, _ := teamToHandOn(t)
+	client, found, err := authorityRow(context.Background(), e.database(), conceptAccount, "client")
+	require.NoError(t, err)
+	require.True(t, found)
+	account := accountRowPayload(client)
+	account["ownerUserId"] = userRef("primary-owner")
+	seedAuthorityFixture(t, e, conceptAccount, "client", account)
+	seedInvitationBy(t, e, "invited", "primary-owner", "pending", reads)
+	seedRecoveryKey(t, e, "primary-owner", "the-key", nil)
+	require.NoError(t, handsTo(e, "member", "ada"))
+	require.NoError(t, answersIt(e, "member", HandOverAnswer{Former: AfterHandOver{Is: BecomesNobody}}))
+	require.Equal(t, []any{false, "dismissed"}, []any{shownRow(t, e, conceptIdentityInvitation, "invited")["active"], shownRow(t, e, conceptIdentityInvitation, "invited")["status"]})
+	require.Equal(t, false, shownRow(t, e, conceptIdentityIdentity, "the-key")["active"])
+	require.Equal(t, "member", BareShortId(stringFromAny(shownRow(t, e, conceptAccount, "client")["ownerUserId"])))
+	require.NotEmpty(t, storedUserPayload(t, e, "primary-owner")["removedAt"])
+	require.Subset(t, broughtIn(t, e, "member"), []string{"ada", "bo"})
+}
+
+// Whoever accepts sees what goes on through each of the people whose access they can end, and
+// that it is so still when they confirm.
+func TestWhoeverAcceptsSeesWhatGoesOn(t *testing.T) {
+	e, _, reads, _ := teamToHandOn(t)
+	ctx := context.Background()
+	withManager(t, e, "boss", reads)
+	require.NoError(t, handsTo(e, "member"))
+	things, unread := map[string][]GoesOn{"cy": {{Kind: "website", ID: "w"}}}, error(nil)
+	RegisterGoesOn("first", func(_ context.Context, people []string) (map[string][]GoesOn, error) {
+		assert.ElementsMatch(t, []string{"primary-owner", "boss", "cy", "di"}, people)
+		return things, unread
+	})
+	t.Cleanup(func() { UnregisterGoesOn("first") })
+	goes := AfterHandOver{Is: BecomesNobody}
+	is, err := e.CheckHandOver(ctx, "key", nil)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]GoesOn{"cy": {{App: "first", Kind: "website", ID: "w"}}}, is.GoesOn)
+	accepts := func() error {
+		_, err := e.Ownership(ctx, OwnershipRequest{Actor: "member", Action: "accept", Digest: "key", Answer: &HandOverAnswer{Revision: is.Revision, Former: goes, Manager: goes}})
+		return err
+	}
+	unread = errors.New("the app is away")
+	require.ErrorContains(t, accepts(), "the app is away")
+	unread, things = nil, map[string][]GoesOn{"primary-owner": {{Kind: "website", ID: "w"}}}
+	refusedWith(t, "roles_look_again", accepts())
+	owners, _ := whoOwns(t, e)
+	require.Equal(t, []string{"primary-owner"}, owners)
+	require.NoError(t, answersIt(e, "member", HandOverAnswer{Former: goes, Manager: goes}))
 }

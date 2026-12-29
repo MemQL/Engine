@@ -78,7 +78,7 @@ type roleNamed struct {
 func (out *handOverAnswer) asks(is memql.HandOver) {
 	named := func(people ...memql.TickedPerson) (names []personNamed) {
 		for _, one := range people {
-			names = append(names, personNamed{UserID: one.ID, Name: one.Name})
+			names = append(names, personNamed{UserID: one.ID, Name: one.Name, Suspended: one.Suspended, GoesOn: is.GoesOn[one.ID]})
 		}
 		return names
 	}

@@ -12,17 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 type handOverAsks struct {
 	Create          bool
-	Former, Manager *struct{ UserID, Name string }
-	Roles           []struct{ ID, Name string }
-	Revision        string
-	ErrorCode       string
-	Accepted        bool
-	Challenge       string
-	Options         struct {
+	Former, Manager *struct {
+		UserID, Name string
+		Suspended    bool
+		GoesOn       []memql.GoesOn
+	}
+	Roles     []struct{ ID, Name string }
+	Revision  string
+	ErrorCode string
+	Accepted  bool
+	Challenge string
+	Options   struct {
 		PublicKey struct {
 			Challenge string
 			User      struct{ ID string }
@@ -89,8 +94,17 @@ func TestAnInstanceIsHandedOnWithItsTeam(t *testing.T) {
 		t.Fatal("no invitation came")
 	}
 
+	memql.RegisterGoesOn("one", func(context.Context, []string) (map[string][]memql.GoesOn, error) {
+		return map[string][]memql.GoesOn{theManager: {{Kind: "website", ID: "w", Name: "Shop", Says: "It is read as this person."}}}, nil
+	})
+	t.Cleanup(func() { memql.UnregisterGoesOn("one") })
+	goesOn := []memql.GoesOn{{App: "one", Kind: "website", ID: "w", Name: "Shop", Says: "It is read as this person."}}
 	status, asks := handOverOnNode(t, b, "", map[string]any{"action": "review", "proof": proof})
 	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, []any{false, goesOn}, []any{asks.Manager.Suspended, asks.Manager.GoesOn})
+	require.Empty(t, asks.Former.GoesOn)
+	_, ends := managerOnNode(t, a, owner, map[string]any{"action": "end"})
+	require.Equal(t, goesOn, ends.GoesOn)
 	require.Equal(t, []any{true, m.handle, theManager}, []any{asks.Create, asks.Former.UserID, asks.Manager.UserID})
 	require.Contains(t, asks.Roles, struct{ ID, Name string }{"shipped-one", "The role one"})
 	accepts := map[string]any{"action": "accept", "proof": proof, "name": "Next"}

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // managerAnswered is what a node answers about the Manager.
@@ -20,6 +21,7 @@ type managerAnswered struct {
 	Roles, Permissions                 []string
 	New, Create, Done                  bool
 	ErrorCode                          string
+	GoesOn                             []memql.GoesOn
 	Options                            struct{ PublicKey struct{ Challenge string } }
 }
 

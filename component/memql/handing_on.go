@@ -52,10 +52,11 @@ type HandOverAnswer struct {
 // HandOver is what there is to choose for whoever accepts.
 type HandOver struct {
 	Former    TickedPerson
-	Manager   TickedPerson   // the zero value where nobody is asked about: there is none, or it is whoever accepts
-	Team      []TickedPerson // whom the former Owner ticked as their own
-	BroughtIn []TickedPerson // by the Manager
-	Roles     []TeamRole     // that there are
+	Manager   TickedPerson        // the zero value where nobody is asked about: there is none, or it is whoever accepts
+	Team      []TickedPerson      // whom the former Owner ticked as their own
+	BroughtIn []TickedPerson      // by the Manager
+	Roles     []TeamRole          // that there are
+	GoesOn    map[string][]GoesOn // of an app through the former Owner, the Manager and whom that one brought in, by id
 	Revision  string
 
 	stops Removal // of the Manager
@@ -102,6 +103,11 @@ func (e *MemQLEngine) CheckHandOver(ctx context.Context, digest string, answer *
 		return HandOver{}, errOwnership
 	}
 	is := team.handsOver(state)
+	things, err := whatGoesOn(ctx, is.people())
+	if err != nil {
+		return HandOver{}, unreadRefusal(ctx, CodeAccessUnavailable, "what goes on after these people", err)
+	}
+	is.goesOn(things)
 	if answer != nil {
 		if _, no := team.judgeHandOver(is, answer); no != nil {
 			return HandOver{}, no
@@ -137,6 +143,17 @@ func (t *wholeTeam) handsOver(state ownerSettings) HandOver {
 	}
 	is.Revision = digestOfJSON(facts...)
 	return is
+}
+
+// goesOn puts in what the apps say, which whoever accepts is shown as well.
+func (h *HandOver) goesOn(things map[string][]GoesOn) {
+	h.GoesOn = map[string][]GoesOn{}
+	for _, person := range h.people() {
+		if len(things[person]) > 0 {
+			h.GoesOn[person] = things[person]
+		}
+	}
+	h.Revision = digestOfJSON(h.Revision, h.GoesOn)
 }
 
 // isMember reports whether somebody is on the team as a member, also while they are suspended.

@@ -59,28 +59,33 @@ type managerInput struct {
 	Credential                                    json.RawMessage
 }
 
-// personNamed is somebody, by their id and their name.
+// personNamed is somebody, by their id and their name. Where their access may end, it has what of
+// an app goes on through them.
 type personNamed struct {
 	UserID string `json:"userId"`
 	Name   string `json:"name"`
+
+	Suspended bool                 `json:"suspended,omitempty"`
+	GoesOn    []memqlengine.GoesOn `json:"goesOn,omitempty"`
 }
 
 // managerAnswer is what an act comes to, for whoever does it.
 type managerAnswer struct {
-	Manager     *personNamed  `json:"manager,omitempty"`
-	Invited     string        `json:"invited,omitempty"` // the address
-	Until       string        `json:"until,omitempty"`
-	New         bool          `json:"new,omitempty"`  // nobody here has this address yet
-	Name        string        `json:"name,omitempty"` // of whoever becomes the Manager or stops
-	Roles       []string      `json:"roles,omitempty"`
-	Permissions []string      `json:"permissions,omitempty"` // of their own. These and the roles end
-	BroughtIn   []personNamed `json:"broughtIn,omitempty"`   // by the Manager who stops
-	DaysToKeep  int           `json:"daysToKeep,omitempty"`
-	Revision    string        `json:"revision,omitempty"`
-	Challenge   string        `json:"challenge,omitempty"`
-	Options     any           `json:"options,omitempty"`
-	Create      bool          `json:"create,omitempty"` // the options make a passkey
-	Done        bool          `json:"done,omitempty"`
+	Manager     *personNamed         `json:"manager,omitempty"`
+	Invited     string               `json:"invited,omitempty"` // the address
+	Until       string               `json:"until,omitempty"`
+	New         bool                 `json:"new,omitempty"`  // nobody here has this address yet
+	Name        string               `json:"name,omitempty"` // of whoever becomes the Manager or stops
+	Roles       []string             `json:"roles,omitempty"`
+	Permissions []string             `json:"permissions,omitempty"` // of their own. These and the roles end
+	BroughtIn   []personNamed        `json:"broughtIn,omitempty"`   // by the Manager who stops
+	GoesOn      []memqlengine.GoesOn `json:"goesOn,omitempty"`      // through the Manager who stops
+	DaysToKeep  int                  `json:"daysToKeep,omitempty"`
+	Revision    string               `json:"revision,omitempty"`
+	Challenge   string               `json:"challenge,omitempty"`
+	Options     any                  `json:"options,omitempty"`
+	Create      bool                 `json:"create,omitempty"` // the options make a passkey
+	Done        bool                 `json:"done,omitempty"`
 }
 
 func (s *Server) managerRequest(w http.ResponseWriter, r *http.Request) {
@@ -220,8 +225,9 @@ func (s *Server) endsManager(ctx context.Context, r *http.Request, engine namesM
 		return out, err
 	}
 	out.Name, out.Permissions, out.Revision, out.DaysToKeep = is.Name, is.Ticks, is.Revision, int(memqlengine.StaysWithoutManager.Hours()/24)
+	out.GoesOn = is.GoesOn
 	for _, one := range is.BroughtIn {
-		out.BroughtIn = append(out.BroughtIn, personNamed{UserID: one.ID, Name: one.Name})
+		out.BroughtIn = append(out.BroughtIn, personNamed{UserID: one.ID, Name: one.Name, Suspended: one.Suspended, GoesOn: one.GoesOn})
 	}
 	chosen, err := json.Marshal([]any{in.Roles, in.Keep, in.Remove}) // no list says something else than an empty one
 	if err != nil {

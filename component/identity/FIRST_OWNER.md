@@ -82,7 +82,9 @@ end when they are gone.
 
 For that `POST /auth/ownership` takes `team` with `invite`, a list of people. `review`
 answers who the former Owner and the Manager are, the ticked `team`, whom the
-Manager `broughtIn`, the `roles` to choose from, and a `revision`. `accept`
+Manager `broughtIn`, the `roles` to choose from, and a `revision`. Each person has
+`suspended` where they are, and `goesOn` where something of an app goes on through
+them. `accept`
 takes that `revision`, and `former` and `manager` with `is` (`manager`, `member`
 or `gone`), the `roles` of a member, and `keep` of a Manager who stops, as
 in [The Manager](#the-manager). It refuses with `handover_answer_missing`,
@@ -141,7 +143,8 @@ page, with an `action`:
 `rbac.personRemove` takes no Manager off the team (`removal_by_passkey`): that is `end`.
 
 `invite`, `accept` and `end` take three calls: what it comes to with a `revision`, the same
-with that revision for a challenge, and the same with the passkey's answer. The passkey is
+with that revision for a challenge, and the same with the passkey's answer. `end` shows in
+`goesOn` what of an app goes on through the Manager and through each of `broughtIn`. The passkey is
 good for exactly what was shown and chosen, and `roles_look_again` says that it is another by now.
 
 Whoever becomes the Manager loses their roles and every permission of their own, the money
