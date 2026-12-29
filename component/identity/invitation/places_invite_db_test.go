@@ -464,7 +464,7 @@ func TestARoleThatChangesUnderAnApprovalIsNotSent(t *testing.T) {
 		sent  bool
 	}{{func() {}, true}, {changes("Reader", "letters/see", "letters/send"), false}, {changes("Another", "letters/see", "letters/send"), false}, {changes("Another", "letters/see"), false}} {
 		who := fmt.Sprintf("under-approval-%d", i)
-		roles, err := c.eng.InvitationRoles(c.system, owner, []string{c.role})
+		roles, err := c.eng.InvitationRoles(c.system, owner, c.address(who), []string{c.role})
 		require.NoError(t, err)
 		c.admin.Approvals = &approvedOnce{while: tc.while, row: identity.ApprovalRequestRow{ID: "v1:identity:approvalRequest:q1", Says: "Invite " + c.address(who), Details: adminops.RolesForApproval(roles),
 			UserId: c.id("owner"), SessionId: "s1", Account: "self", State: identity.ApprovalTaken, ReaderHash: "x", ExpiresAt: time.Now().Add(time.Minute)}}
@@ -508,4 +508,63 @@ func TestARoleIsNotDeletedUnderAnInvitation(t *testing.T) {
 			require.NoError(t, invited)
 		}
 	}
+}
+
+// An address has one open invitation at a time. Whoever invites it once more is told so, on
+// every way there is, and nothing is sent. When the first one is called off or has ended, there
+// is another.
+func TestAnAddressIsInvitedOnceAtATime(t *testing.T) {
+	c := newPlacesTeam(t)
+	address := c.address("twice")
+	asks := adminops.PersonInvitation{Email: address, AccountId: "self", RoleIds: []string{c.role}}
+	invites := func() adminops.Result {
+		t.Helper()
+		res := c.admin.InvitePerson(c.in(t, "owner", nil), asks)
+		require.True(t, res.OK, res.ErrorMessage)
+		return res
+	}
+	first := invites()
+	request := "twice-" + c.stamp
+	require.NoError(t, c.store.CreateAccessRequest(c.system, request, address, "", "", 0, "", "", ""))
+	again := asks
+	again.Email = strings.ToUpper(address)
+	for _, by := range []string{"owner", "manager"} {
+		ctx := c.in(t, by, nil)
+		for way, res := range map[string]adminops.Result{
+			"CheckInvitation":     c.admin.CheckInvitation(ctx, again),
+			"InvitePerson":        c.admin.InvitePerson(ctx, again),
+			"IssueUserInvitation": c.admin.IssueUserInvitation(ctx, adminops.UserInvitation{Email: address, AccountId: "self", RoleIds: []string{c.role}}),
+			"an access request":   c.admin.ReviewAccessRequest(ctx, adminops.AccessRequestReview{RequestID: request, Decision: "approve", RoleIds: []string{c.role}}),
+		} {
+			assert.Equal(t, []any{false, "address_invited"}, []any{res.OK, res.Reason}, "%s by the %s: %s", way, by, res.ErrorMessage)
+		}
+	}
+	assert.Len(t, c.mail, 1)
+
+	off := c.admin.CallOffInvitation(c.in(t, "manager", nil), first.InvitationID)
+	require.True(t, off.OK, off.ErrorMessage)
+	second := invites()
+	_, err := c.db.ExecContext(t.Context(), `UPDATE "MemoryNodes" SET payload = payload || '{"expiresAt": "2026-01-01T00:00:00Z"}' WHERE concept = 'v1:identity:invitation' AND id LIKE ?`, "%"+memqlengine.BareShortId(second.InvitationID))
+	require.NoError(t, err)
+	invites()
+
+	// At the same moment one of them is told.
+	owner := memqlengine.BareShortId(c.id("owner"))
+	told := make(chan error, 4)
+	for i := range cap(told) {
+		id := fmt.Sprintf("at-once-%d-%s", i, c.stamp)
+		go func() {
+			_, err := c.eng.Invite(c.system, owner, memqlengine.NewInvitation{ID: id, Email: c.address("at-once"), TokenHash: invitation.Hash(id), InviterName: "O", ExpiresAt: time.Now().Add(time.Hour), Roles: []string{c.role}})
+			told <- err
+		}()
+	}
+	invited := 0
+	for range cap(told) {
+		if err := <-told; err == nil {
+			invited++
+		} else {
+			assert.ErrorContains(t, err, "address_invited")
+		}
+	}
+	assert.Equal(t, 1, invited)
 }

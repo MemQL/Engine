@@ -164,7 +164,7 @@ func (e *rolesEngine) Execute(ctx context.Context, q string) (*memqlengine.Execu
 	return e.invitationAccountEngine.Execute(ctx, q)
 }
 
-func (e *rolesEngine) InvitationRoles(_ context.Context, _ string, roles []string) ([]memqlengine.TeamRole, error) {
+func (e *rolesEngine) InvitationRoles(_ context.Context, _, _ string, roles []string) ([]memqlengine.TeamRole, error) {
 	return nil, nil
 }
 

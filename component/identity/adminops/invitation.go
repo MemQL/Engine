@@ -102,7 +102,7 @@ type UserInvitation struct {
 // RoleInviter is what an invitation needs of the engine where places decide. The engine of a
 // node is one.
 type RoleInviter interface {
-	InvitationRoles(ctx context.Context, inviter string, roles []string) ([]memql.TeamRole, error)
+	InvitationRoles(ctx context.Context, inviter, email string, roles []string) ([]memql.TeamRole, error)
 	Invite(ctx context.Context, inviter string, in memql.NewInvitation) ([]memql.TeamRole, error)
 }
 
@@ -294,7 +294,7 @@ func (s *Service) IssueUserInvitation(ctx context.Context, in UserInvitation) Re
 		if inviting, can = s.Engine.(RoleInviter); !can {
 			return s.finish(ctx, identity.AuditCategoryAdmin, "user_invitation_issued", act, "", email, detail, "", errors.New("identity admin: this node cannot read the roles"))
 		}
-		if brings, err = inviting.InvitationRoles(ctx, act.userID, in.RoleIds); err != nil {
+		if brings, err = inviting.InvitationRoles(ctx, act.userID, email, in.RoleIds); err != nil {
 			detail["roleIds"] = append([]string{}, in.RoleIds...)
 			return s.refuseRoles(ctx, act, email, detail, err)
 		}

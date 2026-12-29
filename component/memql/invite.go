@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -38,9 +39,35 @@ type NewInvitation struct {
 // approved it.
 var ErrRoleNotAsRead = errors.New("a role has changed since it was approved")
 
+// refuseInvitedAddress refuses an address that has an invitation into the organization which can
+// still be accepted: whoever wants another one calls that off first. An address that is not one
+// yet has none.
+func (e *MemQLEngine) refuseInvitedAddress(ctx context.Context, email string) (refused, err error) {
+	db := e.authorityReader(ctx)
+	if db == nil {
+		return nil, errNoDatabaseForCatalog
+	}
+	rows, err := authorityRows(ctx, db, conceptIdentityInvitation)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		p := accountRowPayload(row)
+		if p["kind"] == "user" && p["active"] == true && p["status"] == "pending" && !runsOut(p) &&
+			BareShortId(stringFromAny(p["accountId"])) == primaryAccountBareId() && sameAddress(stringFromAny(p["inviteeEmail"]), email) {
+			return roleRefused("address_invited", "This address has an open invitation already. Call that one off first, or wait until it ends."), nil
+		}
+	}
+	return nil, nil
+}
+
+func sameAddress(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
 // InvitationRoles is the roles by these ids, in the order of their names, if inviter may invite
-// somebody with them now. Otherwise the error is a RoleRefusal. Nothing is written.
-func (e *MemQLEngine) InvitationRoles(ctx context.Context, inviter string, roles []string) ([]TeamRole, error) {
+// this address with them now. Otherwise the error is a RoleRefusal. Nothing is written.
+func (e *MemQLEngine) InvitationRoles(ctx context.Context, inviter, email string, roles []string) ([]TeamRole, error) {
 	if !auth.PlacesDecide() {
 		return nil, ErrNoPermissionsHere
 	}
@@ -51,6 +78,13 @@ func (e *MemQLEngine) InvitationRoles(ctx context.Context, inviter string, roles
 	brings, refused := team.judgeInvited(team.person(inviter), roles)
 	if refused != nil {
 		return nil, refused
+	}
+	invited, err := e.refuseInvitedAddress(ctx, email)
+	if err != nil {
+		return nil, unreadRefusal(ctx, CodeAccessUnavailable, "who is invited", err)
+	}
+	if invited != nil {
+		return nil, invited
 	}
 	return brings, nil
 }
@@ -78,6 +112,9 @@ func (e *MemQLEngine) Invite(caller context.Context, inviter string, in NewInvit
 			return is.ID == read.ID && is.Name == read.Name && slices.Equal(is.Permissions, read.Permissions)
 		}) {
 			return nil, ErrRoleNotAsRead, nil
+		}
+		if refused, err = e.refuseInvitedAddress(ctx, in.Email); refused != nil || err != nil {
+			return nil, refused, err
 		}
 		if _, there, err := authorityRow(ctx, tx, conceptIdentityInvitation, in.ID); err != nil {
 			return nil, nil, err
