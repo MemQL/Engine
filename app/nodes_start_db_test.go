@@ -507,7 +507,17 @@ func completeOwnerPasskey(t *testing.T, signInHTTP, enrolment string) (*nodesPas
 // on the API node, and the person enrols a passkey by a link (enrolByLink).
 func bringIn(t *testing.T, ctx context.Context, owner *client.Connection, signInHTTP string, person client.CreateUserArgs) (*nodesPasskey, string) {
 	t.Helper()
-	_, err := client.NewQueryClient(owner.Dispatcher()).CreateUser(ctx, person)
+	asks := client.NewQueryClient(owner.Dispatcher())
+	if auth.PlacesDecide() {
+		made, err := asks.RoleSave(ctx, client.RoleSaveArgs{Name: "Role of " + person.UserId, Permissions: []string{"settings/automations"}})
+		require.NoError(t, err)
+		require.Len(t, made.Rows(), 1)
+		role, _ := made.Rows()[0]["role"].(map[string]any)
+		id, _ := role["roleId"].(string)
+		require.NotEmpty(t, id, "%v", made.Rows()[0])
+		person.RoleIds = []string{id}
+	}
+	_, err := asks.CreateUser(ctx, person)
 	require.NoError(t, err)
 	return enrolByLink(t, ctx, owner, signInHTTP, person.UserId)
 }

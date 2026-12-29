@@ -1080,6 +1080,7 @@ message ReviewAccessRequestRequest {
   string note = 4; // required when rejecting
   string account_id = 5; // approve: required, the account the person joins (as an invitation names it)
   string account_role = 6; // approve: the role it gives them there; empty takes the least the account gives
+  repeated string role_ids = 7; // approve: the roles of the team that they have, as an invitation names them
 }
 
 // IdentityAdminResult is the reply to IdentityAdminMsg.
@@ -1258,6 +1259,11 @@ message IssueUserInvitationRequest {
   // effect when they accept. The inviter's role in the account is the
   // engine's answer, read as the caller, never this request's.
   string account_role = 6;
+  // role_ids are the roles that the recipient has from the first moment, by the ids that
+  // rolesList gives. Where places decide it needs at least one (`role_missing`), and a Manager
+  // names only roles with what they have themselves (`role_not_yours_to_give`). Where roles
+  // decide it says nothing.
+  repeated string role_ids = 7;
 }
 
 // RevokeUserInvitationRequest kills an unaccepted invitation before its TTL

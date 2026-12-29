@@ -87,6 +87,13 @@ func (s *Service) RegisterBadge(ctx context.Context, in BadgeRegistration) (Regi
 			return RegisteredBadge{}, refusal
 		}
 		owner, email = user.ID, user.PrimaryEmail
+		switch err := memqlengine.PersonHasAPlace(ctx, owner); {
+		case errors.Is(err, memqlengine.ErrNoPlace):
+			return RegisteredBadge{}, s.finish(ctx, identity.AuditCategoryIdentity, action, act, owner, email, detail, "", err)
+		case err != nil:
+			return RegisteredBadge{}, fail(CodeUnavailable, s.emit(ctx, identity.AuditCategoryIdentity, action,
+				act, owner, email, detail, identity.AuditOutcomeFailure, err.Error()), "identity admin: "+err.Error())
+		}
 	}
 	detail["userId"] = owner
 

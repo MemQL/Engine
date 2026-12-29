@@ -4880,6 +4880,7 @@ type ReviewAccessRequestRequest struct {
 	Note          string                 `protobuf:"bytes,4,opt,name=note,proto3" json:"note,omitempty"`                                  // required when rejecting
 	AccountId     string                 `protobuf:"bytes,5,opt,name=account_id,json=accountId,proto3" json:"account_id,omitempty"`       // approve: required, the account the person joins (as an invitation names it)
 	AccountRole   string                 `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"` // approve: the role it gives them there; empty takes the least the account gives
+	RoleIds       []string               `protobuf:"bytes,7,rep,name=role_ids,json=roleIds,proto3" json:"role_ids,omitempty"`             // approve: the roles of the team that they have, as an invitation names them
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4954,6 +4955,13 @@ func (x *ReviewAccessRequestRequest) GetAccountRole() string {
 		return x.AccountRole
 	}
 	return ""
+}
+
+func (x *ReviewAccessRequestRequest) GetRoleIds() []string {
+	if x != nil {
+		return x.RoleIds
+	}
+	return nil
 }
 
 // IdentityAdminResult is the reply to IdentityAdminMsg.
@@ -5261,7 +5269,12 @@ type IssueUserInvitationRequest struct {
 	// a person here yet, at most one pending per account; the change takes
 	// effect when they accept. The inviter's role in the account is the
 	// engine's answer, read as the caller, never this request's.
-	AccountRole   string `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"`
+	AccountRole string `protobuf:"bytes,6,opt,name=account_role,json=accountRole,proto3" json:"account_role,omitempty"`
+	// role_ids are the roles that the recipient has from the first moment, by the ids that
+	// rolesList gives. Where places decide it needs at least one (`role_missing`), and a Manager
+	// names only roles with what they have themselves (`role_not_yours_to_give`). Where roles
+	// decide it says nothing.
+	RoleIds       []string `protobuf:"bytes,7,rep,name=role_ids,json=roleIds,proto3" json:"role_ids,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5336,6 +5349,13 @@ func (x *IssueUserInvitationRequest) GetAccountRole() string {
 		return x.AccountRole
 	}
 	return ""
+}
+
+func (x *IssueUserInvitationRequest) GetRoleIds() []string {
+	if x != nil {
+		return x.RoleIds
+	}
+	return nil
 }
 
 // RevokeUserInvitationRequest kills an unaccepted invitation before its TTL
@@ -7678,7 +7698,7 @@ const file_memql_proto_rawDesc = "" +
 	"\x14reset_sign_in_policy\x18\x16 \x01(\v2\".memql.v1.ResetSignInPolicyRequestH\x00R\x11resetSignInPolicy\x12^\n" +
 	"\x17set_user_shared_mailbox\x18\x17 \x01(\v2%.memql.v1.SetUserSharedMailboxRequestH\x00R\x14setUserSharedMailbox\x12Z\n" +
 	"\x15review_access_request\x18\x18 \x01(\v2$.memql.v1.ReviewAccessRequestRequestH\x00R\x13reviewAccessRequestB\t\n" +
-	"\arequest\"\xc1\x01\n" +
+	"\arequest\"\xdc\x01\n" +
 	"\x1aReviewAccessRequestRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1a\n" +
@@ -7687,7 +7707,8 @@ const file_memql_proto_rawDesc = "" +
 	"\x04note\x18\x04 \x01(\tR\x04note\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
-	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"\x8c\x04\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\x12\x19\n" +
+	"\brole_ids\x18\a \x03(\tR\aroleIds\"\x8c\x04\n" +
 	"\x13IdentityAdminResult\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x0e\n" +
@@ -7705,7 +7726,7 @@ const file_memql_proto_rawDesc = "" +
 	"\x15invitation_email_sent\x18\v \x01(\bR\x13invitationEmailSent\x124\n" +
 	"\x16invitation_email_error\x18\f \x01(\tR\x14invitationEmailError\x12\x19\n" +
 	"\berror_id\x18\r \x01(\tR\aerrorId\x12!\n" +
-	"\ferror_reason\x18\x0e \x01(\tR\verrorReason\"\xc6\x01\n" +
+	"\ferror_reason\x18\x0e \x01(\tR\verrorReason\"\xe1\x01\n" +
 	"\x1aIssueUserInvitationRequest\x12\x14\n" +
 	"\x05email\x18\x01 \x01(\tR\x05email\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1f\n" +
@@ -7714,7 +7735,8 @@ const file_memql_proto_rawDesc = "" +
 	"\tgroup_ids\x18\x04 \x03(\tR\bgroupIds\x12\x1d\n" +
 	"\n" +
 	"account_id\x18\x05 \x01(\tR\taccountId\x12!\n" +
-	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\"B\n" +
+	"\faccount_role\x18\x06 \x01(\tR\vaccountRole\x12\x19\n" +
+	"\brole_ids\x18\a \x03(\tR\aroleIds\"B\n" +
 	"\x1bRevokeUserInvitationRequest\x12#\n" +
 	"\rinvitation_id\x18\x01 \x01(\tR\finvitationId\"\x81\x02\n" +
 	"\x18UpdateUserProfileRequest\x12\x17\n" +

@@ -75,7 +75,7 @@ func whoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 	n := startRuleNode(t)
 	statements := map[string]func(string) string{
 		"a person": func(name string) string {
-			return rendered("mutation", "createUser", map[string]any{"userId": name, "displayName": name, "primaryEmail": name + "@example.test", "role": "viewer"})
+			return rendered("mutation", "createUser", n.withARole(t, map[string]any{"userId": name, "displayName": name, "primaryEmail": name + "@example.test", "role": "viewer"}))
 		},
 		"a group": func(name string) string {
 			return rendered("builtin", "groupCreate", map[string]any{"name": name, "accountId": primaryAccount})
@@ -92,7 +92,10 @@ func whoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 		auth.RegisterPermissions("counter", auth.Own, auth.Permission{ID: "sell", Says: "Sell", For: auth.ForTeam, Money: auth.NotMoney,
 			Opens: []auth.VerbResource{{Verb: auth.VerbExecute, Resource: "app:counter/sell"}}})
 		statements["what somebody may do"] = func(string) string {
-			return rendered("builtin", "personPermissionsSet", map[string]any{"userId": memqlengine.BareShortId(n.person(t, "reader")), "permissions": []string{"counter/sell"}})
+			reader := memqlengine.BareShortId(n.person(t, "reader"))
+			_, revision, err := n.app.engine.PersonsRoles(t.Context(), reader)
+			require.NoError(t, err)
+			return rendered("builtin", "personPermissionsSet", map[string]any{"userId": reader, "revision": revision, "permissions": []string{"counter/sell"}})
 		}
 		statements["a name, in a page"] = func(name string) string {
 			return fmt.Sprintf(`paginate(%s || concept=="v1:identity:group", 5)`, rendered("builtin", "setUserDisplayName", map[string]any{

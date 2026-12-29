@@ -86,7 +86,9 @@ func (f *revokeFixture) person(t *testing.T) string {
 		_, _ = f.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, user)
 	})
 	write := auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(context.Background()))
-	require.NoError(t, f.store.CreateUserOnFirstLogin(write, user, "Signer", "signer-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return f.store.CreateUserOnFirstLogin(write, user, "Signer", "signer-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{})
+	}))
 	return user
 }
 

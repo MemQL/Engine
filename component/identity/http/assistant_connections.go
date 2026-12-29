@@ -3,6 +3,7 @@ package http
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"time"
@@ -186,6 +187,21 @@ func (s *Server) stillActive(ctx context.Context, person string) *connectRefusal
 		return connectFailed("lookup_failed", "the person cannot be read", err)
 	case !active:
 		return personInactive()
+	}
+	return nil
+}
+
+// stillOnTheTeam refuses a person who was switched off, and one who has no place here. Nobody
+// approves anything in the organization from outside it. What they have they still end.
+func (s *Server) stillOnTheTeam(ctx context.Context, person string) *connectRefusal {
+	if refused := s.stillActive(ctx, person); refused != nil {
+		return refused
+	}
+	switch err := memqlengine.PersonHasAPlace(ctx, person); {
+	case errors.Is(err, memqlengine.ErrNoPlace):
+		return &connectRefusal{status: http.StatusForbidden, code: memqlengine.ErrNoPlace.Code, diagnosis: "the person has no place in the organization"}
+	case err != nil:
+		return connectFailed("lookup_failed", "the person's place cannot be read", err)
 	}
 	return nil
 }

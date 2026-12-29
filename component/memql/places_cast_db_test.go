@@ -224,6 +224,16 @@ func newCast(t *testing.T) (*lettersApp, *castApp, []castMember) {
 	}
 	slices.Sort(everything)
 	everything = slices.Compact(everything)
+	// What roles give counts like ticks, and gives no money. A Manager gets nothing by one.
+	setRole(t, a.MemQLEngine, "player", "Player", true, "cast/play", "cast/see")
+	setRole(t, a.MemQLEngine, "watcher", "Watcher", true, "cast/pay", "cast/see", "cast/tip", "gone/pay")
+	by := member("has-two-roles")
+	by.ticks = []string{"cast/play", "cast/see", "cast/tip"}
+	cast = append(cast, by, member("tips-by-a-role", "cast/pay"))
+	cast[len(cast)-1].ticks = []string{"cast/pay", "cast/see", "cast/tip"}
+	for _, has := range [][2]string{{by.name, "player"}, {by.name, "watcher"}, {"tips-by-a-role", "watcher"}, {"manager", "watcher"}, {"primary-owner", "watcher"}} {
+		giveRole(t, a.MemQLEngine, has[0], has[1], true)
+	}
 	cast = append(cast,
 		member("needs-nothing-ticked", "cast/play", "cast/encore", "cast/tip", "letters/write"),
 		member("needs-the-middle", "cast/see", "cast/encore", "cast/tip"),
@@ -386,7 +396,7 @@ func TestAChangedTickReachesWhatIsOpen(t *testing.T) {
 	}
 	save := func(ticks ...string) {
 		t.Helper()
-		_, err := e.ChangeTicks(signedInOn(t, e, "primary-owner"), "primary-owner", "bare", func(_, _ TickedPerson) ([]string, error) { return ticks, nil })
+		_, err := e.ChangeTicks(signedInOn(t, e, "primary-owner"), "primary-owner", "bare", "", func(_, _ TickedPerson, _ bool) ([]string, error) { return ticks, nil })
 		require.NoError(t, err)
 	}
 	assert.False(t, hears())

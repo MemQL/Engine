@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
@@ -33,8 +34,9 @@ func TestReplacingTheRecoveryKeyTurnsOffEveryOlderOne(t *testing.T) {
 
 	// Digits only: the id goes through short-id canonicalization.
 	name := "rk-owner-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	require.NoError(t, (&identity.Store{Engine: eng}).CreateUserOnFirstLogin(
-		system, name, name, name+"@example.test", "owner", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return (&identity.Store{Engine: eng}).CreateUserOnFirstLogin(system, name, name, name+"@example.test", "owner", false, identity.UserProfileSeed{})
+	}))
 	owner := "v1:identity:user:" + name
 
 	keys := &recoverykey.Store{Engine: eng}

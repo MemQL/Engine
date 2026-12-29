@@ -83,7 +83,9 @@ func newStepUpCast(t *testing.T) *stepUpCast {
 	c.store = &identity.Store{Engine: eng, Logger: eng.Logger}
 	c.stamp = strconv.FormatInt(time.Now().UnixNano(), 10)
 	c.owner = "r4-owner-" + c.stamp
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, c.owner, "Owner", c.owner+"@example.test", "owner", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, c.owner, "Owner", c.owner+"@example.test", "owner", false, identity.UserProfileSeed{})
+	}))
 	// Everything this test leaves behind: the users it made and what their
 	// sign-ins wrote, the invitations and links, the places, and every
 	// version of the primary account's row written since it began (its own
@@ -267,7 +269,9 @@ func TestALinkWhoseInvitationLapsedWritesNothing(t *testing.T) {
 	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	clientOwner := "r4-client-owner-" + c.stamp
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, clientOwner, "Client", clientOwner+"@example.test", "viewer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, clientOwner, "Client", clientOwner+"@example.test", "viewer", false, identity.UserProfileSeed{})
+	}))
 	account := "r4-acme-" + c.stamp
 	dbtest.SeedClientAccount(t, c.db.DB, account, "Acme", clientOwner)
 	t.Cleanup(func() {
@@ -294,7 +298,9 @@ func TestAnInvitationLinkForAnExistingPersonSignsThemInAsTheyAre(t *testing.T) {
 	c := newStepUpCast(t)
 	invitee := "r4-existing-" + c.stamp + "@example.test"
 	token, inv := c.invite(t, adminops.UserInvitation{Email: invitee, Role: "admin", AccountId: "self"})
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, "r4-existing-"+c.stamp, "Existing", invitee, "viewer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, "r4-existing-"+c.stamp, "Existing", invitee, "viewer", false, identity.UserProfileSeed{})
+	}))
 	requestId := c.link(t, invitee, token)
 
 	res, err := c.verifier.Finish(c.system, FinishInput{RequestId: requestId})

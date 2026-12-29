@@ -1132,6 +1132,7 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 	rowOf := "" // the kind of the row this event tells of
 	if concept, rowId, rowPayload, isGraphRow := graphRowFromEvent(event); isGraphRow {
 		rowOf = concept
+		memqlengine.WithoutWhatIsKept(concept, payload)
 		admission = memqlengine.AdmitSubscriptionRow(
 			s.rankScopeContext(reader), reader, concept, rowId, rowPayload)
 		switch admission {

@@ -51,6 +51,8 @@ var writtenByTheServer = map[string]string{
 	"v1:platform:partitionVariable": `@serverWritten(clusterOwner)`,
 	"v1:rbac:capability":            `@serverWritten`,
 	"v1:rbac:grant":                 `@serverWritten`,
+	"v1:rbac:permissionSet":         `@serverWritten`,
+	"v1:rbac:personSet":             `@serverWritten`,
 	"v1:rbac:role":                  `@serverWritten`,
 	"v1:rbac:tick":                  `@serverWritten`,
 }

@@ -4,8 +4,8 @@ package auth
 //
 // A person on the team is its Owner, a Manager or a member. The Owner holds every
 // right. A Manager holds what the team may be given and what is for the Owner and
-// Managers, but the money only where it is ticked for them. A member holds what is ticked
-// for them, permission by permission. What each permission opens and who it is for is in the registry
+// Managers, but the money only where it is ticked for them. A member holds what their roles
+// give (team_roles.go) and what is ticked for them, permission by permission. What each permission opens and who it is for is in the registry
 // (permissions.go); the rights that no permission opens are in Standing.Holds.
 //
 // This decides unless MEMQL_PLACES is "off". A person's standing, read
@@ -205,11 +205,12 @@ func (p Place) onTheTeam() bool {
 	return p == PlaceOwner || p == PlaceManager || p == PlaceMember
 }
 
-// Standing is what decides about a person: their place, what is ticked for them, and
-// whether they came with a badge.
+// Standing is what decides about a person: their place, what is ticked for them or given by
+// their roles, which counts the same, and whether they came with a badge.
 type Standing struct {
 	Place Place
-	Ticks []string // "campaigns/send", as stored
+	Ticks []string // "campaigns/send": what is ticked for them, and what their roles give
+	Roles []string // the names of a member's roles, to tell them. They decide nothing
 	Badge bool
 }
 

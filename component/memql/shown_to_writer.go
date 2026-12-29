@@ -21,10 +21,18 @@ import (
 
 // asToldToItsWriter is the answer to a write as its writer is told it.
 func (e *MemQLEngine) asToldToItsWriter(ctx context.Context, mutation MutationNode, result *ExecuteResult) (*ExecuteResult, error) {
-	if result == nil || len(result.Bundle.GetNodes()) == 0 || !saysWhoReads(ctx, result.Bundle.Nodes[0].GetConcept()) {
+	if result == nil || len(result.Bundle.GetNodes()) == 0 {
 		return result, nil
 	}
 	row := result.Bundle.Nodes[0]
+	if !toldWhatIsKept(ctx, row.GetConcept()) {
+		for _, field := range keptOnServer[row.GetConcept()] {
+			delete(row.GetPayload().GetFields(), field)
+		}
+	}
+	if !saysWhoReads(ctx, row.GetConcept()) {
+		return result, nil
+	}
 	payload, err := json.Marshal(row.GetPayload().AsMap())
 	if err != nil {
 		return nil, fmt.Errorf("encoding the row that was written: %w", err)

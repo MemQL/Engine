@@ -258,23 +258,29 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existing != nil {
-			deny()
-			return
+			// Theirs from a time before, when the handover could not be stored after it.
+			if !auth.PlacesDecide() || memql.BareShortId(existing.UserId) != target || !existing.Active || existing.PublicKey != cred.PublicKey {
+				deny()
+				return
+			}
+		} else {
+			iid, err := identity.NewRandomId("")
+			if err != nil {
+				failed(err)
+				return
+			}
+			if err = store.Create(identity.ContextWithSystemCredentialActor(ctx), iid, target, "Owner passkey", cred, target); err != nil {
+				failed(err)
+				return
+			}
 		}
-		iid, err := identity.NewRandomId("")
-		if err != nil {
+		if auth.PlacesDecide() {
+			// They are stored with the handover, as the Owner that they are from the first moment.
+			cmd.Newcomer = &memql.Arrival{UserID: target, DisplayName: name, Email: email}
+		} else if err = s.Store.CreateUserOnFirstLogin(ctx, target, name, email, "viewer", false, identity.UserProfileSeed{}); err != nil {
 			failed(err)
 			return
-		}
-		if err = store.Create(identity.ContextWithSystemCredentialActor(ctx), iid, target, "Owner passkey", cred, target); err != nil {
-			failed(err)
-			return
-		}
-		if err = s.Store.CreateUserOnFirstLogin(ctx, target, name, email, "viewer", false, identity.UserProfileSeed{}); err != nil {
-			failed(err)
-			return
-		}
-		if err = s.Store.SetUserSignInPolicy(ctx, target, identity.SignInPolicyPasskeyOnly); err != nil {
+		} else if err = s.Store.SetUserSignInPolicy(ctx, target, identity.SignInPolicyPasskeyOnly); err != nil {
 			failed(err)
 			return
 		}

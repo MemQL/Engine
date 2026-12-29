@@ -18,6 +18,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	componentAuth "github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -711,7 +712,10 @@ func (w *accessWorld) person(name, role string) string {
 	payload, _ := json.Marshal(map[string]any{
 		"displayName": name, "primaryEmail": id + "@example.test", "role": role, "active": true,
 	})
-	w.exec(fmt.Sprintf(`insert("v1:identity:user", id=%s, payload=%s)`, langparser.QuoteString(id), payload))
+	_ = authtest.FromBefore(func() error {
+		w.exec(fmt.Sprintf(`insert("v1:identity:user", id=%s, payload=%s)`, langparser.QuoteString(id), payload))
+		return nil
+	})
 	return id
 }
 

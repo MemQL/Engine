@@ -15,6 +15,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/webauthn"
@@ -58,8 +59,10 @@ func (p *signingIn) somebody() *signingIn {
 			next.person, next.person, next.person, memqlengine.BareShortId(next.person))
 		assert.NoError(p.t, err)
 	})
-	require.NoError(p.t, p.node.CreateUserOnFirstLogin(theServer(), next.person, "Ana", "ana-"+id.NewShortId()+"@example.test", "writer", false,
-		identity.UserProfileSeed{}))
+	require.NoError(p.t, authtest.FromBefore(func() error {
+		return p.node.CreateUserOnFirstLogin(theServer(), next.person, "Ana", "ana-"+id.NewShortId()+"@example.test", "writer", false,
+			identity.UserProfileSeed{})
+	}))
 	return &next
 }
 

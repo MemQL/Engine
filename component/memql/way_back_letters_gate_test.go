@@ -17,6 +17,7 @@ import (
 var besideTheStore = map[string]string{
 	"component/memql/executor.go":                   "the store itself, which asks",
 	"component/memql/account_access_writer.go":      "one statement for rows whose address it keeps",
+	"component/memql/person_erasing.go":             "whoever is off the team for thirty days, and the address that the first setup named",
 	"component/memql/account_assignment_write.go":   "the accounts that a row is in, and no other field",
 	"component/database/timescaledb.go":             "the state of the database, a row of its own kind",
 	"component/database/memory-nodes/repository.go": "a store that no node writes with",

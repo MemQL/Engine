@@ -35,6 +35,8 @@ type accountAccessWriter struct {
 	actor   string // bare user id recorded as the writer; "" for the engine
 	written []memorynodes.Node
 
+	newcomer string // the one person whom it may store who is not here yet (let_in.go)
+
 	correlationId string // what the entries of one change share
 	by            string // who acts where no person does, or for the person named; "" is the engine
 }
@@ -102,6 +104,13 @@ func (w *accountAccessWriter) changeRows(ctx context.Context, concept string, ro
 	return changed, err
 }
 
+// end takes away what these rows of a person give them, ticks or roles, of those that still do.
+func (w *accountAccessWriter) end(ctx context.Context, concept string, rows []memorynodes.MemoryNode, by string) error {
+	active := slices.DeleteFunc(slices.Clone(rows), func(row memorynodes.MemoryNode) bool { return accountRowPayload(row)["active"] != true })
+	_, err := w.changeRows(ctx, concept, active, func(p map[string]any) { p["active"], p["givenBy"] = false, by })
+	return err
+}
+
 // composedRows keeps the rows that it is given, to be stored together.
 type composedRows struct {
 	memorynodes.Store
@@ -119,10 +128,15 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 	// on another connection without losing atomic ownership transfer and
 	// batch rollback. Operations compose these payloads after current
 	// account authority checks; no caller can choose a concept or raw payload.
+	if concept == conceptIdentityUser && prior.ID == "" && (w.newcomer == "" || BareShortId(id) != w.newcomer) {
+		return memorynodes.Node{}, errors.New("account_access: somebody new comes in by LetIn")
+	}
 	switch concept {
 	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
 	case conceptRbacTick:
 		// What is ticked for a person, all that one save changes of it (ticks.go).
+	case conceptTeamRole, conceptPersonsRole:
+		// The roles of the team and who has them (team_roles.go).
 	case conceptIdentityAuditEvent:
 		// The audit row of an operation that records itself in its own
 		// transaction (the change of a client account's owner,
@@ -229,7 +243,7 @@ func (w *accountAccessWriter) record(ctx context.Context, action, targetType, ta
 		"detail": detail, "sourceIP": "", "userAgent": "", "correlationId": w.correlationId,
 		"outcome": "success", "failureReason": "", "prevEventHash": "",
 	}); err != nil {
-		what := map[string]string{"user": "role", "group": "group", "groupMembership": "place"}[targetType]
+		what := map[string]string{"user": "role", "group": "group", "groupMembership": "place", "permissionSet": "role of the team"}[targetType]
 		return fmt.Errorf("account_access: recording a changed %s: %w", what, err)
 	}
 	return nil

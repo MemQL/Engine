@@ -42,9 +42,10 @@ type ApprovalLink struct {
 type sealedLink struct {
 	Request string `json:"request"`
 	ApprovalLink
-	// Invitation and Role are on a letter alone (InvitationLetter).
-	Invitation string `json:"invitation,omitempty"`
-	Role       string `json:"role,omitempty"`
+	// The rest is on a letter alone (InvitationLetter).
+	Invitation string   `json:"invitation,omitempty"`
+	Role       string   `json:"role,omitempty"`
+	Roles      []string `json:"roles,omitempty"`
 }
 
 // UseApprovalRequest marks an approval that was given out as used by the change that

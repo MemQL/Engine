@@ -182,7 +182,7 @@ func (s *Server) finishAssistantConnect(w http.ResponseWriter, r *http.Request, 
 	// and not that they are in none.
 	answer := WebAuthnLoginFinishResponse{Success: true}
 	var accounts []identity.AccountChoice
-	refused = s.stillActive(ctx, a.userId)
+	refused = s.stillOnTheTeam(ctx, a.userId)
 	if refused == nil {
 		accounts, refused = s.accountsOf(ctx, a)
 	}
@@ -239,7 +239,7 @@ func (s *Server) approveIn(r *http.Request, a approval, ticketId, account string
 	if refused := s.checkAssistantRequest(ctx, &a); refused != nil {
 		return "", refused
 	}
-	if refused := s.stillActive(ctx, a.userId); refused != nil {
+	if refused := s.stillOnTheTeam(ctx, a.userId); refused != nil {
 		return "", refused
 	}
 	accounts, refused := s.accountsOf(ctx, a)

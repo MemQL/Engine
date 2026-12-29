@@ -46,8 +46,11 @@ func startManaged(t *testing.T, ctx context.Context) *managedNodes {
 	}
 	server := auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(ctx))
 	store := &identity.Store{Engine: m.nodes[0].engine, Logger: m.nodes[0].Logger}
-	require.NoError(t, store.CreateUserOnFirstLogin(server, theManager, "Manager", "manager@example.test", "viewer", false, identity.UserProfileSeed{}))
-	_, err := m.nodes[0].BunDB().ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || '{"place": "manager"}' WHERE id = 'v1:identity:user:the-manager'`)
+	again := auth.SetPlacesDecide(false) // they are here from before
+	err := store.CreateUserOnFirstLogin(server, theManager, "Manager", "manager@example.test", "viewer", false, identity.UserProfileSeed{})
+	again()
+	require.NoError(t, err)
+	_, err = m.nodes[0].BunDB().ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || '{"place": "manager"}' WHERE id = 'v1:identity:user:the-manager'`)
 	require.NoError(t, err)
 	plain, hash, err := enrolment.Mint()
 	require.NoError(t, err)

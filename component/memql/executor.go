@@ -271,9 +271,7 @@ func (e *MemQLEngine) evaluateExpressionSet(ctx context.Context, expr Expression
 	if carriesItsRule(ctx, expr) {
 		ctx = contextWithRuledTree(ctx, resolved)
 	}
-	if sorter.goesByWhoMade() {
-		ctx = contextAskingWhoMade(ctx)
-	}
+	ctx = contextAsking(ctx, sorter)
 	set, err := e.evaluateExpressionSetWithContext(ctx, resolved, timestamp, target, sorter, conceptContext)
 	if err != nil {
 		return nil, err
@@ -347,12 +345,10 @@ func (e *MemQLEngine) evaluateExpressionSetWithContext(ctx context.Context, expr
 		if err != nil {
 			return nil, err
 		}
-		if combined.goesByWhoMade() {
-			ctx = contextAskingWhoMade(ctx)
-		}
-		// The rule in a plan says nothing about who made a row, so a read that
-		// goes by that is asked for the rule again.
-		if !ruled || asksWhoMade(ctx) {
+		ctx = contextAsking(ctx, combined)
+		// The rule in a plan says nothing about who made a row or what the server
+		// keeps of it, so a read that goes by that is asked for the rule again.
+		if !ruled || asksWhoMade(ctx) || asksWhatIsKept(ctx) {
 			resolvedExpr, combined = e.forItsReader(ctx, resolvedExpr, combined)
 		}
 		nodes, err := e.executeCombinedFilterQuery(ctx, resolvedExpr, combined, timestamp, target, sorter)

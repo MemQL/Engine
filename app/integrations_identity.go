@@ -231,7 +231,7 @@ func (a *App) integrationsIdentity() {
 	}
 	// The page that an invitation's link opens accepts it by the same rules. Whoever has
 	// the link has not shown that the address is theirs, so nothing places them by it.
-	invitationPage := &invitation.Page{AcceptDeps: invitationSeams, Cfg: cfg, AccountName: a.engine.AccountInvitationAccountName}
+	invitationPage := &invitation.Page{AcceptDeps: invitationSeams, Cfg: cfg, AccountName: a.engine.AccountInvitationAccountName, Roles: a.engine.RolesOfInvitation}
 	invitationPage.Store, invitationPage.Enrolments = store, &enrolment.Store{Engine: a.engine, Logger: a.Logger}
 	invitationPage.PlaceInGroups = placer.placeInvitedGroups
 	mlVerifier := &magiclink.Verifier{
@@ -398,6 +398,8 @@ func (a *App) integrationsIdentity() {
 
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
+	go a.removesWhoeverIsDue(context.Background())
+	go a.erasesWhoeverIsDue(context.Background(), time.Hour)
 	go a.sweepApprovalLinks(context.Background(), store)
 	if recoveryLetters != nil {
 		go a.sendIdentityLetters(context.Background(), httpSrv.SendLetters)
@@ -469,6 +471,42 @@ func (a *App) sweepApprovalRequests(ctx context.Context, store *identity.Store) 
 			// Also when there was nothing to delete, so that a sweep that runs can be told
 			// from one that does not.
 			a.Logger.Info("identity: approval request sweep", "deleted", deleted, "component", identity.ComponentName)
+		}
+	}
+}
+
+// removesWhoeverIsDue takes everybody off the team whose Manager left and whom the Owner did
+// not keep in time (component/memql, person_removal.go). Every replica runs it: who is due is
+// asked again under the lock of all authority.
+func (a *App) removesWhoeverIsDue(ctx context.Context) {
+	for next := time.Tick(time.Hour); ; <-next {
+		if removed, err := a.engine.RemoveWhoeverIsDue(ctx); err != nil {
+			a.Logger.Warn("identity: whoever was to go is still on the team; it is tried again", "error", err, "component", identity.ComponentName)
+		} else if removed > 0 {
+			a.Logger.Info("identity: people went whose Manager left", "removed", removed, "component", identity.ComponentName)
+		}
+	}
+}
+
+// erasesWhoeverIsDue erases everybody who was removed long enough ago, but for the name
+// (component/memql, person_erasing.go). Nobody is erased before the first of these times is
+// over, so that whoever starts a node with a wrong clock or setting can stop it. Any number of
+// replicas run it at once.
+func (a *App) erasesWhoeverIsDue(ctx context.Context, every time.Duration) {
+	next := time.NewTicker(every)
+	defer next.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-next.C:
+		}
+		erased, err := a.engine.EraseWhoeverIsDue(ctx)
+		if err != nil {
+			a.Logger.Warn("identity: somebody who was removed is not erased yet; it is tried again", "error", err, "component", identity.ComponentName)
+		}
+		if erased > 0 {
+			a.Logger.Info("identity: people who were removed are erased but for the name", "erased", erased, "component", identity.ComponentName)
 		}
 	}
 }

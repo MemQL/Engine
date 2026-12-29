@@ -99,6 +99,8 @@ func TestWhoeverHasNoPlaceMakesNoNewWayIn(t *testing.T) {
 		require.Equal(t, "no_place", token(p, "a-customer").GetErrorCode(), how)
 		require.Equal(t, "no_place", token(p, "of-nobody").GetErrorCode(), how)
 	}
+	forThem := n.owner.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateBadge{CreateBadge: &memqlv1.CreateBadgeMsg{BadgeId: "07:03", Label: "a card", OwnerUserId: was.user}}}).GetCreateBadgeResult()
+	require.Equal(t, "no_place", forThem.GetErrorCode(), "nobody makes them one either")
 	require.Equal(t, stored, n.versionsOf(t, "v1:identity:identity"), "what was stored")
 
 	terminal := n.someone(t, "reader")

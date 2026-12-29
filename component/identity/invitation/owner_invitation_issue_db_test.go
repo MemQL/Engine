@@ -32,6 +32,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -66,7 +67,9 @@ func TestThePrimaryOwnerInvitesANewOwnerFromOutsideTheAccount(t *testing.T) {
 	account := "c3-acme-" + stamp
 	invitee := "c3-new-owner-" + stamp + "@example.test"
 	for _, p := range []struct{ id, role string }{{primary, "owner"}, {clientOwner, "viewer"}} {
-		require.NoError(t, store.CreateUserOnFirstLogin(system, p.id, p.id, p.id+"@example.test", p.role, false, identity.UserProfileSeed{}))
+		require.NoError(t, authtest.FromBefore(func() error {
+			return store.CreateUserOnFirstLogin(system, p.id, p.id, p.id+"@example.test", p.role, false, identity.UserProfileSeed{})
+		}))
 		id := "v1:identity:user:" + p.id
 		t.Cleanup(func() {
 			_, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id)

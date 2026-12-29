@@ -41,6 +41,8 @@ type Page struct {
 	Cfg identity.Config
 	// AccountName is the name of the account that an invitation is for.
 	AccountName func(ctx context.Context, invitationId string) (string, error)
+	// Roles is the names of the roles that an invitation brings, where places decide.
+	Roles func(ctx context.Context, invitationId string) ([]string, error)
 }
 
 // rules are the page's own, in which the domain of an address gives nobody a role.
@@ -56,6 +58,7 @@ type Offer struct {
 	Email     string // whom the invitation is for
 	Account   string
 	Role      auth.AccountRole
+	Roles     []string // the names of the roles that it brings, where places decide
 	Until     time.Time
 }
 
@@ -70,11 +73,14 @@ func (p *Page) Read(ctx context.Context, code string) (*Offer, error) {
 	if err != nil {
 		return nil, err
 	}
-	role := auth.AccountRole(row.AccountRole)
+	offer := &Offer{InvitedBy: row.InviterName, Email: row.Email, Account: account, Role: auth.AccountRole(row.AccountRole), Until: row.ExpiresAt}
 	if auth.PlacesDecide() {
-		role = auth.AccountMember // what everybody new is
+		offer.Role = auth.AccountMember // what everybody new is
+		if offer.Roles, err = p.Roles(ctx, row.ID); err != nil {
+			return nil, err
+		}
 	}
-	return &Offer{InvitedBy: row.InviterName, Email: row.Email, Account: account, Role: role, Until: row.ExpiresAt}, nil
+	return offer, nil
 }
 
 // Accept lets the person in whom the code invites. What the page says of an invitation that
@@ -108,7 +114,7 @@ func (p *Page) goOn(ctx context.Context, invited *identity.InvitationRow, source
 		if person, err = p.letIn(ctx, row); err != nil {
 			return err
 		}
-		if person == nil {
+		if person == nil || auth.PlacesDecide() && redeemable(row) { // there nobody is here before it is accepted
 			return refused
 		}
 		if redeemable(row) {
@@ -219,6 +225,9 @@ func (r *Refused) Unwrap() error { return ErrNotRedeemable }
 // over is a refusal as Refused, whichever rule it is of. Anything else is returned as it
 // is: something could not be read or written, which says nothing of the invitation.
 func over(invitationId string, err error) error {
+	if errors.Is(err, memqlengine.ErrInvitationWithoutRole) { // it has lapsed as well
+		return &Refused{Reason: "no_role", InvitationId: invitationId}
+	}
 	for refusal, reason := range map[error]string{
 		ErrNotRedeemable:             "unknown_or_used",
 		errNamesNoAccount:            "names_no_account",
@@ -228,6 +237,7 @@ func over(invitationId string, err error) error {
 		identity.ErrInvitationLapsed: "lapsed",
 		identity.ErrAddressInUse:     memqlengine.CodeAddressInUse,
 		identity.ErrPersonSuspended:  memqlengine.CodeAccountSuspended,
+		identity.ErrPersonRemoved:    memqlengine.CodePersonRemoved,
 	} {
 		if errors.Is(err, refusal) {
 			return &Refused{Reason: reason, InvitationId: invitationId}

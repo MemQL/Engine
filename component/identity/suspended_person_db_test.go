@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/core/id"
@@ -40,7 +41,9 @@ func TestAnAddressIsOnePersons(t *testing.T) {
 	comesIn := func(address string) (string, error) {
 		made++
 		somebody := fmt.Sprintf("%scomes-in-%d-%s", kind, made, mark)
-		return somebody, store.CreateUserOnFirstLogin(server, somebody, "Somebody", address, "reader", false, identity.UserProfileSeed{})
+		return somebody, authtest.FromBefore(func() error {
+			return store.CreateUserOnFirstLogin(server, somebody, "Somebody", address, "reader", false, identity.UserProfileSeed{})
+		})
 	}
 	isMade := func(somebody string) bool {
 		t.Helper()
@@ -75,7 +78,9 @@ func TestAnAddressIsOnePersons(t *testing.T) {
 	holder, err := store.HolderOfAddress(server, address)
 	require.NoError(t, err)
 	require.Nil(t, holder, "nobody has the address yet")
-	require.NoError(t, store.CreateUserOnFirstLogin(server, person, "Person", address, "developer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(server, person, "Person", address, "developer", false, identity.UserProfileSeed{})
+	}))
 	isTheirs(identity.ErrAddressInUse, "address_in_use")
 	suspend()
 	isTheirs(identity.ErrPersonSuspended, "account_suspended")
@@ -96,6 +101,11 @@ func TestAnAddressIsOnePersons(t *testing.T) {
 	require.ErrorContains(t, err, "statement timeout")
 	require.False(t, isMade(somebody))
 	store.Engine = engine
+
+	// So is the address of whoever was taken off the team, until their data is erased.
+	change(map[string]any{"suspendedAt": "", "removedAt": time.Now().UTC().Format(time.RFC3339Nano)})
+	isTheirs(identity.ErrPersonRemoved, "person_removed")
+	change(map[string]any{"removedAt": ""})
 
 	// Whoever is inactive and was never suspended has no suspension that anybody could
 	// lift, so they keep nobody out. Somebody active has the address then, whoever had it

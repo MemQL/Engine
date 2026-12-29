@@ -104,7 +104,8 @@ var answersOnly = []aLine{
 	{nobody, "the people of the instance go by their role, and a client's account has a list of apps", updates("the instance's own account", "apps")},
 	{nobody, "the instance is handed on at the ownership page", updates("the instance's own account", "transfer")},
 	{nobody, "it is about places, and here a role says who may do what", []string{
-		"accounts.teamPeople", "rbac.myPermissions", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
+		"accounts.teamPeople", "rbac.myPermissions", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsCheck", "rbac.personPermissionsSet",
+		"rbac.peopleKeep", "rbac.peopleRemoved", "rbac.personBringBack", "rbac.personRemove", "rbac.personRemoveCheck", "rbac.personRolesCheck", "rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{"owner", "it is about everybody's rows", []string{
 		"common.dataOrigins", "identity.transferRowOwnership", "platform.closedChunkCompaction", "platform.conceptRetentionSweep",
@@ -150,8 +151,8 @@ var notWithABadge = []aLine{
 			"accounts.accountlessPlace", "identity.cancelUserDeletion", "identity.configureSelfAccount", "identity.groupArchive",
 			"identity.groupArchiveForAccount", "identity.groupCreate", "identity.groupEnsureForAccount", "identity.groupEnsureOperatorMembership",
 			"identity.groupMemberAdd", "identity.groupMemberRemove", "identity.groupUpdate", "identity.revokeUserSession",
-			"identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck", "identity.setUserDisplayName", "identity.transferRowOwnership", "rbac.grantRevoke", "rbac.grantSet", "rbac.personPermissionsSet", "rbac.roleCreate",
-			"rbac.roleDeactivate", "rbac.roleUpdate",
+			"identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck", "identity.setUserDisplayName", "identity.transferRowOwnership", "rbac.grantRevoke", "rbac.grantSet", "rbac.peopleKeep", "rbac.personBringBack", "rbac.personPermissionsSet", "rbac.personRemove", "rbac.personRolesSet", "rbac.roleCreate",
+			"rbac.roleDeactivate", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.roleUpdate",
 		})},
 	{why: "it is about the session that somebody has signed in to", calls: []string{"accounts.accountSwitch", "accounts.myAccounts"}},
 }
@@ -287,6 +288,7 @@ func valuesOf(arg *memqlengine.FunctionArgsField) []any {
 var namedBy = map[string]string{
 	"user": personKind, "subject": personKind, "account": clientAccount, "session": sessionKind,
 	"group": groupKind, "invitation": invitationKind, "grant": grantKind,
+	"role": teamRoleKind,
 }
 
 // given is what an argument says that names no row: what a manager may give, and what
@@ -306,11 +308,13 @@ var given = map[string][2]any{
 		map[string]any{"payload": map[string]any{"node": map[string]any{"type": "bff"}}},
 		map[string]any{"payload": map[string]any{"node": map[string]any{"type": "bff"}}},
 	},
+	"drop":        {[]any{"settings/gone"}, []any{"settings/gone"}},
 	"permissions": {[]any{"settings/automations"}, []any{"settings/automations"}},
 }
 
 var givenTo = map[string]map[string]any{
 	"common.help": {"name": "currentUser"}, "common.shapeHelp": {"name": "userFull"}, "rbac.roleCreate": {"slug": "asked-for"},
+	"rbac.roleReset": {"roleId": "shipped-" + aShippedRole},
 }
 
 // operations are the arguments that each operation of accountAccessUpdate takes besides
@@ -375,6 +379,11 @@ func (r *recordRules) callsOf(t *testing.T, fn *memqlengine.Function, p *rulePer
 					if !arg.Optional || way.whole {
 						fill(args, arg)
 					}
+				}
+				if r.byPlace {
+					r.confirms(t, callName(fn), args)
+				} else if strings.HasPrefix(callName(fn), "identity.personInvite") && args["role"] == nil {
+					args["role"] = "member" // it may be left out where places decide
 				}
 				if from := args["fromUserId"]; from == nil || from != args["toUserId"] { // nothing goes from somebody to themselves
 					add(callName(fn), args)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	"github.com/MemQL/Engine/component/memql"
@@ -23,28 +24,66 @@ func (i *IdentityIntegration) handlePersonInvite(ctx context.Context, args map[s
 	if err != nil {
 		return nil, err
 	}
-	return appReplyNode(name, map[string]any{
+	answer := map[string]any{
 		"invitationId": result.InvitationID,
 		"expires":      result.InvitationExpiresAt.UTC().Format(time.RFC3339),
 		"given":        result.InvitationGiven,
-	}), nil
+	}
+	if auth.PlacesDecide() {
+		answer["roles"] = rolesInWords(result.InvitationRoles, false)
+	}
+	return appReplyNode(name, answer), nil
 }
 
 func (i *IdentityIntegration) handlePersonInviteCheck(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
 	const name = "personInviteCheck"
-	if _, err := i.invites(ctx, name, args, (*adminops.Service).CheckInvitation); err != nil {
+	result, err := i.invites(ctx, name, args, (*adminops.Service).CheckInvitation)
+	if err != nil {
 		return nil, err
 	}
-	return appReplyNode(name, map[string]any{"ok": true}), nil
+	answer := map[string]any{"ok": true}
+	if auth.PlacesDecide() {
+		answer["roles"] = rolesInWords(result.InvitationRoles, true)
+		answer["approval"] = adminops.RolesForApproval(result.InvitationRoles)
+	}
+	return appReplyNode(name, answer), nil
+}
+
+// rolesInWords is the roles of an invitation for an app, and with holds each permission that
+// they give in the words of its app.
+func rolesInWords(roles []memql.TeamRole, holds bool) []map[string]any {
+	out := make([]map[string]any, len(roles))
+	for i, role := range roles {
+		out[i] = map[string]any{"roleId": role.ID, "name": role.Name}
+		if holds {
+			out[i]["permissions"] = memql.PermissionsInWords(role.Permissions)
+		}
+	}
+	return out
 }
 
 // invites is whether somebody is invited or could be, by the same inputs.
 func (i *IdentityIntegration) invites(ctx context.Context, name string, args map[string]any, how func(*adminops.Service, context.Context, adminops.PersonInvitation) adminops.Result) (adminops.Result, error) {
+	var roles []string
+	args = maps.Clone(args)
+	if list, given := args["roleIds"].([]any); given {
+		for _, one := range list {
+			role, isText := one.(string)
+			if !isText {
+				return adminops.Result{}, unsupported(name, "roleIds")
+			}
+			roles = append(roles, role)
+		}
+		delete(args, "roleIds")
+	}
+	if args["roleIds"] == nil {
+		delete(args, "roleIds")
+	}
 	service, in, err := i.personCall(name, args, "email", "role", "accountId", "groupId")
 	if err != nil {
 		return adminops.Result{}, err
 	}
-	result := how(service, ctx, adminops.PersonInvitation{Email: in["email"], Role: in["role"], AccountId: in["accountId"], GroupId: in["groupId"]})
+	result := how(service, ctx, adminops.PersonInvitation{Email: in["email"], Role: in["role"], AccountId: in["accountId"], GroupId: in["groupId"], RoleIds: roles})
 	if !result.OK {
 		return result, refusedBy(name, result)
 	}
@@ -74,12 +113,16 @@ func (i *IdentityIntegration) personCall(name string, args map[string]any, takes
 	for _, key := range slices.Sorted(maps.Keys(args)) {
 		value, isText := args[key].(string)
 		if !slices.Contains(takes, key) || !isText && args[key] != nil {
-			return nil, nil, &memql.BuiltinRefusal{Status: adminops.CodeInvalidArgument, Code: "unsupported_argument",
-				Sentence: fmt.Sprintf("identity.%s: unsupported argument %q", name, key)}
+			return nil, nil, unsupported(name, key)
 		}
 		in[key] = value
 	}
 	return i.admin, in, nil
+}
+
+func unsupported(name, argument string) error {
+	return &memql.BuiltinRefusal{Status: adminops.CodeInvalidArgument, Code: "unsupported_argument",
+		Sentence: fmt.Sprintf("identity.%s: unsupported argument %q", name, argument)}
 }
 
 // refusedBy is what became of a call that was not done: a refusal with its reason, or the

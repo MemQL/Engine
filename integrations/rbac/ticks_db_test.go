@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,7 +89,12 @@ func (w *tickWorld) as(person string, limits map[string]any) context.Context {
 // ask runs one of the builtins on a request of its own.
 func (w *tickWorld) ask(ctx context.Context, call string) (map[string]any, error) {
 	w.t.Helper()
-	res, err := w.eng.Execute(componentAuth.ContextWithGrantMemo(ctx), "builtin "+call)
+	return w.askOn(w.eng, ctx, call)
+}
+
+func (w *tickWorld) askOn(e *memql.MemQLEngine, ctx context.Context, call string) (map[string]any, error) {
+	w.t.Helper()
+	res, err := e.Execute(componentAuth.ContextWithGrantMemo(ctx), "builtin "+call)
 	if err != nil {
 		return nil, err
 	}
@@ -102,15 +106,18 @@ func (w *tickWorld) ask(ctx context.Context, call string) (map[string]any, error
 	return rows[0], nil
 }
 
-func setCall(person string, permissions ...string) string {
+// setCall is the call of somebody who has looked at the person just now.
+func (w *tickWorld) setCall(person string, permissions ...string) string {
+	w.t.Helper()
 	list, _ := json.Marshal(append([]string{}, permissions...))
-	return fmt.Sprintf(`personPermissionsSet(userId: %s, permissions: %s)`, langparser.QuoteString(person), list)
+	_, revision, _ := w.eng.PersonsRoles(context.Background(), person) // where it cannot be read, the save cannot either
+	return fmt.Sprintf(`personPermissionsSet(userId: %s, permissions: %s, revision: %q)`, langparser.QuoteString(person), list, revision)
 }
 
 // saves expects a save to go through, and what is ticked after it.
 func (w *tickWorld) saves(by, person string, want []string, permissions ...string) map[string]any {
 	w.t.Helper()
-	answer, err := w.ask(w.as(by, nil), setCall(person, permissions...))
+	answer, err := w.ask(w.as(by, nil), w.setCall(person, permissions...))
 	require.NoError(w.t, err)
 	require.Equal(w.t, true, answer["ok"], "%v", answer)
 	require.Equal(w.t, want, w.ticks(person))
@@ -121,7 +128,7 @@ func (w *tickWorld) saves(by, person string, want []string, permissions ...strin
 func (w *tickWorld) refuses(code string, by, person string, permissions ...string) string {
 	w.t.Helper()
 	before, entries := w.ticks(person), len(w.entries(person))
-	answer, err := w.ask(w.as(by, nil), setCall(person, permissions...))
+	answer, err := w.ask(w.as(by, nil), w.setCall(person, permissions...))
 	require.NoError(w.t, err)
 	assert.Equal(w.t, false, answer["ok"], "%v", answer)
 	assert.Equal(w.t, code, answer["code"], "%v", answer)
@@ -137,7 +144,7 @@ func (w *tickWorld) ticks(person string) []string {
 	w.t.Helper()
 	read, err := w.eng.PersonsTicks(context.Background(), person)
 	require.NoError(w.t, err)
-	return read.Standing.Ticks
+	return read.Ticks
 }
 
 // entries is what the log says about a person's permissions, the oldest first.
@@ -257,14 +264,14 @@ func TestWhoMayGiveWhat(t *testing.T) {
 		"an assistant's connection": {w.as(w.owner, map[string]any{"class": "assistant"}), componentAuth.PersonSessionRequired},
 		"the server in their name":  {componentAuth.ContextWithUserActor(context.Background(), "v1:identity:user:"+w.owner), componentAuth.PersonSessionRequired},
 	} {
-		_, err := w.ask(call.ctx, setCall(w.other, see))
+		_, err := w.ask(call.ctx, w.setCall(w.other, see))
 		require.ErrorContains(t, err, call.want, who)
 		assert.Empty(t, w.ticks(w.other), who)
 	}
 	// A Manager's place that ended after they signed in is over inside the save as well.
 	stale := w.as(w.second, nil)
 	w.change(w.second, `{place: "member"}`)
-	_, err := w.ask(stale, setCall(w.other, see))
+	_, err := w.ask(stale, w.setCall(w.other, see))
 	require.Error(t, err)
 	refused, err := w.save(stale, w.other, []string{see})
 	require.NoError(t, err)
@@ -281,7 +288,7 @@ func TestWhoMayGiveWhat(t *testing.T) {
 	}
 
 	// A list that is not one takes nothing away.
-	for _, call := range []string{`personPermissionsSet(userId: %q)`, `personPermissionsSet(userId: %q, permissions: null)`, `personPermissionsSet(userId: %q, permissions: [1])`} {
+	for _, call := range []string{`personPermissionsSet(userId: %q, revision: "one")`, `personPermissionsSet(userId: %q, permissions: null, revision: "one")`, `personPermissionsSet(userId: %q, permissions: [1], revision: "one")`} {
 		answer, err := w.ask(w.as(w.owner, nil), fmt.Sprintf(call, w.member))
 		assert.True(t, err != nil || answer["ok"] == false, call)
 		assert.Equal(t, []string{see}, w.ticks(w.member), call)
@@ -410,14 +417,14 @@ func TestSavesForAManagerThatWait(t *testing.T) {
 	engines := []*memql.MemQLEngine{w.eng, otherReplica(t)}
 	lists := [][]string{{stamp}, {refund, stamp}}
 	var wg sync.WaitGroup
-	errs := make([]error, 2)
+	answers, errs := make([]map[string]any, 2), make([]error, 2)
 	w.whileAuthorityIsHeld(func(_ bun.Tx, waiting func(int)) {
 		for i := range engines {
 			ctx := w.as(w.owner, nil)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, errs[i] = engines[i].Execute(ctx, "builtin "+setCall(w.manager, lists[i]...))
+				answers[i], errs[i] = w.askOn(engines[i], ctx, w.setCall(w.manager, lists[i]...))
 			}()
 		}
 		waiting(2)
@@ -426,23 +433,16 @@ func TestSavesForAManagerThatWait(t *testing.T) {
 	wg.Wait()
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
-	entries := w.entries(w.manager)
-	require.Len(t, entries, 2)
-	first, second := entries[0]["detail"].(map[string]any), entries[1]["detail"].(map[string]any)
-	if len(first["given"].([]any)) == 1 {
-		assert.Equal(t, []any{[]any{refund}, []any{}}, []any{second["given"], second["taken"]})
-		assert.Equal(t, []string{refund, stamp}, w.ticks(w.manager))
-	} else {
-		assert.Equal(t, []any{[]any{}, []any{refund}}, []any{second["given"], second["taken"]})
-		assert.Equal(t, []string{stamp}, w.ticks(w.manager))
-	}
+	first := w.oneOfThemSaved(answers)
+	require.Len(t, w.entries(w.manager), 1)
+	assert.Equal(t, lists[first], w.ticks(w.manager))
 
 	for _, tc := range []struct {
-		person, place, code string
-		asked               []string
+		person, place string
+		asked         []string
 	}{
-		{w.member, "manager", "permission_not_given", []string{see, stamp}},
-		{w.second, "member", "permission_needs", []string{stamp}},
+		{w.member, "manager", []string{see, stamp}},
+		{w.second, "member", []string{stamp}},
 	} {
 		var answer map[string]any
 		var err error
@@ -451,7 +451,7 @@ func TestSavesForAManagerThatWait(t *testing.T) {
 			ctx := w.as(w.owner, nil)
 			go func() {
 				defer close(done)
-				answer, err = w.ask(ctx, setCall(tc.person, tc.asked...))
+				answer, err = w.ask(ctx, w.setCall(tc.person, tc.asked...))
 			}()
 			waiting(1)
 			_, changed := holder.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id, concept, "createdAt", "createdBy", "type", schema, payload, metadata, provenance)
@@ -461,7 +461,7 @@ func TestSavesForAManagerThatWait(t *testing.T) {
 		})
 		<-done
 		require.NoError(t, err)
-		assert.Equal(t, tc.code, answer["code"], "%v", answer)
+		assert.Equal(t, "roles_look_again", answer["code"], "%v", answer)
 		assert.Empty(t, w.ticks(tc.person))
 	}
 }
@@ -600,7 +600,7 @@ func TestASaveThatWaitsIsJudgedByWhatIsThenStored(t *testing.T) {
 				ctx := w.as(w.manager, nil)
 				go func() {
 					defer close(done)
-					answer, err = w.ask(ctx, setCall(w.member, "letters/see"))
+					answer, err = w.ask(ctx, w.setCall(w.member, "letters/see"))
 				}()
 				waiting(1)
 				res, err := holder.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" (id, concept, "createdAt", "createdBy", "type", schema, payload, metadata, provenance)
@@ -631,14 +631,14 @@ func TestTwoSavesAtOnce(t *testing.T) {
 	engines := []*memql.MemQLEngine{w.eng, other}
 	lists := [][]string{{see, stamp}, {see, send}} // the Owner's, and a Manager's
 	var wg sync.WaitGroup
-	errs := make([]error, 2)
+	answers, errs := make([]map[string]any, 2), make([]error, 2)
 	w.whileAuthorityIsHeld(func(_ bun.Tx, waiting func(int)) {
 		for i, by := range []string{w.owner, w.manager} {
 			ctx := w.as(by, nil)
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, errs[i] = engines[i].Execute(ctx, "builtin "+setCall(w.member, lists[i]...))
+				answers[i], errs[i] = w.askOn(engines[i], ctx, w.setCall(w.member, lists[i]...))
 			}()
 		}
 		waiting(2)
@@ -648,40 +648,104 @@ func TestTwoSavesAtOnce(t *testing.T) {
 	require.NoError(t, errs[0])
 	require.NoError(t, errs[1])
 
+	first := w.oneOfThemSaved(answers)
 	entries := w.entries(w.member)[2:]
-	require.Len(t, entries, 2)
-	// Played one after the other, the entries give what is stored.
-	now := map[string]bool{}
-	by := []string{}
-	for _, entry := range entries {
-		detail := entry["detail"].(map[string]any)
-		for _, name := range detail["taken"].([]any) {
-			require.True(t, now[name.(string)], "taken without having been there")
-			delete(now, name.(string))
-		}
-		for _, name := range detail["given"].([]any) {
-			require.False(t, now[name.(string)], "given twice")
-			now[name.(string)] = true
-		}
-		by = append(by, entry["actorUserId"].(string))
-		assert.Equal(t, "user", entry["targetType"])
-		assert.Equal(t, w.member, detail["userId"])
-		assert.Equal(t, w.member+"@example.test", entry["targetEmail"])
-		assert.Equal(t, map[bool]string{true: "owner", false: "manager"}[strings.HasSuffix(by[len(by)-1], w.owner)], detail["actorPlace"])
-	}
-	var left []string
-	for name := range now {
-		left = append(left, name)
-	}
-	slices.Sort(left)
-	assert.Equal(t, left, w.ticks(w.member))
-	assert.ElementsMatch(t, []string{"v1:identity:user:" + w.owner, "v1:identity:user:" + w.manager}, by)
+	require.Len(t, entries, 1)
+	by, place := []string{w.owner, w.manager}[first], []string{"owner", "manager"}[first]
+	assert.Equal(t, []any{"v1:identity:user:" + by, "user", w.member + "@example.test"}, []any{entries[0]["actorUserId"], entries[0]["targetType"], entries[0]["targetEmail"]})
+	assert.Equal(t, map[string]any{"userId": w.member, "given": []any{lists[first][0], lists[first][1]}, "taken": []any{}, "actorPlace": place}, entries[0]["detail"])
+	assert.Equal(t, lists[first], w.ticks(w.member))
 
 	// The same again writes nothing.
 	versions := w.versions(w.member)
-	w.saves(w.owner, w.member, left, left...)
+	w.saves(w.owner, w.member, lists[first], lists[first]...)
 	assert.Equal(t, versions, w.versions(w.member))
-	assert.Len(t, w.entries(w.member), 4)
+	assert.Len(t, w.entries(w.member), 3)
+}
+
+// oneOfThemSaved is which of two saves went through, when the other one is told to look again.
+func (w *tickWorld) oneOfThemSaved(answers []map[string]any) int {
+	w.t.Helper()
+	first := 0
+	if answers[0]["ok"] != true {
+		first = 1
+	}
+	require.Equal(w.t, true, answers[first]["ok"], "%v", answers)
+	require.Equal(w.t, "roles_look_again", answers[1-first]["code"], "%v", answers)
+	return first
+}
+
+// Whoever saves sees before what it would do, and saves that and nothing else.
+func TestWhatASaveDoesIsSaidBefore(t *testing.T) {
+	w := newTickWorld(t)
+	const see, send, stamp = "letters/see", "letters/send", "letters/stamp"
+	list := func(names ...string) string {
+		said, _ := json.Marshal(append([]string{}, names...))
+		return string(said)
+	}
+	asks := func(by, call string) map[string]any {
+		t.Helper()
+		answer, err := w.ask(w.as(by, nil), call)
+		require.NoError(t, err)
+		return answer
+	}
+	checks := func(by string, names ...string) map[string]any {
+		t.Helper()
+		return asks(by, fmt.Sprintf(`personPermissionsCheck(userId: %q, permissions: %s)`, w.member, list(names...)))
+	}
+	sets := func(revision string, names ...string) map[string]any {
+		t.Helper()
+		return asks(w.manager, fmt.Sprintf(`personPermissionsSet(userId: %q, permissions: %s, revision: %q)`, w.member, list(names...), revision))
+	}
+	w.saves(w.owner, w.member, []string{see, stamp}, see, stamp)
+	w.exec(fmt.Sprintf(`mutation updateUser(userId: %q, payload: {displayName: "A Member"})`, "v1:identity:user:"+w.member))
+	versions, entries := w.versions(w.member), len(w.entries(w.member))
+	told := checks(w.owner, see, send)
+	assert.Equal(t, []any{true, w.member, "A Member"}, []any{told["ok"], told["userId"], told["name"]})
+	assert.Equal(t, [][]string{{send}, {stamp}}, [][]string{each(told["gains"], "permission"), each(told["loses"], "permission")})
+	assert.Equal(t, []string{"Send letters"}, each(told["gains"], "says"))
+	assert.Equal(t, "permission_needs", checks(w.owner, send)["code"], "it is refused as the save is")
+	assert.Equal(t, []any{versions, entries}, []any{w.versions(w.member), len(w.entries(w.member))}, "nothing is written")
+
+	// A Manager is told that the money stays.
+	told = checks(w.manager, see, send)
+	assert.Equal(t, [][]string{{send}, {}}, [][]string{each(told["gains"], "permission"), each(told["loses"], "permission")})
+	revision := told["rolesRevision"].(string)
+	done := sets(revision, see, send)
+	require.Equal(t, true, done["ok"], "%v", done)
+	assert.Equal(t, []string{send}, each(done["gains"], "permission"))
+	assert.Equal(t, []string{see, send, stamp}, w.ticks(w.member))
+
+	// By what was so before it nobody saves once more, nor without having looked.
+	for _, stale := range []string{revision, "", "another"} {
+		assert.Equal(t, "roles_look_again", sets(stale, see)["code"], stale)
+	}
+	assert.Equal(t, []string{see, send, stamp}, w.ticks(w.member))
+	assert.Equal(t, "roles_look_again", asks(w.manager, fmt.Sprintf(`personPermissionsSet(userId: %q, permissions: [])`, w.member))["code"])
+	assert.Equal(t, true, sets(done["rolesRevision"].(string), see)["ok"], "the answer has the revision for the next one")
+
+	_, err := w.ask(w.as(w.other, nil), fmt.Sprintf(`personPermissionsCheck(userId: %q, permissions: [])`, w.member))
+	require.ErrorContains(t, err, memql.CodeCapabilityNotHeld)
+}
+
+// The Owner and Managers are told who brought somebody in.
+func TestWhoBroughtSomebodyInIsToldToTheOwnerAndManagers(t *testing.T) {
+	w := newTickWorld(t)
+	w.exec(fmt.Sprintf(`mutation updateUser(userId: %q, payload: {displayName: "The Second"})`, "v1:identity:user:"+w.second))
+	call := fmt.Sprintf(`personPermissions(userId: %q)`, w.member)
+	for by, want := range map[string]map[string]any{
+		"": {"userId": "", "name": ""}, "v1:identity:user:nobody-" + w.member: {"userId": "", "name": ""},
+		w.second: {"userId": w.second, "name": "The Second"}, "v1:identity:user:" + w.second: {"userId": w.second, "name": "The Second"},
+	} {
+		w.change(w.member, fmt.Sprintf(`{broughtInBy: %q}`, by))
+		for _, asker := range []string{w.owner, w.manager} {
+			answer, err := w.ask(w.as(asker, nil), call)
+			require.NoError(t, err)
+			assert.Equal(t, want, answer["broughtInBy"], by)
+		}
+	}
+	_, err := w.ask(w.as(w.member, nil), call)
+	require.ErrorContains(t, err, memql.CodeCapabilityNotHeld)
 }
 
 // failsOn fails every statement that names a kind, while it is armed.
@@ -725,8 +789,10 @@ func TestASaveThatFailsWritesNothing(t *testing.T) {
 		hook := &failsOn{names: concept}
 		eng := replicaThatFails(t, hook)
 		componentAuth.SetStandingSource(w.eng) // the gate lets them in
+		_, revision, err := w.eng.PersonsRoles(context.Background(), w.member)
+		require.NoError(t, err)
 		hook.armed.Store(true)
-		_, err := New(eng, nil).handlePersonPermissionsSet(signIn, map[string]any{"userId": w.member, "permissions": []any{see, send}}, 0)
+		_, err = New(eng, nil).handlePersonPermissionsSet(signIn, map[string]any{"userId": w.member, "revision": revision, "permissions": []any{see, send}}, 0)
 		hook.armed.Store(false)
 		require.ErrorContains(t, err, "access_unavailable", concept)
 		require.ErrorContains(t, err, "try again", concept)
@@ -739,7 +805,7 @@ func TestASaveThatFailsWritesNothing(t *testing.T) {
 func TestWithoutPlacesNobodyIsGivenPermissionsThisWay(t *testing.T) {
 	w := newTickWorld(t)
 	t.Cleanup(componentAuth.SetPlacesDecide(false))
-	calls := []string{setCall(w.member, "letters/see"), fmt.Sprintf(`personPermissions(userId: %q)`, w.member), `permissionsOffered()`}
+	calls := []string{w.setCall(w.member, "letters/see"), fmt.Sprintf(`personPermissions(userId: %q)`, w.member), `permissionsOffered()`}
 	for _, call := range append(calls, `myPermissions()`) {
 		_, err := w.ask(accessCaller(w.owner, "owner"), call)
 		require.ErrorIs(t, err, memql.ErrNoPermissionsHere, call)
@@ -755,10 +821,43 @@ func TestWithoutPlacesNobodyIsGivenPermissionsThisWay(t *testing.T) {
 	// A call that no gate of a plan has seen is refused by what it calls.
 	n := New(w.eng, nil)
 	args := map[string]any{"userId": w.member, "permissions": []any{"letters/see"}}
-	for _, handler := range []func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error){n.handlePersonPermissionsSet, n.handlePersonPermissions, n.handlePermissionsOffered} {
+	for _, handler := range []func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error){n.handlePersonPermissionsSet, n.handlePersonPermissionsCheck, n.handlePersonPermissions, n.handlePermissionsOffered} {
 		_, err := handler(w.as(w.owner, nil), args, 0)
 		require.ErrorIs(t, err, memql.ErrNoPermissionsHere)
 	}
 	assert.Zero(t, w.versions(w.member))
 	assert.Empty(t, w.entries(w.member))
+}
+
+// role stores a role of the team, as the server does, and answers its id.
+func (w *tickWorld) role(name string, permissions ...string) string {
+	w.t.Helper()
+	id := w.id(strings.ToLower(name))
+	payload, _ := json.Marshal(map[string]any{"name": name, "permissions": permissions, "active": true})
+	w.exec(fmt.Sprintf(`insert("v1:rbac:permissionSet", id=%q, payload=%s)`, id, payload))
+	return id
+}
+
+// has gives a person a role, as the server does.
+func (w *tickWorld) has(person, role string) {
+	w.t.Helper()
+	w.exec(fmt.Sprintf(`insert("v1:rbac:personSet", id=%q, payload={"userId": %q, "setId": %q, "active": true})`, componentAuth.PersonsRoleRowID(person, role), person, role))
+}
+
+// What is ticked for one person stands beside their roles: what a role gives is there for a
+// permission that needs it, and is not ticked.
+func TestTicksStandBesideTheRoles(t *testing.T) {
+	w := newTickWorld(t)
+	const see, send, stamp = "letters/see", "letters/send", "letters/stamp"
+	w.has(w.member, w.role("Seer", see))
+	shown := w.saves(w.owner, w.member, []string{stamp}, stamp)
+	for name, want := range map[string][]any{see: {false, true}, stamp: {true, true}, send: {false, false}} {
+		assert.Equal(t, want, []any{permissionIn(t, shown, name)["ticked"], permissionIn(t, shown, name)["held"]}, name)
+	}
+	w.saves(w.manager, w.member, []string{send, stamp}, send)
+	w.saves(w.manager, w.member, []string{see, stamp}, see) // ticked as well, for them alone
+	w.saves(w.owner, w.member, nil)
+	assert.Contains(t, w.refuses("permission_needs", w.owner, w.other, stamp), "Give both or neither.", "whoever has no role")
+	entries := w.entries(w.member)
+	assert.Equal(t, []any{see, stamp}, entries[len(entries)-1]["detail"].(map[string]any)["taken"])
 }

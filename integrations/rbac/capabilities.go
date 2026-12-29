@@ -170,6 +170,16 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			ArgsSchema: map[string]string{
 				"userId":      "string (required) - the person's id, in either spelling",
 				"permissions": "array (required) - every permission they are to have, as campaigns/send",
+				"revision":    "string (required) - rolesRevision from personPermissionsCheck or personPermissions",
+			},
+		},
+		{
+			Name:        "personPermissionsCheck",
+			Description: "What making a person's permissions these would do: what they gain and lose. It changes nothing.",
+			Handler:     i.handlePersonPermissionsCheck,
+			ArgsSchema: map[string]string{
+				"userId":      "string (required) - the person's id, in either spelling",
+				"permissions": "array (required) - every permission they would have, as campaigns/send",
 			},
 		},
 		{
@@ -186,6 +196,115 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			Handler:     i.handlePermissionsOffered,
 			ArgsSchema: map[string]string{
 				"userId": "string - whom the caller wants to give one to; absent, a member in general",
+			},
+		},
+		{
+			Name:        "rolesList",
+			Description: "Every role of the team with who has it, for the Owner and Managers.",
+			Handler:     i.handleRolesList,
+		},
+		{
+			Name:        "roleCheck",
+			Description: "What saving, resetting or deleting a role would do: who gains or loses what, which role is the same, and the revision to do it with.",
+			Handler:     i.handleRoleCheck,
+			ArgsSchema: map[string]string{
+				"change":            "string (required) - save | reset | delete",
+				"roleId":            "string - the role; absent, a new one is saved",
+				"name":              "string - for save",
+				"permissions":       "array - for save, as campaigns/send",
+				"drop":              "array - for save, what no app here declares and the role is to lose",
+				"replacementRoleId": "string - for delete, the role for whoever has only this one",
+			},
+		},
+		{
+			Name:        "roleSave",
+			Description: "Make a role or change its name and permissions, for the Owner or a Manager in a session of their own.",
+			Handler:     i.handleRoleSave,
+			ArgsSchema: map[string]string{
+				"roleId":      "string - the role; absent, a new one is made",
+				"name":        "string (required) - what people call it",
+				"permissions": "array (required) - every permission it gives, as campaigns/send",
+				"drop":        "array - what no app here declares and the role is to lose",
+				"revision":    "string - from roleCheck; a new role does without it",
+			},
+		},
+		{
+			Name:        "roleReset",
+			Description: "Put a role that comes with the program back to its original.",
+			Handler:     i.handleRoleReset,
+			ArgsSchema: map[string]string{
+				"roleId":   "string (required) - the role",
+				"revision": "string (required) - from roleCheck",
+			},
+		},
+		{
+			Name:        "roleDelete",
+			Description: "Delete a role that was made here, with a replacement for whoever has only this one.",
+			Handler:     i.handleRoleDelete,
+			ArgsSchema: map[string]string{
+				"roleId":            "string (required) - the role",
+				"replacementRoleId": "string - the role for whoever has only this one",
+				"revision":          "string (required) - from roleCheck",
+			},
+		},
+		{
+			Name:        "personRolesCheck",
+			Description: "What giving a member these roles would do: what they gain and lose.",
+			Handler:     i.handlePersonRolesCheck,
+			ArgsSchema: map[string]string{
+				"userId":  "string (required) - the person's id, in either spelling",
+				"roleIds": "array (required) - every role they are to have",
+			},
+		},
+		{
+			Name:        "personRolesSet",
+			Description: "Make a member's roles these and no others. A person has at least one.",
+			Handler:     i.handlePersonRolesSet,
+			ArgsSchema: map[string]string{
+				"userId":   "string (required) - the person's id, in either spelling",
+				"roleIds":  "array (required) - every role they are to have",
+				"revision": "string (required) - rolesRevision from personRolesCheck or personPermissions",
+			},
+		},
+		{
+			Name:        "personRemoveCheck",
+			Description: "What taking a person off the team would end, what goes on without them, and whom they brought in. It changes nothing.",
+			Handler:     i.handlePersonRemoveCheck,
+			ArgsSchema: map[string]string{
+				"userId": "string (required) - the person's id, in either spelling",
+			},
+		},
+		{
+			Name:        "personRemove",
+			Description: "Take a person off the team. All their access ends at once and for good.",
+			Handler:     i.handlePersonRemove,
+			ArgsSchema: map[string]string{
+				"userId":   "string (required) - the person's id, in either spelling",
+				"keep":     "array - of the people whom a Manager brought in, those who stay. Absent: they have seven days",
+				"revision": "string (required) - from personRemoveCheck",
+			},
+		},
+		{
+			Name:        "peopleKeep",
+			Description: "Keep people on the team whose Manager is gone.",
+			Handler:     i.handlePeopleKeep,
+			ArgsSchema: map[string]string{
+				"userIds": "array (required) - who stays",
+			},
+		},
+		{
+			Name:        "peopleRemoved",
+			Description: "Who was taken off the team and can be brought back, and who is about to go.",
+			Handler:     i.handlePeopleRemoved,
+		},
+		{
+			Name:        "personBringBack",
+			Description: "Bring somebody back who was taken off the team, as a member with these roles.",
+			Handler:     i.handlePersonBringBack,
+			ArgsSchema: map[string]string{
+				"userId":   "string (required) - the person's id, in either spelling",
+				"roleIds":  "array (required) - every role they are to have",
+				"revision": "string (required) - from peopleRemoved",
 			},
 		},
 		{

@@ -2,6 +2,7 @@ package identity
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func TestAnInvitationsLetterIsTakenOnce(t *testing.T) {
 	}
 	request := takenRequest(t, store, db, person)
 	forgetRow(t, db, approvalLinkConcept, strings.TrimPrefix(request.ID, "v1:identity:approvalRequest:")+letterRow)
-	want := InvitationLetter{ApprovalLink: exampleLink(request), Invitation: "i-" + request.RequestHash[:12], Role: "member"}
+	want := InvitationLetter{ApprovalLink: exampleLink(request), Invitation: "i-" + request.RequestHash[:12], Role: "member", Roles: []string{"First", "Second"}}
 	if err := store.LeaveApprovalLink(asServer(), request, want.ApprovalLink); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestAnInvitationsLetterIsTakenOnce(t *testing.T) {
 			for _, letter := range letters {
 				if letter.Invitation == want.Invitation {
 					mine++
-					if letter != want {
+					if !reflect.DeepEqual(letter, want) {
 						t.Errorf("the letter reads as %+v, want %+v", letter, want)
 					}
 				}

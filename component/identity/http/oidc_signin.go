@@ -262,6 +262,10 @@ func (s *Server) provisionOidcUser(ctx context.Context, c oidc.Claims, from arri
 		}
 	}
 
+	if auth.PlacesDecide() { // everybody new has a role from the first moment, and an invitation says which
+		return "", s.awaitPlacement(ctx, email, c.Name, from)
+	}
+
 	userId, err := identity.NewRandomId("")
 	if err != nil {
 		return "", fmt.Errorf("oidc sign-in: user id mint: %w", err)

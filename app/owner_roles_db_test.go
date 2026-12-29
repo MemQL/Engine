@@ -97,7 +97,7 @@ func ownershipOnNode(t *testing.T, address, token string, request any) (int, []b
 	return shellAsksNode(t, address, "/auth/ownership", token, request)
 }
 
-// shellAsksNode posts to one of the calls that the instance's own page makes.
+// shellAsksNode posts to a sign-in node, as the shell does on its own origin.
 func shellAsksNode(t *testing.T, address, path, token string, request any) (int, []byte) {
 	t.Helper()
 	raw, err := json.Marshal(request)

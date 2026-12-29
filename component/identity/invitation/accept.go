@@ -11,6 +11,7 @@ import (
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/enrolment"
 	"github.com/MemQL/Engine/component/identity/registration"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/core/id"
 )
 
@@ -115,7 +116,7 @@ type AcceptResult struct {
 // ErrNotRedeemable is returned when the presented token resolves to nothing
 // that can be spent: unknown, not a user invitation, revoked, already used
 // or expired.
-var ErrNotRedeemable = errors.New("identity: invitation is not redeemable")
+var ErrNotRedeemable = memqlengine.ErrInvitationNotRedeemable
 
 // ErrOrganizationNotJoined is returned when the invitation names a role scoped
 // to an organization and none of the groups it carries is still an active
@@ -213,6 +214,10 @@ func spend(ctx context.Context, deps AcceptDeps, p prepared, userId, displayName
 		if !redeemable(row) {
 			return ErrNotRedeemable
 		}
+		if auth.PlacesDecide() {
+			// The person, their place, their roles and the accepted stamp at once, or nothing.
+			return deps.Store.LetInByInvitation(ctx, userId, displayName, p.row.Email, p.internal, seed, p.row.ID)
+		}
 		if err := deps.Store.CreateUserOnFirstLogin(ctx, userId, displayName, p.row.Email, p.role, p.internal, seed); err != nil {
 			return err
 		}
@@ -242,7 +247,7 @@ func place(ctx context.Context, deps AcceptDeps, userId string, row *identity.In
 	//
 	// The account the invitation names comes first, at its role, because the
 	// groups placer leaves the account's own group to it.
-	if deps.PlaceInAccount != nil {
+	if deps.PlaceInAccount != nil && !auth.PlacesDecide() { // there they came in with it
 		deps.PlaceInAccount(ctx, userId, row)
 	}
 	if deps.PlaceInGroups != nil {

@@ -83,6 +83,14 @@ func TestInvitationPageSaysWhatIsOffered(t *testing.T) {
 			t.Errorf("%s: the page does not say %q:\n%s", role, says, body)
 		}
 	}
+	for says, roles := range map[string][]string{
+		`as a member with the role "<bdi>Post</bdi>".</p>`:                                        {"Post"},
+		`as a member with the roles "<bdi>Post</bdi>", "<bdi>&lt;b&gt;&#39;Desk&#39;</bdi>".</p>`: {"Post", `<b>"Desk"`},
+	} {
+		if body := openInvitation(inviting(func(o *invitation.Offer) { o.Roles = roles })).Body.String(); !strings.Contains(body, says) {
+			t.Errorf("the page does not say %q:\n%s", says, body)
+		}
+	}
 	for _, role := range []auth.AccountRole{"steward", auth.AccountOwner} {
 		if w := openInvitation(inviting(func(o *invitation.Offer) { o.Role = role })); w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "<button") {
 			t.Errorf("%s, which has no words here, is offered: status %d\n%s", role, w.Code, w.Body)

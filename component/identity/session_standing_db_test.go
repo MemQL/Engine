@@ -15,6 +15,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -68,7 +69,9 @@ func standingPerson(t *testing.T, store *Store, db *bun.DB, role string) string 
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, user)
 	})
 	write := auth.ContextWithInternalOrigin(ContextWithSystemCredentialActor(context.Background()))
-	if err := store.CreateUserOnFirstLogin(write, user, "Standing", "standing-"+id.NewShortId()+"@example.test", role, false, UserProfileSeed{}); err != nil {
+	if err := authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(write, user, "Standing", "standing-"+id.NewShortId()+"@example.test", role, false, UserProfileSeed{})
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return user

@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -164,6 +165,10 @@ type UserRow struct {
 	// SuspendedAt is when an administrator suspended the person, "" for
 	// somebody who is not suspended.
 	SuspendedAt string
+
+	// RemovedAt is when the person was taken off the team, "" for whoever was not. They can
+	// be brought back until their data is erased (component/memql, person_return.go).
+	RemovedAt string
 
 	// SharedMailbox is the "several people read this address" hint
 	// (memql#4304). Drives copy, gates nothing.
@@ -821,7 +826,12 @@ func (s *Store) LookupUserByEmail(ctx context.Context, email string) (*UserRow, 
 // Its sentence is for whoever has shown that the address is theirs, and for
 // whoever administers people. Somebody who only asks for a sign-in link is
 // answered as for any address.
-var ErrPersonSuspended = errors.New("identity: the account with this address is suspended, and an administrator can let its person in again")
+var ErrPersonSuspended = memqlengine.ErrPersonSuspended
+
+// ErrPersonRemoved refuses to make somebody new for the address of somebody who was taken off
+// the team. They come back as who they are when the Owner or a Manager brings them back. Its
+// sentence is for the readers of ErrPersonSuspended's.
+var ErrPersonRemoved = memqlengine.ErrPersonRemoved
 
 // ErrAddressInUse refuses to make somebody new for the address of somebody who
 // is active. Whoever signs in is found by the address as it is written
@@ -832,7 +842,7 @@ var ErrPersonSuspended = errors.New("identity: the account with this address is 
 // letter finds neither of the first two, and an enrolment link from an
 // administrator signs them in. Its sentence is for the readers of
 // ErrPersonSuspended's.
-var ErrAddressInUse = errors.New("identity: there is an account with this address already, and an administrator can help its person sign in")
+var ErrAddressInUse = memqlengine.ErrAddressInUse
 
 // InSmallLetters is an address as it is kept for whoever the directory lets in
 // or a claim makes. Only A to Z are changed. A few other signs have one of a to z
@@ -872,7 +882,7 @@ func (s *Store) UsersByEmailIncludingInactive(ctx context.Context, email string)
 }
 
 // HolderOfAddress returns the person whose address this is, or nil when somebody
-// new may have it: whoever is active, and else whoever is suspended.
+// new may have it: whoever is active, else whoever is suspended, and else whoever was removed.
 // CreateUserOnFirstLogin asks it for everybody it makes. Whatever writes,
 // reserves or spends something before it makes somebody asks it first, so that a
 // refusal leaves nothing behind. For a person whom a client writes, the engine
@@ -888,16 +898,18 @@ func (s *Store) HolderOfAddress(ctx context.Context, email string) (*UserRow, er
 // HolderAmong is HolderOfAddress for people who all have the address. An account
 // that is closed has none.
 func HolderAmong(people []*UserRow) *UserRow {
-	var suspended *UserRow
+	var suspended, removed *UserRow
 	for _, user := range people {
 		switch {
 		case user.Active:
 			return user
 		case user.SuspendedAt != "":
 			suspended = user
+		case user.RemovedAt != "":
+			removed = user
 		}
 	}
-	return suspended
+	return cmp.Or(suspended, removed)
 }
 
 // AddressRefusal is why nobody new is made for this person's address, and the
@@ -905,6 +917,9 @@ func HolderAmong(people []*UserRow) *UserRow {
 func (u *UserRow) AddressRefusal() (code string, refusal error) {
 	if u.Active {
 		return memqlengine.CodeAddressInUse, ErrAddressInUse
+	}
+	if u.SuspendedAt == "" && u.RemovedAt != "" {
+		return memqlengine.CodePersonRemoved, ErrPersonRemoved
 	}
 	return memqlengine.CodeAccountSuspended, ErrPersonSuspended
 }
@@ -974,6 +989,7 @@ func userRowFromNode(node *memqlv1.MemoryNode) *UserRow {
 		SignInPolicy:    g.str("signInPolicy"),
 		CreatedAt:       g.time("createdAt"),
 		SuspendedAt:     g.str("suspendedAt"),
+		RemovedAt:       g.str("removedAt"),
 		LetInBy:         g.str("letInBy"),
 		AddressShownAt:  g.time("addressShownAt"),
 		Stands:          auth.StoredRole(node.GetPayload().AsMap()),
@@ -1145,7 +1161,41 @@ func (s *Store) CreateUserOnFirstLogin(
 // CreateFirstOwner is CreateUserOnFirstLogin for whoever claims an instance that nobody
 // owns yet. It is the one way in that makes an owner where places decide.
 func (s *Store) CreateFirstOwner(ctx context.Context, userId, displayName, email string, internal bool, seed UserProfileSeed) error {
+	if auth.PlacesDecide() {
+		who := seed.arrival(userId, displayName, email, internal)
+		who.FirstOwner = true
+		return s.arrives(ctx, who)
+	}
 	return s.createUser(ctx, userId, displayName, email, string(auth.RoleOwner), internal, seed)
+}
+
+// LetInByInvitation stores somebody new as the member whom an invitation invites, with their
+// roles and all else that they have from the first moment, and the invitation as accepted. It is
+// for where places decide (component/memql, let_in.go).
+func (s *Store) LetInByInvitation(ctx context.Context, userId, displayName, email string, internal bool, seed UserProfileSeed, invitationId string) error {
+	who := seed.arrival(userId, displayName, email, internal)
+	who.Invitation, who.ByLink = invitationId, seed.LetInBy != ""
+	return s.arrives(ctx, who)
+}
+
+func (s *Store) arrives(ctx context.Context, who memqlengine.Arrival) error {
+	engine, can := s.Engine.(interface {
+		LetIn(ctx context.Context, who memqlengine.Arrival) error
+	})
+	if !can {
+		return errors.New("identity.store: this node lets nobody in")
+	}
+	if err := engine.LetIn(ctx, who); err != nil {
+		return fmt.Errorf("identity.store: let somebody in: %w", err)
+	}
+	return nil
+}
+
+func (seed UserProfileSeed) arrival(userId, displayName, email string, internal bool) memqlengine.Arrival {
+	return memqlengine.Arrival{
+		UserID: userId, DisplayName: displayName, Email: email, FirstName: seed.FirstName, LastName: seed.LastName, Phone: seed.Phone,
+		JobTitle: seed.PrimaryRole, Gender: seed.Gender, Birthdate: seed.Birthdate, Internal: internal, SharedMailbox: seed.SharedMailbox,
+	}
 }
 
 func (s *Store) createUser(

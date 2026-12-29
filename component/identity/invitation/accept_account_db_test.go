@@ -26,6 +26,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -68,7 +69,9 @@ func issueInvitation(t *testing.T, tag string, role auth.AccountRole) ownerInvit
 	c.account = "c4-" + tag + "-acme-" + stamp
 	c.invitee = "c4-" + tag + "-new-owner-" + stamp + "@example.test"
 	for _, p := range []struct{ id, role string }{{c.primary, "owner"}, {c.clientOwner, "viewer"}} {
-		require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, p.id, p.id, p.id+"@example.test", p.role, false, identity.UserProfileSeed{}))
+		require.NoError(t, authtest.FromBefore(func() error {
+			return c.store.CreateUserOnFirstLogin(c.system, p.id, p.id, p.id+"@example.test", p.role, false, identity.UserProfileSeed{})
+		}))
 		id := "v1:identity:user:" + p.id
 		t.Cleanup(func() {
 			_, err := db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, id)
@@ -177,7 +180,9 @@ func TestAnInvitationToASuspendedPersonsAddressIsRefusedWithNothingWritten(t *te
 		_, err := c.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE id = ?`, person)
 		require.NoError(t, err)
 	})
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", c.invitee, "reader", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, person, "Person", c.invitee, "reader", false, identity.UserProfileSeed{})
+	}))
 	_, err := c.eng.Execute(auth.ContextWithInternalOrigin(c.system),
 		`mutation updateUser(userId: "`+person+`", payload: {active: false, suspendedAt: "2026-05-02T08:00:00Z", suspendedReason: "left"})`)
 	require.NoError(t, err)

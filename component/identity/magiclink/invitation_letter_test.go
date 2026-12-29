@@ -30,6 +30,17 @@ func TestAnInvitationIsEmailed(t *testing.T) {
 		require.NoError(t, send(ctx, letter))
 		want := []OwnerInvitation{{From: "signin@example.test", To: "kit@example.test", Role: "a member", Link: link, Lifetime: 72 * time.Hour}}
 		require.Equal(t, want, got)
+		for says, roles := range map[string][]string{
+			"a member with the role “Post”":                          {"Post"},
+			"a member with the roles “Post”, “'Desk'” and “Another”": {"Post", "“Desk”", "Another\n"},
+		} {
+			got = nil
+			with := letter
+			with.Roles = roles
+			require.NoError(t, send(ctx, with))
+			require.Equal(t, says, got[0].Role)
+		}
+		got = want
 		for name, spoil := range map[string]func(*identity.InvitationLetter){
 			"no plain address":    func(l *identity.InvitationLetter) { l.For = "Kit <kit@example.test>" },
 			"an owner's role":     func(l *identity.InvitationLetter) { l.Role = "owner" },
@@ -56,6 +67,14 @@ func TestAnInvitationIsEmailed(t *testing.T) {
 		require.Contains(t, mail.message, "Subject: You are invited to become a member\n")
 		require.Contains(t, mail.message, "within 72 hours")
 		require.Contains(t, mail.message, link)
+		with := letter
+		with.Roles = []string{"Post", "Desk"}
+		require.NoError(t, send(ctx, with))
+		mail = takeMail(t, took)
+		require.Contains(t, mail.message, "Subject: You are invited to become a member\n")
+		require.Contains(t, mail.message, "become a member with the roles")
+		require.Contains(t, mail.message, "Post")
+		require.Contains(t, mail.message, "Desk")
 	})
 	require.Nil(t, InvitationLetters(cfg, nil, nil))
 	require.Nil(t, InvitationLetters(cfg, signInAdapter(t), nil))

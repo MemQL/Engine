@@ -351,11 +351,18 @@ func TestAPersonAskedAboutGoesByWhatShowsTheKind(t *testing.T) {
 	}
 	assert.True(t, may("primary-owner", shelfCard, "client"), "a kind that says nothing")
 	assert.True(t, may("nothing", shelfCard, "self"), "a kind that says nothing")
+	// Whoever has no place is shown nothing, also of a kind that says nothing.
+	assert.False(t, may("suspended", shelfCard, "self"), "suspended")
+	assert.False(t, may("nobody-here", shelfCard, "self"), "somebody unknown")
+	seedPlaceIn(t, s.MemQLEngine, "people", "acct-self", "self", "removed")
+	for _, kind := range []string{shelfCard, shelfBook, shelfVisit} {
+		assert.False(t, may("people", kind, "self"), "%s: taken out of the organization", kind)
+	}
 
 	blind := &blindTo{names: []string{conceptRbacTick}}
 	s.database().AddQueryHook(blind)
 	blind.while.Store(true)
-	is, err := s.PersonMayReadRow(request(s.MemQLEngine, s.cast["manager"]), "people", shelfBook, "there", map[string]any{"accountId": "self"})
+	is, err := s.PersonMayReadRow(request(s.MemQLEngine, s.cast["manager"]), "people", shelfCard, "there", map[string]any{"accountId": "self"})
 	blind.while.Store(false)
 	assert.Error(t, err)
 	assert.False(t, is)
@@ -442,7 +449,7 @@ func TestTheMoneyOfAManagerCountsAtTheNextRequest(t *testing.T) {
 	stream := e.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), signIn))
 	turns := func(ticks ...string) {
 		t.Helper()
-		_, err := e.ChangeTicks(s.cast["primary-owner"], "primary-owner", "manager", func(_, _ TickedPerson) ([]string, error) { return ticks, nil })
+		_, err := e.ChangeTicks(s.cast["primary-owner"], "primary-owner", "manager", "", func(_, _ TickedPerson, _ bool) ([]string, error) { return ticks, nil })
 		require.NoError(t, err)
 	}
 	reads := func(want ...string) {

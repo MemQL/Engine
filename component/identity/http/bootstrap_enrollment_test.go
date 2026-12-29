@@ -143,6 +143,26 @@ func (e *bootstrapEngine) Execute(ctx context.Context, q string) (*memqlengine.E
 	return e.passkeyStubEngine.Execute(ctx, q)
 }
 
+// LetIn stores the owner as the engine does, whom nobody else's address is given.
+func (e *bootstrapEngine) LetIn(ctx context.Context, who memqlengine.Arrival) error {
+	e.mu.Lock()
+	people := []map[string]any{e.user, e.somebody}
+	e.mu.Unlock()
+	for _, person := range people {
+		if address, _ := person["primaryEmail"].(string); person != nil && strings.EqualFold(address, who.Email) {
+			if person["active"] == true {
+				return memqlengine.ErrAddressInUse
+			}
+			return memqlengine.ErrPersonSuspended
+		}
+	}
+	if !who.FirstOwner {
+		return memqlengine.ErrNobodyLetsThemIn
+	}
+	_, err := e.Execute(ctx, fmt.Sprintf(`mutation createUserOnFirstLogin(userId: %q, primaryEmail: %q)`, who.UserID, who.Email))
+	return err
+}
+
 func bootstrapServers(t *testing.T, provider string) (*Server, *Server, *bootstrapEngine) {
 	t.Helper()
 	db := bootstrapTestDB(t)

@@ -210,7 +210,12 @@ func (a *App) checkPlacesSetting() {
 	if err := auth.CheckPlacesSetting(); err != nil {
 		a.fatal("memql cannot start: "+err.Error(), "setting", auth.PlacesEnv)
 	}
+	erasing, err := memql.ErasingIsOn()
+	if err != nil {
+		a.fatal("memql cannot start: "+err.Error(), "setting", memql.ErasingEnv)
+	}
 	if a.Logger != nil {
+		a.Logger.Info("whether the data of people who were removed is erased", "setting", memql.ErasingEnv, "erases", erasing && auth.PlacesDecide())
 		a.Logger.Info("whether places decide who may do what", "setting", auth.PlacesEnv, "placesDecide", auth.PlacesDecide())
 	}
 }

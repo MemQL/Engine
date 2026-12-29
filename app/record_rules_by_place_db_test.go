@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,6 +89,8 @@ var readByPlace = map[string]struct {
 	"v1:platform:partitionVariable": {all: everyPlace},
 	"v1:rbac:capability":            {all: everyPlace},
 	"v1:rbac:grant":                 {all: runsIt},
+	"v1:rbac:permissionSet":         {all: runsIt},
+	"v1:rbac:personSet":             {all: runsIt},
 	"v1:rbac:role":                  {all: everyPlace},
 	"v1:rbac:tick":                  {all: runsIt},
 }
@@ -200,18 +203,13 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another
 		return theirs && (was == nil || callName(w.with) == "identity.revokePATIdentity")
 	case personKind:
-		before := was["place"]
-		if was == nil {
-			before = "member"
-		}
-		if is.fields["place"] != before { // a place is given under the permissions, and a new person is a member
-			return false
-		}
-		if was == nil { // a new person has a role below that of whoever makes them, and an address of their own
+		if was == nil { // a new person is a member whom this person brought in, and has an address of their own
 			role, _ := is.fields["role"].(string)
-			return r.ranks[role] > 0 && r.ranks[role] < r.ranks[p.role] && !r.isSomebodys(is.fields["primaryEmail"])
+			return is.fields["place"] == "member" && is.fields["broughtInBy"] == memqlengine.BareShortId(p.user) &&
+				r.ranks[role] > 0 && r.ranks[role] < r.ranks[p.role] && !r.isSomebodys(is.fields["primaryEmail"])
 		}
-		return is.id == p.user && is.fields["role"] == was["role"] && is.fields["primaryEmail"] == was["primaryEmail"]
+		// A place is given under the permissions.
+		return is.id == p.user && is.fields["place"] == was["place"] && is.fields["role"] == was["role"] && is.fields["primaryEmail"] == was["primaryEmail"]
 	case "v1:platform:globalVariable", "v1:platform:partitionVariable": // one about people is the Owner's
 		return p.who() == theOwner || !namesPeople(is.fields) && !namesPeople(was)
 	}
@@ -327,12 +325,14 @@ var answeredByPlace = calledByPlace{
 		// a logic that asks for no right is for whoever writes data
 		"cluster.bootstrapCluster", "cluster.clusterInfraRefresh", "cluster.pruneStaleClusterNodes",
 		"rbac.governanceCanCreatePrincipal", "rbac.governanceCanManagePrincipal",
+		"rbac.peopleKeep",
 	}},
 	{runsIt, []string{
 		"accounts.accountAccess", "common.automationGraph", "common.languageStatus",
 		"identity.cancelUserDeletion", "identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck",
 		"identity.revokeUserSession", "identity.setUserDisplayName",
-		"rbac.effectiveAccessForSubject", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
+		"rbac.effectiveAccessForSubject", "rbac.peopleRemoved", "rbac.permissionsOffered", "rbac.personBringBack", "rbac.personRemove", "rbac.personRemoveCheck", "rbac.personPermissions", "rbac.personPermissionsCheck", "rbac.personPermissionsSet",
+		"rbac.personRolesCheck", "rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{inPerson, []string{"accounts.accountSwitch", "accounts.myAccounts"}},
 }
@@ -347,7 +347,81 @@ var leftByPlace = map[string][]string{
 	"identity.personInvite":            {invitationKind},
 	"identity.revokeUserSession":       {sessionKind},
 	"identity.setUserDisplayName":      {personKind},
+	"rbac.peopleKeep":                  {personKind},
+	"rbac.personBringBack":             {personKind, membershipKind, personsRoleKind, clientAccount, sessionKind},
 	"rbac.personPermissionsSet":        {"v1:rbac:tick"},
+	"rbac.personRemove": {personKind, membershipKind, personsRoleKind, clientAccount, sessionKind, invitationKind, // and all else by which they come in
+		"v1:identity:identity", "v1:identity:enrolmentToken", "v1:identity:authCode", "v1:identity:connectTicket", "v1:identity:deviceCode", "v1:identity:approvalRequest"},
+	"rbac.personRolesSet": {personsRoleKind},
+	"rbac.roleDelete":     {teamRoleKind, personsRoleKind},
+	"rbac.roleReset":      {teamRoleKind},
+	"rbac.roleSave":       {teamRoleKind},
+}
+
+// aShippedRole is a role that comes with the program, which somebody has changed.
+const aShippedRole = "held"
+
+// someRoles is a role that everybody else has beside that one, and answers its id.
+func (r *recordRules) someRoles(t *testing.T) string {
+	t.Helper()
+	auth.RegisterTeamRole(aShippedRole, "Held", "settings/automations")
+	t.Cleanup(func() { auth.UnregisterTeamRole(aShippedRole) })
+	r.add(t, teamRoleKind, aShippedRoleID, map[string]any{"name": "Changed", "permissions": []any{"settings/automations"}, "active": true})
+	made := r.add(t, teamRoleKind, "", map[string]any{"name": "Made here", "permissions": []any{"settings/automations"}, "active": true}).id
+	for _, p := range r.others {
+		for _, role := range []string{aShippedRoleID, memqlengine.BareShortId(made)} {
+			person := memqlengine.BareShortId(p.user)
+			r.add(t, personsRoleKind, auth.PersonsRoleRowID(person, role), map[string]any{"userId": person, "setId": role, "active": true})
+		}
+	}
+	return made
+}
+
+const aShippedRoleID = "shipped-" + aShippedRole
+
+// confirms puts the revision into a call about roles that somebody gets who looks first, and
+// a role into one that invites somebody.
+func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
+	t.Helper()
+	word := func(name string) string {
+		text, _ := args[name].(string)
+		return memqlengine.BareShortId(text)
+	}
+	if strings.HasPrefix(call, "identity.personInvite") && args["roleIds"] == nil { // nobody is invited without a role
+		args["roleIds"] = []any{r.subjects[0].rows[teamRoleKind]}
+	}
+	switch call {
+	case "rbac.personRemove":
+		if is, err := r.app.engine.CheckRemoval(t.Context(), r.owner.user, word("userId")); err == nil {
+			args["revision"] = is.Revision
+		}
+	case "rbac.personBringBack": // about whoever is off the team; anybody else is on it
+		removed, _, err := r.app.engine.PeopleOffTheTeam(t.Context())
+		require.NoError(t, err)
+		args["userId"], args["revision"] = removed[0].ID, removed[0].Revision
+	case "rbac.peopleKeep":
+		_, leaving, err := r.app.engine.PeopleOffTheTeam(t.Context())
+		require.NoError(t, err)
+		args["userIds"] = []any{leaving[0].ID}
+	}
+	if call == "rbac.personRolesSet" || call == "rbac.personPermissionsSet" {
+		_, revision, err := r.app.engine.PersonsRoles(t.Context(), word("userId"))
+		require.NoError(t, err)
+		args["revision"] = revision
+	}
+	does := map[string]string{"rbac.roleSave": memqlengine.RoleSaved, "rbac.roleReset": memqlengine.RoleReset, "rbac.roleDelete": memqlengine.RoleDeleted}[call]
+	if does == "" {
+		return
+	}
+	change := memqlengine.RoleChange{Does: does, Role: word("roleId"), Replacement: word("replacementRoleId"), Name: word("name")}
+	if list, _ := args["permissions"].([]any); does == memqlengine.RoleSaved {
+		for _, permission := range list {
+			change.Permissions = append(change.Permissions, fmt.Sprint(permission))
+		}
+	}
+	if outcome, err := r.app.engine.CheckRoles(t.Context(), r.owner.user, change); err == nil {
+		args["revision"] = outcome.Revision
+	}
 }
 
 func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
@@ -355,7 +429,7 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 	r.emailsInvitations(t)
 	client := r.aClientsAccount(t, r.owner.user)
 	theirs, ours := r.aGroup(t, client), r.aGroup(t, primaryAccount)
-	outside := r.someone(t, "viewer")
+	outside, role := r.someone(t, "viewer"), r.someRoles(t)
 	r.places(t, client, outside.user, auth.AccountMember, theirs)
 	for _, p := range append(slices.Clone(r.others), r.owner, outside) {
 		group, account := ours, primaryAccount
@@ -363,9 +437,9 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 			group, account = theirs, client
 		}
 		r.subjects = append(r.subjects, &aSubject{rulePerson: p, rows: map[string]string{
-			clientAccount: clientAccount + ":" + account, groupKind: group.id,
+			clientAccount: clientAccount + ":" + account, groupKind: group.id, teamRoleKind: role,
 			invitationKind: r.add(t, invitationKind, "", map[string]any{"active": true, "kind": "user", "status": "pending", "inviteeRole": "viewer",
-				"accountRole": "member", "accountId": account, "groupIds": []any{group.id}}).id,
+				"accountRole": "member", "accountId": account, "groupIds": []any{group.id}, "roleIds": []any{role}}).id,
 		}})
 	}
 	_, err := r.db.ExecContext(t.Context(), `INSERT INTO account_assignment_conflict (concept, row_id, kind, detail, candidates) VALUES (?, ?, ?, '', '{self}')`,
@@ -373,6 +447,9 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 	require.NoError(t, err)
 	leaving := r.others[1]
 	r.change(t, leaving.user, map[string]any{"deletionScheduledAt": aTime})
+	gone, goes := r.someone(t, "viewer"), r.someone(t, "viewer")
+	r.change(t, gone.user, map[string]any{"active": false, "removedAt": aTime, "removedPlace": "member"})
+	r.change(t, goes.user, map[string]any{"leavesAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)})
 	r.everybody(func(p *rulePerson) { p.everyRoute(t, "query currentUser()") })
 	r.writesDown(t)
 	r.takeStock(t)
@@ -455,7 +532,7 @@ func (r *recordRules) notLeftByPlace(p *rulePerson, call string, one change) str
 	// A Manager decides about members, and about no Owner and no other Manager.
 	whom := one.id
 	switch one.kind {
-	case sessionKind, "v1:rbac:tick":
+	case sessionKind, "v1:rbac:tick", personsRoleKind:
 		whom, _ = one.is["userId"].(string)
 	case "session_account", "account_last_used":
 		if r.behind(fmt.Sprint(one.is["user_id"])) != p.user {

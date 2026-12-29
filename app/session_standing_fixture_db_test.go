@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/MemQL/Engine/core/id"
@@ -117,7 +118,9 @@ func (n *standingNode) person(t *testing.T, role string) string {
 	})
 	places := auth.PlacesDecide()
 	undo := auth.SetPlacesDecide(false)
-	err := n.store.CreateUserOnFirstLogin(standingWriter(), user, "Standing "+word, "standing-"+word+"@example.test", role, false, identity.UserProfileSeed{})
+	err := authtest.FromBefore(func() error {
+		return n.store.CreateUserOnFirstLogin(standingWriter(), user, "Standing "+word, "standing-"+word+"@example.test", role, false, identity.UserProfileSeed{})
+	})
 	undo()
 	if err != nil {
 		t.Fatal(err)

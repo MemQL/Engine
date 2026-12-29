@@ -63,6 +63,8 @@ var authorityKinds = map[string]bool{
 	"v1:identity:user":             true,
 	"v1:rbac:capability":           true,
 	"v1:rbac:grant":                true,
+	"v1:rbac:permissionSet":        true,
+	"v1:rbac:personSet":            true,
 	"v1:rbac:role":                 true,
 	"v1:rbac:tick":                 true,
 }
@@ -89,9 +91,16 @@ var authorityOperations = map[string]bool{
 	"integration.identity.transferRowOwnership":        true,
 	"integration.rbac.grantRevoke":                     true,
 	"integration.rbac.grantSet":                        true,
+	"integration.rbac.peopleKeep":                      true,
+	"integration.rbac.personBringBack":                 true,
 	"integration.rbac.personPermissionsSet":            true,
+	"integration.rbac.personRemove":                    true,
+	"integration.rbac.personRolesSet":                  true,
 	"integration.rbac.roleCreate":                      true,
 	"integration.rbac.roleDeactivate":                  true,
+	"integration.rbac.roleDelete":                      true,
+	"integration.rbac.roleReset":                       true,
+	"integration.rbac.roleSave":                        true,
 	"integration.rbac.roleUpdate":                      true,
 }
 

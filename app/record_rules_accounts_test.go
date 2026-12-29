@@ -30,9 +30,12 @@ const (
 	groupKind      = "v1:identity:group"
 	membershipKind = "v1:identity:groupMembership"
 	grantKind      = "v1:rbac:grant"
-	attachmentKind = "v1:common:attachment"
-	roleKind       = "v1:rbac:role"
-	rightKind      = "v1:rbac:capability"
+
+	teamRoleKind    = "v1:rbac:permissionSet"
+	personsRoleKind = "v1:rbac:personSet"
+	attachmentKind  = "v1:common:attachment"
+	roleKind        = "v1:rbac:role"
+	rightKind       = "v1:rbac:capability"
 
 	anApp      = "app:notes"   // the people of an account are given it here
 	aDeniedApp = "app:letters" // whoever asks is denied it, and no call asks for it
@@ -440,6 +443,9 @@ func (r *recordRules) toldBesides(p *rulePerson, row *madeRow) []string {
 		fields = []string{"name", "allowedApps"}
 	case row.kind.Name == invitationKind && account != "" && r.manages(p, account):
 		fields = []string{"inviteeEmail"}
+		if r.byPlace {
+			fields = append(fields, "roleIds") // what whoever invites chose
+		}
 	}
 	moves := row.kind.AccountScoped() && (account == "" || account == primaryAccount) && r.filesIn(p, account)
 	if card := row.kind.DisplayCard; moves && card != nil {

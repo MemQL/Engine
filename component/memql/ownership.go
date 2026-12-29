@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -212,7 +211,7 @@ func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error
 }
 
 // takeOver has the new Owner own what else there is, and leaves the one before them a member with
-// nothing ticked. named is whom the primary account named until now, the same person or another one.
+// no role and nothing ticked. named is whom the primary account named until now, the same person or another one.
 // The owner of a client's account decides nothing where places decide. Where roles decide again
 // it does, and by then nobody from before may own one. detail gets the accounts that went over.
 func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named string, detail map[string]any) error {
@@ -237,17 +236,20 @@ func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named
 		return err
 	}
 	was, rows, err := w.e.personsTicks(contextWithAuthorityTx(ctx, w.tx), former)
-	if err != nil || len(was.Standing.Ticks) == 0 {
+	if err != nil {
 		return err
 	}
-	given := slices.DeleteFunc(rows.ticks, func(row memorynodes.MemoryNode) bool { return accountRowPayload(row)["active"] != true })
-	if _, err := w.changeRows(ctx, conceptRbacTick, given, func(p map[string]any) {
-		p["active"], p["givenBy"] = false, owner
-	}); err != nil {
+	if err := w.end(ctx, conceptPersonsRole, rows.roles, owner); err != nil {
+		return err
+	}
+	if err := w.recordRolesOf(ctx, auth.PlaceOwner, RoleEffect{ID: former}, nil, was.Roles); err != nil || len(was.Ticks) == 0 {
+		return err
+	}
+	if err := w.end(ctx, conceptRbacTick, rows.ticks, owner); err != nil {
 		return err
 	}
 	return w.record(ctx, personPermissionsChanged, "user", former, map[string]any{
-		"userId": former, "given": []string{}, "taken": was.Standing.Ticks, "actorPlace": string(auth.PlaceOwner),
+		"userId": former, "given": []string{}, "taken": was.Ticks, "actorPlace": string(auth.PlaceOwner),
 	})
 }
 
@@ -347,7 +349,8 @@ type ownerSettings struct {
 type OwnershipRequest struct {
 	Session, Expected, Intent                    string
 	Actor, Action, Scope, Email, Subject, Digest string
-	Passkey                                      string // that the actor touched to invite or to accept
+	Passkey                                      string   // that the actor touched to invite or to accept
+	Newcomer                                     *Arrival // the actor, where the acceptance is their way in
 }
 
 type OwnershipView struct {
@@ -384,8 +387,15 @@ func (s *accountAccessState) ownershipRow() string {
 // whichever they sent, and one that names no passkey ends with any of theirs. The caller holds
 // the lock of all authority.
 func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person, passkey string) (scope string, err error) {
+	return w.cancelOwnerInvitations(ctx, func(sent ownerInvitation) bool {
+		return sent.Issuer == person && (passkey == "" || sent.Passkey == "" || sent.Passkey == passkey)
+	})
+}
+
+// cancelOwnerInvitations is cancelOwnerInvitation for the open ones that it says yes to.
+func (w *accountAccessWriter) cancelOwnerInvitations(ctx context.Context, which func(sent ownerInvitation) bool) (scope string, err error) {
 	for _, row := range []string{"self", "instance"} {
-		canceled, err := w.cancelOwnerInvitationIn(ctx, row, person, passkey)
+		canceled, err := w.cancelOwnerInvitationIn(ctx, row, which)
 		if err != nil {
 			return "", err
 		}
@@ -396,7 +406,7 @@ func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person,
 	return scope, nil
 }
 
-func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row, person, passkey string) (scope string, err error) {
+func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row string, which func(sent ownerInvitation) bool) (scope string, err error) {
 	var stored []byte
 	var state ownerSettings
 	err = w.tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=? FOR UPDATE", row).Scan(&stored)
@@ -407,8 +417,7 @@ func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row, 
 		err = json.Unmarshal(stored, &state)
 	}
 	sent := state.Pending
-	if err != nil || sent.Scope == "" || sent.Issuer != person || !time.Now().Before(sent.Expires) ||
-		passkey != "" && sent.Passkey != "" && sent.Passkey != passkey {
+	if err != nil || sent.Scope == "" || !time.Now().Before(sent.Expires) || !which(sent) {
 		return "", err
 	}
 	state.Pending, state.Revision = ownerInvitation{}, id.NewShortId()
@@ -523,6 +532,14 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			}
 			out.Pending, out.Recipient, out.Subject = pending.Scope, pending.Email, pending.Subject
 			return nil
+		}
+		if r.Newcomer != nil {
+			if !places || r.Action != "accept" || !proof() || pending.Subject != r.Actor {
+				return errOwnership
+			}
+			if err := s.putNewcomer(*r.Newcomer, r.Actor, pending.Issuer); err != nil {
+				return err
+			}
 		}
 		person := accountRowPayload(s.users[r.Actor])
 		if !activeAuthorityUser(person) || (!ownInstance && !ownOrg && r.Action != "accept") {
@@ -689,7 +706,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return errOwnership
 		}
 		if previousTech != tech || previousBusiness != business {
-			change := ownersChange{action: r.Action, former: previousTech, instance: tech, organization: business, named: named, now: now}
+			change := ownersChange{action: r.Action, former: previousTech, instance: tech, organization: business, named: named, now: now, arrives: r.Newcomer != nil}
 			if written, err = e.changeOwners(ctx, tx, s, r.Actor, change); err != nil {
 				return err
 			}
@@ -768,6 +785,7 @@ type ownersChange struct {
 	action                                string
 	former, named, instance, organization string
 	now                                   time.Time
+	arrives                               bool // it is the actor's way in, who is in s.users alone until now
 }
 
 // changeOwners writes such a change, whoever decided it: the two people's rows, the primary
@@ -776,6 +794,9 @@ type ownersChange struct {
 func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAccessState, actor string, c ownersChange) ([]memorynodes.Node, error) {
 	places, person := auth.PlacesDecide(), accountRowPayload(s.users[actor])
 	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, accountAuthorityMutation{primaryOwner: c.instance, ownership: true}, "ownership")
+	if c.arrives {
+		w.newcomer = actor
+	}
 	if c.former != c.instance {
 		for _, x := range []struct{ uid, role string }{{c.former, "viewer"}, {c.instance, "owner"}} {
 			u := accountRowPayload(s.users[x.uid])

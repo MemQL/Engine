@@ -147,3 +147,48 @@ func TestTheIssueRequestCarriesTheAccountAndItsRole(t *testing.T) {
 		require.Empty(t, eng.minted())
 	})
 }
+
+// rolesEngine is the engine where places decide: whoever asks is the Owner, and it keeps which
+// roles somebody is invited with.
+type rolesEngine struct {
+	invitationAccountEngine
+	asked []string
+}
+
+func (e *rolesEngine) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	if strings.HasPrefix(q, "builtin accountAccess(") {
+		return memqlengine.NewResultWithOutput([]any{map[string]any{
+			"accountId": "self", "accountName": "Example", "actorRole": "owner", "invites": []any{"member"}, "groups": []any{map[string]any{"id": "acct-self"}},
+		}}), nil
+	}
+	return e.invitationAccountEngine.Execute(ctx, q)
+}
+
+func (e *rolesEngine) InvitationRoles(_ context.Context, _, _ string, roles []string) ([]memqlengine.TeamRole, error) {
+	return nil, nil
+}
+
+func (e *rolesEngine) Invite(_ context.Context, _ string, in memqlengine.NewInvitation) ([]memqlengine.TeamRole, error) {
+	e.asked = in.Roles
+	return nil, nil
+}
+
+func TestTheIssueRequestCarriesTheRoles(t *testing.T) {
+	defer auth.SetPlacesDecide(true)()
+	eng := &rolesEngine{}
+	svc, err := adminops.New(&adminops.Service{Engine: eng, Audit: discardIdentityAudit{}, IdentityBaseURL: func(context.Context) string { return "https://identity.example.test" }})
+	require.NoError(t, err)
+	stream := newCaptureStream(t)
+	stream.ctx = auth.ContextWithClaims(stream.ctx, map[string]any{"sub": "v1:identity:user:the-owner"})
+	session := &streamSession{
+		service: &service{identityAdminHandler: svc, logger: (&logLines{}).logger()}, stream: stream, logger: (&logLines{}).logger(), accessLoaded: true,
+		access: &auth.AccessContext{UserId: "v1:identity:user:the-owner", Role: auth.RoleOwner, PrimaryEmail: "owner@example.test"},
+	}
+	msg := &memqlv1.IdentityAdminMsg{RequestId: "issue-1", Request: &memqlv1.IdentityAdminMsg_IssueUserInvitation{IssueUserInvitation: &memqlv1.IssueUserInvitationRequest{
+		Email: "kit@example.test", AccountId: "self", RoleIds: []string{"one", "two"},
+	}}}
+	require.NoError(t, session.handleIdentityAdmin(&memqlv1.MemqlClientMessage{MessageId: "issue-1", Payload: &memqlv1.MemqlClientMessage_IdentityAdmin{IdentityAdmin: msg}}, msg))
+	reply := stream.lastSent().GetIdentityAdminResult()
+	require.True(t, reply.GetOk(), "%v", reply)
+	require.Equal(t, []string{"one", "two"}, eng.asked)
+}

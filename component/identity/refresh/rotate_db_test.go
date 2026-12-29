@@ -20,6 +20,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
@@ -83,8 +84,10 @@ func newTwoNodes(t *testing.T) *twoNodes {
 			OR (concept='v1:identity:authSession' AND payload->>'userId'=?)
 			OR (concept IN ('v1:identity:authActivity', 'v1:identity:auditEvent') AND payload->>'actorUserId'=?)`, n.person, n.person, n.person)
 	})
-	require.NoError(t, n.nodes[0].Store.CreateUserOnFirstLogin(auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(context.Background())),
-		n.person, "Ana", "ana-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return n.nodes[0].Store.CreateUserOnFirstLogin(auth.ContextWithInternalOrigin(identity.ContextWithSystemCredentialActor(context.Background())),
+			n.person, "Ana", "ana-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{})
+	}))
 	return n
 }
 

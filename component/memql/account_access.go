@@ -765,7 +765,11 @@ func (s *accountAccessState) roster(who accountAsker) map[string]any {
 				if accountRole == string(auth.AccountOwner) {
 					ownerInvitationPending = true
 				}
-				invitations = append(invitations, map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"], "accountRole": accountRole, "deliveryState": p["deliveryState"]})
+				invited := map[string]any{"id": iid, "email": p["inviteeEmail"], "expiresAt": p["expiresAt"], "groupIds": p["groupIds"], "accountRole": accountRole, "deliveryState": p["deliveryState"]}
+				if auth.PlacesDecide() {
+					invited["roleIds"] = append([]string{}, accessStrings(p["roleIds"])...)
+				}
+				invitations = append(invitations, invited)
 			}
 		}
 		access := s.groupsAccess()

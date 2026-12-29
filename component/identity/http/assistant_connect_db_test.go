@@ -13,6 +13,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/webauthn"
 	"github.com/MemQL/Engine/core/id"
@@ -47,8 +48,10 @@ func newConnectingOnReplicas(t *testing.T) (c *connecting, nodes []*Server, db *
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE (concept='v1:identity:user' AND id=?)
 			OR (concept IN ('v1:identity:identity', 'v1:identity:authCode', 'v1:identity:connectTicket') AND payload->>'userId'=?)`, c.person, c.person)
 	})
-	require.NoError(t, nodes[0].Store.CreateUserOnFirstLogin(auth.ContextWithInternalOrigin(ctx), c.person, "Ana",
-		"ana-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return nodes[0].Store.CreateUserOnFirstLogin(auth.ContextWithInternalOrigin(ctx), c.person, "Ana",
+			"ana-"+id.NewShortId()+"@example.test", "writer", false, identity.UserProfileSeed{})
+	}))
 	require.NoError(t, (&webauthn.Store{Engine: nodes[0].Store.Engine}).Create(ctx, passkey, c.person, "Ana's phone", &webauthn.RegisteredCredential{
 		CredentialId: c.passkey.credentialIdB64(), PublicKey: c.passkey.publicKeyB64(), AAGUID: "test",
 		Transports: []string{"internal"}, BackupEligible: true, BackupState: true,
@@ -164,6 +167,7 @@ func TestTheFirstOwnersPasskeyConnectsNoAssistant(t *testing.T) {
 // nothing yet: an assistant gets what any client gets, and so does the page of
 // their connections.
 func TestAnUnfinishedClaimConnectsNoAssistant(t *testing.T) {
+	authtest.EverybodyStandsAt(t, auth.PlaceMember)
 	s, _, e := bootstrapServers(t, "docker-local")
 	s.Cfg.AssistantDoorURL, s.Cfg.RegisteredClients = instanceDoor, []identity.RegisteredClient{helperClient}
 	s.Accounts = func(context.Context, string) ([]identity.AccountChoice, error) {

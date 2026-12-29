@@ -45,7 +45,7 @@ func (e *MemQLEngine) teamPeopleBuiltin(ctx context.Context, _ map[string]any, _
 	if db == nil {
 		return nil, unread(errNoDatabaseForCatalog)
 	}
-	everybody, err := e.everybodysRows(ctx, db)
+	everybody, _, err := e.everybodysRows(ctx, db)
 	if err != nil {
 		return nil, unread(err)
 	}
@@ -69,12 +69,12 @@ func (e *MemQLEngine) teamPeopleBuiltin(ctx context.Context, _ map[string]any, _
 func teamOf(everybody map[string][]memorynodes.MemoryNode) ([]teammate, error) {
 	team := []teammate{}
 	for person, rows := range everybody {
-		standing, err := standingOf(rows)
+		is, _, err := personIn(person, rows, nil)
 		if err != nil {
 			return nil, err
 		}
-		if standing.Place != auth.PlaceNone {
-			team = append(team, teammate{ID: person, Name: nameWithoutAddress(accountRowPayload(rows[0])), Place: standing.Place})
+		if is.Standing.Place != auth.PlaceNone {
+			team = append(team, teammate{ID: person, Name: nameWithoutAddress(accountRowPayload(rows[0])), Place: is.Standing.Place})
 		}
 	}
 	slices.SortFunc(team, func(a, b teammate) int {

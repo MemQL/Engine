@@ -12,6 +12,7 @@ import (
 
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/component/identity/magiclink"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/secret"
 )
 
@@ -77,7 +78,7 @@ func TestAnInvitedPersonComesInWherePlacesDecide(t *testing.T) {
 		answer := world.post(t, "https://api.test/memql/query", "Bearer "+token, map[string]string{"query": statement})
 		return string(answer.body)
 	}
-	invites := rendered("builtin", "personInvite", map[string]any{"email": "kit@example.test", "role": "member", "accountId": "self"})
+	invites := rendered("builtin", "personInvite", map[string]any{"email": "kit@example.test", "accountId": "self", "roleIds": []any{aRoleOf(t, instance, "Reader")}})
 	require.Contains(t, asks(owner, invites), `"given":"email"`)
 	var letter magiclink.OwnerInvitation
 	select {
@@ -91,7 +92,6 @@ func TestAnInvitedPersonComesInWherePlacesDecide(t *testing.T) {
 	require.Equal(t, "viewer", storedPerson(t, ctx, instance)["role"])
 	may := asks(kit, "builtin myPermissions()")
 	require.Contains(t, may, `"place":"member"`)
-	require.Contains(t, may, `"permissions":[]`)
 	require.Contains(t, asks(kit, "builtin teamPeople()"), `"place":"owner"`)
 	// They keep what is theirs, and look after nobody.
 	require.NotContains(t, asks(kit, `mutation updateMyName(firstName: "Kit", displayName: "Kit")`), `"errors"`)
@@ -103,6 +103,16 @@ func TestAnInvitedPersonComesInWherePlacesDecide(t *testing.T) {
 	} {
 		require.Contains(t, asks(kit, statement), `"code":"PermissionDenied"`, statement)
 	}
+}
+
+// aRoleOf is a new role on an instance that its owner makes, by its id.
+func aRoleOf(t *testing.T, instance *freshInstance, name string) string {
+	t.Helper()
+	var owner string
+	require.NoError(t, instance.api.BunDB().NewRaw(`SELECT id FROM "MemoryNodes" WHERE concept = 'v1:identity:user' AND payload->>'role' = 'owner' LIMIT 1`).Scan(t.Context(), &owner))
+	made, err := instance.api.engine.ChangeRoles(t.Context(), owner, memqlengine.RoleChange{Does: memqlengine.RoleSaved, Name: name, Permissions: []string{"settings/automations"}})
+	require.NoError(t, err)
+	return made.Role.ID
 }
 
 // storedPerson is the row of whoever was invited.
@@ -126,7 +136,7 @@ func comesInByTheLink(t *testing.T, ctx context.Context, instance *freshInstance
 		page := world.get(t, link)
 		require.Equal(t, http.StatusOK, page.status, "%s", page.body)
 		require.Contains(t, string(page.body), "invites you to")
-		require.Contains(t, string(page.body), "as a member.")
+		require.Contains(t, string(page.body), "as a member")
 		require.Contains(t, string(page.body), "kit@example.test")
 	}
 	_, code, _ := strings.Cut(link, "?code=")

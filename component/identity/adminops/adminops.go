@@ -133,6 +133,8 @@ type Result struct {
 	InvitationID        string
 	InvitationExpiresAt time.Time
 	InvitationGiven     string
+	// InvitationRoles is the roles that an invitation brings, or would bring, where places decide.
+	InvitationRoles []memqlengine.TeamRole
 
 	// InvitationEmailSent reports whether the invitation email actually left
 	// the process, set by IssueUserInvitation (memql#4584).
@@ -330,6 +332,8 @@ type InvitationEmail struct {
 	// the caller's.
 	AccountName string
 	AccountRole string
+	// Roles are the names of the roles that the invitation brings, where places decide.
+	Roles []string
 }
 
 // New validates dependencies and returns a ready Service.

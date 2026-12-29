@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -19,10 +20,11 @@ import (
 	"github.com/MemQL/Engine/component/identity/enrolment"
 	"github.com/MemQL/Engine/component/identity/invitation"
 	"github.com/MemQL/Engine/component/identity/magiclink"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
-// Where places decide, everybody who comes in is a member: no setting of the node, no saved
-// one and no invitation that was sent before stores another role than a viewer's for them.
+// Where places decide, everybody who comes in is a member, by an invitation: no setting of the
+// node and no saved one lets somebody in without one, or stores another role than a viewer's.
 func TestNoSettingMakesAnOwner(t *testing.T) {
 	eng, db := realEngine(t)
 	gates, err := database.NewGatePool(dbtest.DSN(), 0)
@@ -66,24 +68,15 @@ func TestNoSettingMakesAnOwner(t *testing.T) {
 	issuer := &magiclink.Issuer{Cfg: boot, Store: store, Sender: &joiningMail{}, Logger: discardLogger()}
 	verifier := &magiclink.Verifier{Cfg: boot, Store: store, Logger: discardLogger()}
 
-	isAMember := func(email, how string) {
-		t.Helper()
-		person, err := store.LookupUserByEmail(ctx, email)
-		require.NoError(t, err)
-		require.NotNil(t, person, how)
-		assert.Equal(t, "viewer", person.Role, how)
-		standing, err := eng.StandingOf(ctx, person.ID)
-		require.NoError(t, err)
-		assert.Equal(t, auth.Standing{Place: auth.PlaceMember}, standing, how)
-	}
 	signsUp := func(email, how string) {
 		t.Helper()
 		issued, err := issuer.Issue(ctx, magiclink.IssueInput{Email: email, AdminSession: true})
 		require.NoError(t, err, how)
-		finished, err := verifier.Finish(ctx, magiclink.FinishInput{RequestId: issued.RequestId})
-		require.NoError(t, err, how)
-		require.True(t, finished.NewUser)
-		isAMember(email, how)
+		_, err = verifier.Finish(ctx, magiclink.FinishInput{RequestId: issued.RequestId})
+		require.ErrorIs(t, err, magiclink.ErrInvitationNotAcceptable, how)
+		person, err := store.LookupUserByEmail(ctx, email)
+		require.NoError(t, err)
+		require.Nil(t, person, how)
 	}
 
 	signsUp("node-"+stamp+"@team.test", "the setting of the node")
@@ -103,20 +96,30 @@ func TestNoSettingMakesAnOwner(t *testing.T) {
 		assert.False(t, changed.OK, "%q is no word to change to", word)
 	}
 
-	for i, word := range []string{"owner", "admin", "developer", "writer", ""} {
-		email, token := fmt.Sprintf("invited-%d-%s@team.test", i, stamp), fmt.Sprintf("token-%d-%s", i, stamp)
-		_, err := eng.Execute(auth.ContextWithInternalOrigin(ctx), fmt.Sprintf(
-			`mutation createUserInvitation(invitationId: %q, email: %q, tokenHash: %q, expiresAt: %q, inviterId: %q, inviterName: "Owner", role: %q, groupIds: [], accountId: "self")`,
-			"places-"+token, email, invitation.Hash(token), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "v1:identity:user:"+owner, word))
+	made, err := eng.ChangeRoles(ctx, owner, memqlengine.RoleChange{Does: memqlengine.RoleSaved, Name: "Arrives " + stamp, Permissions: []string{"settings/automations"}})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := db.NewDelete().Model((*concept.MemoryNode)(nil)).Where("concept IN ('v1:rbac:permissionSet', 'v1:rbac:personSet')").Exec(context.Background())
 		require.NoError(t, err)
-		_, err = invitation.Accept(ctx, invitation.AcceptDeps{Store: store, Enrolments: &enrolment.Store{Engine: eng, Logger: discardLogger()},
-			InternalEmail: boot.IsInternalEmail, InternalDefaultRole: boot.InternalDefaultRole}, token, "")
-		require.NoError(t, err)
-		isAMember(email, "an invitation that says "+word)
-	}
+	})
+	email, token := "invited-"+stamp+"@team.test", "token-"+stamp
+	_, err = eng.Invite(ctx, owner, memqlengine.NewInvitation{ID: "places-" + token, Email: email, TokenHash: invitation.Hash(token), InviterName: "Owner", ExpiresAt: time.Now().Add(time.Hour), Roles: []string{made.Role.ID}})
+	require.NoError(t, err)
+	_, err = invitation.Accept(ctx, invitation.AcceptDeps{Store: store, Enrolments: &enrolment.Store{Engine: eng, Logger: discardLogger()},
+		InternalEmail: boot.IsInternalEmail, InternalDefaultRole: boot.InternalDefaultRole}, token, "")
+	require.NoError(t, err)
+	person, err := store.LookupUserByEmail(ctx, email)
+	require.NoError(t, err)
+	require.NotNil(t, person)
+	assert.Equal(t, "viewer", person.Role)
+	standing, err := eng.StandingOf(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, auth.Standing{Place: auth.PlaceMember, Ticks: []string{"settings/automations"}, Roles: []string{made.Role.Name}}, standing)
 
 	places()
-	require.NoError(t, store.CreateUserOnFirstLogin(ctx, "places-off-"+stamp, "Off", "off-"+stamp+"@team.test", "developer", true, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return store.CreateUserOnFirstLogin(ctx, "places-off-"+stamp, "Off", "off-"+stamp+"@team.test", "developer", true, identity.UserProfileSeed{})
+	}))
 	off, err := store.LookupUserById(ctx, "places-off-"+stamp)
 	require.NoError(t, err)
 	assert.Equal(t, "developer", off.Role, "where places do not decide, the role is the one that is named")

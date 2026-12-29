@@ -132,21 +132,22 @@ func refuseRoleBeyondCaller(ctx context.Context, id string, payload map[string]a
 	return nil
 }
 
-// CodeAddressInUse and CodeAccountSuspended are why nobody new gets an address:
-// it is somebody's who has an account, or somebody's who is suspended and can be
-// let in again. A client keys its own words on them, whichever way of adding a
+// CodeAddressInUse, CodeAccountSuspended and CodePersonRemoved are why nobody new gets an
+// address: it is somebody's who has an account, who is suspended and can be let in again, or
+// who was removed and can be brought back. A client keys its own words on them, whichever way of adding a
 // person refused.
 const (
 	CodeAddressInUse     = "address_in_use"
 	CodeAccountSuspended = "account_suspended"
+	CodePersonRemoved    = "person_removed"
 )
 
 // refuseAddressOfSomebody refuses to put an address on a person that somebody
 // else has, when a client writes the row: an address signs one person in. Whose
 // it is, is the question that server code has asked before it makes somebody
 // (identity.Store.HolderOfAddress). Whoever is active has their address, and so
-// has whoever is suspended, in whichever letter case it is kept, and somebody
-// deleted has none. Nothing in the store keeps an address to one person, so an
+// has whoever is suspended or was removed, in whichever letter case it is kept, and
+// somebody deleted has none. Nothing in the store keeps an address to one person, so an
 // edit that leaves it as it is asks nothing, and goes on for people who share one.
 //
 // Two writes at the same instant do not see each other.
@@ -171,6 +172,9 @@ func (e *MemQLEngine) refuseAddressOfSomebody(ctx context.Context, id string, pa
 				Sentence: "the address belongs to somebody who has an account",
 			}
 		}
+		if person.Removed && suspended == nil {
+			suspended = refusedAsOfSomebodyRemoved()
+		}
 		if person.Suspended {
 			suspended = &BuiltinRefusal{
 				Status:   9, // FailedPrecondition
@@ -182,10 +186,18 @@ func (e *MemQLEngine) refuseAddressOfSomebody(ctx context.Context, id string, pa
 	return suspended
 }
 
+func refusedAsOfSomebodyRemoved() *BuiltinRefusal {
+	return &BuiltinRefusal{
+		Status:   9, // FailedPrecondition
+		Code:     CodePersonRemoved,
+		Sentence: "the address belongs to somebody who was removed and can be brought back",
+	}
+}
+
 // addressedPerson is what of a person's row says whether an address is theirs.
 type addressedPerson struct {
-	ID, Address       string
-	Active, Suspended bool
+	ID, Address                string
+	Active, Suspended, Removed bool
 }
 
 // peopleByAddress reads everybody whose address contains this one, in any letter
@@ -203,6 +215,7 @@ func (e *MemQLEngine) peopleByAddress(ctx context.Context, address string) ([]ad
 		ColumnExpr(`payload->>'primaryEmail' AS address`).
 		ColumnExpr(`COALESCE(payload->>'active', '') = 'true' AS active`).
 		ColumnExpr(`COALESCE(payload->>'suspendedAt', '') <> '' AS suspended`).
+		ColumnExpr(`COALESCE(payload->>'removedAt', '') <> '' AS removed`).
 		Where(`strpos(lower((payload->>'primaryEmail') COLLATE "C.utf8"), lower(?::text COLLATE "C.utf8")) > 0`, address).
 		Scan(ctx, &people)
 	return people, err

@@ -22,7 +22,9 @@ func TestALinkToSomebodysAddressInOtherLettersMakesNobodyNew(t *testing.T) {
 	person, audit := "r4-in-use-"+c.stamp, &mlCapturingAudit{}
 	address, theirs := person+"@example.test", strings.ToUpper(person)+"@example.test"
 	c.verifier.Audit = audit
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", theirs, "developer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, person, "Person", theirs, "developer", false, identity.UserProfileSeed{})
+	}))
 	token, invited := c.invite(t, adminops.UserInvitation{Email: address, Role: "admin", AccountId: "self"})
 	link := c.link(t, address, token)
 
@@ -53,7 +55,9 @@ func TestALinkOfASuspendedPersonWaitsForTheSuspensionToBeLifted(t *testing.T) {
 	person, audit := "r4-suspended-"+c.stamp, &mlCapturingAudit{}
 	address := person + "@example.test"
 	c.verifier.Audit = audit
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Suspended", address, "developer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, person, "Suspended", address, "developer", false, identity.UserProfileSeed{})
+	}))
 	token, invited := c.invite(t, adminops.UserInvitation{Email: address, Role: "admin", AccountId: "self"})
 	returning, err := c.issuer.Issue(c.system, IssueInput{Email: address, AdminSession: true, ExistingUser: true})
 	require.NoError(t, err)
@@ -98,7 +102,9 @@ func TestALetterForAClientEndsTheAccessFromBeforeIt(t *testing.T) {
 	c := newStepUpCast(t)
 	person := "fm10-by-link-" + c.stamp
 	address := person + "@example.test"
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", address, "viewer", false, identity.UserProfileSeed{LetInBy: "v1:identity:invitation:i1"}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, person, "Person", address, "viewer", false, identity.UserProfileSeed{LetInBy: "v1:identity:invitation:i1"})
+	}))
 	t.Cleanup(func() {
 		_, err := c.db.ExecContext(c.system, `DELETE FROM "MemoryNodes" WHERE (concept = 'v1:identity:authSession' AND payload->>'userId' = ?)
 			OR (concept = 'v1:identity:auditEvent' AND payload->>'targetId' = ?)`, person, person)
@@ -128,7 +134,9 @@ func TestALetterForAClientCallsARecoveryOff(t *testing.T) {
 	c := newStepUpCast(t)
 	person := "recovers-" + c.stamp
 	address := person + "@example.test"
-	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, person, "Person", address, "viewer", false, identity.UserProfileSeed{}))
+	require.NoError(t, authtest.FromBefore(func() error {
+		return c.store.CreateUserOnFirstLogin(c.system, person, "Person", address, "viewer", false, identity.UserProfileSeed{})
+	}))
 	system := identity.ContextWithSystemCredentialActor(c.system)
 	keys := &recoverykey.Store{Engine: c.store.Engine}
 	require.NoError(t, keys.Create(system, "key-of-"+person, person, "hash-"+c.stamp, "system:identity-svc", "", recoverykey.DefaultLabel))

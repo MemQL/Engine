@@ -514,25 +514,41 @@ func TestEverybodyNewIsStoredAsAViewer(t *testing.T) {
 	assert.Equal(t, "developer", storedUserPayload(t, e, "before")["role"], "places do not decide")
 
 	placesDecide(t, e)
+	firstApp(t)
+	reads := fmt.Sprintf(`, roleIds: [%q]`, teamRole(t, e, "primary-owner", "Reads", "first/see"))
 	changePerson(t, e, "stranger", `{place: "manager"}`)
 	owner, manager := signedInOn(t, e, "primary-owner"), signedInOn(t, e, "stranger")
-	for person, by := range map[string]context.Context{"by-server": groupSeedCtx(), "by-owner": request(e, owner), "by-manager": request(e, manager)} {
+	for person, by := range map[string]context.Context{"by-owner": request(e, owner), "by-manager": request(e, manager)} {
 		for i, role := range []string{"", `, role: "developer"`, `, role: "user"`, `, role: "support-lead"`} {
 			id := fmt.Sprintf("%s-%d", person, i)
-			if role != "" && person != "by-server" {
-				require.Error(t, create(by, id, role), "%s gives a role that is none where places decide", id)
+			if role != "" {
+				require.Error(t, create(by, id, role+reads), "%s gives a role that is none where places decide", id)
 				continue
 			}
-			require.NoError(t, create(by, id, role), id)
+			require.NoError(t, create(by, id, role+reads), id)
 			stored := storedUserPayload(t, e, id)
 			assert.Equal(t, "viewer", stored["role"], id)
 			assert.Equal(t, auth.PlaceMember, auth.PlaceOf(stored), id)
 		}
 		require.Error(t, create(by, person+"-owner", `, role: "owner"`), "a second owner")
 	}
-	_, err := e.Execute(groupSeedCtx(), fmt.Sprintf(`insert(%q, id="raw", payload={"displayName": "R", "primaryEmail": "raw@example.test", "active": true, "role": "admin"})`, conceptIdentityUser))
-	require.NoError(t, err)
-	assert.Equal(t, "viewer", storedUserPayload(t, e, "raw")["role"])
+
+	// The server's own code has no role to give, so it adds nobody.
+	raw := func(id, role string) error {
+		_, err := e.Execute(groupSeedCtx(), fmt.Sprintf(`insert(%q, id=%q, payload={"displayName": "R", "primaryEmail": "%s@example.test", "active": true, "role": %q})`, conceptIdentityUser, id, id, role))
+		return err
+	}
+	for id, err := range map[string]error{
+		"by-server":       create(groupSeedCtx(), "by-server", ""),
+		"by-server-roles": create(groupSeedCtx(), "by-server-roles", reads),
+		"raw":             raw("raw", "admin"),
+	} {
+		var refused *BuiltinRefusal
+		require.ErrorAs(t, err, &refused, id)
+		assert.Equal(t, "role_missing", refused.Code, id)
+		assert.Nil(t, storedVersionOf(t, e, conceptIdentityUser, id), id)
+	}
+	require.Error(t, raw("second-owner", "owner"))
 
 	// A person who is there keeps what the row says until somebody changes it.
 	changePerson(t, e, "before", `{firstName: "B"}`)

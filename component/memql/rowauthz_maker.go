@@ -44,7 +44,7 @@ func toldWhoMade(ctx context.Context, concept string) bool {
 
 // asTold is a row as this reader is told it.
 func asTold(ctx context.Context, node memorynodes.MemoryNode) memorynodes.MemoryNode {
-	node = withoutAddress(ctx, node)
+	node = withoutWhatIsKept(ctx, withoutAddress(ctx, node))
 	if node.CreatedBy != "" && !toldWhoMade(ctx, node.Concept) {
 		node.CreatedBy = ""
 	}
@@ -93,10 +93,10 @@ func asksWhoMade(ctx context.Context) bool {
 	return asks
 }
 
-// asksWhatItIsNotTold reports whether the read goes by who made its rows, and its
-// reader is not told that of this kind.
+// asksWhatItIsNotTold reports whether the read goes by who made its rows, or by what
+// the server keeps of them, and its reader is not told that of this kind.
 func asksWhatItIsNotTold(ctx context.Context, concept string) bool {
-	return asksWhoMade(ctx) && !toldWhoMade(ctx, concept)
+	return asksWhoMade(ctx) && !toldWhoMade(ctx, concept) || asksWhatIsKept(ctx) && !toldWhatIsKept(ctx, concept)
 }
 
 // goesByWhoMade reports whether the condition compares who made a row. It is asked

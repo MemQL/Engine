@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/sdk/go/client"
 )
 
@@ -50,6 +52,20 @@ type rulePerson struct {
 	turn    int        // how often they asked over the one route or the other
 	until   *testing.T // the test that they are connected for
 	cursor  string     // where a list goes on that they read, sent with whatever they ask
+}
+
+// withARole is the arguments that make somebody, with a new role for them where places decide.
+func (n *ruleNode) withARole(t *testing.T, args map[string]any) map[string]any {
+	t.Helper()
+	if !auth.PlacesDecide() {
+		return args
+	}
+	made, err := n.app.engine.ChangeRoles(t.Context(), n.owner.user, memqlengine.RoleChange{Does: memqlengine.RoleSaved,
+		Name: fmt.Sprintf("Role %d", time.Now().UnixNano()), Permissions: []string{"settings/automations"}})
+	require.NoError(t, err)
+	args = maps.Clone(args)
+	args["roleIds"] = []any{made.Role.ID}
+	return args
 }
 
 func (p *rulePerson) who() string {

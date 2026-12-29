@@ -75,12 +75,12 @@ func TestWithoutPlacesABuiltinAboutThemAsksForItsRightFirst(t *testing.T) {
 	t.Cleanup(auth.SetPlacesDecide(false))
 	e, _ := displayNameProbe(t)
 	e.builtinExecutorHandlers["myPermissions"] = e.myPermissionsBuiltin
-	for _, name := range []string{"permissionsOffered", "personPermissions", "personPermissionsSet"} {
+	for _, name := range []string{"permissionsOffered", "personPermissions", "personPermissionsCheck", "personPermissionsSet"} {
 		e.builtinExecutorHandlers["integration.rbac."+name] = func(context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error) {
 			return nil, ErrNoPermissionsHere // as integrations/rbac does
 		}
 	}
-	for _, call := range []string{`builtin permissionsOffered()`, `builtin personPermissions(userId: "somebody")`, `builtin personPermissionsSet(userId: "somebody", permissions: [])`} {
+	for _, call := range []string{`builtin permissionsOffered()`, `builtin personPermissions(userId: "somebody")`, `builtin personPermissionsCheck(userId: "somebody", permissions: [])`, `builtin personPermissionsSet(userId: "somebody", permissions: [], revision: "one")`} {
 		for role, holds := range map[string]bool{"viewer": false, "user": false, "owner": true, "developer": true, "admin": true} {
 			_, err := e.Execute(asCaller(role), call)
 			if holds != errors.Is(err, ErrNoPermissionsHere) || !holds && (err == nil || !strings.Contains(err.Error(), CodeCapabilityNotHeld+": ")) {

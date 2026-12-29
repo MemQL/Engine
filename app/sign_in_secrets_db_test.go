@@ -440,10 +440,15 @@ func (n *ruleNode) secrets(t *testing.T, whose *rulePerson, invites string) []aS
 				}
 			},
 			makes: func(t *testing.T, id string) {
-				for _, statement := range []string{
-					rendered("mutation", "createUserInvitation", with(inTheInvitation("viewer"), "invitationId", id)),
-					rendered("mutation", "recordUserInvitationDelivery", map[string]any{"invitationId": id, "deliveryState": "sent"}),
-				} {
+				statements := []string{rendered("mutation", "recordUserInvitationDelivery", map[string]any{"invitationId": id, "deliveryState": "sent"})}
+				if auth.PlacesDecide() {
+					role := n.withARole(t, map[string]any{})["roleIds"].([]any)[0].(string)
+					_, err := n.app.engine.Invite(system, n.owner.user, memqlengine.NewInvitation{ID: id, Email: invites, TokenHash: invitedHash, InviterName: "O", ExpiresAt: inAnHour, Roles: []string{role}})
+					require.NoError(t, err)
+				} else {
+					statements = append([]string{rendered("mutation", "createUserInvitation", with(inTheInvitation("viewer"), "invitationId", id))}, statements...)
+				}
+				for _, statement := range statements {
 					_, err := n.app.engine.Execute(auth.ContextWithInternalOrigin(system), statement)
 					require.NoError(t, err)
 				}
@@ -806,6 +811,11 @@ func anAddressStaysSomebodysWhileTheyAreSuspended(t *testing.T) {
 	_, err := n.app.engine.Execute(auth.ContextWithInternalOrigin(standingWriter()), rendered("mutation", "deleteUserHard", map[string]any{"userId": them.user}))
 	require.NoError(t, err)
 	somebody := arrives("somebody", address)
+	if auth.PlacesDecide() {
+		assert.Empty(t, somebody, "the directory lets nobody new in")
+		assert.Empty(t, n.withTheAddress(t, address), "the people with that address")
+		return
+	}
 	assert.NotEmpty(t, somebody, "whom the directory signs in once the account is deleted")
 	assert.NotEqual(t, them.user, somebody)
 	assert.Equal(t, []string{somebody}, n.withTheAddress(t, address), "the people with that address")

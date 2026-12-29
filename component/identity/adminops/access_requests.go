@@ -17,7 +17,10 @@ import (
 // them. An approval must name the account, as every invitation does:
 // one that names none is refused (account_required) and the request stays
 // pending.
-type AccessRequestReview struct{ RequestID, Decision, Role, Note, AccountId, AccountRole string }
+type AccessRequestReview struct {
+	RequestID, Decision, Role, Note, AccountId, AccountRole string
+	RoleIds                                                 []string // as an invitation has them
+}
 
 func (s *Service) ReviewAccessRequest(ctx context.Context, in AccessRequestReview) Result {
 	detail := map[string]any{"requestId": in.RequestID, "decision": in.Decision}
@@ -47,7 +50,7 @@ func (s *Service) ReviewAccessRequest(ctx context.Context, in AccessRequestRevie
 			result = s.finish(ctx, identity.AuditCategoryAdmin, "access_request_rejected", actor, row.ID, row.Email, detail, "Request rejected.", err)
 			return nil
 		}
-		result = s.IssueUserInvitation(ctx, UserInvitation{Email: row.Email, Role: in.Role, AccountId: in.AccountId, AccountRole: in.AccountRole,
+		result = s.IssueUserInvitation(ctx, UserInvitation{Email: row.Email, Role: in.Role, AccountId: in.AccountId, AccountRole: in.AccountRole, RoleIds: in.RoleIds,
 			beforeDelivery: func(invitationID string) error {
 				_, err := s.Engine.Execute(auth.ContextWithInternalOrigin(ctx), fmt.Sprintf(`mutation approveAccessRequest(requestId: %s, reviewedBy: %s, invitationId: %s, reviewerNote: %s)`, quote(row.ID), quote(actor.userID), quote(invitationID), quote(strings.TrimSpace(in.Note))))
 				return err
