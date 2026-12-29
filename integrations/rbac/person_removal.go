@@ -111,7 +111,7 @@ func (i *Integration) handlePeopleRemoved(ctx context.Context, _ map[string]any,
 	people, going := make([]map[string]any, len(removed)), make([]map[string]any, len(leaving))
 	for i, one := range removed {
 		people[i] = map[string]any{
-			"userId": one.ID, "name": one.Name, "address": one.Address, "place": string(one.Place), "left": one.Left,
+			"userId": one.ID, "name": one.Name, "address": one.Address, "place": string(one.Place), "left": one.Left, "ownerBringsBack": one.OwnerBringsBack,
 			"removedAt": dayInWords(one.RemovedAt), "removedBy": one.RemovedBy, "erasedAt": dayInWords(one.Erased), "beingErased": one.BeingErased,
 			"roles": rolesInWords(one.Roles), "permissions": permissionsInWords(one.Permissions, words), "revision": one.Revision,
 		}

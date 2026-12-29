@@ -362,6 +362,10 @@ func (w *accountAccessWriter) takeOffTheTeam(ctx context.Context, team *wholeTea
 	p["active"], p["revocationEpoch"], p["signInPolicy"] = false, epoch+1, "any"
 	p["suspendedAt"], p["suspendedReason"], p["deletionScheduledAt"], p["leavesAt"] = "", "", "", ""
 	p["removedAt"], p["removedBy"] = now, w.actor
+	delete(p, "removedByPlace")
+	if by := team.person(w.actor); by.ID != person && (by.Place == auth.PlaceOwner || by.Place == auth.PlaceManager) {
+		p["removedByPlace"] = string(by.Place)
+	}
 	p["removedRoles"], p["removedPermissions"] = append(roleIDs(is.Roles), is.Unknown...), namesOf(is.Ticks)
 	if delete(p, "removedPlace"); is.Place == auth.PlaceManager || is.Place == auth.PlaceMember {
 		p["removedPlace"] = string(is.Place)

@@ -20,7 +20,7 @@ import (
 )
 
 var keptOnServer = map[string][]string{
-	conceptIdentityUser:            {"broughtInBy", "leavesAt", "removedAt", "removedBy", "removedPlace", "removedRoles", "removedPermissions", "erasedAt"},
+	conceptIdentityUser:            {"broughtInBy", "leavesAt", "removedAt", "removedBy", "removedByPlace", "removedPlace", "removedRoles", "removedPermissions", "erasedAt"},
 	conceptIdentityGroupMembership: {"removedAt", "removedBy"},
 }
 

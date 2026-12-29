@@ -30,6 +30,7 @@ type RemovedPerson struct {
 	RemovedAt         time.Time  // zero where it was not kept
 	RemovedBy         string     // the name of whoever did it; their own where they left
 	Left              bool       // they did it themselves
+	OwnerBringsBack   bool       // the Owner removed them, so no Manager brings them back
 	Roles             []TeamRole // of then, those that there still are
 	Permissions       []string   // that were ticked for them alone then
 	BeingErased       bool       // the pass has begun with them, and nobody brings them back
@@ -86,6 +87,17 @@ func (t *wholeTeam) canComeBack(person TickedPerson) bool {
 	return stringFromAny(row["removedAt"]) != "" || rows.belongs == auth.BelongsNoMore
 }
 
+// removedByTheOwner goes by the place of then. Where that was not kept it is whether whoever did
+// it is the Owner now.
+func (t *wholeTeam) removedByTheOwner(person TickedPerson) bool {
+	row := accountRowPayload(t.rows[person.ID].user)
+	if place := stringFromAny(row["removedByPlace"]); place != "" {
+		return place == string(auth.PlaceOwner)
+	}
+	by := BareShortId(stringFromAny(row["removedBy"]))
+	return by != "" && by != person.ID && t.person(by).Place == auth.PlaceOwner
+}
+
 func (t *wholeTeam) removedPerson(person TickedPerson) RemovedPerson {
 	row := accountRowPayload(t.rows[person.ID].user)
 	is := RemovedPerson{ID: person.ID, Name: person.Name, Address: strings.TrimSpace(stringFromAny(row["primaryEmail"])),
@@ -94,6 +106,7 @@ func (t *wholeTeam) removedPerson(person TickedPerson) RemovedPerson {
 		by := BareShortId(stringFromAny(row["removedBy"]))
 		is.RemovedAt, is.Erased, is.Left, is.RemovedBy = at, at.Add(RemovedDataStays), by == person.ID, t.person(by).Name
 	}
+	is.OwnerBringsBack = t.removedByTheOwner(person)
 	of := accessStrings(row["removedRoles"])
 	is.Roles = slices.DeleteFunc(inOrder(t.roles), func(role TeamRole) bool { return !slices.Contains(of, role.ID) })
 	is.Revision = digestOfJSON("return", person.ID, is.Name, is.Address, row["removedAt"], inOrder(t.roles))
@@ -159,6 +172,8 @@ func (t *wholeTeam) refusedReturn(by, person TickedPerson) *RoleRefusal {
 			return roleRefused("return_erased", "This person's data is erased, so they can't be brought back. Invite them as somebody new.")
 		}
 		return roleRefused("return_not_removed", "This person was not removed, so there is nobody to bring back.")
+	case by.Standing.Place != auth.PlaceOwner && t.removedByTheOwner(person):
+		return roleRefused("return_owner_alone", "The Owner removed this person, so only the Owner brings them back.")
 	}
 	address := accountRowPayload(t.rows[person.ID].user)["primaryEmail"]
 	for _, other := range t.rows {
@@ -183,7 +198,7 @@ func (w *accountAccessWriter) bringBack(ctx context.Context, team *wholeTeam, by
 	p := accountRowPayload(w.s.users[person.ID])
 	removedAt := stringFromAny(p["removedAt"])
 	epoch, _ := intWithOkFromAny(p["revocationEpoch"])
-	for _, field := range []string{"place", "removedPlace", "removedRoles", "removedPermissions"} {
+	for _, field := range []string{"place", "removedByPlace", "removedPlace", "removedRoles", "removedPermissions"} {
 		delete(p, field)
 	}
 	for _, field := range []string{"removedAt", "removedBy", "leavesAt", "suspendedAt", "suspendedReason", "deletionScheduledAt"} {

@@ -23,7 +23,7 @@ func TestWhatIsKeptOnTheServerLeavesItWithNoRow(t *testing.T) {
 	const mark = "kept-on-the-server"
 	kept := map[string]any{
 		"broughtInBy": "v1:identity:user:" + mark, "leavesAt": "2098-07-06T05:04:03Z", "removedAt": "2098-07-06T05:04:03Z", "removedBy": mark,
-		"removedPlace": "manager", "removedRoles": []string{mark}, "removedPermissions": []string{mark}, "erasedAt": "2098-07-06T05:04:03Z",
+		"removedByPlace": "owner", "removedPlace": "manager", "removedRoles": []string{mark}, "removedPermissions": []string{mark}, "erasedAt": "2098-07-06T05:04:03Z",
 	}
 	for _, field := range memql.KeptOnServer("v1:identity:user") {
 		require.Contains(t, kept, field, "a value for a new field")
