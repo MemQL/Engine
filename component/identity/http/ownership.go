@@ -258,17 +258,21 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existing != nil {
-			deny()
-			return
-		}
-		iid, err := identity.NewRandomId("")
-		if err != nil {
-			failed(err)
-			return
-		}
-		if err = store.Create(identity.ContextWithSystemCredentialActor(ctx), iid, target, "Owner passkey", cred, target); err != nil {
-			failed(err)
-			return
+			// Theirs from a time before, when the handover could not be stored after it.
+			if !auth.PlacesDecide() || memql.BareShortId(existing.UserId) != target || !existing.Active || existing.PublicKey != cred.PublicKey {
+				deny()
+				return
+			}
+		} else {
+			iid, err := identity.NewRandomId("")
+			if err != nil {
+				failed(err)
+				return
+			}
+			if err = store.Create(identity.ContextWithSystemCredentialActor(ctx), iid, target, "Owner passkey", cred, target); err != nil {
+				failed(err)
+				return
+			}
 		}
 		if auth.PlacesDecide() {
 			// They are stored with the handover, as the Owner that they are from the first moment.
