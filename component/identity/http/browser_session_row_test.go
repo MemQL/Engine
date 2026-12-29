@@ -44,7 +44,7 @@ func (e *sessionEngine) Execute(_ context.Context, q string) (*memqlengine.Execu
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	switch {
-	case strings.HasPrefix(q, "query userByEmail("), strings.HasPrefix(q, "query userById("):
+	case strings.HasPrefix(q, "query userByEmail("), strings.HasPrefix(q, "query userByIdSystem("):
 		return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{Nodes: []*memqlv1.MemoryNode{{
 			Id: "v1:identity:user:u1",
 			Payload: &structpb.Struct{Fields: map[string]*structpb.Value{

@@ -77,17 +77,22 @@ func ContextWithPersonAsRead(ctx context.Context, person *UserRow, unread error)
 
 // AsRead writes something that lets somebody in. It holds the write to the person of ctx as
 // they were read (ContextWithPersonAsRead): when their access ends at the same moment, or their
-// role changes, nothing is written and the answer is ErrAccessEnded. Nothing is written for a
-// person who could not be read. Without a person it only writes.
+// role changes, nothing is written and the answer is ErrAccessEnded. It is that too when nobody
+// was found: a passkey can be there without its person, whose handover was never stored.
+// Nothing is written for a person who could not be read. Where no person was asked for it only
+// writes.
 //
 // Something else on their row may change meanwhile, their name for one. That is no reason to
 // refuse: the row is read again, and the write goes on while the access is the same.
 func (s *Store) AsRead(ctx context.Context, write func(context.Context) error) error {
-	read, _ := ctx.Value(personAsReadKey{}).(personAsRead)
+	read, asked := ctx.Value(personAsReadKey{}).(personAsRead)
 	if read.unread != nil {
 		return fmt.Errorf("identity.store: the person could not be read: %w", read.unread)
 	}
 	person := read.UserRow
+	if person == nil && asked {
+		return ErrAccessEnded
+	}
 	if person == nil {
 		return write(ctx)
 	}

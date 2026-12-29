@@ -20,6 +20,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
+	identityhttp "github.com/MemQL/Engine/component/identity/http"
 )
 
 // A HANDOVER THAT CANNOT BE STORED IS NO REFUSAL, AND AN INSTANCE OWNER HAS A RECOVERY KEY.
@@ -215,6 +216,22 @@ func aHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
 	// person is there, the use of their passkey comes first.
 	while(`true`, fails("the disk is full"))
 	while(`NEW.payload->>'action' = 'ownership_accept'`, fails("the disk is full"))
+	if auth.PlacesDecide() { // their passkey is stored, and nobody is there whom it signs in
+		var kept, given int
+		require.NoError(t, node.BunDB().NewRaw(`SELECT count(DISTINCT id) FROM "MemoryNodes" WHERE concept = 'v1:identity:identity' AND payload->>'identityType' = 'passkey'
+			AND payload->>'userId' IN (?, ?)`, next.handle, "v1:identity:user:"+next.handle).Scan(ctx, &kept))
+		require.Equal(t, 1, kept)
+		for arm, ask := range map[string]identityhttp.WebAuthnLoginBeginRequest{
+			"for a client":    {ClientId: "example-client", RedirectURI: nodesRedirectURI, State: "s", CodeChallenge: helperChallenge, CodeChallengeMethod: "S256"},
+			"for the browser": {FirstParty: true},
+		} {
+			status, body := touchFor(t, address, next.passkey, next.handle, ask)
+			require.NotEqual(t, http.StatusOK, status, "%s: %s", arm, body)
+		}
+		require.NoError(t, node.BunDB().NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE concept IN ('v1:identity:authCode', 'v1:identity:authSession')
+			AND payload->>'userId' IN (?, ?)`, next.handle, "v1:identity:user:"+next.handle).Scan(ctx, &given))
+		require.Zero(t, given, "no code and no session")
+	}
 	while(`true`, fails("the disk is full"))
 	unread(base64.RawURLEncoding.EncodeToString(next.passkey.credentialID), fails("the database is away"))
 	for _, words := range []string{"identity_ownership", next.email} {
