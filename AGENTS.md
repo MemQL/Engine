@@ -16,6 +16,7 @@ servers and its nodes. It knows nothing of any app, client or screen.
 | `main.go`, `app` | The node program, its start-up, and the seam a MemQL app joins a node through; the build tag, or `MEMQL_NODE_TYPE` untagged, picks the node. |
 | `component/database/dbtest` | Gives the database tests of each test process a new database of their own. |
 | `component/memql/RECORD_RULES.md` | Who reads and who writes a record: what a kind, a query and a builtin have to say, what is refused, and which list to extend. |
+| `component/license/LICENSES.md` | Which apps an instance has that names a licensor: the settings, the signed text, what an app has to say, what closes. |
 | `tests/repo` | Checks of this repository's own rules: the commands AGENTS.md teaches, and what sits at the root. |
 | `scripts/test.sh` | What `make test` runs. |
 | `scripts/check-rules.sh` | What `make check-rules` runs, and how it finds its checks. |

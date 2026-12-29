@@ -1,8 +1,10 @@
 package memql
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -161,4 +163,26 @@ func keeps(t *testing.T, a *lettersApp, text, outcome string, at time.Time) {
 	t.Helper()
 	_, err := a.KeepLicense(context.Background(), text, outcome, at)
 	require.NoError(t, err)
+}
+
+// On the first day at an instance a node can tell what would close, and close nothing.
+func TestANodeThatOnlyTellsClosesNothing(t *testing.T) {
+	a, s := newPlacesApp(t)
+	seedRowIn(t, a.MemQLEngine, actionLetter, "one", "ownerUserId", userRef("primary-owner"), "self", map[string]any{"text": "x"})
+	byLicense(t, "letters", "post")
+	l := newLicensor(t)
+	l.settings.OnlyTell = true
+	t.Cleanup(a.SetLicensor(l.settings))
+	keeps(t, a, l.sign(1, from("2020-01-01")), LicenseFetched, time.Now())
+	var log bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+
+	signIn := signedInOn(t, a.MemQLEngine, "primary-owner")
+	assertSees(t, "the Owner", waysToRead(t, a, s, signIn, actionLetter, "one"), "one")
+	require.NoError(t, a.makes(a.as(t, "ticked"), "writeLetter", "told"))
+	assert.Equal(t, auth.AppOn, auth.AppAt("letters", time.Now()), "nor does work that is in nobody's name")
+	assert.Contains(t, log.String(), "the license does not name this app")
+	assert.Contains(t, log.String(), "app=letters")
 }

@@ -57,7 +57,7 @@ type licenseRow struct {
 func (e *MemQLEngine) SetLicensor(settings license.Settings) (undo func()) {
 	held := license.Hold(settings)
 	before, check := e.license.Swap(held), e.licenseCheck.Swap(nil)
-	forget := auth.SetInstanceLicense(held, false)
+	forget := auth.SetInstanceLicense(held, settings.OnlyTell)
 	return func() {
 		forget()
 		e.license.Store(before)
