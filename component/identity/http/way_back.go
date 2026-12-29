@@ -98,9 +98,9 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 	switch in.Action {
 	case "read":
 	case "finish":
-		if err = s.Store.TakeOver(r.Context(), act); err == nil {
-			taken = true
-			s.ownerClaimed(r.Context()) // they get a recovery key as every Owner does
+		if err = s.Store.TakeOver(r.Context(), act); err == nil || errors.Is(err, memqlengine.ErrOwnershipUncertain) {
+			taken = err == nil
+			s.ownerClaimed(r.Context()) // they get a recovery key as every Owner does, if they are the Owner
 			go s.SendLetters(context.WithoutCancel(r.Context()))
 		}
 	case "start":
@@ -185,7 +185,7 @@ func (s *Server) refuseWayBack(w http.ResponseWriter, r *http.Request, err error
 	}
 	if errors.Is(err, memqlengine.ErrOwnershipUncertain) {
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, "ownership_uncertain",
-			"whether the instance changed hands could not be read; look who holds it before you try again", "error", err.Error())
+			"whether the instance changed hands could not be read; look who holds it before you try again. If it is you, make yourself a recovery key", "error", err.Error())
 		return
 	}
 	w.Header().Set("Retry-After", "1")

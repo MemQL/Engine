@@ -185,6 +185,19 @@ func TestTheFormerOwnerHearsThatTheInstanceIsNotTheirs(t *testing.T) {
 	require.Zero(t, kept, "the address is there for the letter alone")
 }
 
+// Nobody takes that letter for two weeks. Then it is over, and the address goes with it.
+func TestTheLetterToTheFormerOwnerIsOverAfterTwoWeeks(t *testing.T) {
+	e, _, now := askedForIt(t)
+	weekly(t, e, now, 0, 7, 14, 21, 28)
+	now = now.Add(30 * 24 * time.Hour)
+	require.NoError(t, e.TakeOver(context.Background(), asksFor(now)))
+	require.Len(t, lettersOf(t, e, now.Add(14*24*time.Hour-time.Second)), 1)
+	require.Empty(t, lettersOf(t, e, now.Add(14*24*time.Hour)))
+	var how, address string
+	require.NoError(t, e.database().QueryRow(`SELECT settled, address FROM identity_letter WHERE kind = 'taken-over'`).Scan(&how, &address))
+	require.Equal(t, []string{"over", ""}, []string{how, address})
+}
+
 // A letter that goes out when the key opens already says that, and no time that is over.
 func TestALateLetterAboutARecoveryKey(t *testing.T) {
 	authtest.RolesDecide(t)

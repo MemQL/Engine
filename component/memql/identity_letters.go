@@ -36,6 +36,9 @@ import (
 // LetterRecoveryKey says that somebody came with a recovery key, and that it waits.
 const LetterRecoveryKey = "recovery-key"
 
+// takenOverLasts is for how long the letter to a former Owner is tried.
+const takenOverLasts = 14 * 24 * time.Hour
+
 // identityLetterKinds are the letters that this release can write. A node leaves any other to
 // one that knows it.
 var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink, LetterTakeOver, LetterTakenOver}
@@ -94,6 +97,11 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	db := e.database()
 	if db == nil {
 		return nil, errors.New("identity letters: this node has no database")
+	}
+	// Nothing waits for this one, and it keeps an address: it is not tried for ever.
+	if _, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?0, settled = 'over', address = '' WHERE settled_at IS NULL AND kind = ?1 AND due_at <= ?2`,
+		now.UTC(), LetterTakenOver, now.Add(-takenOverLasts).UTC()); err != nil {
+		return nil, fmt.Errorf("identity letters: end: %w", err)
 	}
 	kinds := identityLetterKinds
 	if !auth.PlacesDecide() {
