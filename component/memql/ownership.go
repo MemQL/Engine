@@ -242,8 +242,8 @@ func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named
 	if err := w.end(ctx, conceptPersonsRole, rows.roles, owner); err != nil {
 		return err
 	}
-	if len(was.Ticks) == 0 {
-		return nil
+	if err := w.recordRolesOf(ctx, auth.PlaceOwner, RoleEffect{ID: former}, nil, was.Roles); err != nil || len(was.Ticks) == 0 {
+		return err
 	}
 	if err := w.end(ctx, conceptRbacTick, rows.ticks, owner); err != nil {
 		return err

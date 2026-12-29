@@ -768,7 +768,7 @@ func PersonPermissionsSetBuild(args PersonPermissionsSetArgs) string {
 	return b.String()
 }
 
-// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. Returns {ok, code, message, about, userId, roles, rolesRevision}, with the revision for the next change.
+// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. The log gets person_roles_changed with the roles given and taken and what was gained and lost. Returns {ok, code, message, about, userId, roles, rolesRevision}, with the revision for the next change.
 type PersonRolesSetArgs struct {
 	// The v1:identity:user whose roles these are, in either spelling.
 	UserId string
@@ -965,7 +965,7 @@ func RoleDeactivateBuild(args RoleDeactivateArgs) string {
 	return b.String()
 }
 
-// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped). Returns what roleCheck returns, without the revision.
+// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped). The log gets team_role_deleted, and person_roles_changed for each person who had it. Returns what roleCheck returns, without the revision.
 type RoleDeleteArgs struct {
 	// The role to delete.
 	RoleId string
@@ -1002,7 +1002,7 @@ func RoleDeleteBuild(args RoleDeleteArgs) string {
 	return b.String()
 }
 
-// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), and where another role has the original name by now (role_name_taken). Returns what roleCheck returns, without the revision.
+// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), and where another role has the original name by now (role_name_taken). The log gets team_role_reset. Returns what roleCheck returns, without the revision.
 type RoleResetArgs struct {
 	// The role to put back.
 	RoleId string
@@ -1030,7 +1030,7 @@ func RoleResetBuild(args RoleResetArgs) string {
 	return b.String()
 }
 
-// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), and a role that is not there (role_unknown). What the role has and no app declares stays. Exactly the permissions of another role are saved, and sameAs and message name it. Returns what roleCheck returns, without the revision.
+// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), and a role that is not there (role_unknown). What the role has and no app declares stays. Exactly the permissions of another role are saved, and sameAs and message name it. The log gets team_role_created or team_role_changed with who gained and lost what. Returns what roleCheck returns, without the revision.
 type RoleSaveArgs struct {
 	// The role to change. Absent: a new one is made.
 	RoleId string

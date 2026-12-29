@@ -294,4 +294,17 @@ func TestAHandOverEndsTheOldRolesOfWhoeverWasTheOwner(t *testing.T) {
 	standing, err := e.StandingOf(context.Background(), "operator")
 	require.NoError(t, err)
 	assert.Equal(t, auth.Standing{Place: auth.PlaceMember}, standing)
+
+	rows, err := authorityRows(context.Background(), e.database(), conceptIdentityAuditEvent)
+	require.NoError(t, err)
+	var said []any
+	for _, row := range rows {
+		if entry := accountRowPayload(row); entry["action"] == "person_roles_changed" {
+			said = append(said, entry["targetId"], entry["actorUserId"], entry["detail"])
+		}
+	}
+	assert.Equal(t, []any{"operator", userRef("recipient"), map[string]any{
+		"userId": "operator", "given": []any{}, "taken": []any{map[string]any{"roleId": "seer", "name": "Seer"}},
+		"gained": []any{}, "lost": []any{}, "actorPlace": "owner",
+	}}, said)
 }

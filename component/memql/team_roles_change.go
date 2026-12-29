@@ -93,7 +93,7 @@ type RoleOutcome struct {
 	Revision    string
 
 	replacement TeamRole
-	holders     []string // whose having it ends or gets a replacement, with who is shut out
+	holders     []RoleEffect // everybody who has it, with who is shut out
 	invitations []memorynodes.MemoryNode
 }
 
@@ -237,6 +237,15 @@ func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, ro
 		}
 		ctx, w := e.newAccountAccessWriter(ctx, tx, team.state(by.ID, person.ID), by.ID, accountAuthorityMutation{}, "personRolesSet")
 		if err := w.putRoles(ctx, team, person.ID, want); err != nil {
+			return nil, nil, err
+		}
+		roles := make([]TeamRole, len(want))
+		for i, role := range want {
+			roles[i] = team.roles[role]
+		}
+		effect := RoleEffect{ID: person.ID, Name: person.Name}
+		effect.Gains, effect.Loses = person.changedBy(roles, declaredPermissions())
+		if err := w.recordRolesOf(ctx, by.Place, effect, rolesBeside(roles, person.Roles), rolesBeside(person.Roles, roles)); err != nil {
 			return nil, nil, err
 		}
 		if len(w.written) > 0 {
@@ -592,25 +601,31 @@ func missingFrom(list, from []string) []string {
 	return slices.DeleteFunc(slices.Clone(list), func(one string) bool { return slices.Contains(from, one) })
 }
 
-// reach works out whom the change reaches, and what each of them gains and loses. Whoever is
-// suspended is judged as if they were not. Whoever is shut out is not told of.
-func (t *wholeTeam) reach(out *RoleOutcome, deleted bool, declared map[string]auth.Permission) {
-	held := func(person TickedPerson, roles []TeamRole) []string {
-		standing := standingWith(person.Place, person.Ticks, roles)
+// changedBy is what somebody gains and loses by having these roles instead of their own. Whoever
+// is suspended or shut out is judged as if they were not.
+func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permission) (gains, loses []string) {
+	held := func(roles []TeamRole) []string {
+		standing := standingWith(p.Place, p.Ticks, roles)
 		var holds []string
-		for name, p := range declared {
-			if app, permission, _ := strings.Cut(name, "/"); p.For == auth.ForTeam && standing.HoldsPermission(app, permission) {
+		for name, one := range declared {
+			if app, permission, _ := strings.Cut(name, "/"); one.For == auth.ForTeam && standing.HoldsPermission(app, permission) {
 				holds = append(holds, name)
 			}
 		}
 		slices.Sort(holds)
 		return holds
 	}
+	had, has := held(p.Roles), held(roles)
+	return missingFrom(has, had), missingFrom(had, has)
+}
+
+// reach works out whom the change reaches, and what each of them gains and loses. Whoever is
+// shut out is not told of.
+func (t *wholeTeam) reach(out *RoleOutcome, deleted bool, declared map[string]auth.Permission) {
 	for _, person := range t.byName() {
 		if out.Before.ID == "" || !person.hasRole(out.Before.ID) {
 			continue
 		}
-		out.holders = append(out.holders, person.ID)
 		roles := slices.DeleteFunc(slices.Clone(person.Roles), func(role TeamRole) bool { return role.ID == out.Before.ID })
 		only := RoleEffect{ID: person.ID, Name: person.Name}
 		switch {
@@ -625,8 +640,8 @@ func (t *wholeTeam) reach(out *RoleOutcome, deleted bool, declared map[string]au
 				out.OnlyThis = append(out.OnlyThis, only)
 			}
 		}
-		had, has := held(person, person.Roles), held(person, roles)
-		only.Gains, only.Loses = missingFrom(has, had), missingFrom(had, has)
+		only.Gains, only.Loses = person.changedBy(roles, declared)
+		out.holders = append(out.holders, only)
 		if len(only.Gains)+len(only.Loses) > 0 && !person.shutOut() {
 			out.People = append(out.People, only)
 		}
@@ -668,7 +683,11 @@ func (e *MemQLEngine) writeRole(ctx context.Context, tx bun.Tx, team *wholeTeam,
 	if does != RoleDeleted && sameRole(out.Before, out.Role) {
 		return nil, nil
 	}
-	ctx, w := e.newAccountAccessWriter(ctx, tx, team.state(append([]string{by.ID}, out.holders...)...), by.ID, accountAuthorityMutation{}, roleSaves[does])
+	people := []string{by.ID}
+	for _, holder := range out.holders {
+		people = append(people, holder.ID)
+	}
+	ctx, w := e.newAccountAccessWriter(ctx, tx, team.state(people...), by.ID, accountAuthorityMutation{}, roleSaves[does])
 	// What is deleted keeps its last words, and so does an edit that is dropped.
 	says := out.Role
 	if does != RoleSaved {
@@ -680,18 +699,23 @@ func (e *MemQLEngine) writeRole(ctx context.Context, tx bun.Tx, team *wholeTeam,
 	}); err != nil {
 		return nil, err
 	}
-	if does != RoleDeleted {
-		return w.written, nil
+	if err := w.recordRole(ctx, by, does, out); err != nil || does != RoleDeleted {
+		return w.written, err
 	}
 	// Only what this role gave ends. One whose app is away for now stays with whoever has it.
 	var ends []memorynodes.MemoryNode
 	for _, holder := range out.holders {
-		if len(team.people[holder].Roles) == 1 && out.replacement.ID != "" {
-			if err := w.giveRole(ctx, holder, out.replacement.ID); err != nil {
+		var given []TeamRole
+		if len(team.people[holder.ID].Roles) == 1 && out.replacement.ID != "" {
+			given = []TeamRole{out.replacement}
+			if err := w.giveRole(ctx, holder.ID, out.replacement.ID); err != nil {
 				return nil, err
 			}
 		}
-		for _, row := range team.rows[holder].roles {
+		if err := w.recordRolesOf(ctx, by.Place, holder, given, []TeamRole{out.Before}); err != nil {
+			return nil, err
+		}
+		for _, row := range team.rows[holder.ID].roles {
 			if accountRowPayload(row)["setId"] == out.Before.ID {
 				ends = append(ends, row)
 			}
@@ -746,4 +770,74 @@ func (w *accountAccessWriter) putRoles(ctx context.Context, team *wholeTeam, per
 		}
 	}
 	return w.end(ctx, conceptPersonsRole, ends, w.actor)
+}
+
+// The entries that a save leaves in the log, each with the place of whoever made it. One is
+// about the role itself, and one about each person who gets roles or loses them.
+const personRolesChanged = "person_roles_changed"
+
+// teamRoleEntries is the action of the entry about a changed role. A new one is teamRoleCreated.
+var teamRoleEntries = map[string]string{RoleSaved: "team_role_changed", RoleReset: "team_role_reset", RoleDeleted: "team_role_deleted"}
+
+const teamRoleCreated = "team_role_created"
+
+// recordRole records what was made of a role, and who gained and lost what by it. For whoever
+// had a deleted one there is an entry of their own as well (recordRolesOf).
+func (w *accountAccessWriter) recordRole(ctx context.Context, by TickedPerson, does string, out RoleOutcome) error {
+	people := []any{}
+	for _, one := range out.holders {
+		if len(one.Gains)+len(one.Loses) > 0 {
+			people = append(people, map[string]any{"userId": one.ID, "gained": namesOf(one.Gains), "lost": namesOf(one.Loses)})
+		}
+	}
+	detail := map[string]any{
+		"roleId": out.Role.ID, "name": out.Role.Name, "actorPlace": string(by.Place), "people": people,
+		"given": namesOf(missingFrom(out.Role.Permissions, out.Before.Permissions)), "taken": namesOf(missingFrom(out.Before.Permissions, out.Role.Permissions)),
+	}
+	action := teamRoleEntries[does]
+	switch {
+	case out.Before.ID == "":
+		action = teamRoleCreated
+	case does == RoleDeleted:
+		detail["given"], detail["taken"], detail["invitations"] = []string{}, namesOf(out.Before.Permissions), out.Invitations
+		if out.replacement.ID != "" {
+			detail["replacement"] = roleForTheLog(out.replacement)
+		}
+	case out.Before.Name != out.Role.Name:
+		detail["oldName"] = out.Before.Name
+	}
+	return w.record(ctx, action, "permissionSet", out.Role.ID, detail)
+}
+
+// recordRolesOf records which roles somebody got and which they lost, and what they gained and
+// lost by that as permissions. Where no role comes or goes there is nothing to record.
+func (w *accountAccessWriter) recordRolesOf(ctx context.Context, place auth.Place, person RoleEffect, given, taken []TeamRole) error {
+	if len(given)+len(taken) == 0 {
+		return nil
+	}
+	said := func(roles []TeamRole) []any {
+		out := make([]any, len(roles))
+		for i, role := range roles {
+			out[i] = roleForTheLog(role)
+		}
+		return out
+	}
+	return w.record(ctx, personRolesChanged, "user", person.ID, map[string]any{
+		"userId": person.ID, "given": said(given), "taken": said(taken), "gained": namesOf(person.Gains), "lost": namesOf(person.Loses), "actorPlace": string(place),
+	})
+}
+
+// roleForTheLog is a role by its id and the name that it had then.
+func roleForTheLog(role TeamRole) map[string]any {
+	return map[string]any{"roleId": role.ID, "name": role.Name}
+}
+
+// namesOf is a list that is never null in an entry.
+func namesOf(names []string) []string { return append([]string{}, names...) }
+
+// rolesBeside is the roles of a list that are not in the other.
+func rolesBeside(roles, others []TeamRole) []TeamRole {
+	return slices.DeleteFunc(slices.Clone(roles), func(role TeamRole) bool {
+		return slices.ContainsFunc(others, func(other TeamRole) bool { return other.ID == role.ID })
+	})
 }

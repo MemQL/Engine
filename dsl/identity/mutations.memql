@@ -648,7 +648,7 @@ mutation auditEvent createAuditEvent {
     actorEmail       string
     actorRole        string
     actorIdentityId  string
-    targetType       enum("user", "session", "identity", "invitation", "accessRequest", "config", "magicLinkRequest", "authCode", "clusterSettings", "deviceCode", "enrolmentToken", "passkeyIdentity", "badgeIdentity", "appSession", "oauthClient", "upstreamIdentity", "rowOwnership", "role", "group", "groupMembership", "grant", "accountExport", "account", "approvalRequest")
+    targetType       enum("user", "session", "identity", "invitation", "accessRequest", "config", "magicLinkRequest", "authCode", "clusterSettings", "deviceCode", "enrolmentToken", "passkeyIdentity", "badgeIdentity", "appSession", "oauthClient", "upstreamIdentity", "rowOwnership", "role", "group", "groupMembership", "grant", "accountExport", "account", "approvalRequest", "permissionSet")
     targetId         string
     targetEmail      string
     detail           object

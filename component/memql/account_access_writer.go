@@ -238,7 +238,7 @@ func (w *accountAccessWriter) record(ctx context.Context, action, targetType, ta
 		"detail": detail, "sourceIP": "", "userAgent": "", "correlationId": w.correlationId,
 		"outcome": "success", "failureReason": "", "prevEventHash": "",
 	}); err != nil {
-		what := map[string]string{"user": "role", "group": "group", "groupMembership": "place"}[targetType]
+		what := map[string]string{"user": "role", "group": "group", "groupMembership": "place", "permissionSet": "role of the team"}[targetType]
 		return fmt.Errorf("account_access: recording a changed %s: %w", what, err)
 	}
 	return nil

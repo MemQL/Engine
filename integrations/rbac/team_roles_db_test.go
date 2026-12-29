@@ -789,3 +789,83 @@ func TestWithoutPlacesThereAreNoRoles(t *testing.T) {
 	require.ErrorIs(t, err, memql.ErrNoPermissionsHere)
 	assert.Zero(t, w.roleRows())
 }
+
+// roleEntries is what the log says about roles since the entries that were there, the oldest
+// first, each as its action, whom it is about, who did it and the rest.
+func (w *tickWorld) roleEntries(since int) [][]any {
+	w.t.Helper()
+	var rows []memorynodes.MemoryNode
+	require.NoError(w.t, accessEngineState.db.NewSelect().Model(&rows).Where("concept = ?", "v1:identity:auditEvent").
+		Where("payload->>'action' LIKE 'team_role_%' OR payload->>'action' = 'person_roles_changed'").
+		OrderExpr(`"createdAt" ASC`).Scan(context.Background()))
+	var out [][]any
+	for _, row := range rows[since:] {
+		var entry map[string]any
+		require.NoError(w.t, json.Unmarshal(row.Payload, &entry))
+		out = append(out, []any{entry["action"], entry["targetType"], entry["targetId"], entry["actorUserId"], entry["detail"], entry["correlationId"]})
+	}
+	return out
+}
+
+// THE LOG SAYS WHO DID WHAT TO WHOM: with every role that is made, changed, given or taken, what
+// was gained and lost by it and the place of whoever did it.
+func TestTheLogSaysWhoGaveWhichRole(t *testing.T) {
+	w := newRoleWorld(t)
+	since := len(w.roleEntries(0))
+	newest := func(n int) [][]any {
+		t.Helper()
+		entries := w.roleEntries(since)
+		require.Len(t, entries, n, "%v", entries)
+		since += n
+		return entries
+	}
+	none, user := []any{}, "v1:identity:user:"
+	role := func(id, name string) map[string]any { return map[string]any{"roleId": id, "name": name} }
+
+	seer := w.makes(w.manager, "Seer", see)
+	made := newest(1)[0]
+	assert.Equal(t, []any{"team_role_created", "permissionSet", seer, user + w.manager, map[string]any{
+		"roleId": seer, "name": "Seer", "given": []any{see}, "taken": none, "people": none, "actorPlace": "manager"}}, made[:5])
+	w.gives(w.owner, w.member, seer)
+	assert.Equal(t, []any{"person_roles_changed", "user", w.member, user + w.owner, map[string]any{
+		"userId": w.member, "given": []any{role(seer, "Seer")}, "taken": none, "gained": []any{see}, "lost": none, "actorPlace": "owner"}}, newest(1)[0][:5])
+	w.gives(w.manager, w.member, post)
+	assert.Equal(t, []any{"person_roles_changed", "user", w.member, user + w.manager, map[string]any{
+		"userId": w.member, "given": []any{role(post, "Post")}, "taken": []any{role(seer, "Seer")}, "gained": []any{send}, "lost": none, "actorPlace": "manager"}}, newest(1)[0][:5])
+
+	w.does(w.owner, "save", map[string]any{"roleId": post, "name": "Mail", "permissions": []string{see}})
+	assert.Equal(t, []any{"team_role_changed", "permissionSet", post, user + w.owner, map[string]any{
+		"roleId": post, "name": "Mail", "oldName": "Post", "given": none, "taken": []any{send}, "actorPlace": "owner",
+		"people": []any{map[string]any{"userId": w.member, "gained": none, "lost": []any{send}}}}}, newest(1)[0][:5])
+	w.does(w.manager, "reset", map[string]any{"roleId": post})
+	assert.Equal(t, []any{"team_role_reset", "permissionSet", post, user + w.manager, map[string]any{
+		"roleId": post, "name": "Post", "oldName": "Mail", "given": []any{send}, "taken": none, "actorPlace": "manager",
+		"people": []any{map[string]any{"userId": w.member, "gained": []any{send}, "lost": none}}}}, newest(1)[0][:5])
+
+	// A deleted role: one entry for the role and one for each who had it, of one change.
+	sender := w.makes(w.owner, "Sender", send)
+	w.gives(w.owner, w.member, sender)
+	w.gives(w.owner, w.other, sender, post)
+	w.change(w.other, `{active: false}`)
+	w.invites("open", map[string]any{"roleIds": []string{sender}})
+	newest(3)
+	w.does(w.owner, "delete", map[string]any{"roleId": sender, "replacementRoleId": seer})
+	entries := newest(3)
+	assert.Equal(t, []any{"team_role_deleted", "permissionSet", sender, user + w.owner, map[string]any{
+		"roleId": sender, "name": "Sender", "given": none, "taken": []any{see, send}, "actorPlace": "owner", "invitations": 1.0, "replacement": role(seer, "Seer"),
+		"people": []any{map[string]any{"userId": w.member, "gained": none, "lost": []any{send}}}}}, entries[0][:5])
+	assert.Equal(t, []any{"person_roles_changed", "user", w.member, user + w.owner, map[string]any{
+		"userId": w.member, "given": []any{role(seer, "Seer")}, "taken": []any{role(sender, "Sender")}, "gained": none, "lost": []any{send}, "actorPlace": "owner"}}, entries[1][:5])
+	assert.Equal(t, []any{"person_roles_changed", "user", w.other, user + w.owner, map[string]any{
+		"userId": w.other, "given": none, "taken": []any{role(sender, "Sender")}, "gained": none, "lost": none, "actorPlace": "owner"}}, entries[2][:5])
+	assert.NotEmpty(t, entries[0][5])
+	assert.Equal(t, []any{entries[0][5], entries[0][5]}, []any{entries[1][5], entries[2][5]})
+
+	// Nothing is said of a save that changes nothing, and of one that is refused.
+	w.gives(w.owner, w.member, seer)
+	w.does(w.owner, "save", map[string]any{"roleId": seer, "name": "Seer", "permissions": []string{see}})
+	w.does(w.owner, "reset", map[string]any{"roleId": post})
+	w.refusesToGive("roles_last", w.owner, w.member)
+	w.refusesRole("role_money", w.owner, "save", map[string]any{"name": "Rich", "permissions": []string{stamp}})
+	newest(0)
+}
