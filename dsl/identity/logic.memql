@@ -69,8 +69,8 @@ logic accessRequestExpirySweep {
 // runs in the query's filter. There's no batch-update path; the
 // calling automation's `for` loop deletes one user at a time.
 /// Pure decide for the account-deletion sweep (the cluster's sweep pattern): reads
-/// MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS (default 30), computes cutoff = now - cooldown via
-/// addDuration with a negative ISO duration, reads
+/// MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS (default 30, and also for less than a day), computes
+/// cutoff = now - cooldown via addDuration with a negative ISO duration, reads
 /// `query usersScheduledForDeletion(scheduledBefore: cutoff)` and returns its nodes() -- users
 /// whose cooldown has elapsed, filtered by QUERY PUSHDOWN; the automation's `for` loop
 /// hard-deletes each one whose request still stands.
@@ -81,7 +81,10 @@ logic accountDeletionSweep {
     event object!
   }
   cooldownDays := query globalVariable(name: "MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS")
-  candidates := query usersScheduledForDeletion(scheduledBefore: addDuration(now, "P-" + (cooldownDays.first().value ?? "30") + "D"))
+  asked := addDuration(now, "P-" + (cooldownDays.first().value ?? "30") + "D")
+  // A cooldown under a day, or one that is no number, counts for nobody.
+  cutoff := asked <= addDuration(now, "P-1D") ? asked : addDuration(now, "P-30D")
+  candidates := query usersScheduledForDeletion(scheduledBefore: cutoff)
 
   // The sweep ends no session, because the deletion is enough: every node asks
   // whether the person of a session's token is active, at each request and again

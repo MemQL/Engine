@@ -180,12 +180,12 @@ func (s *deletionSweep) asked(t *testing.T, name string, ago time.Duration) (uid
 }
 
 // run triggers a scheduled automation and waits for its end. The event's payload
-// is unused by a sweep and mirrors a manual trigger.
+// is unused by a sweep and mirrors a manual trigger; the time in it makes two runs two.
 func (s *deletionSweep) run(t *testing.T, automation string) {
 	t.Helper()
 	done, err := s.sched.TriggerAutomationWithEvent(s.ctx, automation, &events.Event{
 		Topic:   "manual.acceptance." + automation,
-		Payload: map[string]any{},
+		Payload: map[string]any{"at": time.Now().Format(time.RFC3339Nano)},
 	})
 	if err != nil {
 		t.Fatalf("TriggerAutomationWithEvent(%s): %v", automation, err)
@@ -232,6 +232,31 @@ func TestAccountDeletionSweep_HardDeletesExpiredUser_DBAcceptance(t *testing.T) 
 	}
 	s.stays(t, calledOff, "the person called their request off")
 	s.stays(t, calledOffForThem, "an administrator called the request off")
+}
+
+// A waiting time under a day counts for nobody: the sweep takes the default of 30 days.
+func TestAccountDeletionSweepKeepsTheDefaultForAWaitingTimeUnderADay(t *testing.T) {
+	s := startDeletionSweep(t)
+	const name = "MEMQL_IDENTITY_DELETION_COOLDOWN_DAYS"
+	days := func(value string, active bool) {
+		s.call(t, "setGlobalVariable", map[string]any{"id": "deletion-waits", "name": name, "value": value, "active": active})
+	}
+	t.Cleanup(func() { days("30", false) })
+	_, twoDays := s.asked(t, "asked-two-days-ago", 48*time.Hour)
+	for i, value := range []string{"0", "-3", "soon", "", "200000"} {
+		_, long := s.due(t, fmt.Sprintf("under-a-day-%d", i))
+		days(value, true)
+		s.run(t, "accountDeletionSweep")
+		s.stays(t, twoDays, fmt.Sprintf("they asked two days ago, and the waiting time is %q", value))
+		if userActive(t, s.ctx, s.db, long) {
+			t.Errorf("a waiting time of %q: whoever asked 60 days ago is there still", value)
+		}
+	}
+	days("1", true)
+	s.run(t, "accountDeletionSweep")
+	if userActive(t, s.ctx, s.db, twoDays) {
+		t.Error("a waiting time of a day is one")
+	}
 }
 
 // One person the sweep cannot delete keeps nobody else waiting: the others who
