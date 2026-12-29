@@ -41,7 +41,7 @@ func TestAClockThatJumpsErasesNobody(t *testing.T) {
 		erasesNobody(t, e, "the clock of this node")
 		passes(time.Hour - jump) // it is set right
 		e.erasing.mu.Lock()
-		require.Zero(t, e.erasing.ahead())
+		require.Zero(t, e.erasing.ahead(time.Now(), e.erasing.ended))
 		e.erasing.mu.Unlock()
 	}
 	waits, err := e.ErasingWaits(context.Background())
@@ -54,10 +54,31 @@ func TestAClockThatJumpsErasesNobody(t *testing.T) {
 	erasesNobody(t, other, "it waits for the Owner")
 	require.Len(t, logged(t, e, erasingWaits), 1)
 
-	e.erasing.read, e.erasing.set = nil, false
 	waits, err = e.ErasingWaits(context.Background())
 	require.NoError(t, err)
 	require.NoError(t, e.LetErasingGoOn(context.Background(), "primary-owner", waits.Since.Format(time.RFC3339Nano)))
+	erased, err := e.EraseWhoeverIsDue(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+	passes(time.Hour)
+	_, err = e.EraseWhoeverIsDue(context.Background())
+	require.NoError(t, err)
+	waits, err = e.ErasingWaits(context.Background())
+	require.NoError(t, err)
+	require.Nil(t, waits, "the Owner has said it")
+}
+
+// A HOST THAT SLEPT is behind with the time that the node ran, and its clock is right. A node
+// that ran for longer than its clock went is something else.
+func TestAPauseIsNoClockThatJumps(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	noWaits(t, e)
+	wall, ran := time.Now().Add(-3*time.Hour), time.Duration(0)
+	e.erasing.read = func() (time.Time, time.Duration) { return wall, ran }
+	require.NoError(t, e.BeginErasing(context.Background()))
+	wall, ran = time.Now(), 6*time.Hour
+	erasesNobody(t, e, "the clock of this node")
+	ran = 0
 	erased, err := e.EraseWhoeverIsDue(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, 1, erased)
@@ -70,6 +91,7 @@ func TestAnOldLogErasesNobodyUntilTheOwnerSaysSo(t *testing.T) {
 	noWaits(t, e)
 	ctx := context.Background()
 	olderBy(t, e, "25 hours", "concept IN (?, ?)", conceptIdentityAuditEvent, "v1:identity:authActivity")
+	seedAuthorityFixture(t, e, conceptIdentityAuditEvent, "since", map[string]any{"category": "auth", "action": "login_succeeded"}) // somebody was quicker
 	require.NoError(t, e.BeginErasing(ctx))
 	require.NoError(t, other.BeginErasing(ctx)) // the entry of the first is new, and it waits all the same
 	require.Len(t, logged(t, e, erasingWaits), 1)
@@ -88,6 +110,8 @@ func TestAnOldLogErasesNobodyUntilTheOwnerSaysSo(t *testing.T) {
 	entries := logged(t, e, erasingGoesOn)
 	require.Len(t, entries, 1)
 	require.Equal(t, userRef("primary-owner"), entries[0]["actorUserId"])
+	other.erasing.judged, other.erasing.set = false, false // it is started anew, and does not ask the Owner twice
+	require.NoError(t, other.BeginErasing(ctx))
 	erased, err := other.EraseWhoeverIsDue(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, erased)
@@ -109,4 +133,29 @@ func TestADayThatCanNotBeErasesNobody(t *testing.T) {
 	erased, err := e.EraseWhoeverIsDue(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, 1, erased)
+}
+
+// WHOEVER IS HOURS PAST THEIR DAY is on the list with the reason.
+func TestTheListSaysWhySomebodyIsNotErasedYet(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	noWaits(t, e)
+	ctx := context.Background()
+	why := func() string {
+		t.Helper()
+		people, _, err := e.PeopleOffTheTeam(ctx)
+		require.NoError(t, err)
+		require.Len(t, people, 1)
+		return people[0].Overdue
+	}
+	require.Contains(t, why(), "every hour")
+	UnregisterErasing("first")
+	require.Contains(t, why(), "An app")
+	require.NoError(t, e.erasingHasToWait(ctx, waitsForTheLog))
+	require.Equal(t, waitsForTheLog, why())
+	plantClientMembership(t, e, "member", "active", "viewer")
+	require.Contains(t, why(), "client")
+	t.Setenv(ErasingEnv, "off")
+	require.Contains(t, why(), "keeps")
+	removedDaysAgo(t, e, "member", 30)
+	require.Empty(t, why(), "an hour is not yet long")
 }

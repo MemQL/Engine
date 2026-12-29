@@ -34,6 +34,7 @@ type RemovedPerson struct {
 	Roles             []TeamRole // of then, those that there still are
 	Permissions       []string   // that were ticked for them alone then
 	BeingErased       bool       // the pass has begun with them, and nobody brings them back
+	Overdue           string     // why their data is there hours after that day, for a person to read
 	Erased            time.Time  // when their data is erased; zero for nobody has said so
 	Revision          string     // for BringBack
 }
@@ -58,7 +59,11 @@ func (e *MemQLEngine) PeopleOffTheTeam(ctx context.Context) (removed []RemovedPe
 	for _, person := range team.byName() {
 		row := accountRowPayload(team.rows[person.ID].user)
 		if team.canComeBack(person) || beingErased(row) {
-			removed = append(removed, team.removedPerson(person))
+			is := team.removedPerson(person)
+			if is.Overdue, err = e.whyOverdue(ctx, team, person); err != nil {
+				return nil, nil, unreadRefusal(ctx, CodeAccessUnavailable, "whose data is erased", err)
+			}
+			removed = append(removed, is)
 		} else if at, set := dayOf(row["leavesAt"]); set && person.Place == auth.PlaceMember && !person.shutOut() {
 			leaving = append(leaving, WhoeverLeaves{TickedPerson: person, LeavesAt: at, BroughtBy: team.person(stringFromAny(row["broughtInBy"])).Name})
 		}

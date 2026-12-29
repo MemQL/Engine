@@ -398,10 +398,10 @@ func (a *App) integrationsIdentity() {
 
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
-	go a.removesWhoeverIsDue(context.Background())
 	if err := a.engine.BeginErasing(context.Background()); err != nil {
 		a.Logger.Warn("identity: whether erasing has to wait is not known yet; the first pass asks again", "error", err, "component", identity.ComponentName)
 	}
+	go a.removesWhoeverIsDue(context.Background())
 	go a.erasesWhoeverIsDue(context.Background(), time.Hour)
 	go a.sweepApprovalLinks(context.Background(), store)
 	if send := magiclink.InvitationLetters(cfg, signIn, invite); send != nil {

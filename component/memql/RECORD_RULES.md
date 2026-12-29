@@ -261,11 +261,15 @@ those that hold an address of theirs. That can't be undone.
 - Nobody is erased who has a place, who belongs to a client's account or owns one, or who was
   taken out before the day of a removal was kept.
 - The days go by clocks. While the clock of a node went more than five minutes further or less
-  than the node ran, that node erases nobody. Where a node starts and the newest entry of the
-  log is older than a day, the store is a backup or the instance stood still, and all nodes wait
-  until the Owner says that it goes on (`erasingGoOn`; `peopleRemoved` shows it). A removal whose
+  than the node ran, that node erases nobody. A host that slept for less than a day does not
+  count, if its clock is the database's. Where a node starts and the newest entry of the
+  log from more than an hour before is older than a day, the store is a backup or the instance
+  stood still, and all nodes wait until the Owner says that it goes on (`erasingGoOn`; `peopleRemoved` shows it). A removal whose
   day is before what was stored of the person before it, or in the future, counts for nobody's
-  days. Each pass with somebody who is due says in the log of the program why it erased nobody.
+  days. Each pass with somebody who is due says in the log of the program why it erased nobody,
+  and `peopleRemoved` says it of whoever is three hours past their day (`overdue`).
+- An older store can have rows of kinds that no program declares any more. `kindsOfBefore` in
+  `person_erasing.go` has them, and the question that finds them.
 - What becomes of each kind and each table stands in `person_erasing.go`, and a test fails for
   one that is missing there. An app answers with `memql.RegisterErasing` for each of its kinds,
   also for one that holds nothing about a person, and for the files of what somebody uploaded.

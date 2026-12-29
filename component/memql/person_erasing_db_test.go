@@ -152,6 +152,8 @@ func TestNobodyIsErasedWithoutAnAnswerForEveryKind(t *testing.T) {
 		require.Zero(t, erased)
 		require.Equal(t, versions, allRowVersions(t, e))
 	}
+	seedAuthorityFixture(t, e, "v1:platform:siteAccess", "old", map[string]any{"email": theirAddress}) // the Engine had it once
+	versions = allRowVersions(t, e)
 	waits(kind)
 	RegisterErasing("letterbox", ErasingAnswer{Kinds: []string{kind}})
 	t.Cleanup(func() { UnregisterErasing("letterbox") })
@@ -161,6 +163,7 @@ func TestNobodyIsErasedWithoutAnAnswerForEveryKind(t *testing.T) {
 	erased, err := e.EraseWhoeverIsDue(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, erased)
+	require.Empty(t, storedVersionOf(t, e, "v1:platform:siteAccess", "old")["email"])
 }
 
 // Whoever is marked and is active again by whatever way is left alone.
