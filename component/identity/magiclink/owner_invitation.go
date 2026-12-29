@@ -5,13 +5,16 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 )
 
-// OwnerInvitation is an invitation to one of the two owner roles.
+// OwnerInvitation is an invitation to own the instance, or where roles decide to one of the two
+// owner roles.
 type OwnerInvitation struct {
 	From, To string
-	// Role is "Instance Owner" or "Organization Owner".
+	// Role is "the Owner", or where roles decide "Instance Owner" or "Organization Owner".
+	// It completes "You are invited to become".
 	Role     string
 	Link     string
 	Lifetime time.Duration
@@ -24,6 +27,18 @@ type OwnerInvitationDelivery func(context.Context, OwnerInvitation) error
 
 // ownerRoles are the two owner roles, by what they own.
 var ownerRoles = map[string]string{"organization": "Organization Owner", "instance": "Instance Owner"}
+
+// nameOfOwner is what a letter calls whoever owns the instance or its organization, "" for
+// nobody. Where places decide there is one Owner.
+func nameOfOwner(owns string) string {
+	if !auth.PlacesDecide() {
+		return ownerRoles[owns]
+	}
+	if owns == "instance" {
+		return "Owner"
+	}
+	return ""
+}
 
 // OwnershipDelivery delivers a single role handoff to the installer's own
 // origin. The invitation grants no session and requires a passkey ceremony.
@@ -58,9 +73,12 @@ func OwnershipDelivery(cfg identity.Config, signIn Sender, adapter OwnerInvitati
 		send = func(ctx context.Context, in OwnerInvitation) error { return claims.deliver(ctx, in.To, text(in)) }
 	}
 	return func(ctx context.Context, address, scope, key string) error {
-		role := ownerRoles[scope]
+		role := nameOfOwner(scope)
 		if !mailbox(address) || !linkPart.MatchString(key) || role == "" {
 			return errOwnerMail
+		}
+		if auth.PlacesDecide() {
+			role = "the " + role // there is only one
 		}
 		in := OwnerInvitation{To: address, Role: role, Link: origin + "/identity/setup#handoff=" + key, Lifetime: 24 * time.Hour}
 		if send(ctx, in) != nil {

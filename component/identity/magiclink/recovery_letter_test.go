@@ -7,12 +7,15 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // Whoever has to hear of a recovery key reads when it opens, and what stops it before that. The
 // letter goes the way of every letter to an owner, and an instance that has none of them sends
 // none.
 func TestALetterAboutARecoveryKey(t *testing.T) {
+	authtest.RolesDecide(t)
 	ctx := context.Background()
 	cfg := mailingInstance()
 	opens := time.Date(2026, 5, 6, 9, 8, 7, 0, time.FixedZone("", 2*60*60))

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/stretchr/testify/require"
 )
@@ -140,9 +141,29 @@ func signInAdapter(t *testing.T) Sender {
 	return sender
 }
 
+// Where places decide there is one Owner, and no letter speaks of another.
+func TestTheOneOwnersLetters(t *testing.T) {
+	ctx, key := context.Background(), strings.Repeat("k", 43)
+	mailSettings(t, "BOOTSTRAP", nil)
+	sender, took := signInMailboxHere(t)
+	send, err := OwnershipDelivery(mailingInstance(), sender, nil)
+	require.NoError(t, err)
+	require.NoError(t, send(ctx, "next@example.test", "instance", key))
+	mail := takeMail(t, took)
+	require.Contains(t, mail.message, "Subject: You are invited to become the Owner\n")
+	require.Contains(t, mail.message, "You are invited to become the Owner on "+mailShell+".")
+	require.Error(t, send(ctx, "next@example.test", "organization", key))
+
+	tell, err := RecoveryLetters(mailingInstance(), sender, nil)
+	require.NoError(t, err)
+	require.NoError(t, tell(ctx, RecoveryLetter{To: "next@example.test", Owns: "instance", OpensAt: time.Now()}))
+	require.Contains(t, takeMail(t, took).message, "Subject: Somebody used the recovery key of the Owner\n")
+}
+
 // A role invitation goes out through the sender of the sign-in emails when
 // that one can write it, and through the claim mailbox when it cannot.
 func TestARoleInvitationGoesOutThroughTheSignInSender(t *testing.T) {
+	authtest.RolesDecide(t)
 	ctx := context.Background()
 	cfg := mailingInstance()
 	key := strings.Repeat("k", 43)

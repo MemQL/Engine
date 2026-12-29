@@ -74,8 +74,8 @@ If it was you, come back with the same key after that. It adds a new passkey for
 If it was not you, sign in before that time, at %[1]s/passkeys or where you always do. That calls it off. Then make a new recovery key, which ends this one.
 `, at, opens)
 	}
-	whose, ask := "the "+ownerRoles[in.Owns], "Ask them now whether it was them."
-	if ownerRoles[in.Owns] == "" {
+	whose, ask := "the "+nameOfOwner(in.Owns), "Ask them now whether it was them."
+	if nameOfOwner(in.Owns) == "" {
 		whose, ask = "somebody who signs in there", "The audit log says who it is. Ask them now whether it was them."
 	}
 	return "Somebody used the recovery key of " + whose, fmt.Sprintf(`Somebody came to %s/recover with the recovery key of %s. As far as this instance knows, that person can still sign in without it. So the key opens nothing before %s. After that it signs in whoever has it as that person.
