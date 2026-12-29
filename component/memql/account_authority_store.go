@@ -116,7 +116,7 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 	// Recheck the target under their lock before allowing an append.
 	for _, fence := range rowVersionFences(ctx) {
 		if fence.concept == node.Concept && BareShortId(fence.id) == BareShortId(node.ID) && !fence.version.Equal(prior.CreatedAt) {
-			return ErrRowVersionChanged
+			return &rowVersionLost{fence.id}
 		}
 	}
 	if found && !node.CreatedAt.After(prior.CreatedAt) {

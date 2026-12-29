@@ -79,7 +79,7 @@ var ErrNoPermissionsHere = &BuiltinRefusal{
 
 // refuseSecondOrganization refuses a person every write of a group, a membership, a role or
 // an account, in work that the server does in their name too. The Owner changes an account
-// that is there, and makes none.
+// that is there, and makes none. A Manager names the organization (namesTheOrganization).
 func refuseSecondOrganization(ctx context.Context, concept string, changes bool) error {
 	switch concept {
 	case conceptIdentityGroup, conceptIdentityGroupMembership, conceptAccount, "v1:rbac:role":
@@ -98,6 +98,36 @@ func refuseSecondOrganization(ctx context.Context, concept string, changes bool)
 		return unreadRefusal(ctx, "organization_unavailable", "who you are in this organization", unread)
 	}
 	return ErrUnderPermissions
+}
+
+// changesAnAccount is the one mutation that a Manager names the organization with.
+const changesAnAccount = "accounts.updateClientAccount"
+
+// namesTheOrganization reports whether this write is a Manager's, in their own session, of the
+// organization's name and nothing else. Whatever else its record says, the Owner changes.
+func namesTheOrganization(ctx context.Context, concept string, mutation MutationNode) (bool, error) {
+	if concept != conceptAccount || mutation.Construct != changesAnAccount ||
+		bareIdOf(conceptAccount, mutation.ID) != primaryAccountBareId() ||
+		!goesByPlace(ctx) || auth.OriginFromContext(ctx).IsInternal() {
+		return false, nil
+	}
+	var says map[string]any
+	if json.Unmarshal([]byte(mutation.PayloadRaw), &says) != nil {
+		return false, nil
+	}
+	delete(says, "configuredAt") // the mutation's own stamp
+	if name, _ := says["name"].(string); strings.TrimSpace(name) == "" || len(says) != 1 {
+		return false, nil
+	}
+	place, err := auth.PlaceOnCall(ctx)
+	if err != nil {
+		return false, unreadRefusal(ctx, "organization_unavailable", "who you are in this organization", err)
+	}
+	if place != auth.PlaceManager {
+		return false, nil
+	}
+	_, err = auth.RequirePersonSession(ctx)
+	return err == nil, err
 }
 
 // InvitesToTheOrganization reports whether an invitation names no account but the primary

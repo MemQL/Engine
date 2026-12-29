@@ -16,7 +16,8 @@ use identity.concepts.{ user }
 /// domain is proven, who owns the account, which apps it may have and whether it
 /// is active decide who joins it and what its people may do, so no bare write
 /// sets them but the cluster owner's. That is how a client that was filed away
-/// comes back.
+/// comes back. Where places decide only the Owner writes one, and a Manager in
+/// their own session the name of the organization itself.
 @displayCard(primary="name", secondary="domain", tertiary="primaryContactEmail", status="status")
 @serverWritten(clusterOwner, through="createClientAccount, updateClientAccount, archiveClientAccount, configureAccountDomains")
 @rowAuthz(owner="ownerUserId", rankVisible, unowned="admin", clusterOwner)

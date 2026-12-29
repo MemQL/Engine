@@ -201,7 +201,10 @@ func TestAManagerDoesWhatTheFloorAdminOpens(t *testing.T) {
 	}
 	before := placementWrites(t, e)
 	for _, account := range []string{"client", "self"} {
-		for _, change := range changes {
+		for i, change := range changes {
+			if i == 0 && account == "self" {
+				continue // TestAManagerNamesTheOrganization
+			}
 			err := a.runs(a.as(t, "manager"), change, account)
 			assert.ErrorContains(t, err, "no longer done here", change)
 		}
@@ -236,6 +239,81 @@ func TestAManagerDoesWhatTheFloorAdminOpens(t *testing.T) {
 	assert.Equal(t, "active", a.stored(t, conceptAccount, "client")["status"])
 	assert.ErrorIs(t, a.runs(a.as(t, "primary-owner"), `insert(%q, id="never-was", payload={"name":"A","status":"active","domainStatus":"unverified"})`, conceptAccount), ErrUnderPermissions)
 	assert.Nil(t, a.stored(t, conceptAccount, "never-was"))
+}
+
+// A MANAGER CHANGES THE ORGANIZATION'S NAME, and nothing else that its record says, in their own
+// session. Every other account is the Owner's.
+func TestAManagerNamesTheOrganization(t *testing.T) {
+	a, _ := newPlacesApp(t)
+	e := a.MemQLEngine
+	const renames = `mutation updateClientAccount(accountId: %q, name: %q)`
+	for i, id := range []string{"self", conceptAccount + ":self"} {
+		before, name := a.stored(t, conceptAccount, "self"), fmt.Sprintf("Name %d", i)
+		require.NoError(t, a.runs(a.as(t, "manager"), renames, id, name), id)
+		after := a.stored(t, conceptAccount, "self")
+		assert.Equal(t, name, after["name"], id)
+		for _, row := range []map[string]any{before, after} {
+			delete(row, "name")
+			delete(row, "configuredAt")
+			row["ownerUserId"] = BareShortId(stringFromAny(row["ownerUserId"])) // it is stored by its whole name
+		}
+		assert.Equal(t, before, after, "the rest of the record stays")
+	}
+
+	for person, role := range map[string]auth.Role{"primary-owner": auth.RoleOwner, "manager": auth.RoleManager, "bare": auth.RoleMember} {
+		_, offered := a.DiscoverableFunction(request(e, discoveryPerson(person, role, "self")), "updateClientAccount")
+		assert.Equal(t, person != "bare", offered, "%s is offered it", person)
+	}
+
+	before := placementWrites(t, e)
+	refused := func(what string, ctx context.Context, statement string, args ...any) {
+		t.Helper()
+		assert.Error(t, a.runs(ctx, statement, args...), what)
+	}
+	for _, more := range []string{`domain: "a.example"`, `domain: ""`, `primaryContactName: "A"`, `primaryContactEmail: "a@example.test"`,
+		`notes: "A"`, `joinOnDomain: true`, `memqlDomain: "memql.a.example"`} {
+		refused(more, a.as(t, "manager"), `mutation updateClientAccount(accountId: "self", name: "Another", %s)`, more)
+		refused(more, a.as(t, "manager"), `mutation updateClientAccount(accountId: "self", %s)`, more)
+	}
+	refused("no name", a.as(t, "manager"), `mutation updateClientAccount(accountId: "self")`)
+	for _, field := range []string{`"name":"Another"`, `"name":"Another","status":"archived"`, `"ownerUserId":"v1:identity:user:manager"`, `"allowedApps":["letters"]`, `"separateOwnership":true`} {
+		refused("a bare write of "+field, a.as(t, "manager"), `insert(%q, id="self", payload={%s})`, conceptAccount, field)
+	}
+	refused("the server's own mutation", a.as(t, "manager"), `mutation configureClusterAccount(name: "Another", ownerUserId: "manager")`)
+	refused("another account", a.as(t, "manager"), renames, "client", "Another")
+	refused("no account", a.as(t, "manager"), renames, "never-was", "Another")
+
+	manager := func(limits map[string]any) context.Context {
+		signIn, err := signInOn(t, e, "manager", limits)
+		require.NoError(t, err)
+		return request(e, signIn)
+	}
+	assistant := auth.ContextWithAssistantSession(manager(map[string]any{"class": "assistant"}), auth.AssistantCaller{UserID: userRef("manager"), SessionID: "connection", Label: "helper", Account: "self"})
+	inTheirName := request(e, auth.ContextWithUserActor(context.Background(), "manager"))
+	for who, ctx := range map[string]context.Context{
+		"a member": a.as(t, "bare"), "a member with every tick": a.as(t, "ticked"),
+		"a Manager's badge": request(e, badgeSignIn(t, e, "manager")), "the Owner's badge": request(e, badgeSignIn(t, e, "primary-owner")),
+		"an agent provider": assistant, "a program": manager(map[string]any{"class": auth.ForwardedClassAppSession}),
+		"a token of theirs":        manager(map[string]any{"pat_id": "one"}),
+		"the server in their name": inTheirName, "and with its own authority": auth.ContextWithInternalOrigin(inTheirName),
+	} {
+		refused(who, ctx, renames, "self", "Another")
+	}
+	assert.ErrorContains(t, a.runs(assistant, renames, "self", "Another"), auth.PersonSessionRequired, "a Manager is told to come themselves")
+	assert.Equal(t, before, placementWrites(t, e), "nothing was written")
+
+	require.NoError(t, a.runs(a.as(t, "primary-owner"), `mutation updateClientAccount(accountId: "self", name: "The Owner's", notes: "Kept")`))
+	assert.Equal(t, "Kept", a.stored(t, conceptAccount, "self")["notes"])
+
+	// What the Owner changes while a Manager's name is on its way stays.
+	e.beforeWriteHooks = map[string][]BeforeWriteHook{conceptAccount: {{Name: "meanwhile", On: "update", Apply: func(context.Context, map[string]any) error {
+		e.beforeWriteHooks = nil
+		return a.runs(a.as(t, "primary-owner"), `mutation updateClientAccount(accountId: "self", notes: "Newer")`)
+	}}}}
+	t.Cleanup(func() { e.beforeWriteHooks = nil })
+	require.NoError(t, a.runs(a.as(t, "manager"), renames, "self", "Late"))
+	assert.Equal(t, "Newer", a.stored(t, conceptAccount, "self")["notes"])
+	assert.Equal(t, "Late", a.stored(t, conceptAccount, "self")["name"])
 }
 
 func TestAManagerIsNoSecondOwner(t *testing.T) {

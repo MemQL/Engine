@@ -145,11 +145,12 @@ var callsByPlace = calledByPlace{
 var writtenByPlace = calledByPlace{
 	{"", []string{"accounts.createClientAccount"}}, // there is one organization
 	{theOwner, []string{
-		"accounts.archiveClientAccount", "accounts.configureAccountDomains", "accounts.updateClientAccount",
+		"accounts.archiveClientAccount", "accounts.configureAccountDomains",
 		"cluster.createDatabase", "cluster.createIdentityProvider", "cluster.createNode", "cluster.updateNodeHealth",
 		"platform.setGlobalSecret", "platform.setPartitionSecret", "platform.stageOutboundRequest", "platform.updateOutboundRequestStatus",
 	}},
 	{runsIt, []string{
+		"accounts.updateClientAccount", // a Manager the organization's name
 		"identity.createUser", "identity.setAuthoredAutomationsEnabled", "platform.setGlobalVariable", "platform.setPartitionVariable",
 	}},
 	// Everybody keeps what is their own.
@@ -191,8 +192,9 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	field := personField(w.kind)
 	theirs := is.fields[field] == p.user && (was == nil || was[field] == p.user)
 	switch is.kind {
-	case clientAccount: // the organization is handed on at the ownership page
-		return is.fields["ownerUserId"] == was["ownerUserId"]
+	case clientAccount: // the organization is handed on at the ownership page, and a Manager changes its name alone
+		return (is.fields["ownerUserId"] == was["ownerUserId"] || was["ownerUserId"] == "" && is.fields["ownerUserId"] == p.user) &&
+			(p.who() == theOwner || is.id == clientAccount+":"+primaryAccount && len(differ(was, is.fields, "name", "configuredAt")) == 0)
 	case "v1:identity:account": // the Owner changes anybody's
 		return theirs || p.who() == theOwner
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another

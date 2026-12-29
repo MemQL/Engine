@@ -406,8 +406,8 @@ func (r *recordRules) writesOf(t *testing.T, c *concept.Concept) []aWrite {
 	}
 	own := func(p *rulePerson) string { return p.user }
 	somebodys := func(*rulePerson) string { return other.user }
-	var organization *madeRow // the record of the organization itself, where it has an owner of its own
-	if r.apart && c.Name == clientAccount {
+	var organization *madeRow // the record of the organization itself, where not everybody who writes an account writes it
+	if (r.apart || r.byPlace) && c.Name == clientAccount {
 		id := clientAccount + ":" + primaryAccount
 		organization = &madeRow{kind: c, id: id, fields: with(r.stored(t, clientAccount)[id], "name", "Renamed")}
 	}
@@ -448,6 +448,15 @@ func (r *recordRules) writesOf(t *testing.T, c *concept.Concept) []aWrite {
 	ways("a write with no mutation", nil)
 	for _, fn := range r.mutationsOf(c) {
 		ways(callName(fn), fn)
+	}
+	if organization != nil && r.byPlace {
+		fn, found := r.app.engine.Functions().Lookup("updateClientAccount")
+		require.True(t, found)
+		for _, id := range []string{r.rows[c.Name][0].id, organization.id} {
+			out = append(out, aWrite{what: "a new name alone", kind: c, with: fn, as: func(_ *rulePerson, n int) string {
+				return rendered("mutation", callName(fn), map[string]any{"accountId": id, "name": fmt.Sprintf("Name %d", n)})
+			}})
+		}
 	}
 	return out
 }

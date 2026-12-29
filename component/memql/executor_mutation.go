@@ -652,6 +652,8 @@ func (e *MemQLEngine) writeHeld(ctx context.Context, mutation MutationNode, requ
 	again := map[string]bool{
 		id:    !usesOfAKey[mutation.Construct] && !HasRowVersionFence(ctx, conceptIdentityIdentity, id),
 		maker: !HasRowVersionFence(ctx, conceptIdentityUser, maker),
+		// A name for the organization takes nothing back that was changed meanwhile.
+		selfAccountId: mutation.Construct == changesAnAccount && !HasRowVersionFence(ctx, conceptAccount, selfAccountId),
 	}
 	for until := time.Now().Add(keyRereadFor); ; {
 		held := ctx
@@ -750,7 +752,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// name who else writes it (server_written.go). Check before reading the
 	// stored row, covering raw and named writes alike. This is independent of
 	// the caller's role and the concept's read tier.
-	if err := refuseSecondOrganization(ctx, conceptMeta.Name, strings.TrimSpace(mutation.ID) != ""); err != nil {
+	names, err := namesTheOrganization(ctx, conceptMeta.Name, mutation)
+	if err == nil && !names {
+		err = refuseSecondOrganization(ctx, conceptMeta.Name, strings.TrimSpace(mutation.ID) != "")
+	}
+	if err != nil {
 		return nil, meta, err
 	}
 	if err := refuseServerWrittenKind(ctx, conceptMeta, mutation); err != nil {
@@ -836,8 +842,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// concurrent update cannot silently lose either edit. So does every write
 	// of a key: a use of it that had read it while it was good would make one
 	// good again that ended in between (writeHeld). A caller that installed
-	// row-version fences (rowVersionFences) is fenced on every concept.
-	if (len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:identity:user" || conceptMeta.Name == conceptIdentityIdentity) && id != "" {
+	// row-version fences (rowVersionFences) is fenced on every concept. So is a Manager's
+	// new name for the organization, which takes back nothing that its record says by then.
+	if (names || len(rowVersionFences(ctx)) > 0 || conceptMeta.Name == "v1:identity:user" || conceptMeta.Name == conceptIdentityIdentity) && id != "" {
 		var err error
 		ctx, err = e.fenceWriteTarget(ctx, conceptMeta.Name, id)
 		if err != nil {
@@ -895,7 +902,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		// their role holds the verb, and the guard resolves that from the
 		// same function the read path uses.
 		ctx = contextWithAccountScopeMemo(ctx, e)
-		if !existed || !lentForTheInstance(ctx, conceptMeta, mutation) {
+		if !existed || !names && !lentForTheInstance(ctx, conceptMeta, mutation) {
 			if err := guardRowAuthzWrite(ctx, conceptMeta.Name, id, priorPayload, existed, requirePrior); err != nil {
 				return nil, meta, err
 			}
@@ -990,8 +997,10 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		return nil, meta, err
 	}
 
-	if err := e.validateOrganizationOwnership(ctx, conceptName, payload, meta.priorExisted); err != nil {
-		return nil, meta, err
+	if !names {
+		if err := e.validateOrganizationOwnership(ctx, conceptName, payload, meta.priorExisted); err != nil {
+			return nil, meta, err
+		}
 	}
 	if err := e.applyBeforeWrite(ctx, conceptName, id, meta.priorExisted, payload); err != nil {
 		return nil, meta, err
