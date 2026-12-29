@@ -164,6 +164,18 @@ func InstanceHas(app string) bool { return AppNow(app) == AppOn }
 // the core apps, and what runs is left as it is.
 func AppNow(app string) AppAnswer { return appAskedFor([]string{app}, app) }
 
+// AppEnded reports whether this instance has not an app now that it had before, as far as its
+// license says: one may offer NamedBefore, which reports whether it has named a bundle by now.
+func AppEnded(app string) bool {
+	l := licensing()
+	if l == nil || AppNow(app) != AppOff {
+		return false
+	}
+	remembers, ok := l.by.(interface{ NamedBefore(bundle string) bool })
+	bundle := Bundles()[app]
+	return ok && bundle != "" && remembers.NamedBefore(bundle)
+}
+
 // AnyAppAskedFor reports whether one of these apps is there, with a name of what is asked for:
 // the log has it where the node only tells what would close.
 func AnyAppAskedFor(apps []string, what string) bool {

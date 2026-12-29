@@ -1,6 +1,7 @@
 package license
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
@@ -148,6 +149,29 @@ func TestALastStageCountsAfterOneAnswerInThisStart(t *testing.T) {
 		_ = h.Take(r)
 		if h.Settled() != (minutes > 0) {
 			t.Errorf("after %d tries: settled %t", minutes, h.Settled())
+		}
+	}
+}
+
+// What an instance has had is known by the stages that have begun, and by no later one.
+func TestWhatALicenseNamedBeforeIsKnown(t *testing.T) {
+	key, keys := newKey(t, "one")
+	const here = "instance-of-this-test-0001"
+	h := Hold(Settings{Instance: here, Keys: keys})
+	if h.NamedBefore("shop") {
+		t.Error("it knows something before it has read")
+	}
+	text := Sign(key, License{Licensor: "a", Instance: here, Number: 1, Zone: "UTC",
+		Stages: []Stage{{From: "2027-01-01", Apps: []string{"shop"}}, {From: "2027-02-01"}, {From: "2027-03-01", Apps: []string{"mail"}}}})
+	for day, want := range map[string][]string{"2026-12-31": nil, "2027-01-01": {"shop"}, "2027-02-10": {"shop"}, "2027-03-01": {"shop", "mail"}} {
+		now, _ := time.Parse("2006-01-02", day)
+		if err := h.Take(Reading{Now: now, Text: text}); err != nil {
+			t.Fatal(err)
+		}
+		for _, app := range []string{"shop", "mail"} {
+			if got := h.NamedBefore(app); got != slices.Contains(want, app) {
+				t.Errorf("on %s: %s: %t", day, app, got)
+			}
 		}
 	}
 }

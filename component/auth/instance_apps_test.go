@@ -225,3 +225,31 @@ func TestAnAppIsFoundByItsResourceAndItsFolder(t *testing.T) {
 		}
 	}
 }
+
+// remembers is a license that also says what an earlier stage of it named.
+type remembers struct {
+	theseBundles
+	before string
+}
+
+func (r remembers) NamedBefore(bundle string) bool { return bundle == r.before }
+
+func TestAnAppHasEndedOnlyWhereItWasThere(t *testing.T) {
+	licensedApps(t)
+	for name, c := range map[string]struct {
+		license InstanceLicense
+		ended   []string
+	}{
+		"none yet":                   {nil, nil},
+		"one that remembers nothing": {named("yard"), nil},
+		"one that named the bundle":  {remembers{named("yard"), "trade"}, []string{"shop", "till"}},
+		"and names it now":           {remembers{named("trade"), "trade"}, nil},
+	} {
+		withLicense(t, c.license, false)
+		for _, app := range []string{"desk", "mill", "shop", "till", "yard", "loose", "nobodySaidThis"} {
+			if got := AppEnded(app); got != slices.Contains(c.ended, app) {
+				t.Errorf("%s: %s: %t", name, app, got)
+			}
+		}
+	}
+}

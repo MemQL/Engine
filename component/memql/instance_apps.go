@@ -21,7 +21,27 @@ import (
 var ErrNotLicensed = &BuiltinRefusal{
 	Status:   9, // FailedPrecondition
 	Code:     "not_licensed",
-	Sentence: "this app is not part of what this instance has; nothing was deleted, and the Owner or a Manager can say more",
+	Sentence: "this app is not part of what this instance has; the Owner or a Manager can say more",
+}
+
+// errAppEnded is ErrNotLicensed (errors.Is) where the instance has had the app.
+var errAppEnded error = endedApp{&BuiltinRefusal{
+	Status:   ErrNotLicensed.Status,
+	Code:     ErrNotLicensed.Code,
+	Sentence: "this app is no longer part of what this instance has; nothing was deleted, and the Owner or a Manager can say more",
+}}
+
+type endedApp struct{ *BuiltinRefusal }
+
+func (e endedApp) Unwrap() []error { return []error{e.BuiltinRefusal, ErrNotLicensed} }
+
+// NotLicensed is ErrNotLicensed for one of these apps, and says that nothing was deleted if the
+// instance has had it.
+func NotLicensed(apps ...string) error {
+	if slices.ContainsFunc(apps, auth.AppEnded) {
+		return errAppEnded
+	}
+	return ErrNotLicensed
 }
 
 // appsOfKind is the apps that a kind is of, any of which is enough: those whose permissions
@@ -60,7 +80,7 @@ func kindIsOff(ctx context.Context, concept string) bool {
 // RefuseOffKind refuses a write of such a kind, and a tool that reads its rows itself.
 func RefuseOffKind(ctx context.Context, concept string) error {
 	if kindIsOff(ctx, concept) {
-		return ErrNotLicensed
+		return NotLicensed(appsOfKind(concept)...)
 	}
 	return nil
 }
@@ -79,7 +99,11 @@ func (e *MemQLEngine) refuseOffKinds(ctx context.Context, plan *QueryPlan) error
 	if kinds.every || len(kinds.names) == 0 || slices.ContainsFunc(kinds.names, func(kind string) bool { return !kindIsOff(ctx, kind) }) {
 		return nil
 	}
-	return ErrNotLicensed
+	var apps []string
+	for _, kind := range kinds.names {
+		apps = append(apps, appsOfKind(kind)...)
+	}
+	return NotLicensed(apps...)
 }
 
 // refuseOffRight refuses a right of an app that this instance has not.
@@ -88,7 +112,7 @@ func refuseOffRight(subject auth.Subject, right CapabilityRequirement, name stri
 		return nil
 	}
 	if app, _, ok := auth.PermissionThatOpens(right.Verb, right.Resource); ok && !auth.AnyAppAskedFor([]string{app}, name) {
-		return ErrNotLicensed
+		return NotLicensed(app)
 	}
 	return nil
 }

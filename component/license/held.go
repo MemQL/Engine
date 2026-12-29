@@ -81,6 +81,13 @@ func (h *Held) Names(app string) bool {
 	return h.has && h.license.Names(app, h.now())
 }
 
+// NamedBefore reports whether a stage that has begun names an app, this one or an earlier one.
+func (h *Held) NamedBefore(app string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.has && h.license.namedBefore(app, h.now())
+}
+
 // Settled reports whether a no is a no. Without a license it is one after firstChance of asking
 // in vain. With one it is, but where its last stage has begun a newer license may have been
 // missed while the instance was down: then only once the licensor answered in this start, or firstChance.

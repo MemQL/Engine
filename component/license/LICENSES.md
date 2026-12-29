@@ -38,7 +38,8 @@ A folder that is mounted at run time is the instance's own.
 
 `auth.InstanceHas` is asked before a permission and before anybody's place: for a right of the
 app, for each row of its kinds, whichever way it is read or written, and in the name that a kept
-answer has. The refusal is `not_licensed` (`memql.ErrNotLicensed`). Nothing is deleted.
+answer has. The refusal is `not_licensed` (`memql.NotLicensed`). Nothing is deleted, and it says
+so where an earlier stage of the license named the app.
 
 It is asked of people, also when a program or a schedule works in their name. Work of the server
 in nobody's name asks `auth.AppNow` itself: `AppOff` is stop, `AppUndecided` is that no license

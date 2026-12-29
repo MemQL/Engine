@@ -152,18 +152,29 @@ func zoneOf(name string) (*time.Location, bool) {
 
 // StageAt is the stage of a moment. ok is false before the first one.
 func (l License) StageAt(at time.Time) (stage Stage, ok bool) {
-	if l.zone == nil {
+	begun := l.begun(at)
+	if len(begun) == 0 {
 		return Stage{}, false
+	}
+	return begun[len(begun)-1], true
+}
+
+// begun are the stages that have begun at a moment.
+func (l License) begun(at time.Time) []Stage {
+	if l.zone == nil {
+		return nil
 	}
 	// By the day there, and not by a moment: some days have no 00:00.
 	today := at.In(l.zone).Format(dayForm)
-	for _, next := range l.Stages {
-		if next.From > today {
-			break
-		}
-		stage, ok = next, true
+	after := slices.IndexFunc(l.Stages, func(next Stage) bool { return next.From > today })
+	if after < 0 {
+		return l.Stages
 	}
-	return stage, ok
+	return l.Stages[:after]
+}
+
+func (l License) namedBefore(app string, at time.Time) bool {
+	return slices.ContainsFunc(l.begun(at), func(stage Stage) bool { return slices.Contains(stage.Apps, app) })
 }
 
 // Names reports whether the stage of a moment names an app.
