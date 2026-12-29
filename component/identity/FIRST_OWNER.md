@@ -100,6 +100,34 @@ again, until the Instance Owner transfers them.
 
 What follows about passkeys, letters, answers and ways in holds here too.
 
+## The Manager
+
+Where places decide, the Owner names one Manager, who does everything but what is the
+Owner's alone. While there is one, or somebody is invited, nobody else is
+(`component/memql/manager.go`). All of it is `POST /auth/manager` from the instance's own
+page, with an `action`:
+
+- `invite` with an `email`, of somebody of the team or somebody new. A letter goes to that
+  address with a link that works for a day and once. `withdraw` takes it back, and so does
+  the removal of the passkey that the Owner touched, or another Owner. When the letter
+  cannot be sent there is no invitation (`invitation_not_sent`).
+- `accept` with the `key` of the link and no sign-in. Somebody new says their `name` and
+  makes a passkey. They are the Manager from the first moment.
+- `end`, by the Owner: the Manager is a member with the `roles` that it names, one at
+  least, or is taken off the team with `remove`. `keep` lists whom of the people that they
+  brought in the Owner keeps, and the others go at once. Without `keep` they have seven days.
+- `read` tells the Owner who it is.
+
+`invite`, `accept` and `end` take three calls: what it comes to with a `revision`, the same
+with that revision for a challenge, and the same with the passkey's answer. The passkey is
+good for exactly what was shown and chosen, and `roles_look_again` says that it is another by now.
+
+Whoever becomes the Manager loses their roles and every permission of their own, the money
+too, and signs in anew. So does a Manager who becomes a member. What others made to sign in
+as somebody ends when they become the Manager. The Owner may open the money to either anew. A Manager can
+leave at any time, as everybody can (`POST /auth/leave`). The log has `manager_invited`,
+`manager_invitation_ended`, `manager_named` and `manager_stopped`.
+
 ## Independent ownership
 
 This is how it is with `MEMQL_PLACES=off`, where one person can own the instance

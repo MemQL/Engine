@@ -17,3 +17,18 @@ func (c *Ceremony) FinishOwnership(challenge, binding string, body io.Reader, re
 	}
 	return c.verifyAssertion(entry, body, resolve)
 }
+
+// BeginOwnershipRegistration is BeginOwnership for somebody new, who makes the passkey with
+// which they agree. It is good for one action too.
+func (c *Ceremony) BeginOwnershipRegistration(user *User, binding string) (*RegistrationChallenge, error) {
+	return c.beginRegistration(user, ownershipRegistration+binding)
+}
+
+func (c *Ceremony) FinishOwnershipRegistration(challenge, userId, binding string, body io.Reader) (*RegisteredCredential, error) {
+	if binding == "" {
+		return nil, ErrChallengeUserMismatch
+	}
+	return c.finishRegistration(challenge, userId, ownershipRegistration+binding, body)
+}
+
+const ownershipRegistration = "ownership-register:"

@@ -405,6 +405,10 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/leave", wrap(s.cors(s.leavingRequest)))
 	mux.HandleFunc("OPTIONS /auth/leave", wrap(s.cors(s.handleOptions)))
 
+	// Who is the Manager, with passkeys, on the shell's page (manager.go).
+	mux.HandleFunc("POST /auth/manager", wrap(s.cors(s.managerRequest)))
+	mux.HandleFunc("OPTIONS /auth/manager", wrap(s.cors(s.handleOptions)))
+
 	// Whether a sign-in still stands, and its person's access revision while
 	// it does: asked by a server holding the sign-in's token, never by a
 	// page, so it has no CORS (standing_read.go).

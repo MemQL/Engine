@@ -316,6 +316,10 @@ type RegistrationChallenge struct {
 // tell apart from the first. Passing an empty set is legal and means
 // "the user has none yet", not "do not exclude".
 func (c *Ceremony) BeginRegistration(user *User) (*RegistrationChallenge, error) {
+	return c.beginRegistration(user, CeremonyRegister)
+}
+
+func (c *Ceremony) beginRegistration(user *User, ceremony string) (*RegistrationChallenge, error) {
 	if c == nil || c.rp == nil {
 		return nil, errors.New("webauthn: ceremony not configured")
 	}
@@ -336,7 +340,7 @@ func (c *Ceremony) BeginRegistration(user *User) (*RegistrationChallenge, error)
 	if err != nil {
 		return nil, fmt.Errorf("webauthn: begin registration: %w", err)
 	}
-	challengeId, expiresAt, err := c.challenges.Put(user.Id, CeremonyRegister, session, OAuthContext{})
+	challengeId, expiresAt, err := c.challenges.Put(user.Id, ceremony, session, OAuthContext{})
 	if err != nil {
 		return nil, err
 	}
@@ -360,10 +364,14 @@ func (c *Ceremony) BeginRegistration(user *User) (*RegistrationChallenge, error)
 // binding rather than a bearer token: a challenge lifted from another
 // user's begin response is useless here.
 func (c *Ceremony) FinishRegistration(challengeId, userId string, body io.Reader) (*RegisteredCredential, error) {
+	return c.finishRegistration(challengeId, userId, CeremonyRegister, body)
+}
+
+func (c *Ceremony) finishRegistration(challengeId, userId, ceremony string, body io.Reader) (*RegisteredCredential, error) {
 	if c == nil || c.rp == nil {
 		return nil, errors.New("webauthn: ceremony not configured")
 	}
-	entry, err := c.challenges.Take(challengeId, CeremonyRegister)
+	entry, err := c.challenges.Take(challengeId, ceremony)
 	if err != nil {
 		return nil, err
 	}

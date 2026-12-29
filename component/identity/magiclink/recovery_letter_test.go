@@ -91,6 +91,17 @@ If you can sign in without it, do so at https://identity.example.test/passkeys o
 `},
 		}, got)
 		got = got[:0]
+		require.NoError(t, send(ctx, RecoveryLetter{To: "next@example.test", About: "manager", Link: "https://os.example.test/identity/setup#manager=k", OpensAt: opens}))
+		require.Equal(t, []letter{{"signin@example.test", "next@example.test", "You are invited to be the Manager",
+			`The Owner of https://identity.example.test invites you to be its Manager. The Manager looks after the people and the apps, and helps the Owner back in who cannot sign in any more.
+
+Look at it here, and accept with a passkey, until 6 May 2026, 07:08 UTC. It works once. Never forward this link.
+
+https://os.example.test/identity/setup#manager=k
+
+If you did not expect this, do nothing.
+`}}, got)
+		got = got[:0]
 		require.Error(t, send(ctx, RecoveryLetter{To: "Owner <owner@example.test>", OpensAt: opens}))
 		require.Empty(t, got)
 		answer = errors.New("no such mailbox: owner@example.test")

@@ -57,10 +57,16 @@ type letterMailer struct{ invitationMailer }
 // ownerLetter is a letter that was handed to letterMailer.
 type ownerLetter struct{ from, to, subject, text string }
 
-var mailedLetters = make(chan ownerLetter, 8)
+var (
+	mailedLetters  = make(chan ownerLetter, 8)
+	refusesLetters atomic.Bool
+)
 
 func (letterMailer) OwnerLetterDelivery(*Wiring) (magiclink.OwnerLetterDelivery, error) {
 	return func(_ context.Context, from, to, subject, text string) error {
+		if refusesLetters.Load() {
+			return errors.New("the mail service refused the letter")
+		}
 		mailedLetters <- ownerLetter{from, to, subject, text}
 		return nil
 	}, nil

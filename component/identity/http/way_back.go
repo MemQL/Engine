@@ -155,25 +155,37 @@ func (s *Server) touchForWayBack(w http.ResponseWriter, r *http.Request, in wayB
 		writeJSON(w, http.StatusOK, map[string]any{"challenge": challenge.ChallengeId, "options": challenge.Options})
 		return "", false, nil
 	}
+	passkey, err = s.touched(ctx, r, ceremony, in.Challenge, binding, in.Credential, actor)
+	if errors.Is(err, errPasskeyRefused) {
+		s.writeCodedError(w, r, http.StatusForbidden, "passkey_refused", "this needs a passkey of the person who asks, touched for it on this page")
+		return "", false, nil
+	}
+	return passkey, err == nil, err
+}
+
+var errPasskeyRefused = errors.New("this is no passkey of theirs that was touched for this")
+
+// touched is the id of the passkey that somebody touched on the instance's own page for what
+// binding says, as the use that it is: it calls off what waits for them not to be there.
+func (s *Server) touched(ctx context.Context, r *http.Request, ceremony *webauthn.Ceremony, challenge, binding string, credential []byte, actor string) (string, error) {
 	store := &webauthn.Store{Engine: s.Store.Engine, Logger: s.Logger}
 	var unread error // a passkey that could not be read is not a wrong one
-	asserted, err := ceremony.FinishOwnership(in.Challenge, binding, bytes.NewReader(in.Credential), func(id string) (row *webauthn.Row, err error) {
+	asserted, err := ceremony.FinishOwnership(challenge, binding, bytes.NewReader(credential), func(id string) (row *webauthn.Row, err error) {
 		row, unread = store.LookupByCredentialId(ctx, id)
 		return row, unread
 	})
 	if unread != nil {
-		return "", false, unread
+		return "", unread
 	}
 	if err != nil || asserted.Origin != s.Cfg.ShellOrigin() || memqlengine.BareShortId(asserted.Row.UserId) != actor {
-		s.writeCodedError(w, r, http.StatusForbidden, "passkey_refused", "this needs a passkey of the person who asks, touched for it on this page")
-		return "", false, nil
+		return "", errPasskeyRefused
 	}
 	if err := s.callOffRecovery(r, actor, asserted.Row.ID, "passkey"); errors.Is(err, identity.ErrAccessEnded) {
-		return "", false, memqlengine.ErrSignInEnded
+		return "", memqlengine.ErrSignInEnded
 	} else if err != nil {
-		return "", false, err
+		return "", err
 	}
-	return asserted.Row.ID, true, store.RecordAssertion(identity.ContextWithSystemCredentialActor(ctx), &asserted.Row, asserted.SignCount, asserted.BackupState, s.now())
+	return asserted.Row.ID, store.RecordAssertion(identity.ContextWithSystemCredentialActor(ctx), &asserted.Row, asserted.SignCount, asserted.BackupState, s.now())
 }
 
 // refuseWayBack answers a refusal of the engine, or that it could not say.

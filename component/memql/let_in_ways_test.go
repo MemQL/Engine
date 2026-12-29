@@ -22,6 +22,7 @@ var everyWayIn = map[string]string{
 	"component/memql/let_in.go: appendRow(ctx, conceptIdentityUser, who.UserID, person":                 "LetIn: the member whom an invitation invites, with its roles",
 	"component/memql/ownership.go: s.putNewcomer(":                                                      "a handover to somebody new: the ownership stores them as the Owner",
 	"component/memql/manager.go: appendRow(ctx, conceptIdentityUser, w.actor, person":                   "an accepted offer: the Manager, who has no roles",
+	"component/identity/http/manager.go: Newcomer = ":                                                   "an accepted offer by somebody new: the Manager",
 	"component/memql/executor_mutation.go: addsSomebody(":                                               "createUser and insert: refused without a role",
 	"dsl/identity/mutations.memql: mutation user createUser {":                                          "the Owner or a Manager adds somebody by hand, with roles",
 	"dsl/identity/mutations.memql: mutation user createUserOnFirstLogin {":                              "only where roles decide (CreateUserOnFirstLogin)",

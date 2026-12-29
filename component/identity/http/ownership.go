@@ -252,27 +252,12 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			deny()
 			return
 		}
-		existing, err := store.LookupByCredentialId(ctx, cred.CredentialId)
-		if err != nil {
+		if _, theirs, err := keepNewcomersPasskey(ctx, store, target, "Owner passkey", cred); err != nil {
 			failed(err)
 			return
-		}
-		if existing != nil {
-			// Theirs from a time before, when the handover could not be stored after it.
-			if !auth.PlacesDecide() || memql.BareShortId(existing.UserId) != target || !existing.Active || existing.PublicKey != cred.PublicKey {
-				deny()
-				return
-			}
-		} else {
-			iid, err := identity.NewRandomId("")
-			if err != nil {
-				failed(err)
-				return
-			}
-			if err = store.Create(identity.ContextWithSystemCredentialActor(ctx), iid, target, "Owner passkey", cred, target); err != nil {
-				failed(err)
-				return
-			}
+		} else if !theirs {
+			deny()
+			return
 		}
 		if auth.PlacesDecide() {
 			// They are stored with the handover, as the Owner that they are from the first moment.
@@ -363,4 +348,21 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+// keepNewcomersPasskey stores the passkey that somebody new has just made, before they are stored
+// themselves, and answers its id. One that is there already is good where it is theirs, from a
+// time before when what comes after it could not be stored.
+func keepNewcomersPasskey(ctx context.Context, store *webauthn.Store, person, label string, made *webauthn.RegisteredCredential) (id string, theirs bool, err error) {
+	existing, err := store.LookupByCredentialId(ctx, made.CredentialId)
+	if err != nil {
+		return "", false, err
+	}
+	if existing != nil {
+		return existing.ID, auth.PlacesDecide() && memql.BareShortId(existing.UserId) == person && existing.Active && existing.PublicKey == made.PublicKey, nil
+	}
+	if id, err = identity.NewRandomId(""); err != nil {
+		return "", false, err
+	}
+	return id, true, store.Create(identity.ContextWithSystemCredentialActor(ctx), id, person, label, made, person)
 }
