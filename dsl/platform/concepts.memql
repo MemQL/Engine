@@ -10,7 +10,8 @@
 /// handed. A write is the cluster owner's, the operator credential's, or server code that has
 /// authorized its caller and stamps internal origin for the one write; the raw insert literal is
 /// judged by the same tier. No rankFloor, deliberately: the fields are a ciphertext and the last
-/// characters of what it seals.
+/// characters of what it seals. While a way back for the Owner waits, one whose name begins with
+/// EMAIL_ACS_ is the Owner's alone to write, and so is such a variable (way_back_waits).
 @displayCard(primary="name", secondary="kind", tertiary="fingerprint", status="active")
 @rowAuthz(clusterOwner)
 @belongsTo(cluster)

@@ -96,7 +96,11 @@ func (s *bunStore) insertAuthorityNode(ctx context.Context, node *memorynodes.Me
 	if _, err := s.db.ExecContext(ctx, accountAuthorityLock); err != nil {
 		return err
 	}
-	if err := validateAccountAuthorityAppend(ctx, s.db, node); err != nil {
+	validate := validateAccountAuthorityAppend
+	if settingKinds[node.Concept] {
+		validate = refuseSettingOfLetters
+	}
+	if err := validate(ctx, s.db, node); err != nil {
 		return err
 	}
 	return s.insertMemoryNodeRow(ctx, node)
@@ -142,6 +146,11 @@ func validateAccountAuthorityAppend(ctx context.Context, db bun.IDB, node *memor
 			}
 			node.Payload, err = json.Marshal(next)
 			if err != nil {
+				return err
+			}
+		}
+		if auth.PlacesDecide() && activeOwner(before) && !strings.EqualFold(strings.TrimSpace(stringFromAny(before["primaryEmail"])), strings.TrimSpace(stringFromAny(next["primaryEmail"]))) {
+			if err := refuseWhileLettersAreKept(ctx, db); err != nil {
 				return err
 			}
 		}

@@ -102,6 +102,11 @@ func (s *bunStore) InsertMemoryNode(ctx context.Context, node *memorynodes.Memor
 	if accountAuthorityConcept(node.Concept) {
 		return s.insertAuthorityNode(ctx, node)
 	}
+	if letters, err := s.settingOfLetters(ctx, node); err != nil {
+		return err
+	} else if letters {
+		return s.insertAuthorityNode(ctx, node)
+	}
 	return s.insertMemoryNodeRow(ctx, node)
 }
 

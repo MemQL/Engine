@@ -271,8 +271,10 @@ the letters. Where places decide it begins once the sender accepted the one to t
 person of the key, so nobody gains a day by keeping letters from going out. Whether it
 arrived nobody here knows. An instance with nothing to send email with, and a person
 without an address, go by the time of the request. Where email is set up and doesn't
-work, no day begins. Whoever runs the instance repairs it, or starts the sign-in nodes
-without it, and then the next request begins the day at once. As long as the key waits,
+work, no day begins. While the key waits only the Owner
+changes the connection ([below](#what-the-letters-need-stays-as-it-is)), so whoever
+installed the instance starts the sign-in nodes without email, and then the next request
+begins the day at once. As long as the key waits,
 `accounts.myAccounts` has `recoveryKey` for the same people, so a screen says it
 wherever they are signed in. Neither names anybody, only the role that the person of
 the key has. `myAccounts` also tells the Instance Owner while they have fetched no
@@ -350,6 +352,16 @@ they read `waysBack` there, and end it.
 
 Where no letter goes out this never completes. Then the recovery key remains, and whoever
 installed the instance.
+
+## What the letters need stays as it is
+
+While the recovery key of the Owner waits, or a way back that the Manager started, nobody
+but the Owner changes what the letters depend on: a secret or a variable whose name begins
+with `EMAIL_ACS_`, and the Owner's address. Such a write is refused with `way_back_waits`,
+also one by the server or with the operator's key (`component/memql/way_back_letters.go`).
+It holds until the way is over. A Manager whose letters don't go out ends their way,
+repairs the connection and starts anew. Who the letters are from, and which connection the
+sign-in nodes use, are settings of those nodes: whoever installed the instance has them.
 
 ## An installation that already has its owner
 
