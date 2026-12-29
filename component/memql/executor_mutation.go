@@ -776,6 +776,14 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		return nil, meta, fmt.Errorf("invalid payload JSON for mutation: %w", err)
 	}
 
+	// The roles that createUser names are of whoever is new, and not of their row
+	// (let_in_by_hand.go).
+	var rolesOfWhoIsNew []string
+	if mutation.Construct == addsByHand {
+		rolesOfWhoIsNew = accessStrings(payload["roleIds"])
+		delete(payload, "roleIds")
+	}
+
 	// Reserved-field check at mutation time. The concept-load validator
 	// already rejects reserved field names in concept definitions, but
 	// the payload on a mutation call bypasses that check. Without this
@@ -1271,6 +1279,11 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	if meta.priorExisted && someoneElsesPersonal(ctx, conceptMeta.Name, payload) {
 		return nil, meta, fmt.Errorf("row-authz: a row of %s is its owner's alone and stays theirs", conceptMeta.Name)
 	}
+	// Whoever a client adds has their roles from the first moment, where places decide.
+	adds, err := e.addsSomebody(ctx, conceptMeta.Name, id, rolesOfWhoIsNew, payload, meta)
+	if err != nil {
+		return nil, meta, err
+	}
 	// THE APP'S GUARD, after every stamp and rule of the engine's own, so it
 	// judges the row exactly as it will be stored, and before the store, so a
 	// write it refuses is neither stored nor published. The same call serves
@@ -1316,15 +1329,21 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// carries the list of accounts and a kind's own mutation; the governed move
 	// writes its own (account_move.go).
 	follow := accountChangeFor(e, conceptMeta, organizationPrior, payload, accountDeltaBefore.namedList, actingPerson(ctx))
-	if fencedWrite(ctx) || follow != nil {
+	if fencedWrite(ctx) || follow != nil || adds != nil {
 		txErr := e.runInWriteTx(ctx, func(txStore memorynodes.Store) error {
-			created, createErr := conceptMeta.Create(ctx, txStore, createParams)
-			if createErr != nil {
+			create := func(ctx context.Context) (createErr error) {
+				result, createErr = conceptMeta.Create(ctx, txStore, createParams)
 				return createErr
 			}
-			result = created
+			if adds != nil {
+				if addErr := adds.store(ctx, txStore, create); addErr != nil {
+					return addErr
+				}
+			} else if createErr := create(ctx); createErr != nil {
+				return createErr
+			}
 			if follow != nil {
-				return follow.apply(ctx, txStore, created.ID)
+				return follow.apply(ctx, txStore, result.ID)
 			}
 			return nil
 		})
@@ -1410,6 +1429,10 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		eventPayload,
 		actor,
 	)
+
+	if adds != nil {
+		e.announceAccountAccessWrites(ctx, adds.by, adds.written)
+	}
 
 	// THE CREATOR OF A CLIENT ACCOUNT the primary owner stood in for gets a
 	// Developer place in it (account_stand_in.go). After the row is stored

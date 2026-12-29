@@ -75,7 +75,7 @@ func whoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 	n := startRuleNode(t)
 	statements := map[string]func(string) string{
 		"a person": func(name string) string {
-			return rendered("mutation", "createUser", map[string]any{"userId": name, "displayName": name, "primaryEmail": name + "@example.test", "role": "viewer"})
+			return rendered("mutation", "createUser", n.withARole(t, map[string]any{"userId": name, "displayName": name, "primaryEmail": name + "@example.test", "role": "viewer"}))
 		},
 		"a group": func(name string) string {
 			return rendered("builtin", "groupCreate", map[string]any{"name": name, "accountId": primaryAccount})

@@ -507,16 +507,18 @@ func TestEverybodyNewIsStoredAsAViewer(t *testing.T) {
 	assert.Equal(t, "developer", storedUserPayload(t, e, "before")["role"], "places do not decide")
 
 	placesDecide(t, e)
+	firstApp(t)
+	reads := fmt.Sprintf(`, roleIds: [%q]`, teamRole(t, e, "primary-owner", "Reads", "first/see"))
 	changePerson(t, e, "stranger", `{place: "manager"}`)
 	owner, manager := signedInOn(t, e, "primary-owner"), signedInOn(t, e, "stranger")
 	for person, by := range map[string]context.Context{"by-server": groupSeedCtx(), "by-owner": request(e, owner), "by-manager": request(e, manager)} {
 		for i, role := range []string{"", `, role: "developer"`, `, role: "user"`, `, role: "support-lead"`} {
 			id := fmt.Sprintf("%s-%d", person, i)
 			if role != "" && person != "by-server" {
-				require.Error(t, create(by, id, role), "%s gives a role that is none where places decide", id)
+				require.Error(t, create(by, id, role+reads), "%s gives a role that is none where places decide", id)
 				continue
 			}
-			require.NoError(t, create(by, id, role), id)
+			require.NoError(t, create(by, id, role+reads), id)
 			stored := storedUserPayload(t, e, id)
 			assert.Equal(t, "viewer", stored["role"], id)
 			assert.Equal(t, auth.PlaceMember, auth.PlaceOf(stored), id)

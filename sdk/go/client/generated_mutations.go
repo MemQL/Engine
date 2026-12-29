@@ -551,7 +551,7 @@ func CreatePATIdentityBuild(args CreatePATIdentityArgs) string {
 	return b.String()
 }
 
-// CreateUser -- Create a new user (person / synthetic principal). The caller must hold create on principal, and may give only a role below their own. The address is one, or empty, and kept in small letters. One that somebody has is refused, with the code address_in_use, or account_suspended while they are suspended.
+// CreateUser -- Create a new user (person / synthetic principal). The caller must hold create on principal, and may give only a role below their own. The address is one, or empty, and kept in small letters. One that somebody has is refused, with the code address_in_use, or account_suspended while they are suspended. Where places decide it is for a person in their own session, and whoever is new has at least one role of the team, which the caller has to be able to give.
 //
 // Bound concept: v1:identity:user (machine-readable: BoundConcepts["createUser"] in generated_concepts.go).
 type CreateUserArgs struct {
@@ -561,6 +561,8 @@ type CreateUserArgs struct {
 	// A v1:rbac:role slug or one of its aliases. NOT an enum: a DSL enum cannot name a row, so a custom role could never land on a user. Validated in Go by the caller -- the magic-link verifier, the invitation redemption, SetUserRole -- through auth.IsValidRole.
 	Role        string
 	Preferences map[string]any
+	// The roles that they have from the first moment, by the ids that rolesList gives. Where places decide it needs at least one: `role_missing`, `role_unknown` or `role_not_yours_to_give` refuses. Where roles decide it says nothing.
+	RoleIds []string
 }
 
 // CreateUser calls the engine mutation createUser.
@@ -597,6 +599,13 @@ func CreateUserBuild(args CreateUserArgs) string {
 		}
 		b.WriteString("preferences: ")
 		b.WriteString(renderMemQLValue(args.Preferences))
+	}
+	if args.RoleIds != nil {
+		if b.Len() > 20 {
+			b.WriteString(", ")
+		}
+		b.WriteString("roleIds: ")
+		b.WriteString(renderMemQLValue(args.RoleIds))
 	}
 	b.WriteString(")")
 	return b.String()

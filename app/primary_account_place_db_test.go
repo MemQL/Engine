@@ -194,8 +194,8 @@ func TestWhoeverComesWithABadgeChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 				assert.Contains(t, got.text, auth.PersonSessionRequired, "at a terminal of %s, %s: %s: what the client is told", terminal, got.route, what)
 			}
 		}
-		for _, got := range badge.everyRoute(t, rendered("mutation", "createUser", map[string]any{
-			"userId": "by-badge", "displayName": "By a badge", "primaryEmail": "by-badge@example.test", "role": "viewer"})) {
+		for _, got := range badge.everyRoute(t, rendered("mutation", "createUser", n.withARole(t, map[string]any{
+			"userId": "by-badge", "displayName": "By a badge", "primaryEmail": "by-badge@example.test", "role": "viewer"}))) {
 			assert.NotEmpty(t, got.refused, "at a terminal of %s, %s: a person", terminal, got.route)
 		}
 		assert.Equal(t, was, account())

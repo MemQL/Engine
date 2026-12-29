@@ -349,7 +349,8 @@ type ownerSettings struct {
 type OwnershipRequest struct {
 	Session, Expected, Intent                    string
 	Actor, Action, Scope, Email, Subject, Digest string
-	Passkey                                      string // that the actor touched to invite or to accept
+	Passkey                                      string   // that the actor touched to invite or to accept
+	Newcomer                                     *Arrival // the actor, where the acceptance is their way in
 }
 
 type OwnershipView struct {
@@ -526,6 +527,14 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			out.Pending, out.Recipient, out.Subject = pending.Scope, pending.Email, pending.Subject
 			return nil
 		}
+		if r.Newcomer != nil {
+			if !places || r.Action != "accept" || !proof() || pending.Subject != r.Actor {
+				return errOwnership
+			}
+			if err := s.putNewcomer(*r.Newcomer, r.Actor, pending.Issuer); err != nil {
+				return err
+			}
+		}
 		person := accountRowPayload(s.users[r.Actor])
 		if !activeAuthorityUser(person) || (!ownInstance && !ownOrg && r.Action != "accept") {
 			return errOwnership
@@ -692,6 +701,9 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		}
 		if previousTech != tech || previousBusiness != business {
 			ctx, w := e.newAccountAccessWriter(ctx, tx, s, r.Actor, accountAuthorityMutation{primaryOwner: tech, ownership: true}, "ownership")
+			if r.Newcomer != nil {
+				w.newcomer = r.Actor
+			}
 			if previousTech != tech {
 				for _, x := range []struct{ uid, role string }{{previousTech, "viewer"}, {tech, "owner"}} {
 					u := accountRowPayload(s.users[x.uid])

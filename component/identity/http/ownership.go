@@ -270,11 +270,13 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			failed(err)
 			return
 		}
-		if err = s.Store.CreateUserOnFirstLogin(ctx, target, name, email, "viewer", false, identity.UserProfileSeed{}); err != nil {
+		if auth.PlacesDecide() {
+			// They are stored with the handover, as the Owner that they are from the first moment.
+			cmd.Newcomer = &memql.Arrival{UserID: target, DisplayName: name, Email: email}
+		} else if err = s.Store.CreateUserOnFirstLogin(ctx, target, name, email, "viewer", false, identity.UserProfileSeed{}); err != nil {
 			failed(err)
 			return
-		}
-		if err = s.Store.SetUserSignInPolicy(ctx, target, identity.SignInPolicyPasskeyOnly); err != nil {
+		} else if err = s.Store.SetUserSignInPolicy(ctx, target, identity.SignInPolicyPasskeyOnly); err != nil {
 			failed(err)
 			return
 		}

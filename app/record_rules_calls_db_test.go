@@ -382,6 +382,8 @@ func (r *recordRules) callsOf(t *testing.T, fn *memqlengine.Function, p *rulePer
 				}
 				if r.byPlace {
 					r.confirms(t, callName(fn), args)
+				} else if strings.HasPrefix(callName(fn), "identity.personInvite") && args["role"] == nil {
+					args["role"] = "member" // it may be left out where places decide
 				}
 				if from := args["fromUserId"]; from == nil || from != args["toUserId"] { // nothing goes from somebody to themselves
 					add(callName(fn), args)

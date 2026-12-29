@@ -1605,7 +1605,8 @@ mutation identity createPATIdentity {
 /// Create a new user (person / synthetic principal). The caller must hold create on principal, and
 /// may give only a role below their own. The address is one, or empty, and kept in small letters. One
 /// that somebody has is refused, with the code address_in_use, or account_suspended while they are
-/// suspended.
+/// suspended. Where places decide it is for a person in their own session, and whoever is new has at
+/// least one role of the team, which the caller has to be able to give.
 @requiresCapability("create", "principal")
 mutation user createUser {
   args {
@@ -1618,6 +1619,10 @@ mutation user createUser {
     /// invitation redemption, SetUserRole -- through auth.IsValidRole.
     role          string
     preferences   object
+    /// The roles that they have from the first moment, by the ids that rolesList gives. Where places
+    /// decide it needs at least one: `role_missing`, `role_unknown` or `role_not_yours_to_give`
+    /// refuses. Where roles decide it says nothing.
+    roleIds       []string
   }
   insert {
     id: args.userId
@@ -1625,6 +1630,8 @@ mutation user createUser {
     primaryEmail: lower(trim(args.primaryEmail))
     role: args.role ?? "reader"
     preferences: args.preferences ?? {}
+    // Not of the row: the engine takes it off and gives them the roles (let_in_by_hand.go).
+    roleIds: args.roleIds
     active: true
   }
 }

@@ -61,8 +61,12 @@ func (p *placedPeople) ownersStream(t *testing.T) *ownersStream {
 func (s *ownersStream) onePerson(t *testing.T) (call, person string) {
 	t.Helper()
 	person = id.NewShortId()
+	s.on.place(t, memqlengine.BareShortId(streamStandingUser), "owner", true)
+	role, err := s.on.engine.ChangeRoles(context.Background(), streamStandingUser, memqlengine.RoleChange{Does: memqlengine.RoleSaved,
+		Name: person, Permissions: []string{"settings/automations"}})
+	require.NoError(t, err)
 	return called(t, "mutation createUser", map[string]any{
-		"userId": person, "displayName": "One more", "primaryEmail": person + "@example.test", "role": "viewer"}), person
+		"userId": person, "displayName": "One more", "primaryEmail": person + "@example.test", "role": "viewer", "roleIds": []any{role.Role.ID}}), person
 }
 
 func (s *ownersStream) hasStored(t *testing.T, person string) bool {

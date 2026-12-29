@@ -821,7 +821,7 @@ func (s *Store) LookupUserByEmail(ctx context.Context, email string) (*UserRow, 
 // Its sentence is for whoever has shown that the address is theirs, and for
 // whoever administers people. Somebody who only asks for a sign-in link is
 // answered as for any address.
-var ErrPersonSuspended = errors.New("identity: the account with this address is suspended, and an administrator can let its person in again")
+var ErrPersonSuspended = memqlengine.ErrPersonSuspended
 
 // ErrAddressInUse refuses to make somebody new for the address of somebody who
 // is active. Whoever signs in is found by the address as it is written
@@ -832,7 +832,7 @@ var ErrPersonSuspended = errors.New("identity: the account with this address is 
 // letter finds neither of the first two, and an enrolment link from an
 // administrator signs them in. Its sentence is for the readers of
 // ErrPersonSuspended's.
-var ErrAddressInUse = errors.New("identity: there is an account with this address already, and an administrator can help its person sign in")
+var ErrAddressInUse = memqlengine.ErrAddressInUse
 
 // InSmallLetters is an address as it is kept for whoever the directory lets in
 // or a claim makes. Only A to Z are changed. A few other signs have one of a to z
@@ -1145,7 +1145,41 @@ func (s *Store) CreateUserOnFirstLogin(
 // CreateFirstOwner is CreateUserOnFirstLogin for whoever claims an instance that nobody
 // owns yet. It is the one way in that makes an owner where places decide.
 func (s *Store) CreateFirstOwner(ctx context.Context, userId, displayName, email string, internal bool, seed UserProfileSeed) error {
+	if auth.PlacesDecide() {
+		who := seed.arrival(userId, displayName, email, internal)
+		who.FirstOwner = true
+		return s.arrives(ctx, who)
+	}
 	return s.createUser(ctx, userId, displayName, email, string(auth.RoleOwner), internal, seed)
+}
+
+// LetInByInvitation stores somebody new as the member whom an invitation invites, with their
+// roles and all else that they have from the first moment, and the invitation as accepted. It is
+// for where places decide (component/memql, let_in.go).
+func (s *Store) LetInByInvitation(ctx context.Context, userId, displayName, email string, internal bool, seed UserProfileSeed, invitationId string) error {
+	who := seed.arrival(userId, displayName, email, internal)
+	who.Invitation, who.ByLink = invitationId, seed.LetInBy != ""
+	return s.arrives(ctx, who)
+}
+
+func (s *Store) arrives(ctx context.Context, who memqlengine.Arrival) error {
+	engine, can := s.Engine.(interface {
+		LetIn(ctx context.Context, who memqlengine.Arrival) error
+	})
+	if !can {
+		return errors.New("identity.store: this node lets nobody in")
+	}
+	if err := engine.LetIn(ctx, who); err != nil {
+		return fmt.Errorf("identity.store: let somebody in: %w", err)
+	}
+	return nil
+}
+
+func (seed UserProfileSeed) arrival(userId, displayName, email string, internal bool) memqlengine.Arrival {
+	return memqlengine.Arrival{
+		UserID: userId, DisplayName: displayName, Email: email, FirstName: seed.FirstName, LastName: seed.LastName, Phone: seed.Phone,
+		JobTitle: seed.PrimaryRole, Gender: seed.Gender, Birthdate: seed.Birthdate, Internal: internal, SharedMailbox: seed.SharedMailbox,
+	}
 }
 
 func (s *Store) createUser(

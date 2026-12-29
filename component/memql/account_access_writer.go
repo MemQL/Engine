@@ -35,6 +35,8 @@ type accountAccessWriter struct {
 	actor   string // bare user id recorded as the writer; "" for the engine
 	written []memorynodes.Node
 
+	newcomer string // the one person whom it may store who is not here yet (let_in.go)
+
 	correlationId string // what the entries of one change share
 	by            string // who acts where no person does, or for the person named; "" is the engine
 }
@@ -126,6 +128,9 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 	// on another connection without losing atomic ownership transfer and
 	// batch rollback. Operations compose these payloads after current
 	// account authority checks; no caller can choose a concept or raw payload.
+	if concept == conceptIdentityUser && prior.ID == "" && (w.newcomer == "" || BareShortId(id) != w.newcomer) {
+		return memorynodes.Node{}, errors.New("account_access: somebody new comes in by LetIn")
+	}
 	switch concept {
 	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
 	case conceptRbacTick:

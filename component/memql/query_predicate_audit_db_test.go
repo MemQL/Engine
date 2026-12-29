@@ -185,7 +185,7 @@ func TestQueryUsersScheduledForDeletion_OnlyScheduled(t *testing.T) {
 	plainID := fmt.Sprintf("v1:identity:user:plain-%s", sfx)
 
 	for i, id := range []string{scheduledID, plainID} {
-		runMutation(t, ctx, eng, "createUser", map[string]any{
+		runServerMutation(t, ctx, eng, "createUser", map[string]any{
 			"userId": id, "displayName": fmt.Sprintf("Del %d", i),
 			"primaryEmail": fmt.Sprintf("del-%d-%s@example.com", i, sfx),
 		})

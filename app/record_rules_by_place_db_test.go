@@ -202,14 +202,13 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another
 		return theirs && (was == nil || callName(w.with) == "identity.revokePATIdentity")
 	case personKind:
-		if is.fields["place"] != was["place"] { // a place is given under the permissions, and a new person has none
-			return false
-		}
-		if was == nil { // a new person has a role below that of whoever makes them, and an address of their own
+		if was == nil { // a new person is a member whom this person brought in, and has an address of their own
 			role, _ := is.fields["role"].(string)
-			return r.ranks[role] > 0 && r.ranks[role] < r.ranks[p.role] && !r.isSomebodys(is.fields["primaryEmail"])
+			return is.fields["place"] == "member" && is.fields["broughtInBy"] == memqlengine.BareShortId(p.user) &&
+				r.ranks[role] > 0 && r.ranks[role] < r.ranks[p.role] && !r.isSomebodys(is.fields["primaryEmail"])
 		}
-		return is.id == p.user && is.fields["role"] == was["role"] && is.fields["primaryEmail"] == was["primaryEmail"]
+		// A place is given under the permissions.
+		return is.id == p.user && is.fields["place"] == was["place"] && is.fields["role"] == was["role"] && is.fields["primaryEmail"] == was["primaryEmail"]
 	case "v1:platform:globalVariable", "v1:platform:partitionVariable": // one about people is the Owner's
 		return p.who() == theOwner || !namesPeople(is.fields) && !namesPeople(was)
 	}

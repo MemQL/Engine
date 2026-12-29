@@ -202,6 +202,15 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 	if auth.PlacesDecide() && (!InvitesToTheOrganization(stringFromAny(inv["accountId"]), accessStrings(inv["groupIds"])) || !invitesAMember(inv)) {
 		return ErrAccountInvitationLapsed
 	}
+	if auth.PlacesDecide() && inv["status"] == "pending" {
+		team, err := e.readTeam(ctx)
+		if err != nil {
+			return fmt.Errorf("account_invitation_unreadable: %w", err)
+		}
+		if len(team.broughtBy(inv)) == 0 {
+			return ErrInvitationWithoutRole
+		}
+	}
 	if role == "" {
 		return nil
 	}

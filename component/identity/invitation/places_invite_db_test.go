@@ -113,7 +113,7 @@ func (c *placesTeam) in(t *testing.T, who string, claims map[string]any) context
 	return auth.ContextWithAccess(auth.ContextWithToken(auth.ContextWithClaims(context.Background(), all), auth.BuildTokenInfo(all)), ac)
 }
 
-func (c *placesTeam) isAMemberWithNothing(t *testing.T, who string) {
+func (c *placesTeam) isAMemberWithTheirRole(t *testing.T, who string) {
 	t.Helper()
 	person, err := c.store.LookupUserByEmail(c.system, c.address(who))
 	require.NoError(t, err)
@@ -121,7 +121,7 @@ func (c *placesTeam) isAMemberWithNothing(t *testing.T, who string) {
 	assert.Equal(t, "viewer", person.Role, who)
 	standing, err := c.eng.StandingOf(c.system, person.ID)
 	require.NoError(t, err)
-	assert.Equal(t, auth.Standing{Place: auth.PlaceMember}, standing, who)
+	assert.Equal(t, auth.Standing{Place: auth.PlaceMember, Ticks: []string{"letters/see"}, Roles: []string{"Reader"}}, standing, who)
 	var place string
 	require.NoError(t, c.db.QueryRowContext(context.Background(), `SELECT payload->>'organizationRole' FROM "MemoryNodes" WHERE id = ? ORDER BY "createdAt" DESC LIMIT 1`,
 		"v1:identity:groupMembership:acct-self-"+memqlengine.BareShortId(person.ID)).Scan(&place), who)
@@ -142,7 +142,7 @@ func TestTheOwnerAndAManagerInviteAMember(t *testing.T) {
 		assert.Equal(t, auth.AccountMember, offer.Role, "what the page calls it")
 		_, err = page.Accept(c.system, code, "203.0.113.7")
 		require.NoError(t, err, who)
-		c.isAMemberWithNothing(t, who)
+		c.isAMemberWithTheirRole(t, who)
 	}
 	n := 0
 	for _, by := range []string{"owner", "manager"} {
@@ -221,9 +221,9 @@ func TestNobodyElseInvitesAndNobodyIsInvitedAsMore(t *testing.T) {
 }
 
 // AN INVITATION FROM BEFORE THAT NAMES A TITLE IS OVER, and so is one that says nothing of the
-// place it is for: it lets nobody in, writes nothing, and says to ask for a new one. One of
-// somebody who may do no more than a member is good while whoever invited may, and makes a
-// member with nothing ticked. Where roles decide each is good as it was.
+// place it is for, or that brings no role of the team: it lets nobody in, writes nothing, and
+// says to ask for a new one. One with roles of the team and of somebody who may do no more than
+// a member is good while whoever invited may. Where roles decide each is good as it was.
 func TestAnInvitationFromBeforeThatNamesATitleIsOver(t *testing.T) {
 	c := newPlacesTeam(t)
 	page := c.opened(t, identity.Config{})
@@ -268,10 +268,13 @@ func TestAnInvitationFromBeforeThatNamesATitleIsOver(t *testing.T) {
 			isOver(by, as)
 		}
 		for _, as := range []names{{"user", "member"}, {"viewer", "viewer"}, {"writer", "member"}, {"", "member"}} {
+			isOver(by, as)
 			who, token := invited(by, as)
-			_, err := invitation.Accept(c.system, page.AcceptDeps, token, "")
+			_, err := c.db.ExecContext(t.Context(), `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{roleIds}', jsonb_build_array(?::text)) WHERE id = ?`, c.role, "v1:identity:invitation:"+token)
+			require.NoError(t, err)
+			_, err = invitation.Accept(c.system, page.AcceptDeps, token, "")
 			require.NoError(t, err, "%+v by the %s", as, by)
-			c.isAMemberWithNothing(t, who)
+			c.isAMemberWithTheirRole(t, who)
 		}
 	}
 	isOver("former", names{"user", "member"}) // who may invite nobody any more

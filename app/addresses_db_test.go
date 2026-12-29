@@ -124,7 +124,7 @@ func anAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
 		return func(t *testing.T, id, address string) string {
 			t.Helper()
 			// A phone writes a blank after a word that it completes, too.
-			got := over(t, rendered("mutation", "createUser", map[string]any{"userId": id, "displayName": "Added", "primaryEmail": address + " "}))
+			got := over(t, rendered("mutation", "createUser", n.withARole(t, map[string]any{"userId": id, "displayName": "Added", "primaryEmail": address + " "})))
 			require.Empty(t, got.refused, got.route)
 			return personKind + ":" + id
 		}
@@ -143,6 +143,9 @@ func anAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
 			return vouches(t, id, address)
 		},
 	} {
+		if name == "let in by the directory" && auth.PlacesDecide() {
+			continue // it lets nobody new in there, because nobody says their roles
+		}
 		t.Run(name, func(t *testing.T) {
 			id := strings.ReplaceAll(name, " ", "-")
 			address := "First.Last-" + id + "@Example.test"
@@ -245,7 +248,7 @@ func nobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
 	require.NoError(t, err)
 
 	add := func(id, address, role string) string {
-		return rendered("mutation", "createUser", map[string]any{"userId": id, "displayName": "Added", "primaryEmail": address, "role": role})
+		return rendered("mutation", "createUser", n.withARole(t, map[string]any{"userId": id, "displayName": "Added", "primaryEmail": address, "role": role}))
 	}
 	for i, one := range []struct{ whose, address, code string }{
 		{"the owner's", owners, inUse},
@@ -336,7 +339,7 @@ func whoeverIsAddedByHandHasOneAddressOrNone(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", one.written), func(t *testing.T) {
 			for j, over := range []func(*testing.T, string) ruleAnswer{n.admin.overTheStream, n.admin.overHTTP, n.owner.overTheStream, n.owner.overHTTP} {
 				people, id := n.stored(t, personKind), fmt.Sprintf("by-hand-%d-%d", i, j)
-				got := over(t, rendered("mutation", "createUser", map[string]any{"userId": id, "displayName": "Added", "primaryEmail": strings.ReplaceAll(one.written, "%d", fmt.Sprint(j))}))
+				got := over(t, rendered("mutation", "createUser", n.withARole(t, map[string]any{"userId": id, "displayName": "Added", "primaryEmail": strings.ReplaceAll(one.written, "%d", fmt.Sprint(j))})))
 				if one.refused {
 					assert.Regexp(t, `argument validation failed: argument \\?"primaryEmail\\?"`, got.refused, got.route)
 					assert.Equal(t, people, n.stored(t, personKind), "%s: the people", got.route)

@@ -357,6 +357,10 @@ func (v *Verifier) Finish(ctx context.Context, fin FinishInput) (*VerifyResult, 
 				v.auditFailure(ctx, "magic_link_consume", in, "invitation_check_failed")
 				return nil, fmt.Errorf("magiclink: the invitation this link was issued under could not be checked: %w", err)
 			}
+		} else if auth.PlacesDecide() {
+			// Everybody new has a role from the first moment, and an invitation says which.
+			v.auditFailure(ctx, "magic_link_consume", in, "no_invitation")
+			return nil, fmt.Errorf("%w: %w", ErrInvitationNotAcceptable, memqlengine.ErrNobodyLetsThemIn)
 		}
 	}
 

@@ -96,7 +96,7 @@ func (t *wholeTeam) judgeInvited(by TickedPerson, asked []string) ([]TeamRole, *
 		return nil, no
 	}
 	if len(asked) == 0 {
-		return nil, roleRefused("role_missing", "Choose at least one role for whoever you invite.")
+		return nil, roleRefused("role_missing", "Choose at least one role for this person.")
 	}
 	declared := declaredPermissions()
 	brings := map[string]TeamRole{}

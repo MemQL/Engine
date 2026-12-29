@@ -17,8 +17,10 @@ func TestAPersonIsMadeWithTheWordThatIsStored(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	placesDecide(t, e)
 	changePerson(t, e, "stranger", `{place: "manager"}`)
+	firstApp(t)
+	reads := teamRole(t, e, "primary-owner", "Reads", "first/see")
 	create := func(who, person, role string) error {
-		_, err := e.Execute(request(e, signedInOn(t, e, who)), fmt.Sprintf(`mutation createUser(userId: %q, displayName: "N", primaryEmail: "%s@example.test", role: %q)`, person, person, role))
+		_, err := e.Execute(request(e, signedInOn(t, e, who)), fmt.Sprintf(`mutation createUser(userId: %q, displayName: "N", primaryEmail: "%s@example.test", role: %q, roleIds: [%q])`, person, person, role, reads))
 		return err
 	}
 	for _, who := range []string{"primary-owner", "stranger"} {

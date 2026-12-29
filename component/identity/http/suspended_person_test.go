@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/enrolment"
 	"github.com/MemQL/Engine/component/identity/oidc"
@@ -167,6 +168,7 @@ var errAway = errors.New("statement timeout")
 // one is filed where nothing does. When nobody can say this time either, nothing is written for
 // anybody. Somebody who is new comes in or waits, as they would have without that.
 func TestTheDirectoryAsksOnceMoreWhoseAnAddressIs(t *testing.T) {
+	authtest.RolesDecide(t) // where places decide it lets nobody new in
 	const address = "team@acme.test"
 	for name, tc := range map[string]struct {
 		people  []map[string]any

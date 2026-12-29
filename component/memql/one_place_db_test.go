@@ -735,13 +735,15 @@ func TestALiveUpdateReadsNoPlaceForEachEvent(t *testing.T) {
 func TestAnInvitationToAnotherAccountIsOver(t *testing.T) {
 	a := newLettersApp(t)
 	e := a.MemQLEngine
+	reads := teamRole(t, e, "primary-owner", "Reads", "letters/see")
 	for id, c := range map[string]struct {
 		over map[string]any
 		good bool
 	}{
 		"to-self":           {map[string]any{"accountId": "self", "accountRole": nil, "groupIds": []string{"acct-self"}}, false},
 		"to-nothing":        {map[string]any{"accountId": nil, "accountRole": nil, "groupIds": []string{}}, false},
-		"to-self-as-role":   {map[string]any{"accountId": "self", "groupIds": []string{"acct-self"}, "inviterId": userRef("primary-owner")}, true},
+		"to-self-as-role":   {map[string]any{"accountId": "self", "groupIds": []string{"acct-self"}, "inviterId": userRef("primary-owner"), "roleIds": []string{reads}}, true},
+		"without-a-role":    {map[string]any{"accountId": "self", "groupIds": []string{"acct-self"}, "inviterId": userRef("primary-owner")}, false},
 		"to-client":         {map[string]any{"accountRole": nil}, false},
 		"to-clients-group":  {map[string]any{"accountId": nil, "accountRole": nil}, false},
 		"to-a-group":        {map[string]any{"accountId": "self", "accountRole": nil, "groupIds": []string{"acct-self", "team"}}, false},

@@ -302,10 +302,20 @@ func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, ro
 	return done, nil
 }
 
-// saveUnderAuthority runs a save in one transaction under the lock of all authority, and
-// announces what it wrote once that is stored. refused is the answer to whoever saves, as it
-// is, and nothing is stored then. Any other error says to try again.
+// saveUnderAuthority is writeUnderAuthority for a saver, and announces what is stored.
 func (e *MemQLEngine) saveUnderAuthority(caller context.Context, saver string, save func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error)) error {
+	written, err := e.writeUnderAuthority(caller, save)
+	if err != nil {
+		return err
+	}
+	e.announceAccountAccessWrites(caller, saver, written)
+	return nil
+}
+
+// writeUnderAuthority runs a save in one transaction under the lock of all authority. What it
+// wrote is stored then, and for the caller to announce. refused is the answer to whoever saves,
+// as it is, and nothing is stored then. Any other error says to try again.
+func (e *MemQLEngine) writeUnderAuthority(caller context.Context, save func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error)) ([]memorynodes.Node, error) {
 	unavailable := func(err error) error {
 		if caller.Err() != nil {
 			return err
@@ -314,7 +324,7 @@ func (e *MemQLEngine) saveUnderAuthority(caller context.Context, saver string, s
 	}
 	db := e.database()
 	if db == nil {
-		return unavailable(errNoDatabaseForCatalog)
+		return nil, unavailable(errNoDatabaseForCatalog)
 	}
 	ctx, cancel := context.WithTimeout(caller, 15*time.Second)
 	defer cancel()
@@ -331,12 +341,11 @@ func (e *MemQLEngine) saveUnderAuthority(caller context.Context, saver string, s
 	})
 	switch {
 	case refused != nil:
-		return refused
+		return nil, refused
 	case err != nil:
-		return unavailable(err)
+		return nil, unavailable(err)
 	}
-	e.announceAccountAccessWrites(caller, saver, written)
-	return nil
+	return written, nil
 }
 
 // openInvitations is every invitation that can still be accepted, or sent once more, and

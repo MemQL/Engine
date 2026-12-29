@@ -114,7 +114,7 @@ func (p *Page) goOn(ctx context.Context, invited *identity.InvitationRow, source
 		if person, err = p.letIn(ctx, row); err != nil {
 			return err
 		}
-		if person == nil {
+		if person == nil || auth.PlacesDecide() && redeemable(row) { // there nobody is here before it is accepted
 			return refused
 		}
 		if redeemable(row) {
@@ -225,6 +225,9 @@ func (r *Refused) Unwrap() error { return ErrNotRedeemable }
 // over is a refusal as Refused, whichever rule it is of. Anything else is returned as it
 // is: something could not be read or written, which says nothing of the invitation.
 func over(invitationId string, err error) error {
+	if errors.Is(err, memqlengine.ErrInvitationWithoutRole) { // it has lapsed as well
+		return &Refused{Reason: "no_role", InvitationId: invitationId}
+	}
 	for refusal, reason := range map[error]string{
 		ErrNotRedeemable:             "unknown_or_used",
 		errNamesNoAccount:            "names_no_account",

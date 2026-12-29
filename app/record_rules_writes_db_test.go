@@ -501,6 +501,8 @@ func (r *recordRules) argsFor(t *testing.T, fn *memqlengine.Function, id, whose 
 		switch value, held := like.fields[arg.Name]; {
 		case arg.Name == naming:
 			args[arg.Name] = id
+		case arg.Name == "roleIds" && r.byPlace: // nobody is added without a role
+			args[arg.Name] = []any{r.rows[teamRoleKind][0].id}
 		case arg.Name == personField(like.kind), arg.Name == "subject":
 			if whose != "" {
 				args[arg.Name] = whose
