@@ -13,7 +13,8 @@ import (
 
 // endWaysInOthersMade ends each way to sign in as a person that somebody else made for
 // them and that still works: a link that adds a passkey, a badge, a recovery key. They have
-// just taken an owner role over, and whoever holds one of these would be the owner.
+// just taken an owner role over or become the Manager, and whoever holds one of these would
+// be the same. reason says for the log which.
 //
 // The row says who made it. One that does not name the person themselves is taken for
 // somebody else's, the program's own recovery key among them. The sign-in node refuses each
@@ -30,7 +31,7 @@ import (
 //
 // The lock of all authority is held already, and comes before the ones of these rows, as when
 // an address is shown (address_shown.go). Whoever writes a key never waits for it.
-func (w *accountAccessWriter) endWaysInOthersMade(ctx context.Context, user string, person map[string]any, now time.Time) error {
+func (w *accountAccessWriter) endWaysInOthersMade(ctx context.Context, user string, person map[string]any, reason string, now time.Time) error {
 	for _, concept := range []string{conceptIdentityEnrolmentToken, conceptIdentityIdentity} {
 		ways, err := w.waysInOthersMade(ctx, concept, user, now)
 		if err == nil && concept == conceptIdentityIdentity && len(ways) > 0 {
@@ -54,7 +55,7 @@ func (w *accountAccessWriter) endWaysInOthersMade(ctx context.Context, user stri
 				"occurredAt": now.Format(time.RFC3339Nano), "category": way.category, "action": way.action, "outcome": "success",
 				"actorUserId": conceptIdentityUser + ":" + user, "actorEmail": person["primaryEmail"], "actorRole": person["role"],
 				"targetType": "user", "targetId": user, "targetEmail": person["primaryEmail"], "correlationId": w.correlationId,
-				"detail": map[string]any{way.named: concept + ":" + BareShortId(way.id), "madeBy": way.madeBy, "reason": "ownership_accept"},
+				"detail": map[string]any{way.named: concept + ":" + BareShortId(way.id), "madeBy": way.madeBy, "reason": reason},
 			}); err != nil {
 				return fmt.Errorf("ownership: recording the end of a way in: %w", err)
 			}

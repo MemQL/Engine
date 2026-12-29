@@ -239,17 +239,23 @@ func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named
 	if err != nil {
 		return err
 	}
-	if err := w.end(ctx, conceptPersonsRole, rows.roles, owner); err != nil {
+	return w.endRolesAndTicks(ctx, was, rows, auth.PlaceOwner)
+}
+
+// endRolesAndTicks ends every role of somebody and all that is ticked for them, the money too.
+// by is the place of whoever does it.
+func (w *accountAccessWriter) endRolesAndTicks(ctx context.Context, was TickedPerson, rows personsRows, by auth.Place) error {
+	if err := w.end(ctx, conceptPersonsRole, rows.roles, w.actor); err != nil {
 		return err
 	}
-	if err := w.recordRolesOf(ctx, auth.PlaceOwner, RoleEffect{ID: former}, nil, was.Roles); err != nil || len(was.Ticks) == 0 {
+	if err := w.recordRolesOf(ctx, by, RoleEffect{ID: was.ID}, nil, was.Roles); err != nil || len(was.Ticks) == 0 {
 		return err
 	}
-	if err := w.end(ctx, conceptRbacTick, rows.ticks, owner); err != nil {
+	if err := w.end(ctx, conceptRbacTick, rows.ticks, w.actor); err != nil {
 		return err
 	}
-	return w.record(ctx, personPermissionsChanged, "user", former, map[string]any{
-		"userId": former, "given": []string{}, "taken": was.Ticks, "actorPlace": string(auth.PlaceOwner),
+	return w.record(ctx, personPermissionsChanged, "user", was.ID, map[string]any{
+		"userId": was.ID, "given": []string{}, "taken": was.Ticks, "actorPlace": string(by),
 	})
 }
 
@@ -382,8 +388,8 @@ func (s *accountAccessState) ownershipRow() string {
 	return "instance"
 }
 
-// cancelOwnerInvitation cancels the open invitation to an owner role that somebody sent with a
-// passkey, and answers to which of the two roles it was, "" for none. Without a passkey it is
+// cancelOwnerInvitation cancels the open invitation to an owner role, or to be the Manager, that
+// somebody sent with a passkey, and answers to which of them it was, "" for none. Without a passkey it is
 // whichever they sent, and one that names no passkey ends with any of theirs. The caller holds
 // the lock of all authority.
 func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person, passkey string) (scope string, err error) {
@@ -394,7 +400,7 @@ func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person,
 
 // cancelOwnerInvitations is cancelOwnerInvitation for the open ones that it says yes to.
 func (w *accountAccessWriter) cancelOwnerInvitations(ctx context.Context, which func(sent ownerInvitation) bool) (scope string, err error) {
-	for _, row := range []string{"self", "instance"} {
+	for _, row := range []string{"self", "instance", managerOfferRow} {
 		canceled, err := w.cancelOwnerInvitationIn(ctx, row, which)
 		if err != nil {
 			return "", err
@@ -850,10 +856,14 @@ func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAcc
 		}
 	}
 	if c.action == "accept" || c.action == "take_over" {
-		if err := w.endWaysInOthersMade(ctx, w.actor, person, c.now); err != nil {
+		if err := w.endWaysInOthersMade(ctx, w.actor, person, "ownership_accept", c.now); err != nil {
 			return nil, err
 		}
 		if c.former != c.instance {
+			// Whom the former Owner wanted as the Manager is not for the new one to have.
+			if _, err := w.cancelOwnerInvitationIn(ctx, managerOfferRow, func(ownerInvitation) bool { return true }); err != nil {
+				return nil, err
+			}
 			if err := w.endRecoveryKeysOf(ctx, c.former, c.instance, c.now); err != nil {
 				return nil, err
 			}

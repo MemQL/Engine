@@ -164,11 +164,8 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 		if is.Revision != request.Revision {
 			return nil, refusedToLookAgain(), nil
 		}
-		for _, kept := range request.Keep {
-			if !slices.ContainsFunc(is.BroughtIn, func(one LeavingPerson) bool { return one.ID == BareShortId(kept) }) {
-				return nil, roleRefused("removal_not_brought_in", "One of the people to keep was not brought in by this person."), nil
-			}
-			is.Kept = append(is.Kept, BareShortId(kept))
+		if no := is.keeps(request.Keep); no != nil {
+			return nil, no, nil
 		}
 		s, err := loadAccountAccess(ctx, tx, primaryAccountBareId())
 		if err != nil {
@@ -183,24 +180,14 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 		if err := w.takeOffTheTeam(ctx, team, &is, how); err != nil {
 			return nil, nil, err
 		}
-		gone := []string{person.ID}
-		for _, one := range is.BroughtIn {
-			switch {
-			case slices.Contains(is.Kept, one.ID):
-				err = w.keepOnTheTeam(ctx, one.ID)
-			case request.Keep != nil:
-				gone, err = append(gone, one.ID), w.takeOffTheTeam(ctx, team, &Removal{LeavingPerson: one}, personRemoved)
-			default:
-				err = w.staysForNow(ctx, one.ID)
-			}
-			if err != nil {
-				return nil, nil, err
-			}
+		gone, err := w.withoutTheirManager(ctx, team, &is, request.Keep)
+		if err != nil {
+			return nil, nil, err
 		}
 		if err := w.markAccess(ctx); err != nil {
 			return nil, nil, err
 		}
-		if err := e.areOffTheTeam(ctx, gone); err != nil {
+		if err := e.areOffTheTeam(ctx, append(gone, person.ID)); err != nil {
 			return nil, nil, err
 		}
 		done = is
@@ -211,6 +198,36 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 	}
 	done.Revision = ""
 	return done, nil
+}
+
+// keeps puts in whom the Owner keeps, who have to be among those whom the Manager brought in.
+func (r *Removal) keeps(people []string) *RoleRefusal {
+	for _, kept := range people {
+		if !slices.ContainsFunc(r.BroughtIn, func(one LeavingPerson) bool { return one.ID == BareShortId(kept) }) {
+			return roleRefused("removal_not_brought_in", "One of the people to keep was not brought in by this person.")
+		}
+		r.Kept = append(r.Kept, BareShortId(kept))
+	}
+	return nil
+}
+
+// withoutTheirManager does for whom a Manager brought in what keep says (RemovalRequest), and
+// answers who is off the team by that.
+func (w *accountAccessWriter) withoutTheirManager(ctx context.Context, team *wholeTeam, is *Removal, keep []string) (gone []string, err error) {
+	for _, one := range is.BroughtIn {
+		switch {
+		case slices.Contains(is.Kept, one.ID):
+			err = w.keepOnTheTeam(ctx, one.ID)
+		case keep != nil:
+			gone, err = append(gone, one.ID), w.takeOffTheTeam(ctx, team, &Removal{LeavingPerson: one}, personRemoved)
+		default:
+			err = w.staysForNow(ctx, one.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return gone, nil
 }
 
 // refusedRemoval is why somebody may not take this person off the team, or nil. Whoever was
