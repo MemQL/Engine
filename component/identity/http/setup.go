@@ -138,6 +138,9 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, identity.ErrPersonSuspended):
 		s.writeJSONError(w, r, http.StatusConflict, "account_suspended", "The owner's address belongs to somebody who is suspended, so another address claims the instance.")
 		return
+	case errors.Is(err, identity.ErrPersonRemoved):
+		s.writeJSONError(w, r, http.StatusConflict, "person_removed", "The owner's address belongs to somebody who was removed, so another address claims the instance.")
+		return
 	case errors.Is(err, identity.ErrAddressInUse):
 		s.writeJSONError(w, r, http.StatusConflict, "address_in_use", "The owner's address belongs to somebody who has an account already, so another address claims the instance.")
 		return

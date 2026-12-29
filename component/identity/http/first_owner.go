@@ -492,6 +492,8 @@ func (s *Server) firstOwnerRequest(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, identity.ErrPersonSuspended):
 			s.setupEvent("address_suspended")
+		case errors.Is(err, identity.ErrPersonRemoved):
+			s.setupEvent("address_removed")
 		case errors.Is(err, identity.ErrAddressInUse):
 			s.setupEvent("address_in_use")
 		}

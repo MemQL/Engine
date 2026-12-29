@@ -398,6 +398,7 @@ func (a *App) integrationsIdentity() {
 
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
+	go a.removesWhoeverIsDue(context.Background())
 	go a.sweepApprovalLinks(context.Background(), store)
 	if send := magiclink.InvitationLetters(cfg, signIn, invite); send != nil {
 		go a.sendInvitationLetters(context.Background(), store, send)
@@ -466,6 +467,19 @@ func (a *App) sweepApprovalRequests(ctx context.Context, store *identity.Store) 
 			// Also when there was nothing to delete, so that a sweep that runs can be told
 			// from one that does not.
 			a.Logger.Info("identity: approval request sweep", "deleted", deleted, "component", identity.ComponentName)
+		}
+	}
+}
+
+// removesWhoeverIsDue takes everybody off the team whose Manager left and whom the Owner did
+// not keep in time (component/memql, person_removal.go). Every replica runs it: who is due is
+// asked again under the lock of all authority.
+func (a *App) removesWhoeverIsDue(ctx context.Context) {
+	for next := time.Tick(time.Hour); ; <-next {
+		if removed, err := a.engine.RemoveWhoeverIsDue(ctx); err != nil {
+			a.Logger.Warn("identity: whoever was to go is still on the team; it is tried again", "error", err, "component", identity.ComponentName)
+		} else if removed > 0 {
+			a.Logger.Info("identity: people went whose Manager left", "removed", removed, "component", identity.ComponentName)
 		}
 	}
 }

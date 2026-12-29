@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -324,12 +325,13 @@ var answeredByPlace = calledByPlace{
 		// a logic that asks for no right is for whoever writes data
 		"cluster.bootstrapCluster", "cluster.clusterInfraRefresh", "cluster.pruneStaleClusterNodes",
 		"rbac.governanceCanCreatePrincipal", "rbac.governanceCanManagePrincipal",
+		"rbac.peopleKeep",
 	}},
 	{runsIt, []string{
 		"accounts.accountAccess", "common.automationGraph", "common.languageStatus",
 		"identity.cancelUserDeletion", "identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck",
 		"identity.revokeUserSession", "identity.setUserDisplayName",
-		"rbac.effectiveAccessForSubject", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
+		"rbac.effectiveAccessForSubject", "rbac.peopleRemoved", "rbac.permissionsOffered", "rbac.personBringBack", "rbac.personRemove", "rbac.personRemoveCheck", "rbac.personPermissions", "rbac.personPermissionsSet",
 		"rbac.personRolesCheck", "rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{inPerson, []string{"accounts.accountSwitch", "accounts.myAccounts"}},
@@ -345,11 +347,15 @@ var leftByPlace = map[string][]string{
 	"identity.personInvite":            {invitationKind},
 	"identity.revokeUserSession":       {sessionKind},
 	"identity.setUserDisplayName":      {personKind},
+	"rbac.peopleKeep":                  {personKind},
+	"rbac.personBringBack":             {personKind, membershipKind, personsRoleKind, clientAccount, sessionKind},
 	"rbac.personPermissionsSet":        {"v1:rbac:tick"},
-	"rbac.personRolesSet":              {personsRoleKind},
-	"rbac.roleDelete":                  {teamRoleKind, personsRoleKind},
-	"rbac.roleReset":                   {teamRoleKind},
-	"rbac.roleSave":                    {teamRoleKind},
+	"rbac.personRemove": {personKind, membershipKind, personsRoleKind, clientAccount, sessionKind, invitationKind, // and all else by which they come in
+		"v1:identity:identity", "v1:identity:enrolmentToken", "v1:identity:authCode", "v1:identity:connectTicket", "v1:identity:deviceCode", "v1:identity:approvalRequest"},
+	"rbac.personRolesSet": {personsRoleKind},
+	"rbac.roleDelete":     {teamRoleKind, personsRoleKind},
+	"rbac.roleReset":      {teamRoleKind},
+	"rbac.roleSave":       {teamRoleKind},
 }
 
 // aShippedRole is a role that comes with the program, which somebody has changed.
@@ -383,6 +389,20 @@ func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
 	}
 	if strings.HasPrefix(call, "identity.personInvite") && args["roleIds"] == nil { // nobody is invited without a role
 		args["roleIds"] = []any{r.subjects[0].rows[teamRoleKind]}
+	}
+	switch call {
+	case "rbac.personRemove":
+		if is, err := r.app.engine.CheckRemoval(t.Context(), r.owner.user, word("userId")); err == nil {
+			args["revision"] = is.Revision
+		}
+	case "rbac.personBringBack": // about whoever is off the team; anybody else is on it
+		removed, _, err := r.app.engine.PeopleOffTheTeam(t.Context())
+		require.NoError(t, err)
+		args["userId"], args["revision"] = removed[0].ID, removed[0].Revision
+	case "rbac.peopleKeep":
+		_, leaving, err := r.app.engine.PeopleOffTheTeam(t.Context())
+		require.NoError(t, err)
+		args["userIds"] = []any{leaving[0].ID}
 	}
 	if call == "rbac.personRolesSet" {
 		_, revision, err := r.app.engine.PersonsRoles(t.Context(), word("userId"))
@@ -427,6 +447,9 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 	require.NoError(t, err)
 	leaving := r.others[1]
 	r.change(t, leaving.user, map[string]any{"deletionScheduledAt": aTime})
+	gone, goes := r.someone(t, "viewer"), r.someone(t, "viewer")
+	r.change(t, gone.user, map[string]any{"active": false, "removedAt": aTime, "removedPlace": "member"})
+	r.change(t, goes.user, map[string]any{"leavesAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)})
 	r.everybody(func(p *rulePerson) { p.everyRoute(t, "query currentUser()") })
 	r.writesDown(t)
 	r.takeStock(t)

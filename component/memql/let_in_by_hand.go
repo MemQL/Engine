@@ -76,6 +76,8 @@ func (a *addedByHand) store(ctx context.Context, txStore memorynodes.Store, crea
 		switch refusal := team.refusedAddress(stringFromAny(a.person["primaryEmail"])); {
 		case errors.Is(refusal, ErrAddressInUse):
 			return &BuiltinRefusal{Status: 9, Code: CodeAddressInUse, Sentence: "the address belongs to somebody who has an account"}
+		case errors.Is(refusal, ErrPersonRemoved):
+			return refusedAsOfSomebodyRemoved()
 		case refusal != nil:
 			return &BuiltinRefusal{Status: 9, Code: CodeAccountSuspended, Sentence: "the address belongs to somebody who is suspended and can be let in again"}
 		}

@@ -291,3 +291,54 @@ builtin personRolesSet {
   roleIds   []string!  @description("Every role the person is to have. At least one.")
   revision  string!    @description("rolesRevision from personRolesCheck, or from personPermissions.")
 }
+
+// ============================================
+// WHO IS TAKEN OFF THE TEAM, AND WHO COMES BACK
+// ============================================
+
+@description("What personRemove would come to, without doing it. Returns {ok, code, message, about, userId, name, place, suspended, roles: [{roleId, name}], permissions: [{permission, app, says}], signInKeys, sessions, connections, invitations, goesOn: [{app, kind, id, name, says}], broughtIn: [{userId, name, place, suspended, roles, permissions, goesOn}], daysToKeep, daysToBringBack, revision}. The four numbers count what ends for good. goesOn is what works through this person and goes on without them, as their apps say it: look at it before you confirm. broughtIn is whom a Manager brought in. A removal that would be refused answers ok false as personRemove does.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.personRemoveCheck")
+@requiresCapability("read", "principal")
+builtin personRemoveCheck {
+  userId  string!  @description("The v1:identity:user who would go, in either spelling.")
+}
+
+@description("Take somebody off the team. In that moment their sign-ins, connections, tokens, badges and open invitations end for good, with their roles, permissions and place. They can be brought back for daysToBringBack days, and then their data is erased. The Owner removes anybody but themselves, and a Manager members (removal_not_yours, removal_own, removal_owner, removal_manager). Refused are somebody who is not here, was removed already or belongs to a client (removal_unknown_person, removal_done, removal_not_on_team). Whoever was taken out before the day of it was kept is removed once more by the Owner alone, and their days count from then. The log gets person_removed for everybody who goes, and person_kept for whoever stays. Returns what personRemoveCheck returns, without the revision.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.personRemove")
+@requiresCapability("update", "principal")
+builtin personRemove {
+  userId    string!    @description("The v1:identity:user who goes, in either spelling.")
+  keep      []string   @description("Of the people whom a Manager brought in, who stays: they are the Owner's then. The others go with the Manager. Absent: nothing is decided, and they have daysToKeep days for peopleKeep.")
+  revision  string!    @description("From personRemoveCheck.")
+}
+
+@description("Keep people on the team whose Manager is gone, before the day on which they go. They are the Owner's then. For the Owner alone (keep_not_yours). Refused where somebody of them is not about to go (keep_not_leaving) or nobody is named (keep_nobody). The log gets person_kept. Returns {ok, code, message, about}.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.peopleKeep")
+@requiresCapability("update", "principal")
+builtin peopleKeep {
+  userIds  []string!  @description("Who stays, each in either spelling.")
+}
+
+@description("Who was taken off the team and can be brought back, for the Owner and Managers: {ok, people: [{userId, name, address, place, left, removedAt, removedBy, erasedAt, roles: [{roleId, name}], permissions: [{permission, app, says}], revision}], leaving: [{userId, name, leavesAt, broughtInBy}]}, the last removed first. place, roles and permissions are of then; roles are those that there still are. They give nothing: a page can put the roles in for personBringBack, and the permissions are given again one by one, money by the Owner alone. left says that they went by themselves. erasedAt is the day on which their data is erased. It and removedAt are empty for whoever was taken out before the day was kept; nothing of theirs is erased. leaving are people whose Manager is gone, with the day on which they go unless the Owner keeps them (peopleKeep).")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.peopleRemoved")
+@requiresCapability("read", "principal")
+builtin peopleRemoved { }
+
+@description("Bring somebody back who was taken off the team: as who they were, as a member, with exactly the roles that are named here. Nothing that let them in before works again: they sign in with a letter to their address, as the first time, and are counted as brought in by the caller. Refused are an empty list of roles (role_missing), a role that is not there (role_unknown) or gives what a Manager does not have (role_not_yours_to_give), and somebody who is not here, was not removed, or whose data is erased (return_unknown_person, return_not_removed, return_erased). The log gets person_brought_back and person_roles_changed. Returns {ok, code, message, about, userId, name, roles}.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.personBringBack")
+@requiresCapability("update", "principal")
+builtin personBringBack {
+  userId    string!    @description("The v1:identity:user who comes back, in either spelling.")
+  roleIds   []string!  @description("Every role the person is to have. At least one.")
+  revision  string!    @description("From peopleRemoved.")
+}

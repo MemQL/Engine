@@ -257,6 +257,47 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
+			Name:        "personRemoveCheck",
+			Description: "What taking a person off the team would end, what goes on without them, and whom they brought in. It changes nothing.",
+			Handler:     i.handlePersonRemoveCheck,
+			ArgsSchema: map[string]string{
+				"userId": "string (required) - the person's id, in either spelling",
+			},
+		},
+		{
+			Name:        "personRemove",
+			Description: "Take a person off the team. All their access ends at once and for good.",
+			Handler:     i.handlePersonRemove,
+			ArgsSchema: map[string]string{
+				"userId":   "string (required) - the person's id, in either spelling",
+				"keep":     "array - of the people whom a Manager brought in, those who stay. Absent: they have seven days",
+				"revision": "string (required) - from personRemoveCheck",
+			},
+		},
+		{
+			Name:        "peopleKeep",
+			Description: "Keep people on the team whose Manager is gone.",
+			Handler:     i.handlePeopleKeep,
+			ArgsSchema: map[string]string{
+				"userIds": "array (required) - who stays",
+			},
+		},
+		{
+			Name:        "peopleRemoved",
+			Description: "Who was taken off the team and can be brought back, and who is about to go.",
+			Handler:     i.handlePeopleRemoved,
+		},
+		{
+			Name:        "personBringBack",
+			Description: "Bring somebody back who was taken off the team, as a member with these roles.",
+			Handler:     i.handlePersonBringBack,
+			ArgsSchema: map[string]string{
+				"userId":   "string (required) - the person's id, in either spelling",
+				"roleIds":  "array (required) - every role they are to have",
+				"revision": "string (required) - from peopleRemoved",
+			},
+		},
+		{
 			Name:        "canCreatePrincipal",
 			Description: "The create != edit split: may an actor at actorRank create a principal at newRank? Returns {allowed: bool}.",
 			Handler:     i.handleCanCreatePrincipal,

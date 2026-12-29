@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -164,6 +165,10 @@ type UserRow struct {
 	// SuspendedAt is when an administrator suspended the person, "" for
 	// somebody who is not suspended.
 	SuspendedAt string
+
+	// RemovedAt is when the person was taken off the team, "" for whoever was not. They can
+	// be brought back until their data is erased (component/memql, person_return.go).
+	RemovedAt string
 
 	// SharedMailbox is the "several people read this address" hint
 	// (memql#4304). Drives copy, gates nothing.
@@ -823,6 +828,11 @@ func (s *Store) LookupUserByEmail(ctx context.Context, email string) (*UserRow, 
 // answered as for any address.
 var ErrPersonSuspended = memqlengine.ErrPersonSuspended
 
+// ErrPersonRemoved refuses to make somebody new for the address of somebody who was taken off
+// the team. They come back as who they are when the Owner or a Manager brings them back. Its
+// sentence is for the readers of ErrPersonSuspended's.
+var ErrPersonRemoved = memqlengine.ErrPersonRemoved
+
 // ErrAddressInUse refuses to make somebody new for the address of somebody who
 // is active. Whoever signs in is found by the address as it is written
 // (LookupUserByEmail), and it is kept in small letters for whoever a letter or
@@ -872,7 +882,7 @@ func (s *Store) UsersByEmailIncludingInactive(ctx context.Context, email string)
 }
 
 // HolderOfAddress returns the person whose address this is, or nil when somebody
-// new may have it: whoever is active, and else whoever is suspended.
+// new may have it: whoever is active, else whoever is suspended, and else whoever was removed.
 // CreateUserOnFirstLogin asks it for everybody it makes. Whatever writes,
 // reserves or spends something before it makes somebody asks it first, so that a
 // refusal leaves nothing behind. For a person whom a client writes, the engine
@@ -888,16 +898,18 @@ func (s *Store) HolderOfAddress(ctx context.Context, email string) (*UserRow, er
 // HolderAmong is HolderOfAddress for people who all have the address. An account
 // that is closed has none.
 func HolderAmong(people []*UserRow) *UserRow {
-	var suspended *UserRow
+	var suspended, removed *UserRow
 	for _, user := range people {
 		switch {
 		case user.Active:
 			return user
 		case user.SuspendedAt != "":
 			suspended = user
+		case user.RemovedAt != "":
+			removed = user
 		}
 	}
-	return suspended
+	return cmp.Or(suspended, removed)
 }
 
 // AddressRefusal is why nobody new is made for this person's address, and the
@@ -905,6 +917,9 @@ func HolderAmong(people []*UserRow) *UserRow {
 func (u *UserRow) AddressRefusal() (code string, refusal error) {
 	if u.Active {
 		return memqlengine.CodeAddressInUse, ErrAddressInUse
+	}
+	if u.SuspendedAt == "" && u.RemovedAt != "" {
+		return memqlengine.CodePersonRemoved, ErrPersonRemoved
 	}
 	return memqlengine.CodeAccountSuspended, ErrPersonSuspended
 }
@@ -974,6 +989,7 @@ func userRowFromNode(node *memqlv1.MemoryNode) *UserRow {
 		SignInPolicy:    g.str("signInPolicy"),
 		CreatedAt:       g.time("createdAt"),
 		SuspendedAt:     g.str("suspendedAt"),
+		RemovedAt:       g.str("removedAt"),
 		LetInBy:         g.str("letInBy"),
 		AddressShownAt:  g.time("addressShownAt"),
 		Stands:          auth.StoredRole(node.GetPayload().AsMap()),

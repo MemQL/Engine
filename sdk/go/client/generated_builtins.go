@@ -696,6 +696,42 @@ func MyPermissionsBuild(args MyPermissionsArgs) string {
 	return "builtin myPermissions()"
 }
 
+// PeopleKeep -- Keep people on the team whose Manager is gone, before the day on which they go. They are the Owner's then. For the Owner alone (keep_not_yours). Refused where somebody of them is not about to go (keep_not_leaving) or nobody is named (keep_nobody). The log gets person_kept. Returns {ok, code, message, about}.
+type PeopleKeepArgs struct {
+	// Who stays, each in either spelling.
+	UserIds []string
+}
+
+// PeopleKeep calls the engine builtin peopleKeep.
+func (qc *QueryClient) PeopleKeep(ctx context.Context, args PeopleKeepArgs) (*Result, error) {
+	call := PeopleKeepBuild(args)
+	return qc.executeNamed(ctx, "peopleKeep", call)
+}
+
+func PeopleKeepBuild(args PeopleKeepArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin peopleKeep(")
+	b.WriteString("userIds: ")
+	b.WriteString(renderMemQLValue(args.UserIds))
+	b.WriteString(")")
+	return b.String()
+}
+
+// PeopleRemoved -- Who was taken off the team and can be brought back, for the Owner and Managers: {ok, people: [{userId, name, address, place, left, removedAt, removedBy, erasedAt, roles: [{roleId, name}], permissions: [{permission, app, says}], revision}], leaving: [{userId, name, leavesAt, broughtInBy}]}, the last removed first. place, roles and permissions are of then; roles are those that there still are. They give nothing: a page can put the roles in for personBringBack, and the permissions are given again one by one, money by the Owner alone. left says that they went by themselves. erasedAt is the day on which their data is erased. It and removedAt are empty for whoever was taken out before the day was kept; nothing of theirs is erased. leaving are people whose Manager is gone, with the day on which they go unless the Owner keeps them (peopleKeep).
+type PeopleRemovedArgs struct {
+}
+
+// PeopleRemoved calls the engine builtin peopleRemoved.
+func (qc *QueryClient) PeopleRemoved(ctx context.Context, args PeopleRemovedArgs) (*Result, error) {
+	call := PeopleRemovedBuild(args)
+	return qc.executeNamed(ctx, "peopleRemoved", call)
+}
+
+func PeopleRemovedBuild(args PeopleRemovedArgs) string {
+	_ = args
+	return "builtin peopleRemoved()"
+}
+
 // PermissionsOffered -- Every app and its permissions, for the Owner and Managers: {ok, mayChange, message, apps} as personPermissions has them, without ticked and held. `for` is team, everybody, ownerAndManager or owner; only the team's are given one by one. `mayGive` is whether the caller may give it, to the person named or to a member in general.
 type PermissionsOfferedArgs struct {
 	// The v1:identity:user that the caller wants to give one to, in either spelling. Absent: a member in general.
@@ -715,6 +751,41 @@ func PermissionsOfferedBuild(args PermissionsOfferedArgs) string {
 		b.WriteString("userId: ")
 		b.WriteString(quoteMemQL(args.UserId))
 	}
+	b.WriteString(")")
+	return b.String()
+}
+
+// PersonBringBack -- Bring somebody back who was taken off the team: as who they were, as a member, with exactly the roles that are named here. Nothing that let them in before works again: they sign in with a letter to their address, as the first time, and are counted as brought in by the caller. Refused are an empty list of roles (role_missing), a role that is not there (role_unknown) or gives what a Manager does not have (role_not_yours_to_give), and somebody who is not here, was not removed, or whose data is erased (return_unknown_person, return_not_removed, return_erased). The log gets person_brought_back and person_roles_changed. Returns {ok, code, message, about, userId, name, roles}.
+type PersonBringBackArgs struct {
+	// The v1:identity:user who comes back, in either spelling.
+	UserId string
+	// Every role the person is to have. At least one.
+	RoleIds []string
+	// From peopleRemoved.
+	Revision string
+}
+
+// PersonBringBack calls the engine builtin personBringBack.
+func (qc *QueryClient) PersonBringBack(ctx context.Context, args PersonBringBackArgs) (*Result, error) {
+	call := PersonBringBackBuild(args)
+	return qc.executeNamed(ctx, "personBringBack", call)
+}
+
+func PersonBringBackBuild(args PersonBringBackArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personBringBack(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	if b.Len() > 24 {
+		b.WriteString(", ")
+	}
+	b.WriteString("roleIds: ")
+	b.WriteString(renderMemQLValue(args.RoleIds))
+	if b.Len() > 24 {
+		b.WriteString(", ")
+	}
+	b.WriteString("revision: ")
+	b.WriteString(quoteMemQL(args.Revision))
 	b.WriteString(")")
 	return b.String()
 }
@@ -764,6 +835,64 @@ func PersonPermissionsSetBuild(args PersonPermissionsSetArgs) string {
 	}
 	b.WriteString("permissions: ")
 	b.WriteString(renderMemQLValue(args.Permissions))
+	b.WriteString(")")
+	return b.String()
+}
+
+// PersonRemove -- Take somebody off the team. In that moment their sign-ins, connections, tokens, badges and open invitations end for good, with their roles, permissions and place. They can be brought back for daysToBringBack days, and then their data is erased. The Owner removes anybody but themselves, and a Manager members (removal_not_yours, removal_own, removal_owner, removal_manager). Refused are somebody who is not here, was removed already or belongs to a client (removal_unknown_person, removal_done, removal_not_on_team). Whoever was taken out before the day of it was kept is removed once more by the Owner alone, and their days count from then. The log gets person_removed for everybody who goes, and person_kept for whoever stays. Returns what personRemoveCheck returns, without the revision.
+type PersonRemoveArgs struct {
+	// The v1:identity:user who goes, in either spelling.
+	UserId string
+	// Of the people whom a Manager brought in, who stays: they are the Owner's then. The others go with the Manager. Absent: nothing is decided, and they have daysToKeep days for peopleKeep.
+	Keep []string
+	// From personRemoveCheck.
+	Revision string
+}
+
+// PersonRemove calls the engine builtin personRemove.
+func (qc *QueryClient) PersonRemove(ctx context.Context, args PersonRemoveArgs) (*Result, error) {
+	call := PersonRemoveBuild(args)
+	return qc.executeNamed(ctx, "personRemove", call)
+}
+
+func PersonRemoveBuild(args PersonRemoveArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personRemove(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	if args.Keep != nil {
+		if b.Len() > 21 {
+			b.WriteString(", ")
+		}
+		b.WriteString("keep: ")
+		b.WriteString(renderMemQLValue(args.Keep))
+	}
+	if b.Len() > 21 {
+		b.WriteString(", ")
+	}
+	b.WriteString("revision: ")
+	b.WriteString(quoteMemQL(args.Revision))
+	b.WriteString(")")
+	return b.String()
+}
+
+// PersonRemoveCheck -- What personRemove would come to, without doing it. Returns {ok, code, message, about, userId, name, place, suspended, roles: [{roleId, name}], permissions: [{permission, app, says}], signInKeys, sessions, connections, invitations, goesOn: [{app, kind, id, name, says}], broughtIn: [{userId, name, place, suspended, roles, permissions, goesOn}], daysToKeep, daysToBringBack, revision}. The four numbers count what ends for good. goesOn is what works through this person and goes on without them, as their apps say it: look at it before you confirm. broughtIn is whom a Manager brought in. A removal that would be refused answers ok false as personRemove does.
+type PersonRemoveCheckArgs struct {
+	// The v1:identity:user who would go, in either spelling.
+	UserId string
+}
+
+// PersonRemoveCheck calls the engine builtin personRemoveCheck.
+func (qc *QueryClient) PersonRemoveCheck(ctx context.Context, args PersonRemoveCheckArgs) (*Result, error) {
+	call := PersonRemoveCheckBuild(args)
+	return qc.executeNamed(ctx, "personRemoveCheck", call)
+}
+
+func PersonRemoveCheckBuild(args PersonRemoveCheckArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personRemoveCheck(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
 	b.WriteString(")")
 	return b.String()
 }

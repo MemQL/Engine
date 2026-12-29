@@ -31,6 +31,8 @@ var everyWayIn = map[string]string{
 	"component/memql/account_placement.go: appendRow(wctx, conceptIdentityUser, userID, p":            "somebody without an account is put into one",
 	"component/memql/address_shown.go: appendRow(ctx, conceptIdentityUser, userID, person":            "their address is shown to be theirs",
 	"component/memql/ownership.go: appendRow(ctx, conceptIdentityUser, x.uid, u":                      "a handover: the Owner, and whoever was",
+	"component/memql/person_removal.go: appendRow(ctx, conceptIdentityUser, person, p":                "somebody is removed or leaves, or is kept",
+	"component/memql/person_return.go: appendRow(ctx, conceptIdentityUser, person.ID, p":              "somebody is brought back: a member, with the roles that are named then",
 	"component/memql/recovery_key_use.go: appendRow(ctx, conceptIdentityUser, key.person, key.theirs": "a recovery key is used",
 
 	// who asks for it

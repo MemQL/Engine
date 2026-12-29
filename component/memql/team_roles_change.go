@@ -304,7 +304,15 @@ func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, ro
 
 // saveUnderAuthority is writeUnderAuthority for a saver, and announces what is stored.
 func (e *MemQLEngine) saveUnderAuthority(caller context.Context, saver string, save func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error)) error {
-	written, err := e.writeUnderAuthority(caller, save)
+	return e.saveAbout(caller, saver, nil, save)
+}
+
+// saveAbout is saveUnderAuthority for a save that ends the access of these people, by their
+// bare ids. It holds their rows from before the lock on. What lets one of them in is stored only
+// while their row is as it was (component/identity, Store.AsRead), so it is either there for the
+// save to end, or is not stored after it.
+func (e *MemQLEngine) saveAbout(caller context.Context, saver string, people []string, save func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error)) error {
+	written, err := e.writeHolding(caller, people, save)
 	if err != nil {
 		return err
 	}
@@ -316,6 +324,11 @@ func (e *MemQLEngine) saveUnderAuthority(caller context.Context, saver string, s
 // wrote is stored then, and for the caller to announce. refused is the answer to whoever saves,
 // as it is, and nothing is stored then. Any other error says to try again.
 func (e *MemQLEngine) writeUnderAuthority(caller context.Context, save func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error)) ([]memorynodes.Node, error) {
+	return e.writeHolding(caller, nil, save)
+}
+
+// writeHolding is writeUnderAuthority for a save about these people (saveAbout).
+func (e *MemQLEngine) writeHolding(caller context.Context, people []string, save func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error)) ([]memorynodes.Node, error) {
 	unavailable := func(err error) error {
 		if caller.Err() != nil {
 			return err
@@ -331,6 +344,16 @@ func (e *MemQLEngine) writeUnderAuthority(caller context.Context, save func(ctx 
 	var written []memorynodes.Node
 	var refused error
 	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) (err error) {
+		if len(people) > 0 {
+			rows := make([]string, len(people))
+			for i, person := range people {
+				rows[i] = conceptIdentityUser + ":" + person
+			}
+			slices.Sort(rows)
+			if err := lockVersionsOfRows(ctx, tx, rows); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}

@@ -102,6 +102,11 @@ func TestAnAddressIsOnePersons(t *testing.T) {
 	require.False(t, isMade(somebody))
 	store.Engine = engine
 
+	// So is the address of whoever was taken off the team, until their data is erased.
+	change(map[string]any{"suspendedAt": "", "removedAt": time.Now().UTC().Format(time.RFC3339Nano)})
+	isTheirs(identity.ErrPersonRemoved, "person_removed")
+	change(map[string]any{"removedAt": ""})
+
 	// Whoever is inactive and was never suspended has no suspension that anybody could
 	// lift, so they keep nobody out. Somebody active has the address then, whoever had it
 	// before.

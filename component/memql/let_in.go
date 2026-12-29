@@ -40,6 +40,10 @@ var ErrInvitationWithoutRole = fmt.Errorf("%w: it brings no role that is still h
 // ErrPersonSuspended is the answer to somebody new whose address somebody suspended has.
 var ErrPersonSuspended = errors.New("identity: the account with this address is suspended, and an administrator can let its person in again")
 
+// ErrPersonRemoved is the answer to somebody new whose address somebody has who was taken off
+// the team and whose data is not erased yet.
+var ErrPersonRemoved = errors.New("identity: the address is of somebody who was removed, and who can be brought back")
+
 // ErrAddressInUse is the answer to somebody new whose address somebody has.
 var ErrAddressInUse = errors.New("identity: there is an account with this address already, and an administrator can help its person sign in")
 
@@ -125,8 +129,11 @@ func addressTaken(people []memorynodes.MemoryNode, address string) error {
 		if person["active"] == true {
 			return ErrAddressInUse
 		}
-		if stringFromAny(person["suspendedAt"]) != "" {
+		switch {
+		case stringFromAny(person["suspendedAt"]) != "":
 			refusal = ErrPersonSuspended
+		case stringFromAny(person["removedAt"]) != "" && refusal == nil:
+			refusal = ErrPersonRemoved
 		}
 	}
 	return refusal

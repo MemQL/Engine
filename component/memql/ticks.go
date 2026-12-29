@@ -44,6 +44,8 @@ type personsRows struct {
 	user  memorynodes.MemoryNode
 	ticks []memorynodes.MemoryNode
 	roles []memorynodes.MemoryNode // that they have them
+
+	belongs auth.Belonging // what their memberships say
 }
 
 // PersonsTicks reads somebody's place, ticks and roles, by either spelling of their id, and not from

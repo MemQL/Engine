@@ -237,6 +237,7 @@ func over(invitationId string, err error) error {
 		identity.ErrInvitationLapsed: "lapsed",
 		identity.ErrAddressInUse:     memqlengine.CodeAddressInUse,
 		identity.ErrPersonSuspended:  memqlengine.CodeAccountSuspended,
+		identity.ErrPersonRemoved:    memqlengine.CodePersonRemoved,
 	} {
 		if errors.Is(err, refusal) {
 			return &Refused{Reason: reason, InvitationId: invitationId}

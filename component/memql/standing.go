@@ -111,8 +111,8 @@ func personIn(person string, rows []memorynodes.MemoryNode, roles map[string]Tea
 			of.user, is.Known = row, true
 			is.Name, _ = payload["displayName"].(string)
 			is.Suspended = payload["suspendedAt"] != nil && payload["suspendedAt"] != ""
-			belongs := belongings(rows)[bareSpelling(row.ID)]
-			is.Place, place = auth.PlaceInAnyState(payload, belongs), auth.PlaceIn(payload, belongs)
+			of.belongs = belongings(rows)[bareSpelling(row.ID)]
+			is.Place, place = auth.PlaceInAnyState(payload, of.belongs), auth.PlaceIn(payload, of.belongs)
 		case conceptRbacTick:
 			of.ticks = append(of.ticks, row)
 			if permission, _ := payload["permission"].(string); payload["active"] == true && permission != "" {

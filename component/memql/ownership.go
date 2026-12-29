@@ -387,8 +387,15 @@ func (s *accountAccessState) ownershipRow() string {
 // whichever they sent, and one that names no passkey ends with any of theirs. The caller holds
 // the lock of all authority.
 func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person, passkey string) (scope string, err error) {
+	return w.cancelOwnerInvitations(ctx, func(sent ownerInvitation) bool {
+		return sent.Issuer == person && (passkey == "" || sent.Passkey == "" || sent.Passkey == passkey)
+	})
+}
+
+// cancelOwnerInvitations is cancelOwnerInvitation for the open ones that it says yes to.
+func (w *accountAccessWriter) cancelOwnerInvitations(ctx context.Context, which func(sent ownerInvitation) bool) (scope string, err error) {
 	for _, row := range []string{"self", "instance"} {
-		canceled, err := w.cancelOwnerInvitationIn(ctx, row, person, passkey)
+		canceled, err := w.cancelOwnerInvitationIn(ctx, row, which)
 		if err != nil {
 			return "", err
 		}
@@ -399,7 +406,7 @@ func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person,
 	return scope, nil
 }
 
-func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row, person, passkey string) (scope string, err error) {
+func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row string, which func(sent ownerInvitation) bool) (scope string, err error) {
 	var stored []byte
 	var state ownerSettings
 	err = w.tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=? FOR UPDATE", row).Scan(&stored)
@@ -410,8 +417,7 @@ func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row, 
 		err = json.Unmarshal(stored, &state)
 	}
 	sent := state.Pending
-	if err != nil || sent.Scope == "" || sent.Issuer != person || !time.Now().Before(sent.Expires) ||
-		passkey != "" && sent.Passkey != "" && sent.Passkey != passkey {
+	if err != nil || sent.Scope == "" || !time.Now().Before(sent.Expires) || !which(sent) {
 		return "", err
 	}
 	state.Pending, state.Revision = ownerInvitation{}, id.NewShortId()
