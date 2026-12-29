@@ -2,7 +2,7 @@
 
 For a fresh hosted installation, set `MEMQL_IDENTITY_FIRST_OWNER=invitation`
 on every Identity and Sites replica. Keep that selection consistent across
-restarts. An installation that already has its owner separates the roles
+restarts. An installation that already has its owner opens its ownership page
 [first](#an-installation-that-already-has-its-owner). A completed enrollment,
 an existing owner or contradictory setup history blocks a new invitation.
 
@@ -59,7 +59,34 @@ two replicas, competing browsers, failed delivery, replay, expiry,
 revocation and interruption. The default and local setup paths remain
 separate.
 
+## One Owner
+
+An instance has one Owner, who has everything in it. Whoever sets it up is the
+Owner until they hand it on at the ownership page, all of it at once. They
+confirm with their passkey, and whoever takes over opens the link of a letter
+and accepts with theirs. Until that moment nothing changes, and a link that is
+canceled or expired gives nothing.
+
+`MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL`, set on every Identity replica before
+the first claim, names whom the page proposes. That is all it does: the Owner
+can invite another address, and the installer's own may be the one it names.
+
+Whoever hands the instance on becomes a member with nothing ticked, and their
+recovery keys end. What the store keeps for an instance where roles decide goes
+over in the same write: the primary account names the new Owner, and so does
+each client account that named the one before them or a second owner. An
+instance may have a second owner in its store. They are a member like everybody
+else, or a Manager, and the page says nothing of them.
+
+An invitation gives what it said when it was sent. So one that is open while
+`MEMQL_PLACES` changes ends, and the Owner sends another.
+
+What follows about passkeys, letters, answers and ways in holds here too.
+
 ## Independent ownership
+
+This is how it is with `MEMQL_PLACES=off`, where one person can own the instance
+and another one its organization.
 
 A fresh invitation setup with the ownership migration starts with one
 Instance Owner, who can do everything in the primary organization too, before
@@ -258,7 +285,7 @@ has `recovery_key_asked`, `recovery_key_called_off` and `recovery_key_used`, and
 An installation claimed before owner invitations has one owner of both the
 instance and its organization. The ownership page hands on one role at a time
 and is the only way to hand on either, so nobody takes over from that owner
-before the two are separate. Separate them once, in this order:
+before the page is open. Open it once, in this order:
 
 1. Run this version on every node, with `MEMQL_IDENTITY_FIRST_OWNER` still
    unset. Earlier versions refuse to change an organization with separate
@@ -269,14 +296,18 @@ before the two are separate. Separate them once, in this order:
    `MEMQL_IDENTITY_FIRST_OWNER=invitation` on Identity. Set it on Sites once
    Identity is ready.
 
-The command records which address the claim belongs to and gives its one
-owner both roles, together or not at all, with an audit event that names
-the installer. It needs exactly one active owner of both, a completed claim
+The command records which address the claim belongs to and opens the page,
+together or not at all, with an audit event that names the installer. Who owns
+what stays as it is. It needs exactly one active owner of both, a completed claim
 and settings that can take invitations. It exits 0 when done, 1 when refused
 and 2 for a wrong command line. A refusal changes nothing. After a lost
-connection, run it again: it says when the roles are already separate. No
+connection, run it again: it says when the page is already open. No
 request reaches it. Other nodes follow within a minute.
 
+With `MEMQL_PLACES=off` the command gives the one owner both roles, separately.
+Give it the setting that the nodes have. An instance that was set up, or whose
+page was opened, where places decide needs the command again with that setting,
+before anybody hands one role on.
 Whoever opened the organization by their instance role keeps that role in it,
 recorded as the owner's approval. Everybody else in it has the role there that
 their instance role names, and a Viewer's if theirs is one that was made on the
@@ -289,16 +320,17 @@ With the setting on before the command, or beside bootstrap owner fields,
 Identity does not start and says what to do. The replicas already running
 keep serving.
 
-`owner-roles undo` makes the two roles one again, which an earlier version
-needs:
+`owner-roles undo` closes the page, and makes two roles that are separate one
+again, which an earlier version needs. A page that was opened where places
+decide is closed there too:
 
 1. Unset the setting on Sites, then on Identity, and wait for every replica.
    An undone claim with the setting on would shut everybody out. In the same
    change put the bootstrap owner fields back or remove all five settings of
    the claim mailbox: Identity does not start with the mailbox alone.
-2. Run `owner-roles undo` as above. It needs one person in both roles, no
-   open invitation to one, and nobody who is an Admin or Developer of the
-   organization but not of the instance. With the two roles one, everybody is
+2. Run `owner-roles undo` as above. It needs that no invitation is open. For
+   separate roles it needs one person in both as well, and nobody who is an
+   Admin or Developer of the organization but not of the instance. With the two roles one, everybody is
    in the organization what their instance role is, so theirs would end.
 
-After a handover the way back is closed until one person has both roles.
+After a handover of one role the way back is closed until one person has both.

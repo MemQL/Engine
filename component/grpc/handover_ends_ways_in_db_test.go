@@ -34,7 +34,7 @@ const (
 // howRefused is the code that each way in is refused with once it is ended.
 var howRefused = map[string]string{aLink: "enrolment_revoked", aBadge: "badge_revoked", aKey: "recovery_deactivated"}
 
-// handedOver is an instance whose two owner roles are separate, both with a-owner, and
+// handedOver is an instance that a-owner owns, by both owner roles where those decide, and
 // whose sign-in node answers at its routes.
 type handedOver struct {
 	*doors
@@ -47,8 +47,10 @@ func newHandedOver(t *testing.T) *handedOver {
 	h.placedPeople.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	h.place(t, "another-owner", "owner", false) // the instance has one owner
 	require.NoError(t, h.engine.StartOwnership(context.Background(), "a-owner", ""))
-	_, err := h.engine.Ownership(context.Background(), memqlengine.OwnershipRequest{Actor: "a-owner", Action: "claim"})
-	require.NoError(t, err)
+	if !auth.PlacesDecide() { // where they do, a-owner has everything already
+		_, err := h.engine.Ownership(context.Background(), memqlengine.OwnershipRequest{Actor: "a-owner", Action: "claim"})
+		require.NoError(t, err)
+	}
 	h.terminal = h.waysIn(t, "another-user")[ownSessionWay].token
 	return h
 }

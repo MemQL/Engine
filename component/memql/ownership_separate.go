@@ -99,11 +99,7 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		if err := w.keepRoles(ctx, owner, roles); err != nil {
 			return err
 		}
-		if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
-			"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": action,
-			"targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
-			"detail": map[string]any{"actor": w.by, "instance": owner, "organization": owner},
-		}); err != nil {
+		if err := w.recordInstaller(ctx, action, owner); err != nil {
 			return err
 		}
 		written = w.written
@@ -113,6 +109,15 @@ func (e *MemQLEngine) installOwnership(ctx context.Context, action string, recor
 		e.announceAccountAccessWrites(ctx, "", written)
 	}
 	return err
+}
+
+// recordInstaller writes the entry of what the installer did into the log.
+func (w *accountAccessWriter) recordInstaller(ctx context.Context, action, owner string) error {
+	return w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
+		"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": action,
+		"targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
+		"detail": map[string]any{"actor": w.by, "instance": owner, "organization": owner},
+	})
 }
 
 // keepRoles gives back the roles people held in the organization by their
@@ -148,4 +153,87 @@ func (s *accountAccessState) managesWithoutInstanceRole() bool {
 		}
 	}
 	return false
+}
+
+// OpenOwnershipPage opens the ownership page of an instance that was claimed without one, where
+// places decide. It has one Owner already, so nothing changes about who owns what. record is
+// as in SeparateOwnership.
+func (e *MemQLEngine) OpenOwnershipPage(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
+	return e.installOwnershipPage(ctx, "ownership_open", record)
+}
+
+// CloseOwnershipPage takes that back. Where the two owner roles are still apart in the store it
+// makes them one again (UndoSeparateOwnership).
+func (e *MemQLEngine) CloseOwnershipPage(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
+	err := e.installOwnershipPage(ctx, "ownership_close", record)
+	if errors.Is(err, errRolesApart) {
+		return e.UndoSeparateOwnership(ctx, record)
+	}
+	return err
+}
+
+var errRolesApart = errors.New("the two owner roles are separate")
+
+func (e *MemQLEngine) installOwnershipPage(ctx context.Context, action string, record func(context.Context, *sql.Tx) error) error {
+	open := action == "ownership_open"
+	var written []memorynodes.Node
+	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		s, err := loadAccountAccess(ctx, tx, "self")
+		if err != nil {
+			return err
+		}
+		if !open && s.rolesAreApart() {
+			return errRolesApart
+		}
+		owner := s.instanceOwner()
+		if owner == "" {
+			return errors.New("there has to be exactly one active Owner")
+		}
+		var raw []byte
+		err = tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=? FOR UPDATE", s.ownershipRow()).Scan(&raw)
+		isOpen := err == nil
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if open {
+			if isOpen {
+				return errors.New("the ownership page is already open")
+			}
+			state, err := json.Marshal(ownerSettings{Revision: id.NewShortId()})
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES (?,?::jsonb)", s.ownershipRow(), string(state)); err != nil {
+				return err
+			}
+		} else {
+			if !isOpen {
+				return errors.New("the ownership page is not open")
+			}
+			var state ownerSettings
+			if err := json.Unmarshal(raw, &state); err != nil {
+				return err
+			}
+			if state.Pending.Scope != "" && time.Now().Before(state.Pending.Expires) {
+				return errors.New("an owner invitation is open: cancel it first")
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM identity_ownership WHERE account_id=?", s.ownershipRow()); err != nil {
+				return err
+			}
+		}
+		ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{}, "ownership")
+		w.by = "installer"
+		if err := w.recordInstaller(ctx, action, owner); err != nil {
+			return err
+		}
+		written = w.written
+		return record(ctx, tx.Tx)
+	})
+	if err == nil {
+		e.announceAccountAccessWrites(ctx, "", written)
+	}
+	return err
 }

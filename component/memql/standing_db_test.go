@@ -419,8 +419,6 @@ func TestAHandOverLeavesAMemberAndAnOwner(t *testing.T) {
 	changePerson(t, e, "recipient", `{place: "manager"}`)
 	changePerson(t, e, "operator", `{place: "manager"}`)
 	placesDecide(t, e)
-	_, err := e.Ownership(context.Background(), OwnershipRequest{Actor: "operator", Action: "claim"})
-	require.NoError(t, err)
 	handOn(t, e, "instance", "operator", "recipient")
 	for person, want := range map[string]struct {
 		role  string

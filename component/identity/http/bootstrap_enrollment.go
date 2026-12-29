@@ -250,7 +250,7 @@ func (s *Server) finishBootstrapLocked(ctx context.Context, row *identity.Bootst
 	initialized := false
 	if s.FirstOwner != nil && s.FirstOwner.Ownership != nil && row.FirstOwnerOrigin != "" {
 		current, err := s.FirstOwner.Ownership.Engine.Ownership(ctx, engine.OwnershipRequest{Actor: row.UserID, Action: "read"})
-		initialized = err == nil && current.Instance
+		initialized = err == nil && current.Instance && current.Started
 	}
 	if !initialized {
 		if err := s.Store.ConfigureBootstrapOrganization(ctx, row); err != nil {

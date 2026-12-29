@@ -398,8 +398,9 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	if err := w.appendRow(ctx, conceptIdentityGroupMembership, memberID, p); err != nil {
 		return err
 	}
-	if person := accountRowPayload(s.users[userID]); remove && groupID == "acct-self" && person["place"] != nil {
-		// Nobody who was taken out of the organization comes back as a Manager.
+	if person := accountRowPayload(s.users[userID]); remove && groupID == "acct-self" && person["place"] != nil && !(auth.PlacesDecide() && origin == membershipOriginTransfer) {
+		// Nobody who was taken out of the organization comes back as a Manager. With the
+		// hand-over by places goes only what owning it had given somebody.
 		delete(person, "place")
 		if err := w.appendRow(ctx, conceptIdentityUser, userID, person); err != nil {
 			return err

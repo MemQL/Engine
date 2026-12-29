@@ -29,10 +29,6 @@ func whomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
 	require.NoError(t, p.engine.StartOwnership(ctx, "a-owner", ""))
-	if auth.PlacesDecide() { // the instance is handed on, by whoever has the organization
-		_, err := p.engine.Ownership(ctx, memqlengine.OwnershipRequest{Actor: "a-owner", Action: "claim"})
-		require.NoError(t, err)
-	}
 	p.place(t, "invited", "viewer", true)
 	p.write(t, "v1:identity:user", "invited", map[string]any{
 		"displayName": "invited", "primaryEmail": "invited@example.test", "role": "viewer", "active": true, "letInBy": "an-invitation",

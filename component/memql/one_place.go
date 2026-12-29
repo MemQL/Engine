@@ -192,8 +192,8 @@ func separateOwnership(account map[string]any) bool {
 	return !auth.PlacesDecide() && boolFromAny(account["separateOwnership"])
 }
 
-// rolesAreApart is what the primary account's row says of its two owner roles. The
-// hand-over of ownership keeps that row as it is wherever places decide.
+// rolesAreApart is what the primary account's row says of its two owner roles. Where places
+// decide the hand-over leaves it at that, for the day that roles decide again.
 func (s *accountAccessState) rolesAreApart() bool {
 	return BareShortId(s.account.ID) == "self" && boolFromAny(accountRowPayload(s.account)["separateOwnership"])
 }

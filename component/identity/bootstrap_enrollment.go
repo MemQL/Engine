@@ -250,10 +250,10 @@ func (s *Store) ConfigureBootstrapOrganization(ctx context.Context, row *Bootstr
 // RecordClaimOrigin records the address a claim made before owner invitations
 // belongs to, as an invitation records it. ownerGate serves a claimed instance
 // only at the address its claim names. It changes one completed claim that
-// names none, and nothing else.
+// names none, and nothing else. One that names this address stays as it is.
 func RecordClaimOrigin(ctx context.Context, tx *sql.Tx, origin string) error {
 	return changeClaim(ctx, tx, `UPDATE identity_bootstrap_enrollment SET payload = payload || jsonb_build_object('FirstOwnerOrigin', $1::text)
- WHERE reserved AND (payload->>'Complete')::boolean AND payload->>'FirstOwnerOrigin' IS NULL`, origin)
+ WHERE reserved AND (payload->>'Complete')::boolean AND coalesce(payload->>'FirstOwnerOrigin', $1) = $1`, origin)
 }
 
 // ForgetClaimOrigin takes back what RecordClaimOrigin recorded. A claim made

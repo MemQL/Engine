@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/stretchr/testify/require"
 )
@@ -414,7 +415,9 @@ func TestOneReminderAcrossReplicasAndPendingHandoff(t *testing.T) {
 	require.Empty(t, v.Pending)
 }
 
+// Where places decide there is nothing to opt in to (TestTheOneOwnerHandsEverythingOn).
 func TestUnmigratedInstallationsCannotOptInFromTheBrowser(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := hierarchyTestEngine(t)
 	seedPrincipal(t, e, "operator", auth.RoleOwner)
 	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"name": "Primary", "domainStatus": "unverified", "status": "active", "ownerUserId": "v1:identity:user:operator"})

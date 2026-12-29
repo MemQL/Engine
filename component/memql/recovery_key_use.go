@@ -48,6 +48,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/core/id"
 )
@@ -377,8 +378,12 @@ func toldOfRecovery(ctx context.Context, tx bun.IDB, person string) (tell []Told
 	return tell, owns, nil
 }
 
-// organizationOwner is who owns the organization of the instance, "" for nobody.
+// organizationOwner is who owns the organization of the instance, "" for nobody. Where places
+// decide nobody does beside the Owner, whomever the account still names.
 func organizationOwner(ctx context.Context, db bun.IDB) (string, error) {
+	if auth.PlacesDecide() {
+		return "", nil
+	}
 	account, _, err := authorityRow(ctx, db, conceptAccount, "self")
 	return BareShortId(stringFromAny(accountRowPayload(account)["ownerUserId"])), err
 }

@@ -186,7 +186,7 @@ func accountlessFrom(s *accountAccessState, primary memorynodes.MemoryNode) []st
 		if user == "" || group == "" {
 			continue
 		}
-		if group == "acct-"+primaryAccountBareId() && cameWithARole(organization, p, user) {
+		if separate && group == "acct-"+primaryAccountBareId() && cameWithARole(organization, p, user) {
 			byARole[user] = true
 		}
 		if g := groups[group]; g != nil && strings.TrimSpace(stringFromAny(g["status"])) == "active" {

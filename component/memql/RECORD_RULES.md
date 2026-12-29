@@ -205,8 +205,11 @@ that says who may do what.
 
 ## 6. Going back to where roles decide
 
-`MEMQL_PLACES=off` on every node is the way back, and what is stored needs no change. One
-thing is left to do by hand. Where places decide, the owner of a client's account is deleted
+`MEMQL_PLACES=off` on every node is the way back, and what is stored needs no change. After a
+hand-over the new Owner owns the instance, its organization and the accounts of whoever was
+the owner before, there too.
+
+One thing is left to do by hand. Where places decide, the owner of a client's account is deleted
 like anybody else, because nobody could hand the account on. Where roles decide again, an
 account whose owner is gone is refused every edit with `account_owner_required`, until the
 owner of the instance transfers it to somebody who is active.

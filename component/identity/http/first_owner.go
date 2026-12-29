@@ -17,6 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	engine "github.com/MemQL/Engine/component/memql"
 )
@@ -431,7 +432,8 @@ func (s *Server) firstOwnerRequest(w http.ResponseWriter, r *http.Request) {
 		h.Email = strings.ToLower(strings.TrimSpace(in.Email))
 		// A managed recipient cannot be the initial installer. Reject
 		// before reserving a credential or writing either principal.
-		if o := s.FirstOwner.Ownership; o != nil && o.Client != "" && strings.EqualFold(h.Email, o.Client) {
+		// Where places decide that address is only proposed.
+		if o := s.FirstOwner.Ownership; !auth.PlacesDecide() && o != nil && o.Client != "" && strings.EqualFold(h.Email, o.Client) {
 			http.Error(w, "invalid", 400)
 			return
 		}

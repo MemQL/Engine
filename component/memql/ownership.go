@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,10 @@ import (
 // given in it, if any. standsOverOrganization says who does, for whatever a caller may
 // do there. Their place stays what the organization gave them (accountAccessState.role):
 // it is what the list of its people shows. It ends when they hand the instance on.
+//
+// WHERE PLACES DECIDE THERE IS ONE OWNER, whom the cluster role alone names (one_place.go). They
+// hand on all there is at once, whatever the primary account's row says of two roles, and that
+// row then names the new Owner too.
 func (s *accountAccessState) split() bool {
 	return !auth.PlacesDecide() && s.rolesAreApart()
 }
@@ -206,6 +211,46 @@ func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error
 	return w.writeMember(ctx, "acct-self", user, auth.AccountMember, false, nil, membershipOriginTransfer)
 }
 
+// takeOver has the new Owner own what else there is, and leaves the one before them a member with
+// nothing ticked. named is whom the primary account named until now, the same person or another one.
+// The owner of a client's account decides nothing where places decide. Where roles decide again
+// it does, and by then nobody from before may own one. detail gets the accounts that went over.
+func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named string, detail map[string]any) error {
+	accounts, err := authorityRows(ctx, w.tx, conceptAccount)
+	if err != nil {
+		return err
+	}
+	var theirs []memorynodes.MemoryNode
+	var moved []string
+	for _, row := range accounts {
+		holder := BareShortId(stringFromAny(accountRowPayload(row)["ownerUserId"]))
+		if BareShortId(row.ID) != "self" && holder != "" && holder != owner && (holder == former || holder == named) {
+			theirs, moved = append(theirs, row), append(moved, BareShortId(row.ID))
+		}
+	}
+	if len(moved) > 0 {
+		detail["accounts"] = moved
+	}
+	if _, err := w.changeRows(ctx, conceptAccount, theirs, func(p map[string]any) {
+		p["ownerUserId"], p["accessRevision"] = conceptIdentityUser+":"+owner, id.NewShortId()
+	}); err != nil {
+		return err
+	}
+	was, rows, err := w.e.personsTicks(contextWithAuthorityTx(ctx, w.tx), former)
+	if err != nil || len(was.Standing.Ticks) == 0 {
+		return err
+	}
+	given := slices.DeleteFunc(rows.ticks, func(row memorynodes.MemoryNode) bool { return accountRowPayload(row)["active"] != true })
+	if _, err := w.changeRows(ctx, conceptRbacTick, given, func(p map[string]any) {
+		p["active"], p["givenBy"] = false, owner
+	}); err != nil {
+		return err
+	}
+	return w.record(ctx, personPermissionsChanged, "user", former, map[string]any{
+		"userId": former, "given": []string{}, "taken": was.Standing.Ticks, "actorPlace": string(auth.PlaceOwner),
+	})
+}
+
 const reminderInterval = 30 * 24 * time.Hour
 
 var errOwnership = errors.New("ownership unavailable or no longer authorized")
@@ -233,7 +278,7 @@ var errOwnershipPage = &BuiltinRefusal{
 	Status: 9, // FailedPrecondition
 	Code:   CodeOwnershipPageRequired,
 	Sentence: "the primary account is handed on at the ownership page, with the passkey of whoever gives it and of whoever gets it. " +
-		"While the two owner roles are one, the installer separates them first (component/identity/FIRST_OWNER.md)",
+		"Where that page is not open yet, the installer opens it first (component/identity/FIRST_OWNER.md)",
 }
 
 // ErrAddressNotShown is what a handover is refused with while the link of an invitation is all
@@ -263,6 +308,7 @@ func (p *ownershipPreference) show(now time.Time) bool {
 type ownerInvitation struct {
 	Scope, Issuer, Email, Subject, Digest string
 	Passkey                               string `json:",omitempty"` // that its issuer touched for it
+	Whole                                 bool   `json:",omitempty"` // it gives everything: the one Owner sent it
 	Expires                               time.Time
 }
 type ownerSettings struct {
@@ -298,6 +344,17 @@ type OwnershipView struct {
 	Recipient        string    `json:"recipient,omitempty"`
 	// Available to Identity only after proof. Never sent to a browser.
 	Subject string `json:"-"`
+	Started bool   `json:"-"` // the ownership page of this instance is open
+}
+
+// ownershipRow is the id of the row that keeps the settings of the ownership page. While the
+// two owner roles are apart it is "self". The page of the one Owner has a row of its own, so
+// that the roles can still be separated where they decide.
+func (s *accountAccessState) ownershipRow() string {
+	if s.rolesAreApart() || !auth.PlacesDecide() {
+		return "self"
+	}
+	return "instance"
 }
 
 // cancelOwnerInvitation cancels the open invitation to an owner role that somebody sent with a
@@ -305,9 +362,22 @@ type OwnershipView struct {
 // whichever they sent, and one that names no passkey ends with any of theirs. The caller holds
 // the lock of all authority.
 func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person, passkey string) (scope string, err error) {
+	for _, row := range []string{"self", "instance"} {
+		canceled, err := w.cancelOwnerInvitationIn(ctx, row, person, passkey)
+		if err != nil {
+			return "", err
+		}
+		if canceled != "" {
+			scope = canceled
+		}
+	}
+	return scope, nil
+}
+
+func (w *accountAccessWriter) cancelOwnerInvitationIn(ctx context.Context, row, person, passkey string) (scope string, err error) {
 	var stored []byte
 	var state ownerSettings
-	err = w.tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id='self' FOR UPDATE").Scan(&stored)
+	err = w.tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=? FOR UPDATE", row).Scan(&stored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -321,7 +391,7 @@ func (w *accountAccessWriter) cancelOwnerInvitation(ctx context.Context, person,
 	}
 	state.Pending, state.Revision = ownerInvitation{}, id.NewShortId()
 	if stored, err = json.Marshal(state); err == nil {
-		_, err = w.tx.ExecContext(ctx, "UPDATE identity_ownership SET state=?::jsonb WHERE account_id='self'", string(stored))
+		_, err = w.tx.ExecContext(ctx, "UPDATE identity_ownership SET state=?::jsonb WHERE account_id=?", string(stored), row)
 	}
 	return sent.Scope, err
 }
@@ -339,7 +409,7 @@ func (e *MemQLEngine) Ownership(ctx context.Context, r OwnershipRequest) (Owners
 func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start bool, offers *[]OwnershipOffer) (OwnershipView, error) {
 	var out OwnershipView
 	var written []memorynodes.Node
-	var revision, replaced string // what this stores, once only the commit is left, and what was there
+	var revision, replaced, row string // what this stores, once only the commit is left, what was there, and in which row
 	r.Actor = BareShortId(r.Actor)
 	r.Email = strings.ToLower(strings.TrimSpace(r.Email))
 	db := e.database()
@@ -355,18 +425,20 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return err
 		}
 		if r.Session != "" {
-			row, found, err := readSessionAccount(ctx, tx, r.Session)
+			session, found, err := readSessionAccount(ctx, tx, r.Session)
 			if err != nil {
 				return err
 			}
-			if found && (BareShortId(row.UserID) != r.Actor || row.AccountID != "self") {
+			if found && (BareShortId(session.UserID) != r.Actor || session.AccountID != "self") {
 				return ErrCapabilityNotHeld
 			}
 		}
-		tech, business := s.instanceOwner(), s.namedOwner()
-		// Where places decide the Owner alone hands on, and the organization goes with that.
-		places := auth.PlacesDecide()
-		if offers != nil && (!s.rolesAreApart() || tech == "" || tech != r.Actor && (places || business != r.Actor)) {
+		tech, named := s.instanceOwner(), s.namedOwner()
+		places, apart, business := auth.PlacesDecide(), s.rolesAreApart(), named
+		if places {
+			business = tech // whoever the account still names has nothing by that
+		}
+		if offers != nil && (!places && !apart || tech == "" || tech != r.Actor && business != r.Actor) {
 			return nil
 		}
 		if tech == "" {
@@ -374,14 +446,25 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		}
 		var state ownerSettings
 		var before []byte
-		if s.rolesAreApart() {
-			if err := tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id='self' FOR UPDATE").Scan(&before); err != nil {
+		row = s.ownershipRow()
+		if apart || places {
+			err := tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=? FOR UPDATE", row).Scan(&before)
+			if err == nil {
+				err = json.Unmarshal(before, &state)
+			} else if errors.Is(err, sql.ErrNoRows) && !apart {
+				err = nil // an instance hands on without such a row too, once somebody asks for it
+				if offers != nil {
+					return nil // but the page may be closed, so it is nobody's task
+				}
+			}
+			if err != nil {
 				return err
 			}
-			if err := json.Unmarshal(before, &state); err != nil {
-				return err
-			}
-			if start {
+			if start && places {
+				if tech != r.Actor {
+					return errOwnership
+				}
+			} else if start {
 				if tech != r.Actor || state.Client != r.Email {
 					return errOwnership
 				}
@@ -393,11 +476,11 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		now := time.Now().UTC()
 		p := &state.Preference
 		pending := &state.Pending
-		if !now.Before(pending.Expires) || places && pending.Scope == "organization" {
+		if !now.Before(pending.Expires) || pending.Whole != places {
 			*pending = ownerInvitation{}
 		}
 		open := pending.Scope != ""
-		ownInstance, ownOrg := tech == r.Actor, business != "" && business == r.Actor && (!places || tech == r.Actor)
+		ownInstance, ownOrg := tech == r.Actor, business != "" && business == r.Actor
 		dual := ownInstance && ownOrg
 		mayInvite := func(scope, who string) bool {
 			switch scope {
@@ -436,7 +519,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		}
 		canChoose := ownInstance && business == ""
 		canClaim := canChoose && state.Client == "" && !open
-		canRemind := dual && !open
+		canRemind := dual && !open && !places
 		canSend := func(scope string) bool {
 			return !open && mayInvite(scope, r.Actor) && !now.Before(state.LastSent.Add(time.Minute))
 		}
@@ -512,11 +595,13 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		previousTech, previousBusiness := tech, business
 		switch r.Action {
 		case "start":
-			if !start || r.Email != "" && strings.EqualFold(r.Email, stringFromAny(person["primaryEmail"])) {
+			if !start || !places && r.Email != "" && strings.EqualFold(r.Email, stringFromAny(person["primaryEmail"])) {
 				return errOwnership
 			}
 			state.Client = r.Email
-			business = ""
+			if !places {
+				business = ""
+			}
 		case "home":
 			if canRemind {
 				out.Reminder = p.show(now)
@@ -551,7 +636,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if addressNotShown(accountRowPayload(s.users[BareShortId(r.Subject)])) {
 				return ErrAddressNotShown
 			}
-			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Passkey: BareShortId(r.Passkey), Expires: now.Add(24 * time.Hour)}
+			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Passkey: BareShortId(r.Passkey), Whole: places, Expires: now.Add(24 * time.Hour)}
 			state.LastSent = now
 		case "cancel", "deliveryFailure":
 			if !open || pending.Issuer != r.Actor || r.Action == "deliveryFailure" && !proof() {
@@ -564,10 +649,15 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				!strings.EqualFold(pending.Email, stringFromAny(person["primaryEmail"])) || auth.RoleAccountScope(auth.StoredRole(person)) != "" {
 				return errOwnership
 			}
+			if places && auth.StoredRole(person) == "" {
+				return errOwnership // they have no place here at the moment
+			}
 			if addressNotShown(person) {
 				return ErrAddressNotShown
 			}
-			if pending.Scope == "instance" {
+			if places {
+				tech, business, state.Client = r.Actor, r.Actor, ""
+			} else if pending.Scope == "instance" {
 				tech = r.Actor
 			} else {
 				business = r.Actor
@@ -599,7 +689,9 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				}
 			}
 			account := accountRowPayload(s.account)
-			account["separateOwnership"] = true
+			if !places {
+				account["separateOwnership"] = true
+			}
 			account["accessRevision"] = id.NewShortId()
 			delete(account, "ownerUserId")
 			if business != "" {
@@ -610,11 +702,17 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			}
 			// Only remove membership introduced for ownership. An independent
 			// assignment survives a handoff.
-			if previousBusiness != business && previousBusiness != "" && previousBusiness != tech {
-				if row, ok := s.member(previousBusiness); ok && accountRowPayload(row)["origin"] == membershipOriginTransfer {
-					if err := w.writeMember(ctx, "acct-self", previousBusiness, "", true, nil, membershipOriginTransfer); err != nil {
+			if named != business && named != "" && named != tech {
+				if row, ok := s.member(named); ok && accountRowPayload(row)["origin"] == membershipOriginTransfer {
+					if err := w.writeMember(ctx, "acct-self", named, "", true, nil, membershipOriginTransfer); err != nil {
 						return err
 					}
+				}
+			}
+			detail := map[string]any{"instance": tech, "organization": business, "previousInstance": previousTech, "previousOrganization": named}
+			if places {
+				if err := w.takeOver(ctx, tech, previousTech, named, detail); err != nil {
+					return err
 				}
 			}
 			if r.Action == "accept" {
@@ -630,7 +728,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
 				"occurredAt": now.Format(time.RFC3339Nano), "category": "admin", "action": "ownership_" + r.Action, "actorUserId": conceptIdentityUser + ":" + r.Actor,
 				"actorRole": person["role"], "targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
-				"detail": map[string]any{"instance": tech, "organization": business, "previousInstance": previousTech, "previousOrganization": previousBusiness},
+				"detail": detail,
 			}); err != nil {
 				return err
 			}
@@ -641,19 +739,19 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				out.Reminder = p.show(now)
 			}
 		}
-		organization := business
-		if places && business != "" {
-			organization = tech // whoever the account still names has nothing by that
-		}
-		out.Instance, out.Organization = tech == r.Actor, organization == r.Actor
+		out.Instance, out.Organization = tech == r.Actor, business == r.Actor
 		out.InstanceName = stringFromAny(accountRowPayload(s.users[tech])["displayName"])
-		out.OrganizationName = stringFromAny(accountRowPayload(s.users[organization])["displayName"])
-		out.Choose, out.Managed, out.Deferred = business == "", state.Client != "", state.Deferred
+		out.OrganizationName = stringFromAny(accountRowPayload(s.users[business])["displayName"])
+		proposed := state.Client // whom the setting names
+		if places && strings.EqualFold(proposed, stringFromAny(accountRowPayload(s.users[tech])["primaryEmail"])) {
+			proposed = ""
+		}
+		out.Choose, out.Managed, out.Deferred, out.Started = business == "", proposed != "", state.Deferred, before != nil || start
 		if pending.Issuer == r.Actor {
 			out.Pending, out.Recipient = pending.Scope, pending.Email
 		}
-		if business == "" && state.Client != "" {
-			out.Recipient = state.Client
+		if proposed != "" && (business == "" || places && out.Pending == "") {
+			out.Recipient = proposed
 		}
 		if tech == business {
 			out.Disabled, out.Next = p.Disabled, p.Next
@@ -665,7 +763,12 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return nil
 		}
 		var old ownerSettings
-		if !start && previousTech == tech && previousBusiness == business && json.Unmarshal(before, &old) == nil && old == state {
+		if before != nil {
+			if err := json.Unmarshal(before, &old); err != nil {
+				return err
+			}
+		}
+		if !start && previousTech == tech && previousBusiness == business && old == state {
 			return nil
 		}
 		stored := state.Revision
@@ -674,14 +777,14 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES ('self',?::jsonb) ON CONFLICT (account_id) DO UPDATE SET state=excluded.state", string(raw))
+		_, err = tx.ExecContext(ctx, "INSERT INTO identity_ownership(account_id,state) VALUES (?,?::jsonb) ON CONFLICT (account_id) DO UPDATE SET state=excluded.state", row, string(raw))
 		if err == nil {
 			revision, replaced = state.Revision, stored
 		}
 		return err
 	})
 	if err != nil && revision != "" {
-		stored, unread := ownershipIsStored(ctx, db, revision, replaced)
+		stored, unread := ownershipIsStored(ctx, db, row, revision, replaced)
 		if unread != nil {
 			return OwnershipView{}, fmt.Errorf("%w: %w: %w", ErrOwnershipUncertain, err, unread)
 		}
@@ -704,7 +807,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 // the driver waits. It asks for the lock that the change holds, so it waits for a commit that
 // is still under way, and it has a limit of its own, as the request may be over by now. Once
 // there is another change it cannot tell.
-func ownershipIsStored(ctx context.Context, db *bun.DB, revision, replaced string) (bool, error) {
+func ownershipIsStored(ctx context.Context, db *bun.DB, row, revision, replaced string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	var at string
@@ -712,7 +815,7 @@ func ownershipIsStored(ctx context.Context, db *bun.DB, revision, replaced strin
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
-		err := tx.QueryRowContext(ctx, "SELECT coalesce(state->>'Revision', '') FROM identity_ownership WHERE account_id='self'").Scan(&at)
+		err := tx.QueryRowContext(ctx, "SELECT coalesce(state->>'Revision', '') FROM identity_ownership WHERE account_id=?", row).Scan(&at)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

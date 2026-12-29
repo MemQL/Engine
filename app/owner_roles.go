@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/node"
 	"github.com/MemQL/Engine/core/buildinfo"
@@ -16,7 +17,8 @@ import (
 
 // ownerRolesCommand is the program run as `owner-roles separate|undo`: it
 // gives an instance claimed before owner invitations its two owner roles, or
-// takes them back (component/identity/FIRST_OWNER.md). It is for whoever can
+// takes them back (component/identity/FIRST_OWNER.md). Where places decide it has one
+// Owner, and the command opens the ownership page or closes it. It is for whoever can
 // run the installation's programs. It runs once beside the nodes and serves
 // nothing, so no request reaches it. The answer is the process's exit status:
 // 0 done, 1 refused, 2 a wrong command line.
@@ -63,6 +65,9 @@ func ownerRoles(undo bool) error {
 	}
 	defer release()
 	if undo {
+		if auth.PlacesDecide() {
+			return a.engine.CloseOwnershipPage(ctx, identity.ForgetClaimOrigin)
+		}
 		return a.engine.UndoSeparateOwnership(ctx, identity.ForgetClaimOrigin)
 	}
 	claimed, err := store.IsClusterBootstrappedE(ctx)
@@ -72,7 +77,11 @@ func ownerRoles(undo bool) error {
 	if !claimed {
 		return errors.New("nobody has claimed this instance yet")
 	}
-	return a.engine.SeparateOwnership(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	act := a.engine.SeparateOwnership
+	if auth.PlacesDecide() {
+		act = a.engine.OpenOwnershipPage
+	}
+	return act(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return identity.RecordClaimOrigin(ctx, tx, cfg.ShellOrigin())
 	})
 }

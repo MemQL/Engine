@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/stretchr/testify/require"
 )
@@ -102,14 +103,23 @@ func ownershipOnNode(t *testing.T, address, token string, request any) (int, []b
 	return sendToNode(t, req)
 }
 
-// AN INSTANCE CLAIMED BEFORE OWNER INVITATIONS GETS THE TWO OWNER ROLES WITH
-// ONE COMMAND, AND GOES BACK WITH ITS UNDO.
+// AN INSTANCE CLAIMED BEFORE OWNER INVITATIONS GETS ITS OWNERSHIP PAGE WITH
+// ONE COMMAND, AND GOES BACK WITH ITS UNDO. Where roles decide, the command
+// separates its two owner roles for that.
 //
 // The command is the node program itself, run once beside the nodes with the
 // sign-in node's environment. Its order with the setting is what the test
 // holds: the setting first stops a start and says what to do, rather than
 // refusing everybody at sign-in, and the undo comes after the setting is off.
 func TestAnOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
+	bothWays(t, anOlderInstanceSeparatesItsOwnerRolesAndGoesBack)
+}
+
+func anOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
+	notYet, already := "the two owner roles are not separate", "the two owner roles are already separate"
+	if auth.PlacesDecide() {
+		notYet, already = "the ownership page is not open", "the ownership page is already open"
+	}
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -142,7 +152,7 @@ func TestAnOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
 			require.Equal(t, 2, run.code, run.output)
 			require.Contains(t, run.output, "owner-roles separate|undo")
 		}
-		refused(t, undo(), "the two owner roles are not separate")
+		refused(t, undo(), notYet)
 		for setting, value := range map[string]string{
 			"MEMQL_NODE_TYPE":                            "bff",
 			"MEMQL_IDENTITY_FIRST_OWNER":                 "invitation",
@@ -171,7 +181,7 @@ func TestAnOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
 		done, second = second, done
 	}
 	require.Equal(t, 0, done.code, done.output)
-	refused(t, second, "the two owner roles are already separate")
+	refused(t, second, already)
 
 	// The node that was running all along still signs the owner in.
 	passkeySignIn(t, ctx, running, passkey, handle, "separated")
@@ -188,7 +198,7 @@ func TestAnOlderInstanceSeparatesItsOwnerRolesAndGoesBack(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, string(body))
 			var roles struct{ Instance, Organization bool }
 			require.NoError(t, json.Unmarshal(body, &roles))
-			require.True(t, roles.Instance && roles.Organization, "the owner holds both roles: %s", body)
+			require.True(t, roles.Instance && roles.Organization, "the owner owns both: %s", body)
 		}
 		refused(t, undo(), "MEMQL_IDENTITY_FIRST_OWNER")
 	})

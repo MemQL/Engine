@@ -30,6 +30,14 @@ func claimRecord(t *testing.T, s *Server) string {
 	return record
 }
 
+// claimRecords is claimRecord where there may be none yet.
+func claimRecords(t *testing.T, s *Server) string {
+	t.Helper()
+	var records string
+	require.NoError(t, s.Store.DirectDB().QueryRowContext(t.Context(), `SELECT coalesce(string_agg(payload::text, ''), '') FROM identity_bootstrap_enrollment WHERE reserved`).Scan(&records))
+	return records
+}
+
 func recordFor(origin string) func(context.Context, *sql.Tx) error {
 	return func(ctx context.Context, tx *sql.Tx) error { return identity.RecordClaimOrigin(ctx, tx, origin) }
 }
@@ -85,7 +93,10 @@ func TestAnOlderClaimIsRecordedForOwnerInvitations(t *testing.T) {
 		require.Error(t, err, "a claimed instance took a new first invitation")
 	}
 	signsIn(true)
-	require.Error(t, claimTx(t, b, recordFor(testShell)), "a recorded claim was recorded again")
+	recorded := claimRecord(t, a)
+	require.NoError(t, claimTx(t, b, recordFor(testShell)), "it says so already")
+	require.Error(t, claimTx(t, b, recordFor("https://os.other.test")), "a recorded claim got another address")
+	require.Equal(t, recorded, claimRecord(t, a))
 
 	// The claim is this address's. Under another one nobody could sign in.
 	b.FirstOwner.Origin = "https://os.other.test"
@@ -118,8 +129,11 @@ func TestTheStartCheckKnowsAnInvitedClaim(t *testing.T) {
 	}
 	unchanged := func() {
 		t.Helper()
-		require.Error(t, claimTx(t, a, recordFor(testShell)))
+		before := claimRecords(t, a)
+		_ = claimTx(t, a, recordFor(testShell)) // a completed claim says it already
+		require.Error(t, claimTx(t, a, recordFor("https://os.other.test")))
 		require.Error(t, claimTx(t, a, identity.ForgetClaimOrigin))
+		require.Equal(t, before, claimRecords(t, a))
 	}
 	claimed(false)
 	unchanged()

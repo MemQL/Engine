@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/webauthn"
 	"github.com/MemQL/Engine/component/memql"
@@ -159,7 +160,8 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		scope, email = in.Scope, strings.ToLower(strings.TrimSpace(in.Email))
-		if !ownerAddress(email) || (scope != "instance" && scope != "organization") {
+		// Where places decide the Owner hands on all there is at once.
+		if !ownerAddress(email) || (scope != "instance" && (scope != "organization" || auth.PlacesDecide())) {
 			deny()
 			return
 		}

@@ -328,7 +328,7 @@ func (a *App) integrationsIdentity() {
 		// turn everybody away, the owner included.
 		claimed, err := httpSrv.FirstOwnerClaimed(context.Background())
 		if errors.Is(err, httpidentity.ErrOlderClaim) {
-			a.fatal("this instance was claimed before owner invitations: unset MEMQL_IDENTITY_FIRST_OWNER, run this program once with the arguments owner-roles separate, then set it again")
+			a.fatal("this instance was claimed before owner invitations: unset MEMQL_IDENTITY_FIRST_OWNER, run this program once with the arguments owner-roles separate, which opens the ownership page, then set it again")
 		}
 		if err != nil {
 			a.fatal("could not establish whether this instance has its owner", "error", err)
