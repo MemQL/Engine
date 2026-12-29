@@ -3,7 +3,6 @@ package accounts
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -15,8 +14,8 @@ import (
 
 type noLicense struct{}
 
-func (noLicense) Names(string, time.Time) bool { return false }
-func (noLicense) Settled(time.Time) bool       { return true }
+func (noLicense) Names(string) bool { return false }
+func (noLicense) Settled() bool       { return true }
 
 // The rows of an app that the instance has not are listed to nobody by the tools of an account.
 func TestAccountRowsOfAnAppThatIsNotThere(t *testing.T) {

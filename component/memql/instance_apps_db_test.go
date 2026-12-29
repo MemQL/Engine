@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,8 +15,8 @@ import (
 // theseBundles is a license that names these and no other.
 type theseBundles map[string]bool
 
-func (b theseBundles) Names(bundle string, _ time.Time) bool { return b[bundle] }
-func (theseBundles) Settled(time.Time) bool                  { return true }
+func (b theseBundles) Names(bundle string) bool { return b[bundle] }
+func (theseBundles) Settled() bool              { return true }
 
 // byLicense declares an app of a test again, as one that is by license in a bundle.
 func byLicense(t *testing.T, app, bundle string) {

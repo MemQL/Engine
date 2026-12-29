@@ -47,7 +47,7 @@ func TestTheFetcherAsksUntilItWorkedOnceAndThenEveryHour(t *testing.T) {
 		return next.text, next.err
 	}
 	broken := true
-	f.keep = func(_ context.Context, text, outcome string, _ time.Time) (string, error) {
+	f.keep = func(_ context.Context, text, outcome string) (string, error) {
 		if text == "bad" {
 			outcome = LicenseUnreadable
 		}
@@ -83,7 +83,7 @@ func TestTheFetcherWaitsAtMostFiveMinutesBetweenTwoTries(t *testing.T) {
 		}
 		return "", errors.New("nobody there")
 	}
-	f.keep = func(context.Context, string, string, time.Time) (string, error) {
+	f.keep = func(context.Context, string, string) (string, error) {
 		kept++
 		return LicenseUnreachable, nil
 	}

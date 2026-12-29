@@ -43,8 +43,8 @@ func TestEachNodeGoesByTheLicenseInTheRow(t *testing.T) {
 	l := newLicensor(t)
 	ctx := context.Background()
 	t.Cleanup(a.SetLicensor(l.settings))
-	has := func() bool { return auth.InstanceHas("letters", time.Now()) }
-	unattended := func() auth.AppAnswer { return auth.AppAt("letters", time.Now()) }
+	has := func() bool { return auth.InstanceHas("letters") }
+	unattended := func() auth.AppAnswer { return auth.AppNow("letters") }
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
 	require.NoError(t, a.ReloadInstanceLicense(ctx))
@@ -54,21 +54,31 @@ func TestEachNodeGoesByTheLicenseInTheRow(t *testing.T) {
 	assert.False(t, held)
 	assert.Zero(t, check)
 
-	keeps(t, a, "", LicenseUnreachable, now.Add(-2*time.Hour))
-	keeps(t, a, "", LicenseUnreachable, now)
-	assert.Equal(t, auth.AppOff, unattended(), "asked for in vain since two hours")
-	_, check, _ = a.InstanceLicense()
-	assert.Equal(t, LicenseCheck{Outcome: LicenseUnreachable, At: now, WithoutSince: now.Add(-2 * time.Hour)}, check)
+	// Of what was asked in vain long ago nothing counts; of an asking that goes on, the beginning.
+	for ago, want := range map[time.Duration]auth.AppAnswer{24 * time.Hour: auth.AppUndecided, time.Hour: auth.AppOff} {
+		began, last := now.Add(-ago-time.Hour), now.Add(-ago)
+		stores(t, a, map[string]any{"text": "", "outcome": LicenseUnreachable, "checkedAt": stamp(last), "withoutSince": stamp(began)})
+		keeps(t, a, "", LicenseUnreachable)
+		assert.Equal(t, want, unattended(), "the last try before was %s ago", ago)
+		_, check, _ = a.InstanceLicense()
+		assert.Equal(t, LicenseUnreachable, check.Outcome)
+		assert.WithinDuration(t, now, check.At, time.Minute)
+		if want == auth.AppOff {
+			assert.WithinDuration(t, began, check.WithoutSince, time.Millisecond)
+		} else {
+			assert.Equal(t, check.At, check.WithoutSince, "the asking begins anew")
+		}
+	}
 
-	keeps(t, a, l.sign(5, from("2020-01-01", "post", "a bundle that nobody knows")), LicenseFetched, now)
+	keeps(t, a, l.sign(5, from("2020-01-01", "post", "a bundle that nobody knows")), LicenseFetched)
 	assert.True(t, has())
 	kept, check, held := a.InstanceLicense()
 	assert.True(t, held)
 	assert.EqualValues(t, 5, kept.Number)
-	assert.Equal(t, LicenseCheck{Outcome: LicenseFetched, At: now, FetchedAt: now}, check)
+	assert.Equal(t, LicenseCheck{Outcome: LicenseFetched, At: check.At, FetchedAt: check.At}, check)
 
 	// What comes and is worth less leaves what is there.
-	later := now.Add(time.Hour)
+	worked := check.At
 	for outcome, text := range map[string]string{
 		LicenseOlder:      l.sign(4, from("2020-01-01")),
 		LicenseUnreadable: newLicensor(t).sign(9, from("2020-01-01")),
@@ -78,9 +88,10 @@ func TestEachNodeGoesByTheLicenseInTheRow(t *testing.T) {
 		if text == "" {
 			said = outcome
 		}
-		keeps(t, a, text, said, later)
+		keeps(t, a, text, said)
 		_, check, _ = a.InstanceLicense()
-		assert.Equal(t, LicenseCheck{Outcome: outcome, At: later, FetchedAt: now}, check)
+		assert.True(t, check.At.After(worked))
+		assert.Equal(t, LicenseCheck{Outcome: outcome, At: check.At, FetchedAt: worked}, check)
 		assert.True(t, has(), outcome)
 	}
 	// Another node reads the same row, and checks it itself.
@@ -99,7 +110,7 @@ func TestEachNodeGoesByTheLicenseInTheRow(t *testing.T) {
 
 	// A stage that is over takes its apps, without anybody writing anything.
 	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
-	keeps(t, a, l.sign(6, from("2020-01-01", "post"), from(yesterday)), LicenseFetched, now)
+	keeps(t, a, l.sign(6, from("2020-01-01", "post"), from(yesterday)), LicenseFetched)
 	assert.False(t, has())
 	assert.Equal(t, auth.AppOff, unattended())
 }
@@ -113,21 +124,19 @@ func TestADamagedOrOlderRowBringsNothingBack(t *testing.T) {
 	ctx := context.Background()
 	t.Cleanup(a.SetLicensor(l.settings))
 	stored := func(text string) {
-		_, err := a.Execute(auth.ContextWithInternalOrigin(systemActorContext(ctx)), keepCall(t, map[string]any{"text": text, "outcome": LicenseFetched, "checkedAt": time.Now().UTC().Format(time.RFC3339Nano)}))
-		require.NoError(t, err)
+		stores(t, a, map[string]any{"text": text, "outcome": LicenseFetched, "checkedAt": stamp(time.Now())})
 	}
-	now := time.Now()
-	keeps(t, a, l.sign(5, from("2020-01-01", "post")), LicenseFetched, now)
+	keeps(t, a, l.sign(5, from("2020-01-01", "post")), LicenseFetched)
 	stored(l.sign(4, from("2020-01-01")))
 	require.NoError(t, a.ReloadInstanceLicense(ctx))
-	assert.True(t, auth.InstanceHas("letters", now), "an older one")
+	assert.True(t, auth.InstanceHas("letters"), "an older one")
 	stored("nothing that was signed")
 	require.Error(t, a.ReloadInstanceLicense(ctx))
-	assert.True(t, auth.InstanceHas("letters", now), "a damaged one")
-	keeps(t, a, l.sign(5, from("2020-01-01", "post")), LicenseFetched, now)
+	assert.True(t, auth.InstanceHas("letters"), "a damaged one")
+	keeps(t, a, l.sign(5, from("2020-01-01", "post")), LicenseFetched)
 	a.SetLicensor(l.settings)
 	require.NoError(t, a.ReloadInstanceLicense(ctx))
-	assert.True(t, auth.InstanceHas("letters", now), "and it is whole again")
+	assert.True(t, auth.InstanceHas("letters"), "and it is whole again")
 }
 
 // No person writes the row, and nobody reads it but the Owner.
@@ -135,8 +144,8 @@ func TestNobodyWritesTheLicense(t *testing.T) {
 	a := newLettersApp(t)
 	l := newLicensor(t)
 	t.Cleanup(a.SetLicensor(l.settings))
-	keeps(t, a, l.sign(1, from("2020-01-01")), LicenseFetched, time.Now())
-	statement := keepCall(t, map[string]any{"text": l.sign(2, from("2020-01-01", "post")), "outcome": LicenseFetched, "checkedAt": time.Now().UTC().Format(time.RFC3339Nano)})
+	keeps(t, a, l.sign(1, from("2020-01-01")), LicenseFetched)
+	statement := keepCall(t, map[string]any{"text": l.sign(2, from("2020-01-01", "post")), "outcome": LicenseFetched, "checkedAt": stamp(time.Now())})
 	for _, person := range []string{"primary-owner", "manager", "bare"} {
 		require.Error(t, a.runs(a.as(t, person), "%s", statement), person)
 		require.Error(t, a.runs(a.as(t, person), `insert(%q, id="held", payload={text: "x", outcome: "fetched"})`, conceptClusterLicense), person)
@@ -159,9 +168,9 @@ func keepCall(t *testing.T, args map[string]any) string {
 	return "mutation " + call
 }
 
-func keeps(t *testing.T, a *lettersApp, text, outcome string, at time.Time) {
+func keeps(t *testing.T, a *lettersApp, text, outcome string) {
 	t.Helper()
-	_, err := a.KeepLicense(context.Background(), text, outcome, at)
+	_, err := a.KeepLicense(context.Background(), text, outcome)
 	require.NoError(t, err)
 }
 
@@ -173,7 +182,7 @@ func TestANodeThatOnlyTellsClosesNothing(t *testing.T) {
 	l := newLicensor(t)
 	l.settings.OnlyTell = true
 	t.Cleanup(a.SetLicensor(l.settings))
-	keeps(t, a, l.sign(1, from("2020-01-01")), LicenseFetched, time.Now())
+	keeps(t, a, l.sign(1, from("2020-01-01")), LicenseFetched)
 	var log bytes.Buffer
 	before := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
@@ -182,7 +191,16 @@ func TestANodeThatOnlyTellsClosesNothing(t *testing.T) {
 	signIn := signedInOn(t, a.MemQLEngine, "primary-owner")
 	assertSees(t, "the Owner", waysToRead(t, a, s, signIn, actionLetter, "one"), "one")
 	require.NoError(t, a.makes(a.as(t, "ticked"), "writeLetter", "told"))
-	assert.Equal(t, auth.AppOn, auth.AppAt("letters", time.Now()), "nor does work that is in nobody's name")
+	assert.Equal(t, auth.AppOn, auth.AppNow("letters"), "nor does work that is in nobody's name")
 	assert.Contains(t, log.String(), "the license does not name this app")
 	assert.Contains(t, log.String(), "app=letters")
 }
+
+// stores writes the row as it is given, without a word of KeepLicense.
+func stores(t *testing.T, a *lettersApp, args map[string]any) {
+	t.Helper()
+	_, err := a.Execute(auth.ContextWithInternalOrigin(systemActorContext(context.Background())), keepCall(t, args))
+	require.NoError(t, err)
+}
+
+func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339Nano) }

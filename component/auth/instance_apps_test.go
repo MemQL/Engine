@@ -7,29 +7,23 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
-// staged is a license that has a bundle from a moment on until another.
-type staged struct {
-	from, until map[string]time.Time
-	settled     bool
+// theseBundles is a license that names these. Only a settled no is a no.
+type theseBundles struct {
+	names   map[string]bool
+	settled bool
 }
 
-func (s staged) Names(bundle string, at time.Time) bool {
-	from, named := s.from[bundle]
-	until, ends := s.until[bundle]
-	return named && !at.Before(from) && (!ends || at.Before(until))
-}
+func (b theseBundles) Names(bundle string) bool { return b.names[bundle] }
+func (b theseBundles) Settled() bool            { return b.settled }
 
-func (s staged) Settled(time.Time) bool { return s.settled }
-
-func named(bundles ...string) staged {
-	s := staged{from: map[string]time.Time{}, settled: true}
+func named(bundles ...string) theseBundles {
+	b := theseBundles{names: map[string]bool{}, settled: true}
 	for _, bundle := range bundles {
-		s.from[bundle] = time.Time{}
+		b.names[bundle] = true
 	}
-	return s
+	return b
 }
 
 // licensedApps declares an app of each offer, and two that share a bundle.
@@ -52,21 +46,14 @@ func withLicense(t *testing.T, l InstanceLicense, onlyTell bool) {
 	t.Cleanup(SetInstanceLicense(l, onlyTell))
 }
 
-// withClock lets the node read another clock for the length of the test.
-func withClock(t *testing.T, clock func() time.Time) {
-	t.Helper()
-	readClock, latest = clock, time.Time{}
-	t.Cleanup(func() { readClock, latest = time.Now, time.Time{} })
-}
-
 func TestWithoutALicensorEveryAppIsThere(t *testing.T) {
 	licensedApps(t)
 	for _, app := range []string{"desk", "mill", "shop", "loose", "nobodySaidThis"} {
-		if !InstanceHas(app, time.Now()) || AppAt(app, time.Now()) != AppOn {
+		if !InstanceHas(app) || AppNow(app) != AppOn {
 			t.Errorf("%s is not there", app)
 		}
 	}
-	if LicensorNamed() || LicensedAppsAt(time.Now()) != "" {
+	if LicensorNamed() || LicensedAppsNow() != "" {
 		t.Error("something is asked without a licensor")
 	}
 }
@@ -85,7 +72,7 @@ func TestALicenseOpensTheAppsOfItsBundles(t *testing.T) {
 	} {
 		withLicense(t, c.license, false)
 		for _, app := range []string{"desk", "mill", "shop", "till", "yard", "loose", "nobodySaidThis"} {
-			if got := InstanceHas(app, time.Now()); got != slices.Contains(c.there, app) {
+			if got := InstanceHas(app); got != slices.Contains(c.there, app) {
 				t.Errorf("%s: %s: %t", name, app, got)
 			}
 		}
@@ -130,33 +117,17 @@ func TestNobodyHoldsAPermissionOfAnAppThatIsNotThere(t *testing.T) {
 	}
 }
 
-// The stage is worked out at each question, from the clock.
-func TestAnAppBeginsAndEndsByTheClock(t *testing.T) {
+// It is asked anew at each question, so a day that begins or ends counts at once.
+func TestAnAppIsAskedForAtEachQuestion(t *testing.T) {
 	licensedApps(t)
-	begin := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	end := begin.AddDate(0, 3, 0)
-	withLicense(t, staged{from: map[string]time.Time{"trade": begin}, until: map[string]time.Time{"trade": end}, settled: true}, false)
-	clock := begin.Add(-time.Second)
-	withClock(t, func() time.Time { return clock })
+	license := named()
+	withLicense(t, license, false)
 	owner := Standing{Place: PlaceOwner}
-	for _, c := range []struct {
-		at   time.Time
-		open bool
-	}{{begin.Add(-time.Second), false}, {begin, true}, {end.Add(-time.Second), true}, {end, false}} {
-		clock = c.at
-		if got := owner.HoldsPermission("shop", "see"); got != c.open {
-			t.Errorf("at %s: %t", c.at, got)
+	for _, open := range []bool{false, true, false} {
+		license.names["trade"] = open
+		if owner.HoldsPermission("shop", "see") != open || InstanceHas("shop") != open {
+			t.Errorf("it is not %t", open)
 		}
-	}
-	// A clock that runs back brings nothing back, whoever says what time it is.
-	clock = begin
-	if owner.HoldsPermission("shop", "see") || InstanceHas("shop", begin) || LicensedAppsAt(begin) != "" {
-		t.Error("an app that has ended is back")
-	}
-	// Somebody who asks about a later day moves the clock for nobody.
-	withLicense(t, staged{from: map[string]time.Time{"trade": begin}, until: map[string]time.Time{"trade": end.AddDate(1, 0, 0)}, settled: true}, false)
-	if InstanceHas("shop", end.AddDate(2, 0, 0)) || !InstanceHas("shop", clock) {
-		t.Error("a question about a later day counts for now")
 	}
 }
 
@@ -169,15 +140,15 @@ func TestWorkHearsThatNothingIsDecidedYet(t *testing.T) {
 		shop    AppAnswer
 	}{
 		"nothing read yet": {nil, AppUndecided},
-		"not settled":      {staged{}, AppUndecided},
+		"not settled":      {theseBundles{}, AppUndecided},
 		"settled":          {named(), AppOff},
 		"named":            {named("trade"), AppOn},
 	} {
 		withLicense(t, c.license, false)
-		if got := AppAt("shop", time.Now()); got != c.shop {
+		if got := AppNow("shop"); got != c.shop {
 			t.Errorf("%s: %v", name, got)
 		}
-		if AppAt("desk", time.Now()) != AppOn || AppAt("mill", time.Now()) != AppOn || AppAt("nobodySaidThis", time.Now()) != AppOff {
+		if AppNow("desk") != AppOn || AppNow("mill") != AppOn || AppNow("nobodySaidThis") != AppOff {
 			t.Errorf("%s: something else is not as it was declared", name)
 		}
 	}
@@ -192,7 +163,7 @@ func TestOnlyTellingClosesNothingAndSaysWhat(t *testing.T) {
 	withLicense(t, named(), true)
 	owner := Standing{Place: PlaceOwner}
 	for range 3 {
-		if !owner.HoldsPermission("shop", "send") || !InstanceHas("yard", time.Now()) || AppAt("shop", time.Now()) != AppOn {
+		if !owner.HoldsPermission("shop", "send") || !InstanceHas("yard") || AppNow("shop") != AppOn {
 			t.Fatal("something is closed")
 		}
 	}
@@ -208,9 +179,9 @@ func TestOnlyTellingClosesNothingAndSaysWhat(t *testing.T) {
 func TestTheAppsThatAreThereHaveAName(t *testing.T) {
 	licensedApps(t)
 	withLicense(t, named("trade"), false)
-	trade := LicensedAppsAt(time.Now())
+	trade := LicensedAppsNow()
 	withLicense(t, named("yard"), false)
-	yard := LicensedAppsAt(time.Now())
+	yard := LicensedAppsNow()
 	if trade == yard || trade == "" || yard == "" {
 		t.Errorf("%q and %q", trade, yard)
 	}

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/uptrace/bun"
 
@@ -266,7 +265,7 @@ func (e *MemQLEngine) standingFingerprint(ctx context.Context) (term string, rea
 		return "", false
 	}
 	term = fmt.Sprintf("%s|%t|%q", standing.Place, standing.Badge, standing.Ticks)
-	if apps := auth.LicensedAppsAt(time.Now()); auth.LicensorNamed() {
+	if apps := auth.LicensedAppsNow(); auth.LicensorNamed() {
 		term += "|" + apps
 	}
 	return term, true

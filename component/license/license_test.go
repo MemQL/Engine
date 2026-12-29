@@ -164,6 +164,13 @@ func TestAChangedByteIsRefused(t *testing.T) {
 			}
 		}
 	}
+	for i := range len(good) + 1 {
+		for _, more := range []string{"\r", "\n", " ", "=", "A"} {
+			if _, err := Read(good[:i]+more+good[i:], keys, here); err == nil {
+				t.Fatalf("read with %q more at %d", more, i)
+			}
+		}
+	}
 }
 
 // What is signed is checked before it is read: a text that nobody signed says nothing of

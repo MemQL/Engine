@@ -77,7 +77,7 @@ func Read(text string, keys Keys, instance string) (License, error) {
 	cut := strings.LastIndexByte(line, '\n') + 1
 	signed, encoded := text[:cut], line[cut:]
 	signature, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if !whole || err != nil {
+	if !whole || err != nil || base64.StdEncoding.EncodeToString(signature) != encoded { // it skips line ends
 		return License{}, errNotSigned
 	}
 	name, found := "", false

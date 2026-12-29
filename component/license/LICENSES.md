@@ -41,10 +41,15 @@ app, for each row of its kinds, whichever way it is read or written, and in the 
 answer has. The refusal is `not_licensed` (`memql.ErrNotLicensed`). Nothing is deleted.
 
 It is asked of people, also when a program or a schedule works in their name. Work of the server
-in nobody's name asks `auth.AppAt` itself: `AppOff` is stop, `AppUndecided` is that no license
+in nobody's name asks `auth.AppNow` itself: `AppOff` is stop, `AppUndecided` is that no license
 had the time to come yet, so stop nothing for good.
 
-A clock that is put back brings nothing back until the node starts again.
+The Engine asks for the app of a right, a permission or a kind. A builtin that needs no right, or
+that is open by place (`memql.RegisterOpenByPlace`), names none of them: whoever writes one asks
+`auth.InstanceHas` in it. So does a route.
+
+What day it is, the database says each time a node reads the row, and the node counts on from
+there. So all nodes agree, and the clock of a node does not matter.
 
 ## Where it comes from
 
@@ -53,6 +58,7 @@ minute of the instance's own. It takes no redirect and waits 10 seconds. The tex
 went are in the one row of `v1:cluster:license`, which the server alone writes. Every node reads
 it when it changes and every 20 seconds, checks the signature itself, and keeps the highest
 number that it has read. So a licensor that is away changes nothing, and neither does a damaged
-row. An instance that never had a license has the core; its work in nobody's name counts as
-undecided for the first hour of asking.
+row. An instance that never had a license has the core; its work in nobody's name is
+undecided for the first hour of asking. Where the last of several stages has begun, it is so too
+after a start, until one try or an hour: a newer license may have come out meanwhile.
 `MemQLEngine.InstanceLicense` has the license and how the last fetch went, for a page.

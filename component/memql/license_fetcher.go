@@ -37,7 +37,7 @@ type LicenseFetcher struct {
 
 	// What a test puts in the place of the network, the row and the clock.
 	fetch func(context.Context) (string, error)
-	keep  func(ctx context.Context, text, outcome string, at time.Time) (string, error)
+	keep  func(ctx context.Context, text, outcome string) (string, error)
 	now   func() time.Time
 	wait  func(context.Context, time.Duration)
 }
@@ -87,7 +87,7 @@ func (f *LicenseFetcher) run(ctx context.Context, markStarted func()) error {
 			came = LicenseUnreachable
 		}
 		if worked || came != last.came || text != last.text || at.Sub(last.at) >= licenseKeepAgain {
-			stored, keepErr := f.keep(ctx, text, came, at)
+			stored, keepErr := f.keep(ctx, text, came)
 			if keepErr != nil {
 				f.logger.Error("the license of this instance was not stored", "error", keepErr)
 			} else {

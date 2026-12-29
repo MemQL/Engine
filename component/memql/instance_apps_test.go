@@ -64,4 +64,8 @@ func TestANodeWithALicensorKnowsEveryApp(t *testing.T) {
 	auth.UnregisterBundle("trade")
 	auth.RegisterBundle("trade", "market", "settings")
 	refused("settings")
+	see.Opens = []auth.VerbResource{{Verb: auth.VerbExecute, Resource: "app:market"}} // another verb, which is no right of the first
+	auth.RegisterPermissions("bazaar", auth.Own, see)
+	t.Cleanup(func() { auth.UnregisterPermissions("bazaar") })
+	refused("app:market is of bazaar and of market")
 }

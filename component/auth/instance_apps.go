@@ -11,7 +11,7 @@ package auth
 // bundle that a license names and nobody registered opens nothing.
 //
 // It is a question about people. Work of the server that is in nobody's name asks for itself
-// (AppAt), or goes on.
+// (AppNow), or goes on.
 
 import (
 	"fmt"
@@ -31,10 +31,10 @@ const licensorEnv = "MEMQL_LICENSOR_URL"
 
 // InstanceLicense is the license that this node goes by.
 type InstanceLicense interface {
-	// Names reports whether the license names a bundle at a moment.
-	Names(bundle string, at time.Time) bool
+	// Names reports whether the license names a bundle now. What time it is, it knows itself.
+	Names(bundle string) bool
 	// Settled reports whether a no is a no. Before the first fetch had its chance it is not.
-	Settled(at time.Time) bool
+	Settled() bool
 }
 
 type licensed struct {
@@ -132,7 +132,8 @@ func AppOfFolder(folder string) string {
 }
 
 // AppOfResource is the app of a resource, "app:letters/send": the one with the permission that
-// opens it, or that of its name. Whether anybody declared it is not said.
+// opens it, or that of its name. Two apps with one resource are none that a node with a
+// licensor starts with (memql.CheckLicensedApps). Whether anybody declared it is not said.
 func AppOfResource(resource string) string {
 	permissionsMu.RLock()
 	defer permissionsMu.RUnlock()
@@ -156,33 +157,27 @@ const (
 	AppUndecided                  // the first fetch of a license had no chance yet: stop nothing for good
 )
 
-// InstanceHas reports whether this instance has an app at a moment. One that nobody declared
-// it has not.
-//
-// The time of this node only goes forward here: a moment before one that was asked about is
-// taken for that one, so a clock that is put back brings no app back until the node starts
-// again.
-func InstanceHas(app string, at time.Time) bool { return AppAt(app, at) == AppOn }
+// InstanceHas reports whether this instance has an app now. One that nobody declared it has not.
+func InstanceHas(app string) bool { return AppNow(app) == AppOn }
 
-// AppAt is InstanceHas for work that is in nobody's name. While nothing is decided a person has
+// AppNow is InstanceHas for work that is in nobody's name. While nothing is decided a person has
 // the core apps, and what runs is left as it is.
-func AppAt(app string, at time.Time) AppAnswer { return appAskedFor([]string{app}, app, at) }
+func AppNow(app string) AppAnswer { return appAskedFor([]string{app}, app) }
 
 // AnyAppAskedFor reports whether one of these apps is there, with a name of what is asked for:
 // the log has it where the node only tells what would close.
-func AnyAppAskedFor(apps []string, what string, at time.Time) bool {
-	return appAskedFor(apps, what, at) == AppOn
+func AnyAppAskedFor(apps []string, what string) bool {
+	return appAskedFor(apps, what) == AppOn
 }
 
-func appAskedFor(apps []string, what string, at time.Time) AppAnswer {
+func appAskedFor(apps []string, what string) AppAnswer {
 	l := licensing()
 	if l == nil {
 		return AppOn
 	}
-	at = notBefore(at)
 	best := AppOff
 	for _, app := range apps {
-		switch l.answer(app, at) {
+		switch l.answer(app) {
 		case AppOn:
 			return AppOn
 		case AppUndecided:
@@ -196,7 +191,7 @@ func appAskedFor(apps []string, what string, at time.Time) AppAnswer {
 	return best
 }
 
-func (l *licensed) answer(app string, at time.Time) AppAnswer {
+func (l *licensed) answer(app string) AppAnswer {
 	permissionsMu.RLock()
 	offer := appPermissions[app].Offer
 	permissionsMu.RUnlock()
@@ -215,17 +210,17 @@ func (l *licensed) answer(app string, at time.Time) AppAnswer {
 		return AppOff
 	case l.by == nil:
 		return AppUndecided
-	case l.by.Names(bundle, at):
+	case l.by.Names(bundle):
 		return AppOn
-	case !l.by.Settled(at):
+	case !l.by.Settled():
 		return AppUndecided
 	}
 	return AppOff
 }
 
-// LicensedAppsAt is a name for the set of apps by license that are there, for whoever keeps an
+// LicensedAppsNow is a name for the set of apps by license that are there, for whoever keeps an
 // answer: it is another one on the day the set changes. Without a licensor it is "".
-func LicensedAppsAt(at time.Time) string {
+func LicensedAppsNow() string {
 	l := licensing()
 	if l == nil {
 		return ""
@@ -233,31 +228,8 @@ func LicensedAppsAt(at time.Time) string {
 	if l.onlyTell {
 		return "*"
 	}
-	at = notBefore(at)
 	bundles := slices.Compact(slices.Sorted(maps.Values(Bundles())))
-	return strings.Join(slices.DeleteFunc(bundles, func(bundle string) bool { return l.by == nil || !l.by.Names(bundle, at) }), "|")
-}
-
-// THE CLOCK. latest is the latest time that this node has read off it.
-var (
-	readClock = time.Now
-	clockMu   sync.Mutex
-	latest    time.Time
-)
-
-// notBefore is a moment, or the latest that the clock has shown if that is later. Of what the
-// caller says nothing is kept.
-func notBefore(at time.Time) time.Time {
-	now := readClock().Round(0) // the wall clock, which can be put back
-	clockMu.Lock()
-	defer clockMu.Unlock()
-	if now.After(latest) {
-		latest = now
-	}
-	if at = at.Round(0); at.Before(latest) {
-		return latest
-	}
-	return at
+	return strings.Join(slices.DeleteFunc(bundles, func(bundle string) bool { return l.by == nil || !l.by.Names(bundle) }), "|")
 }
 
 // tellAgain is how long the log says nothing more of the same.

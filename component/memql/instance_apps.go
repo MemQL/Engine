@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/MemQL/Engine/component/auth"
 	memqldsl "github.com/MemQL/Engine/dsl"
@@ -55,7 +54,7 @@ func kindIsOff(ctx context.Context, concept string) bool {
 		return false
 	}
 	apps := appsOfKind(concept)
-	return len(apps) > 0 && !auth.AnyAppAskedFor(apps, concept, time.Now())
+	return len(apps) > 0 && !auth.AnyAppAskedFor(apps, concept)
 }
 
 // RefuseOffKind refuses a write of such a kind, and a tool that reads its rows itself.
@@ -88,7 +87,7 @@ func refuseOffRight(subject auth.Subject, right CapabilityRequirement, name stri
 	if !auth.LicensorNamed() || !subject.GoesByPlace() {
 		return nil
 	}
-	if app, _, ok := auth.PermissionThatOpens(right.Verb, right.Resource); ok && !auth.AnyAppAskedFor([]string{app}, name, time.Now()) {
+	if app, _, ok := auth.PermissionThatOpens(right.Verb, right.Resource); ok && !auth.AnyAppAskedFor([]string{app}, name) {
 		return ErrNotLicensed
 	}
 	return nil
@@ -119,12 +118,24 @@ func CheckLicensedApps() error {
 			problems = append(problems, fmt.Sprintf("%s has kinds, and is of no app that has declared itself (auth.RegisterPermissions)", resource))
 		}
 	}
+	appOf := map[string]string{}
+	for _, app := range auth.Permissions() {
+		for _, permission := range app.Permissions {
+			for _, right := range permission.Opens {
+				if other := appOf[right.Resource]; other != "" && other != app.App {
+					problems = append(problems, fmt.Sprintf("%s is of %s and of %s", right.Resource, min(app.App, other), max(app.App, other)))
+				}
+				appOf[right.Resource] = app.App
+			}
+		}
+	}
 	for _, folder := range memqldsl.PackDomains() {
 		if offers[auth.AppOfFolder(folder)] == 0 {
 			problems = append(problems, fmt.Sprintf("the folder %s is of no app that has declared itself (auth.RegisterPermissions, auth.RegisterAppFolder)", folder))
 		}
 	}
 	slices.Sort(problems)
+	problems = slices.Compact(problems)
 	var all []error
 	for _, problem := range problems {
 		all = append(all, errors.New(problem))

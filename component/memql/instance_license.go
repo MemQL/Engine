@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,7 @@ import (
 // THE LICENSE OF THIS INSTANCE, in one row. One node fetches it from the licensor and keeps it
 // here (KeepLicense). Every node reads the row as it reads the catalog of roles, when it changes
 // and every 20 seconds, checks the signature itself and goes by what it has in memory
-// (license.Held). A row that somebody else wrote is worth nothing without the signature.
+// (license.Held). What day it is, the database says with the row, so all nodes agree. A row that somebody else wrote is worth nothing without the signature.
 
 const (
 	conceptClusterLicense = "v1:cluster:license"
@@ -121,32 +122,37 @@ func (e *MemQLEngine) ReloadInstanceLicense(ctx context.Context) error {
 	}
 	reading, done := context.WithTimeout(ctx, rbacCatalogReadLimit)
 	defer done()
-	row, err := e.storedLicense(reading)
+	row, now, err := e.storedLicense(reading)
 	if err != nil {
 		return fmt.Errorf("read the license: %w", err)
 	}
 	e.licenseCheck.Store(&LicenseCheck{Outcome: row.Outcome, At: row.CheckedAt, FetchedAt: row.FetchedAt, WithoutSince: row.WithoutSince})
-	return held.Take(row.Text, row.WithoutSince)
+	return held.Take(license.Reading{Now: now, Text: row.Text, CheckedAt: row.CheckedAt, WithoutSince: row.WithoutSince})
 }
 
-func (e *MemQLEngine) storedLicense(ctx context.Context) (row licenseRow, err error) {
+// storedLicense is the row, empty if there is none, and what time it is in the database.
+func (e *MemQLEngine) storedLicense(ctx context.Context) (row licenseRow, now time.Time, err error) {
 	db := e.database()
 	if db == nil {
-		return row, errors.New("there is no database")
+		return row, now, errors.New("there is no database")
 	}
-	var payloads []string
-	query := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).ModelTableExpr(`"MemoryNodes" AS mn`).ColumnExpr("payload::text").Where("concept = ?", conceptClusterLicense)
-	if err := versionsOfOneID(query, conceptClusterLicense+":"+licenseRowID, false).Limit(1).Scan(ctx, &payloads); err != nil || len(payloads) == 0 {
-		return row, err
+	newest := versionsOfOneID(db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).ModelTableExpr(`"MemoryNodes" AS mn`).ColumnExpr("payload::text").
+		Where("concept = ?", conceptClusterLicense), conceptClusterLicense+":"+licenseRowID, false).Limit(1)
+	var stored sql.NullString
+	if err := db.NewSelect().ColumnExpr("clock_timestamp()").ColumnExpr("(?)", newest).Scan(ctx, &now, &stored); err != nil {
+		return row, now, err
 	}
-	return row, json.Unmarshal([]byte(payloads[0]), &row)
+	if stored.Valid {
+		err = json.Unmarshal([]byte(stored.String), &row)
+	}
+	return row, now, err
 }
 
 // KeepLicense stores how a fetch went, and the text that came if it is a license for this
 // instance with a higher number than the stored one, or if the stored one is none. This node
 // goes by it at once, the others when they hear of it. The answer is how it went by what the
 // text says.
-func (e *MemQLEngine) KeepLicense(ctx context.Context, text, outcome string, at time.Time) (kept string, err error) {
+func (e *MemQLEngine) KeepLicense(ctx context.Context, text, outcome string) (kept string, err error) {
 	held := e.license.Load()
 	if held == nil {
 		return "", errors.New("this instance names no licensor")
@@ -159,11 +165,12 @@ func (e *MemQLEngine) KeepLicense(ctx context.Context, text, outcome string, at 
 		if version, err = e.latestRowVersion(ctx, conceptClusterLicense, licenseRowID); err != nil {
 			return "", err
 		}
-		row, readErr := e.storedLicense(ctx)
+		row, at, readErr := e.storedLicense(ctx)
 		if readErr != nil {
 			return "", readErr
 		}
 		stored, none := read(row.Text)
+		since := license.AskingSince(row.WithoutSince, row.CheckedAt, at)
 		row.Outcome, row.CheckedAt = outcome, at
 		if text != "" {
 			switch came, bad := read(text); {
@@ -178,9 +185,9 @@ func (e *MemQLEngine) KeepLicense(ctx context.Context, text, outcome string, at 
 				row.FetchedAt = at
 			}
 		}
-		if none == nil {
+		if row.WithoutSince = since; none == nil {
 			row.WithoutSince = time.Time{}
-		} else if row.WithoutSince.IsZero() {
+		} else if since.IsZero() {
 			row.WithoutSince = at
 		}
 		kept = row.Outcome

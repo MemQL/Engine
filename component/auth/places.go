@@ -23,7 +23,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // Place is what somebody is on the team.
@@ -245,7 +244,7 @@ func (s Standing) Holds(verb, resource string) bool {
 // HoldsPermission reports whether the standing has an app's permission and this instance the
 // app (InstanceHas). Without the app nobody has one, the Owner neither.
 func (s Standing) HoldsPermission(app, id string) bool {
-	return s.GivenPermission(app, id) && AnyAppAskedFor([]string{app}, app+"/"+id, time.Now())
+	return s.GivenPermission(app, id) && AnyAppAskedFor([]string{app}, app+"/"+id)
 }
 
 // GivenPermission reports whether place and ticks give an app's permission, whether or not
