@@ -308,9 +308,31 @@ func (p *ownershipPreference) show(now time.Time) bool {
 type ownerInvitation struct {
 	Scope, Issuer, Email, Subject, Digest string
 	Passkey                               string `json:",omitempty"` // that its issuer touched for it
-	Whole                                 bool   `json:",omitempty"` // it gives everything: the one Owner sent it
+	Whole                                 bool   `json:"-"`          // it gives everything: the one Owner sent it
 	Expires                               time.Time
 }
+
+// scopeOfEverything is what the store says of an invitation to everything. A version that knows the
+// two roles alone finds no role of that name, and refuses it. Everywhere else its scope is "instance".
+const scopeOfEverything = "everything"
+
+func (i ownerInvitation) MarshalJSON() ([]byte, error) {
+	if i.Whole {
+		i.Scope = scopeOfEverything
+	}
+	type stored ownerInvitation
+	return json.Marshal(stored(i))
+}
+
+func (i *ownerInvitation) UnmarshalJSON(raw []byte) error {
+	type stored ownerInvitation
+	err := json.Unmarshal(raw, (*stored)(i))
+	if i.Whole = i.Scope == scopeOfEverything; i.Whole {
+		i.Scope = "instance"
+	}
+	return err
+}
+
 type ownerSettings struct {
 	Revision   string `json:",omitempty"`
 	Client     string

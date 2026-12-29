@@ -3,8 +3,10 @@ package memql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -247,6 +249,53 @@ func TestAnInvitationGivesWhatItSaid(t *testing.T) {
 			_, err = e.Ownership(context.Background(), accept)
 			require.NoError(t, err)
 		})
+	}
+}
+
+// AN INVITATION TO EVERYTHING IS NONE FOR v1.0.0-alpha.10, which reads the row "self" and would hand on
+// one role by it. older is that version's reading of the row and its rule about an invitation, as
+// they stand in its ownership.go (579de835).
+func TestAnOlderVersionRefusesAnInvitationToEverything(t *testing.T) {
+	older := func(raw []byte, tech, business, digest string) bool {
+		var state struct {
+			Client  string
+			Pending struct {
+				Scope, Issuer, Email, Subject, Digest string
+				Passkey                               string `json:",omitempty"`
+				Expires                               time.Time
+			}
+		}
+		require.NoError(t, json.Unmarshal(raw, &state))
+		pending := &state.Pending
+		open := time.Now().UTC().Before(pending.Expires) && pending.Scope != ""
+		mayInvite := func(scope, who string) bool {
+			switch scope {
+			case "instance":
+				return business != "" && who == tech
+			case "organization":
+				return who == business && business != "" || business == "" && who == tech
+			}
+			return false
+		}
+		return open && digest != "" && digest == pending.Digest && mayInvite(pending.Scope, pending.Issuer)
+	}
+	for name, places := range map[string]bool{"to one role": false, "to everything": true} {
+		for _, second := range []string{"operator", "second"} {
+			t.Run(name+", the organization is the "+second+"'s", func(t *testing.T) {
+				e, _ := claimedInstance(t)
+				if second == "operator" {
+					require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
+				} else {
+					storedInstances["two owners"].arrange(t, e)
+				}
+				t.Cleanup(auth.SetPlacesDecide(places))
+				_, err := e.Ownership(context.Background(), OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof"})
+				require.NoError(t, err)
+				var raw []byte
+				require.NoError(t, e.database().QueryRow("SELECT state FROM identity_ownership WHERE account_id='self'").Scan(&raw))
+				require.Equal(t, !places, older(raw, "operator", second, "proof"), "%s", raw)
+			})
+		}
 	}
 }
 

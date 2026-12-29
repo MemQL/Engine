@@ -78,8 +78,10 @@ each client account that named the one before them or a second owner. An
 instance may have a second owner in its store. They are a member like everybody
 else, or a Manager, and the page says nothing of them.
 
-An invitation gives what it said when it was sent. So one that is open while
-`MEMQL_PLACES` changes ends, and the Owner sends another.
+An invitation gives what it said when it was sent. One that is open while
+`MEMQL_PLACES` changes is refused from then on, and so is an invitation to
+everything by an earlier version, which knows the two roles alone. The Owner
+sends another after such a change.
 
 What follows about passkeys, letters, answers and ways in holds here too.
 
