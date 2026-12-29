@@ -121,6 +121,11 @@ var (
 		Status: 9, // FailedPrecondition
 		Code:   "way_back_too_soon", Sentence: "the Owner was written to less than a day ago, so another way back starts later",
 	}
+	// ErrWayBackOlderNode refuses to start one while the instance is being updated.
+	ErrWayBackOlderNode = &BuiltinRefusal{
+		Status: 9, // FailedPrecondition
+		Code:   "way_back_older_node", Sentence: "a sign-in node of an older version is still running, and a sign-in there would not end a way back. Try again once all of them are updated",
+	}
 	// ErrWayBackTooEarly refuses the instance to a Manager whose days are not over.
 	ErrWayBackTooEarly = &BuiltinRefusal{
 		Status: 9, // FailedPrecondition
@@ -508,6 +513,11 @@ func (e *MemQLEngine) StartWayBack(ctx context.Context, act WayBackAct) (WayBack
 		}
 		if soon {
 			return ErrWayBackTooSoon
+		}
+		if older, err := olderSignInNode(ctx, w.tx); err != nil {
+			return err
+		} else if older {
+			return ErrWayBackOlderNode
 		}
 		letter, detail := LetterWayBack, map[string]any{}
 		if act.Kind == WayBackInstance {

@@ -325,7 +325,10 @@ nothing else: the Owner removes the one that is lost afterwards.
 
 As long as a letter that is due has not gone out they read `letterOwed`, and nothing
 goes on. The Manager
-ends the way, repairs what sends the letters, and starts anew. An instance that sends no
+ends the way, repairs what sends the letters, and starts anew. While a sign-in node of an
+older version runs, whose sign-ins end no way, `start` refuses with `way_back_older_node`. A
+node says which it is a minute after its start, so finish the update of all of them first, and
+don't go back to an older version while a way is open: end it first. An instance that sends no
 email refuses with `way_back_no_letters`. Then the recovery key remains, and whoever
 installed the instance.
 

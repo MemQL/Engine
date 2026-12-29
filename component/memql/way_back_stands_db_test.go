@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -187,4 +188,37 @@ func TestAccountsAreAnsweredWithoutTheWaysBack(t *testing.T) {
 	_, err := e.database().Exec(`ALTER TABLE identity_way_back RENAME TO identity_way_back_away`)
 	require.NoError(t, err)
 	newsOf(t, e, "operator") // it asks for the accounts
+}
+
+// NO WAY BACK STARTS WHILE AN OLDER SIGN-IN NODE RUNS: a sign-in there would not end it. The nodes
+// say of themselves what they know. One that says nothing yet, or runs no more, stops nobody.
+func TestNoWayBackStartsWhileAnOlderSignInNodeRuns(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		kind, health, mesh string
+		seen               time.Time
+		starts             bool
+	}{
+		"an older one":              {"identity", "healthy", `{"places": "on"}`, now, false},
+		"one older than places":     {"identity", "degraded", `{"receives": false}`, now, false},
+		"one of this version":       {"identity", "healthy", `{"places": "on", "waysBack": true}`, now, true},
+		"one that has not said":     {"identity", "healthy", `null`, now, true},
+		"an older one that is off":  {"identity", "stopped", `{"places": "on"}`, now, true},
+		"an older one that is gone": {"identity", "healthy", `{"places": "on"}`, now.Add(-time.Hour), true},
+		"another kind of node":      {"bff", "healthy", `{"places": "on"}`, now, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := managedInstance(t)
+			var mesh map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.mesh), &mesh))
+			seedAuthorityFixture(t, e, conceptClusterNode, "a-node", map[string]any{
+				"nodeType": tc.kind, "address": "a:1", "health": tc.health, "lastSeen": tc.seen.UTC().Format(time.RFC3339), "mesh": mesh})
+			_, err := e.StartWayBack(context.Background(), helps("manager", aMoment()))
+			if tc.starts {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrWayBackOlderNode)
+			}
+		})
+	}
 }

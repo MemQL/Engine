@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,9 @@ const (
 	// meshPlaces is the field of a node's report that says how it decides, and is not there
 	// in one of a version that does not say.
 	meshPlaces = "places"
+	// meshWaysBack is the field that says that a sign-in at the node ends the ways back
+	// (way_back.go). It is not there in one of a version that knows of none.
+	meshWaysBack = "waysBack"
 	// nodeIsHeard is for how long a node counts that has said nothing. It reports every minute.
 	nodeIsHeard = 3 * time.Minute
 	// nodesAnswerWithin is for how long the question about the others may take. Nothing waits
@@ -30,9 +34,10 @@ const (
 	nodesAnswerWithin = 2 * time.Second
 )
 
-// SayHowPlacesDecide adds to a node's report how this one decides.
+// SayHowPlacesDecide adds to a node's report how this one decides, and that it knows of ways back.
 func SayHowPlacesDecide(report map[string]any) {
 	report[meshPlaces] = howPlacesDecide(auth.PlacesDecide())
+	report[meshWaysBack] = true
 }
 
 func howPlacesDecide(places bool) string {
@@ -54,6 +59,38 @@ func NodesThatDecideDifferently(ctx context.Context, db bun.IDB) ([]string, erro
 	if db == nil {
 		return nil, errNoDatabaseForCatalog
 	}
+	nodes, err := nodesThatAreThere(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	var differ []string
+	for _, node := range nodes {
+		if says, _ := node.Mesh[meshPlaces].(string); says != "" && says != howPlacesDecide(auth.PlacesDecide()) {
+			differ = append(differ, node.id)
+		}
+	}
+	return differ, nil
+}
+
+// olderSignInNode reports whether a sign-in node is there whose report says that it knows of no
+// ways back. One that has not reported yet, in its first minute, is unknown and none.
+func olderSignInNode(ctx context.Context, db bun.IDB) (bool, error) {
+	nodes, err := nodesThatAreThere(ctx, db)
+	return slices.ContainsFunc(nodes, func(node nodeThatIsThere) bool {
+		return node.NodeType == "identity" && len(node.Mesh) > 0 && node.Mesh[meshWaysBack] != true
+	}), err
+}
+
+type nodeThatIsThere struct {
+	id       string
+	NodeType string         `json:"nodeType"`
+	Health   string         `json:"health"`
+	LastSeen time.Time      `json:"lastSeen"`
+	Mesh     map[string]any `json:"mesh"`
+}
+
+// nodesThatAreThere are the nodes that were heard lately, sorted by id.
+func nodesThatAreThere(ctx context.Context, db bun.IDB) ([]nodeThatIsThere, error) {
 	ctx, cancel := context.WithTimeout(ctx, nodesAnswerWithin)
 	defer cancel()
 	var rows []memorynodes.MemoryNode
@@ -61,21 +98,16 @@ func NodesThatDecideDifferently(ctx context.Context, db bun.IDB) ([]string, erro
 		Where("concept = ?", conceptClusterNode).
 		Where(`"createdAt" > ?`, time.Now().Add(-nodeIsHeard)).
 		OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
-		return nil, fmt.Errorf("read how the other nodes decide: %w", err)
+		return nil, fmt.Errorf("read what the other nodes say: %w", err)
 	}
-	var differ []string
+	var nodes []nodeThatIsThere
 	for _, row := range rows {
-		var node struct {
-			Health   string         `json:"health"`
-			LastSeen time.Time      `json:"lastSeen"`
-			Mesh     map[string]any `json:"mesh"`
-		}
+		var node nodeThatIsThere
 		if json.Unmarshal(row.Payload, &node) != nil || node.Health == "stopped" || node.Health == "offline" || time.Since(node.LastSeen) > nodeIsHeard {
 			continue
 		}
-		if says, _ := node.Mesh[meshPlaces].(string); says != "" && says != howPlacesDecide(auth.PlacesDecide()) {
-			differ = append(differ, strings.TrimPrefix(row.ID, conceptClusterNode+":"))
-		}
+		node.id = strings.TrimPrefix(row.ID, conceptClusterNode+":")
+		nodes = append(nodes, node)
 	}
-	return differ, nil
+	return nodes, nil
 }
