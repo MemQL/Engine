@@ -19,6 +19,7 @@ type Reading struct {
 	Now          time.Time
 	Text         string    // empty without a license
 	CheckedAt    time.Time // the last try to fetch one
+	Answered     bool      // whether the licensor answered it
 	WithoutSince time.Time // since when it is asked for in vain
 }
 
@@ -33,6 +34,7 @@ type Held struct {
 	last    Reading
 	readAt  time.Time // when, by the node's running time
 	began   time.Time // the first reading of this start
+	heard   bool      // whether the licensor answered since then
 }
 
 // Hold is an instance without a license so far.
@@ -55,6 +57,7 @@ func (h *Held) Take(r Reading) error {
 	if h.began.IsZero() {
 		h.began = r.Now
 	}
+	h.heard = h.heard || r.Answered && r.CheckedAt.After(h.began)
 	if r.Text != "" && err == nil && l.Number > h.license.Number {
 		h.license, h.has = l, true
 	}
@@ -80,7 +83,7 @@ func (h *Held) Names(app string) bool {
 
 // Settled reports whether a no is a no. Without a license it is one after firstChance of asking
 // in vain. With one it is, but where its last stage has begun a newer license may have been
-// missed while the instance was down: then only after a try of this start, or firstChance.
+// missed while the instance was down: then only once the licensor answered in this start, or firstChance.
 func (h *Held) Settled() bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -92,7 +95,7 @@ func (h *Held) Settled() bool {
 		since := AskingSince(h.last.WithoutSince, h.last.CheckedAt, now)
 		return !since.IsZero() && now.Sub(since) >= firstChance
 	}
-	return !h.license.inLastStage(now) || h.last.CheckedAt.After(h.began) || now.Sub(h.began) >= firstChance
+	return !h.license.inLastStage(now) || h.heard || now.Sub(h.began) >= firstChance
 }
 
 // AskingSince is since when a license is asked for in vain, by what is stored. It is zero, and

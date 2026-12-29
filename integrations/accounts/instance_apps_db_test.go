@@ -15,7 +15,7 @@ import (
 type noLicense struct{}
 
 func (noLicense) Names(string) bool { return false }
-func (noLicense) Settled() bool       { return true }
+func (noLicense) Settled() bool     { return true }
 
 // The rows of an app that the instance has not are listed to nobody by the tools of an account.
 func TestAccountRowsOfAnAppThatIsNotThere(t *testing.T) {

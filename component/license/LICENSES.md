@@ -60,5 +60,6 @@ it when it changes and every 20 seconds, checks the signature itself, and keeps 
 number that it has read. So a licensor that is away changes nothing, and neither does a damaged
 row. An instance that never had a license has the core; its work in nobody's name is
 undecided for the first hour of asking. Where the last of several stages has begun, it is so too
-after a start, until one try or an hour: a newer license may have come out meanwhile.
+after a start, until the licensor answered once or an hour passed: a newer license may have come
+out meanwhile.
 `MemQLEngine.InstanceLicense` has the license and how the last fetch went, for a page.

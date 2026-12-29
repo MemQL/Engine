@@ -17,7 +17,8 @@ import (
 // THE LICENSE OF THIS INSTANCE, in one row. One node fetches it from the licensor and keeps it
 // here (KeepLicense). Every node reads the row as it reads the catalog of roles, when it changes
 // and every 20 seconds, checks the signature itself and goes by what it has in memory
-// (license.Held). What day it is, the database says with the row, so all nodes agree. A row that somebody else wrote is worth nothing without the signature.
+// (license.Held). What day it is, the database says with the row, so all nodes agree. A row that
+// somebody else wrote is worth nothing without the signature.
 
 const (
 	conceptClusterLicense = "v1:cluster:license"
@@ -127,7 +128,7 @@ func (e *MemQLEngine) ReloadInstanceLicense(ctx context.Context) error {
 		return fmt.Errorf("read the license: %w", err)
 	}
 	e.licenseCheck.Store(&LicenseCheck{Outcome: row.Outcome, At: row.CheckedAt, FetchedAt: row.FetchedAt, WithoutSince: row.WithoutSince})
-	return held.Take(license.Reading{Now: now, Text: row.Text, CheckedAt: row.CheckedAt, WithoutSince: row.WithoutSince})
+	return held.Take(license.Reading{Now: now, Text: row.Text, CheckedAt: row.CheckedAt, Answered: row.Outcome != "" && row.Outcome != LicenseUnreachable, WithoutSince: row.WithoutSince})
 }
 
 // storedLicense is the row, empty if there is none, and what time it is in the database.

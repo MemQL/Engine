@@ -111,7 +111,7 @@ func TestANoCountsWhenTheFirstFetchHadItsChance(t *testing.T) {
 }
 
 // A node that starts with a license in its last stage may have missed the next one.
-func TestALastStageCountsAfterOneTryOfThisStart(t *testing.T) {
+func TestALastStageCountsAfterOneAnswerInThisStart(t *testing.T) {
 	key, keys := newKey(t, "one")
 	const here = "instance-of-this-test-0001"
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -125,7 +125,9 @@ func TestALastStageCountsAfterOneTryOfThisStart(t *testing.T) {
 		settled bool
 	}{
 		"no try yet":        {text(first, last), Reading{Now: now.Add(time.Minute), CheckedAt: now.Add(-time.Hour)}, false},
-		"one try":           {text(first, last), Reading{Now: now.Add(time.Minute), CheckedAt: now.Add(time.Second)}, true},
+		"one try":           {text(first, last), Reading{Now: now.Add(time.Minute), CheckedAt: now.Add(time.Second), Answered: true}, true},
+		"one in vain":       {text(first, last), Reading{Now: now.Add(time.Minute), CheckedAt: now.Add(time.Second)}, false},
+		"an old answer":     {text(first, last), Reading{Now: now.Add(time.Minute), CheckedAt: now.Add(-time.Hour), Answered: true}, false},
 		"an hour":           {text(first, last), Reading{Now: now.Add(time.Hour), CheckedAt: now.Add(-time.Hour)}, true},
 		"a stage before it": {text(first, Stage{From: "2027-04-01"}), Reading{Now: now}, true},
 		"the only stage":    {text(first), Reading{Now: now}, true},
@@ -135,6 +137,17 @@ func TestALastStageCountsAfterOneTryOfThisStart(t *testing.T) {
 		_ = h.Take(c.then)
 		if h.Settled() != c.settled {
 			t.Errorf("%s: settled %t", what, h.Settled())
+		}
+	}
+
+	// An answer stays one when the next try is in vain.
+	h := Hold(Settings{Instance: here, Keys: keys})
+	for minutes, r := range []Reading{{Text: text(first, last)}, {Answered: true}, {}} {
+		r.Now = now.Add(time.Duration(minutes) * time.Minute)
+		r.CheckedAt = r.Now
+		_ = h.Take(r)
+		if h.Settled() != (minutes > 0) {
+			t.Errorf("after %d tries: settled %t", minutes, h.Settled())
 		}
 	}
 }
