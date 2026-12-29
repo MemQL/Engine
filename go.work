@@ -27,6 +27,7 @@ use (
 	./component/language/annotations
 	./component/language/ast
 	./component/language/dslclause
+	./component/license
 	./component/memql
 	./component/metadata
 	./component/metrics
