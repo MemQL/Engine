@@ -256,6 +256,18 @@ func RecordClaimOrigin(ctx context.Context, tx *sql.Tx, origin string) error {
  WHERE reserved AND (payload->>'Complete')::boolean AND coalesce(payload->>'FirstOwnerOrigin', $1) = $1`, origin)
 }
 
+// RecordMissingClaimOrigin is RecordClaimOrigin for a claim that names no address, and answers
+// whether there was one.
+func RecordMissingClaimOrigin(ctx context.Context, tx *sql.Tx, origin string) (bool, error) {
+	var missing bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM identity_bootstrap_enrollment
+ WHERE reserved AND (payload->>'Complete')::boolean AND payload->>'FirstOwnerOrigin' IS NULL)`).Scan(&missing)
+	if err != nil || !missing {
+		return false, err
+	}
+	return true, RecordClaimOrigin(ctx, tx, origin)
+}
+
 // ForgetClaimOrigin takes back what RecordClaimOrigin recorded. A claim made
 // through an invitation keeps its address.
 func ForgetClaimOrigin(ctx context.Context, tx *sql.Tx) error {

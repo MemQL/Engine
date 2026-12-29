@@ -15,6 +15,8 @@ import (
 
 func nothingToRecord(context.Context, *sql.Tx) error { return nil }
 
+func nothingMissing(context.Context, *sql.Tx) (bool, error) { return false, nil }
+
 // installerLeaves is what the installer's two acts may write, counted: a
 // refused act leaves the numbers as they were.
 func installerLeaves(t *testing.T, e *MemQLEngine) (rows, settings int) {

@@ -64,7 +64,7 @@ var readByPlace = map[string]struct {
 	"v1:identity:approvalLink":      {},
 	"v1:identity:approvalRequest":   {},
 	"v1:identity:auditEvent":        {all: theOwner},
-	"v1:identity:authActivity":      {own: everyPlace},
+	"v1:identity:authActivity":      {own: everyPlace}, // the Owner and a Manager get everybody's from a query of its own, identity.recentAuthActivity
 	"v1:identity:authCode":          {},
 	"v1:identity:authSession":       {own: everyPlace},
 	"v1:identity:clusterSettings":   {},
@@ -200,6 +200,9 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another
 		return theirs && (was == nil || callName(w.with) == "identity.revokePATIdentity")
 	case personKind:
+		if is.fields["place"] != was["place"] { // a place is given under the permissions, and a new person has none
+			return false
+		}
 		if was == nil { // a new person has a role below that of whoever makes them, and an address of their own
 			role, _ := is.fields["role"].(string)
 			return r.ranks[role] > 0 && r.ranks[role] < r.ranks[p.role] && !r.isSomebodys(is.fields["primaryEmail"])

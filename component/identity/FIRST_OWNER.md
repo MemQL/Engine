@@ -342,7 +342,8 @@ keep serving.
 
 `owner-roles undo` closes the page, and makes two roles that are separate one
 again, which an earlier version needs. It does both whatever `MEMQL_PLACES` was
-when the page was opened, and `separate` opens it again afterwards:
+when the page was opened, and `separate` opens it again afterwards, also after an
+undo by an earlier version, which can leave the page open without its address:
 
 1. Unset the setting on Sites, then on Identity, and wait for every replica.
    An undone claim with the setting on would shut everybody out. In the same

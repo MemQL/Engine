@@ -294,4 +294,29 @@ func TestTheOwnershipPageOpensAndClosesAfterEveryOrder(t *testing.T) {
 	}
 	orders(nil)
 	require.Len(t, seen, 4, "%v", seen)
+
+	// The program of v1.0.0-alpha.10 knows no row but "self": its undo leaves the one Owner's
+	// page there, with a claim that names no address. Separating with either setting mends it.
+	for _, places := range []string{"on", "off"} {
+		olderUndo := "the undo of an earlier version, and then MEMQL_PLACES=" + places
+		done("on", "separate", "the one before")
+		done("off", "separate", "the one before")
+		for _, statement := range []string{
+			`DELETE FROM identity_ownership WHERE account_id = 'self'`,
+			`UPDATE identity_bootstrap_enrollment SET payload = payload - 'FirstOwnerOrigin'`,
+			`UPDATE "MemoryNodes" SET payload = payload - 'separateOwnership' WHERE concept = 'v1:accounts:account' AND id LIKE '%:self'`,
+		} {
+			_, err := db.ExecContext(ctx, statement)
+			require.NoError(t, err, statement)
+		}
+		require.Equal(t, "instance", stored())
+		done(places, "separate", olderUndo)
+		require.Contains(t, stored(), "named instance", olderUndo)
+		if places == "on" {
+			again := run(places, "separate")
+			require.Equal(t, 1, again.code, again.output)
+			require.Contains(t, again.output, "the ownership page is already open")
+		}
+		opensAndCloses(olderUndo)
+	}
 }

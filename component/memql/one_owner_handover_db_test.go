@@ -248,7 +248,7 @@ func TestTheOneOwnersTasks(t *testing.T) {
 		}
 		if storedVersionOf(t, e, conceptAccount, "self")["separateOwnership"] == nil && proposes == "" {
 			require.Empty(t, offers("operator", auth.RoleOwner), "the page is not open")
-			require.NoError(t, e.OpenOwnershipPage(context.Background(), nothingToRecord))
+			require.NoError(t, e.OpenOwnershipPage(context.Background(), nothingToRecord, nothingMissing))
 		}
 		require.Equal(t, []OwnershipOffer{{Action: "transfer", Scope: "instance"}}, offers("operator", auth.RoleOwner))
 		require.Empty(t, offers("staff", "viewer"))
@@ -438,9 +438,9 @@ func TestTheInstallerOpensTheOwnershipPage(t *testing.T) {
 	}
 	require.ErrorContains(t, e.CloseOwnershipPage(ctx, nothingToRecord), "not open")
 	for range 2 {
-		require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord))
+		require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord, nothingMissing))
 		require.True(t, started())
-		require.ErrorContains(t, other.OpenOwnershipPage(ctx, nothingToRecord), "already open")
+		require.ErrorContains(t, other.OpenOwnershipPage(ctx, nothingToRecord, nothingMissing), "already open")
 		_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof"})
 		require.NoError(t, err)
 		require.ErrorContains(t, e.CloseOwnershipPage(ctx, nothingToRecord), "cancel it first")
@@ -454,10 +454,10 @@ func TestTheInstallerOpensTheOwnershipPage(t *testing.T) {
 
 	// What is recorded with it and the page go together.
 	failed := errors.New("not recorded")
-	require.ErrorIs(t, e.OpenOwnershipPage(ctx, func(context.Context, *sql.Tx) error { return failed }), failed)
+	require.ErrorIs(t, e.OpenOwnershipPage(ctx, func(context.Context, *sql.Tx) error { return failed }, nothingMissing), failed)
 	require.False(t, started())
 	seedPrincipal(t, e, "second", auth.RoleOwner)
-	require.ErrorContains(t, e.OpenOwnershipPage(ctx, nothingToRecord), "exactly one active Owner")
+	require.ErrorContains(t, e.OpenOwnershipPage(ctx, nothingToRecord, nothingMissing), "exactly one active Owner")
 }
 
 // Closing it makes two roles that are still apart in the store one again.
@@ -465,7 +465,7 @@ func TestClosingTheOwnershipPageOfSeparateRoles(t *testing.T) {
 	e, _ := claimedInstance(t)
 	require.NoError(t, e.SeparateOwnership(context.Background(), nothingToRecord))
 	placesDecide(t, e)
-	require.ErrorContains(t, e.OpenOwnershipPage(context.Background(), nothingToRecord), "already open")
+	require.ErrorContains(t, e.OpenOwnershipPage(context.Background(), nothingToRecord, nothingMissing), "already open")
 	require.NoError(t, e.CloseOwnershipPage(context.Background(), nothingToRecord))
 	require.Nil(t, storedVersionOf(t, e, conceptAccount, "self")["separateOwnership"])
 	_, settings := installerLeaves(t, e)
@@ -491,7 +491,7 @@ func TestTheWayBackTakesBothPages(t *testing.T) {
 			}
 			for _, apart := range []bool{false, true} {
 				back := auth.SetPlacesDecide(true)
-				require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord))
+				require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord, nothingMissing))
 				back()
 				rows := []string{"instance"}
 				if apart {
@@ -523,7 +523,7 @@ func TestSeparatingTheRolesEndsAnInvitationToEverything(t *testing.T) {
 	e, _ := claimedInstance(t)
 	ctx := context.Background()
 	back := auth.SetPlacesDecide(true)
-	require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord))
+	require.NoError(t, e.OpenOwnershipPage(ctx, nothingToRecord, nothingMissing))
 	_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof"})
 	require.NoError(t, err)
 	back()

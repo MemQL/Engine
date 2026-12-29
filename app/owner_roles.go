@@ -77,12 +77,14 @@ func ownerRoles(undo bool) error {
 	if !claimed {
 		return errors.New("nobody has claimed this instance yet")
 	}
-	act := a.engine.SeparateOwnership
-	if auth.PlacesDecide() {
-		act = a.engine.OpenOwnershipPage
-	}
-	return act(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	record := func(ctx context.Context, tx *sql.Tx) error {
 		return identity.RecordClaimOrigin(ctx, tx, cfg.ShellOrigin())
+	}
+	if !auth.PlacesDecide() {
+		return a.engine.SeparateOwnership(ctx, record)
+	}
+	return a.engine.OpenOwnershipPage(ctx, record, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		return identity.RecordMissingClaimOrigin(ctx, tx, cfg.ShellOrigin())
 	})
 }
 

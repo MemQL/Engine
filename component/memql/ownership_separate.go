@@ -33,7 +33,7 @@ func (e *MemQLEngine) SeparateOwnership(ctx context.Context, record func(context
 func (e *MemQLEngine) UndoSeparateOwnership(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
 	err := e.installOwnership(ctx, "ownership_undo", record)
 	if errors.Is(err, errRolesTogether) {
-		if closed := e.installOwnershipPage(ctx, "ownership_close", record); !errors.Is(closed, errPageNotOpen) {
+		if closed := e.installOwnershipPage(ctx, "ownership_close", record, nil); !errors.Is(closed, errPageNotOpen) {
 			return closed
 		}
 	}
@@ -201,22 +201,23 @@ func (s *accountAccessState) managesWithoutInstanceRole() bool {
 
 // OpenOwnershipPage opens the ownership page of an instance that was claimed without one, where
 // places decide. It has one Owner already, so nothing changes about who owns what. record is
-// as in SeparateOwnership.
-func (e *MemQLEngine) OpenOwnershipPage(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
-	return e.installOwnershipPage(ctx, "ownership_open", record)
+// as in SeparateOwnership. The undo of an earlier version leaves the page open and takes back
+// what record recorded: then recordMissing records it again, and answers whether it was missing.
+func (e *MemQLEngine) OpenOwnershipPage(ctx context.Context, record func(context.Context, *sql.Tx) error, recordMissing func(context.Context, *sql.Tx) (bool, error)) error {
+	return e.installOwnershipPage(ctx, "ownership_open", record, recordMissing)
 }
 
 // CloseOwnershipPage takes that back. Where the two owner roles are still apart in the store it
 // makes them one again (UndoSeparateOwnership).
 func (e *MemQLEngine) CloseOwnershipPage(ctx context.Context, record func(context.Context, *sql.Tx) error) error {
-	err := e.installOwnershipPage(ctx, "ownership_close", record)
+	err := e.installOwnershipPage(ctx, "ownership_close", record, nil)
 	if errors.Is(err, errRolesApart) {
 		return e.installOwnership(ctx, "ownership_undo", record)
 	}
 	return err
 }
 
-func (e *MemQLEngine) installOwnershipPage(ctx context.Context, action string, record func(context.Context, *sql.Tx) error) error {
+func (e *MemQLEngine) installOwnershipPage(ctx context.Context, action string, record func(context.Context, *sql.Tx) error, recordMissing func(context.Context, *sql.Tx) (bool, error)) error {
 	open := action == "ownership_open"
 	var written []memorynodes.Node
 	err := e.database().RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
@@ -243,8 +244,16 @@ func (e *MemQLEngine) installOwnershipPage(ctx context.Context, action string, r
 			if err != nil {
 				return err
 			}
-			if n, err := added.RowsAffected(); err != nil || n == 0 {
-				return cmp.Or(err, errors.New("the ownership page is already open"))
+			n, err := added.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				missing, err := recordMissing(ctx, tx.Tx)
+				if err != nil || !missing {
+					return cmp.Or(err, errors.New("the ownership page is already open"))
+				}
+				record = func(context.Context, *sql.Tx) error { return nil }
 			}
 		} else if was, err := takeOwnershipRows(ctx, tx); err != nil || !was {
 			return cmp.Or(err, errPageNotOpen)
