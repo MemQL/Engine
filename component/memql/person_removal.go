@@ -21,6 +21,11 @@ import (
 // this does not, so nothing of it works again for whoever is brought back (person_return.go).
 // The person's row stays, with the day, who did it and the roles of then.
 //
+// The directory's link (createOidcIdentity) is not among what ends, because none is ever stored:
+// v1:identity:identity has no variant `oidc` of credentials. Whoever adds that has the link end
+// here and in bringBack. It is not one of accessOfPeople, since the sign-in that shows an
+// address makes it.
+//
 // WHOM A MANAGER BROUGHT IN is on the team by their word. When the Owner takes the Manager off
 // they say who of them stays, and the others go with the Manager. Where nobody said it yet,
 // because the Manager left, they have StaysWithoutManager for the Owner to keep them.
