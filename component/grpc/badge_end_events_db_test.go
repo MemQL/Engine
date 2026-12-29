@@ -194,6 +194,9 @@ func TestNoEventGoesOutOnceTheBadgeOfAStreamHasEnded(t *testing.T) {
 
 func noEventGoesOutOnceTheBadgeOfAStreamHasEnded(t *testing.T) {
 	p := newPlacedPeople(t)
+	standing := auth.InstalledStandingSource()
+	auth.SetStandingSource(p.engine)
+	t.Cleanup(func() { auth.SetStandingSource(standing) })
 	own, badge, v := newRotateAuthFixtureWithBadge(t)
 	const terminal, person = "v1:identity:user:a-viewer", "v1:identity:user:a-admin"
 	l := newListener(t, p, v, own(terminal, "a-viewer@example.test", "viewer"))

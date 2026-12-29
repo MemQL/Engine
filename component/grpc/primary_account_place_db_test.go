@@ -83,9 +83,6 @@ func newPlacedPeople(t *testing.T) *placedPeople {
 	// The catalog is the whole process's: what stood before is put back.
 	before := auth.InstalledCapabilityCatalog()
 	t.Cleanup(func() { auth.SetCapabilityCatalog(before) })
-	standing := auth.InstalledStandingSource()
-	auth.SetStandingSource(engine)
-	t.Cleanup(func() { auth.SetStandingSource(standing) })
 	require.NoError(t, engine.ReloadCapabilityCatalog(context.Background()))
 
 	for _, role := range p.roles {

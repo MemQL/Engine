@@ -102,8 +102,8 @@ func isAManager(t *testing.T, a *App, user string) {
 func TestPeopleFromBeforeAreAnsweredByTheirPlace(t *testing.T) {
 	n := startRuleNode(t)
 	before := auth.SetPlacesDecide(false)
-	users := map[string]string{}
-	for _, title := range []string{"owner", "developer", "admin", "writer", "reader", "manager"} {
+	users := map[string]string{"owner": n.owner.user} // the node has one, whose row is from before too
+	for _, title := range []string{"developer", "admin", "writer", "reader", "manager"} {
 		users[title] = n.person(t, strings.Replace(title, "manager", "viewer", 1))
 	}
 	before()
