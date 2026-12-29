@@ -85,7 +85,9 @@ If you can sign in, do so before that, at %[1]s/passkeys or where you always do.
 		}
 		return "The Manager asked to become the Owner", fmt.Sprintf(`The Manager of %[1]s says that you are gone, and asked to become its Owner in your place. %[2]s You get this letter each week until then.
 
-If you are still there, sign in once, at %[1]s/passkeys or where you always do. That stops it. If you cannot sign in, ask the Manager for a way back.
+If you are still there, sign in once, even if MemQL is open in a window, at %[1]s/passkeys or where you always do. That stops it.
+
+If you cannot sign in, use your recovery key at %[1]s/recover. If you don't have it, ask the Manager for a way back.
 `, at, when)
 	case "way-back-link":
 		return "Your link for a new passkey", fmt.Sprintf(`This link adds a passkey for you at %[1]s. It works once, and until %[2]s. Never forward it.

@@ -110,8 +110,8 @@ func (e *MemQLEngine) myAccountsBuiltin(ctx context.Context, _ map[string]any, _
 		answer["recoveryKey"] = news
 	}
 	ways, err := e.WaysBack(ctx, user, time.Now())
-	if err != nil {
-		return nil, err
+	if err != nil { // nobody is without their accounts for it
+		e.Logger.Warn("the ways back to the Owner could not be read", "error", err.Error())
 	}
 	if len(ways) > 0 {
 		answer["waysBack"] = ways

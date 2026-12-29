@@ -175,6 +175,16 @@ func TestTheManagerHelpsTheOwnerBackIn(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, status, "a sign-in ended it")
 	require.Empty(t, waysBackOnNode(t, m.signIn[0], manager, map[string]any{"action": "read"}))
 
+	limited := false
+	for range 70 {
+		if status, _ = wayBackOnNode(t, m.signIn[1], manager, map[string]any{"action": "end", "kind": "link"}); status == http.StatusTooManyRequests {
+			limited = true
+			break
+		}
+	}
+	require.True(t, limited, "nobody asks on and on")
+	require.Empty(t, waysBackOnNode(t, m.signIn[1], manager, map[string]any{"action": "read"}))
+
 	for _, log := range m.log {
 		for _, secret := range []string{first, second} {
 			require.Empty(t, log.linesWith(secret))
@@ -238,7 +248,7 @@ func TestTheManagerTakesAnInstanceWithoutItsOwner(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, string(body))
 	require.Contains(t, nextLetter(t, "The Manager asked to become the Owner").text, "in 30 days.")
 	require.Eventually(t, func() bool {
-		ways := waysBackOnNode(t, m.signIn[1], manager, start)
+		ways := waysBackOnNode(t, m.signIn[1], manager, map[string]any{"action": "read"})
 		return len(ways) == 1 && ways[0].LetterAt != "" && ways[0].Needed == 30
 	}, 10*time.Second, 50*time.Millisecond)
 	status, body = wayBackOnNode(t, m.signIn[1], manager, finish)

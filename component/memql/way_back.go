@@ -19,6 +19,9 @@ package memql
 // as a handover by hand (changeOwners). It ends as above, and so does all of it with a sign-in
 // of the Owner on the last day.
 //
+//   - An Owner who works in an open window is not gone either: a browser of theirs that was there
+//     since the Manager asked ends it (ownerWasHere). A window that nobody looks at only delays:
+//     its session ends some day, and the next time counts from its own start.
 //   - A day counts from a letter that went out, for a week at most. So the days between the time
 //     that a letter was due and the time that it went out don't count.
 //   - The letters go on until the Manager has finished, and no longer count towards anything.
@@ -38,6 +41,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -72,6 +77,8 @@ type WayBackAct struct {
 	Letters              bool
 	Now                  time.Time
 	SourceIP, UserAgent  string
+
+	taking *string // the way that this takes the instance by, once it is about to be stored
 }
 
 // WayBack is a way back as the Owner and its Manager see it. LetterAt is empty until the Owner
@@ -165,12 +172,47 @@ func (way wayBack) over(ctx context.Context, db bun.IDB, s *accountAccessState, 
 	if err != nil || away {
 		return "manager-gone", err
 	}
-	// A sign-in ends the way itself (CallOffRecovery). This one was at a node that knows of none.
-	touched, err := lastTouchOf(ctx, db, way.Owner)
-	if err != nil || touched.After(way.AskedAt) {
-		return "signed-in", err
+	here, how, err := ownerWasHere(ctx, db, way.Kind, way.Owner)
+	if err != nil || here.After(way.AskedAt) {
+		return how, err
 	}
 	return "", nil
+}
+
+// ownerWasHere is when the Owner was last seen here, as far as it matters to a kind of way, and
+// how. A sign-in matters to both. It ends a way itself (CallOffRecovery), and what is read here
+// is one at a node that knows of none. For the instance it matters too that a browser of theirs
+// renewed its session. For a link it does not: they can be signed in and have no passkey left.
+//
+// The session of an agent provider or a program goes on without anybody, so it says nothing.
+func ownerWasHere(ctx context.Context, db bun.IDB, kind, owner string) (last time.Time, how string, err error) {
+	if last, err = lastTouchOf(ctx, db, owner); err != nil {
+		return last, "", err
+	}
+	how = "signed-in"
+	var rows []memorynodes.MemoryNode
+	if err := db.NewSelect().Model(&rows).DistinctOn("id").Where("concept = ?", conceptIdentityAuthSession).
+		Where("payload->>'subject' IN (?)", bun.In([]string{owner, conceptIdentityUser + ":" + owner})).
+		Where("payload->>'source' IN ('oidc_cookie', 'bff_exchange')").OrderExpr(`id ASC, "createdAt" DESC`).Scan(ctx); err != nil {
+		return last, "", err
+	}
+	for _, row := range rows {
+		p := accountRowPayload(row)
+		for _, seen := range []struct{ field, how string }{{"firstAuthenticatedAt", "signed-in"}, {"lastRefreshedAt", "at-work"}} {
+			stored := stringFromAny(p[seen.field])
+			if stored == "" || seen.how == "at-work" && kind != WayBackInstance {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, stored)
+			if err != nil {
+				return last, "", fmt.Errorf("session %s: %s cannot be read: %w", BareShortId(row.ID), seen.field, err)
+			}
+			if at.After(last) {
+				last, how = at, seen.how
+			}
+		}
+	}
+	return last, how, nil
 }
 
 // countedBy is how much has counted by then: from each letter that went out, for a week at most.
@@ -216,7 +258,9 @@ func (e *MemQLEngine) WaysBack(ctx context.Context, reader string, now time.Time
 	if !auth.PlacesDecide() {
 		return nil, nil
 	}
+	reader = BareShortId(reader)
 	open, err := openWaysBack(ctx, db)
+	open = slices.DeleteFunc(open, func(way wayBack) bool { return reader != way.Owner && reader != way.Manager })
 	if err != nil || len(open) == 0 {
 		return nil, err
 	}
@@ -226,9 +270,6 @@ func (e *MemQLEngine) WaysBack(ctx context.Context, reader string, now time.Time
 	}
 	var out []WayBack
 	for _, way := range open {
-		if reader = BareShortId(reader); reader != way.Owner && reader != way.Manager {
-			continue
-		}
 		over, err := way.over(ctx, db, s, now)
 		if err != nil {
 			return nil, err
@@ -240,8 +281,33 @@ func (e *MemQLEngine) WaysBack(ctx context.Context, reader string, now time.Time
 	return out, nil
 }
 
+// mayActOnWaysBack is refuseWhoMayNot for an act, before anything is held or loaded for it.
+func (e *MemQLEngine) mayActOnWaysBack(ctx context.Context, act WayBackAct, ownerToo bool) error {
+	db := e.database()
+	if db == nil {
+		return errors.New("way back: this node has no database")
+	}
+	if !auth.PlacesDecide() {
+		return ErrNoPermissionsHere
+	}
+	return refuseWhoMayNot(ctx, db, act.Actor, ownerToo)
+}
+
+// refuseWhoMayNot refuses whoever is neither the Manager nor, where the Owner may too, the Owner,
+// by their row alone. What it lets through is judged again with everything held.
+func refuseWhoMayNot(ctx context.Context, db bun.IDB, actor string, ownerToo bool) error {
+	row, _, err := authorityRow(ctx, db, conceptIdentityUser, BareShortId(actor))
+	if err != nil {
+		return err
+	}
+	if role := auth.StoredRole(accountRowPayload(row)); role != auth.PlaceManager.Role() && !(ownerToo && role == auth.RoleOwner) {
+		return ErrWayBackNotYours
+	}
+	return nil
+}
+
 // whileWaysHeld runs change with the ways that stand, while nobody else changes one, a person or
-// an owner. Those that are over are closed first.
+// an owner. Those that are over are closed first, and stay closed when change refuses.
 func (e *MemQLEngine) whileWaysHeld(ctx context.Context, act WayBackAct, via string, change func(ctx context.Context, w *accountAccessWriter, stand []wayBack) error) error {
 	db := e.database()
 	if db == nil {
@@ -253,6 +319,8 @@ func (e *MemQLEngine) whileWaysHeld(ctx context.Context, act WayBackAct, via str
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var written []memorynodes.Node
+	var refused *BuiltinRefusal
+	stored := false // but for the commit
 	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
@@ -288,17 +356,51 @@ func (e *MemQLEngine) whileWaysHeld(ctx context.Context, act WayBackAct, via str
 				stand = append(stand, way)
 			}
 		}
-		if err := change(ctx, w, stand); err != nil {
+		closed := len(w.written)
+		if err := tx.RunInTx(ctx, nil, func(_ context.Context, tx bun.Tx) error { // it gets the context of the transaction around it
+			w.tx = tx
+			return change(ctx, w, stand)
+		}); errors.As(err, &refused) {
+			w.written = w.written[:closed]
+		} else if err != nil {
 			return err
 		}
-		written = w.written
+		written, stored = w.written, true
 		return nil
 	})
+	if err != nil && stored && refused == nil && act.taking != nil && *act.taking != "" {
+		taken, unread := wayIsTaken(ctx, db, *act.taking)
+		if unread != nil {
+			return fmt.Errorf("%w: %w: %w", ErrOwnershipUncertain, err, unread)
+		}
+		if taken {
+			e.Logger.Warn("way back: the instance changed hands, and the answer of the commit was lost", "error", err.Error())
+			err = nil
+		}
+	}
 	if err != nil {
 		return err
 	}
 	e.announceAccountAccessWrites(ctx, BareShortId(act.Actor), written)
+	if refused != nil {
+		return refused
+	}
 	return nil
+}
+
+// wayIsTaken says whether the instance changed hands by a way, after a commit that gave an error
+// (ownershipIsStored has why).
+func wayIsTaken(ctx context.Context, db *bun.DB, way string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var how string
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		return tx.QueryRowContext(ctx, `SELECT ended FROM identity_way_back WHERE id = ?`, way).Scan(&how)
+	})
+	return how == "taken", err
 }
 
 func wayOfKind(ways []wayBack, kind string) (wayBack, bool) {
@@ -332,6 +434,9 @@ func (w *accountAccessWriter) whoTouched(ctx context.Context, passkey string) er
 // StartWayBack starts one for the Owner. A Manager who asks again reads how theirs stands.
 func (e *MemQLEngine) StartWayBack(ctx context.Context, act WayBackAct) (WayBack, error) {
 	var out WayBack
+	if err := e.mayActOnWaysBack(ctx, act, false); err != nil {
+		return out, err
+	}
 	err := e.whileWaysHeld(ctx, act, "wayBackStarted", func(ctx context.Context, w *accountAccessWriter, stand []wayBack) error {
 		owner := w.s.instanceOwner()
 		if act.Kind != WayBackLink && act.Kind != WayBackInstance || owner == "" || w.s.storedRole(w.actor) != auth.PlaceManager.Role() {
@@ -363,11 +468,11 @@ func (e *MemQLEngine) StartWayBack(ctx context.Context, act WayBackAct) (WayBack
 			letter, detail["passkeyId"] = LetterTakeOver, conceptIdentityIdentity+":"+BareShortId(act.Passkey)
 		}
 		way := wayBack{ID: id.NewShortId(), Kind: act.Kind, Owner: owner, Manager: w.actor, AskedAt: act.Now}
-		last, err := lastTouchOf(ctx, w.tx, owner)
+		last, _, err := ownerWasHere(ctx, w.tx, way.Kind, owner)
 		if err != nil {
 			return err
 		}
-		if last.After(way.AskedAt) { // the clock of another node is ahead: that sign-in was before this
+		if last.After(way.AskedAt) { // the clock of another node is ahead: that was before this
 			way.AskedAt = last
 		}
 		if _, err := w.tx.ExecContext(ctx, `INSERT INTO identity_way_back (id, kind, owner_user_id, manager_user_id, asked_at) VALUES (?, ?, ?, ?, ?)`,
@@ -388,7 +493,10 @@ func (e *MemQLEngine) StartWayBack(ctx context.Context, act WayBackAct) (WayBack
 
 // TakeOver makes the Manager who asked for the instance its Owner, once the days have counted.
 func (e *MemQLEngine) TakeOver(ctx context.Context, act WayBackAct) error {
-	act.Kind = WayBackInstance
+	act.Kind, act.taking = WayBackInstance, new(string)
+	if err := e.mayActOnWaysBack(ctx, act, false); err != nil {
+		return err
+	}
 	return e.whileWaysHeld(ctx, act, "wayBackTaken", func(ctx context.Context, w *accountAccessWriter, stand []wayBack) error {
 		way, ok := wayOfKind(stand, WayBackInstance)
 		if w.actor == "" || w.s.storedRole(w.actor) != auth.PlaceManager.Role() || ok && way.Manager != w.actor {
@@ -405,6 +513,7 @@ func (e *MemQLEngine) TakeOver(ctx context.Context, act WayBackAct) error {
 		if err := w.whoTouched(ctx, act.Passkey); err != nil || act.Passkey == "" {
 			return err
 		}
+		*act.taking = way.ID
 		if err := w.endWayBack(ctx, way, "taken", act); err != nil {
 			return err
 		}
@@ -450,6 +559,9 @@ func (w *accountAccessWriter) forgetHandover(ctx context.Context) error {
 
 // EndWayBack ends one, for its Owner or the Manager who started it. One that is over is no error.
 func (e *MemQLEngine) EndWayBack(ctx context.Context, act WayBackAct) error {
+	if err := e.mayActOnWaysBack(ctx, act, true); err != nil {
+		return err
+	}
 	return e.whileWaysHeld(ctx, act, "wayBackEnded", func(ctx context.Context, w *accountAccessWriter, stand []wayBack) error {
 		if w.actor == "" || w.actor != w.s.instanceOwner() && w.s.storedRole(w.actor) != auth.PlaceManager.Role() {
 			return ErrWayBackNotYours
@@ -544,9 +656,6 @@ const (
 
 // readWayBack asks whether the way that a letter is about still stands.
 func (letter *IdentityLetter) readWayBack(ctx context.Context, db bun.IDB, now time.Time) (stands bool, err error) {
-	if !auth.PlacesDecide() {
-		return false, nil
-	}
 	s, err := loadAccountAccess(ctx, db, "self")
 	if err != nil {
 		return false, err
@@ -588,7 +697,13 @@ func (e *MemQLEngine) wayBackLetterIsOut(ctx context.Context, tx bun.Tx, letter 
 		return nil, err
 	}
 	way, stands, err := letter.wayBack(ctx, tx, s, now)
-	if err != nil || !stands {
+	if err != nil {
+		return nil, err
+	}
+	if !stands {
+		if letter.Kind != LetterWayBackLink { // it was ended while its letter was on its way: the next one waits for it
+			_, err = tx.ExecContext(ctx, `UPDATE identity_way_back SET letter_at = ? WHERE id = ?`, now.UTC(), letter.About)
+		}
 		return nil, err
 	}
 	ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{}, "wayBackLetterIsOut")

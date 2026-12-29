@@ -3,6 +3,7 @@ package magiclink
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,9 @@ The audit log says who it is. Ask them now whether it was them. If it was not, t
 		for i, says := range []string{"in 12 days.", "in one day.", "now, whenever they confirm it."} {
 			require.Equal(t, "The Manager asked to become the Owner", got[2+i].subject)
 			require.Contains(t, got[2+i].text, says)
+			require.Contains(t, got[2+i].text, "sign in once, even if MemQL is open in a window")
+			key, manager := strings.Index(got[2+i].text, "use your recovery key at https://identity.example.test/recover"), strings.Index(got[2+i].text, "ask the Manager")
+			require.True(t, 0 < key && key < manager, "the recovery key comes first")
 		}
 		got = got[:2]
 		require.Equal(t, []letter{

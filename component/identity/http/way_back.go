@@ -73,6 +73,12 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 		s.refuseWayBack(w, r, memqlengine.ErrWayBackNotYours)
 		return
 	}
+	if in.Action != "read" {
+		if ok, _ := passkeyLimiter(s).Allow(clientIP(r)); !ok {
+			s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many attempts from this address")
+			return
+		}
+	}
 	act := memqlengine.WayBackAct{Actor: claims.Subject, Session: claims.SessionId, Kind: in.Kind, Letters: s.sendsWaysBack(),
 		Now: s.now(), SourceIP: clientIP(r), UserAgent: r.UserAgent()}
 	r, cancel := toItsEnd(r)
@@ -123,10 +129,6 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 // they did. Before that it asks whether they may. goesOn is false once the request is answered.
 func (s *Server) touchForWayBack(w http.ResponseWriter, r *http.Request, in wayBackInput, act memqlengine.WayBackAct) (passkey string, goesOn bool, err error) {
 	ctx := memqlengine.ContextWithFreshRead(r.Context())
-	if ok, _ := passkeyLimiter(s).Allow(clientIP(r)); !ok {
-		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey attempts from this address")
-		return "", false, nil
-	}
 	ceremony, err := s.webauthnCeremonyFor(r)
 	if err != nil {
 		return "", false, err
@@ -178,6 +180,11 @@ func (s *Server) refuseWayBack(w http.ResponseWriter, r *http.Request, err error
 	var refusal *memqlengine.BuiltinRefusal
 	if errors.As(err, &refusal) {
 		s.writeCodedError(w, r, http.StatusForbidden, refusal.Code, refusal.Sentence)
+		return
+	}
+	if errors.Is(err, memqlengine.ErrOwnershipUncertain) {
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "ownership_uncertain",
+			"whether the instance changed hands could not be read; look who holds it before you try again", "error", err.Error())
 		return
 	}
 	w.Header().Set("Retry-After", "1")

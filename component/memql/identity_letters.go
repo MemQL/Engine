@@ -27,6 +27,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/core/id"
 )
@@ -76,13 +77,17 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	if db == nil {
 		return nil, errors.New("identity letters: this node has no database")
 	}
+	kinds := identityLetterKinds
+	if !auth.PlacesDecide() {
+		kinds = []string{LetterRecoveryKey} // the others stay owed for when places decide again
+	}
 	var rows []identityLetterRow
 	err := db.NewRaw(`UPDATE identity_letter SET tries = tries + 1, tried_at = ?0
 			WHERE id IN (SELECT id FROM identity_letter
 			              WHERE settled_at IS NULL AND kind IN (?1) AND due_at <= ?0
 			                AND (tried_at IS NULL OR tried_at <= ?0::timestamptz - make_interval(mins => least(tries, 30)))
 			              ORDER BY due_at, id LIMIT ?2 FOR UPDATE SKIP LOCKED)
-			RETURNING id, kind, about, round, recipient_user_id`, now.UTC(), bun.In(identityLetterKinds), limit).Scan(ctx, &rows)
+			RETURNING id, kind, about, round, recipient_user_id`, now.UTC(), bun.In(kinds), limit).Scan(ctx, &rows)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("identity letters: claim: %w", err)
 	}

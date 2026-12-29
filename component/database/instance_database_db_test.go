@@ -194,7 +194,7 @@ func TestANewInstanceDatabaseGetsTheEngineTablesOnItsFirstStart(t *testing.T) {
 		t.Errorf("the first start made the tables %v, want %v", tables, want)
 	}
 	if applied := queryStrings(t, db, `SELECT name FROM bun_migrations ORDER BY name`); !slices.Equal(applied, []string{"20261210000000", "20261210100000", "20261211000000", "20261211100000", "20261211200000", "20261211210000", "20261219000000", "20261219120000", "20261219140000", "20261229100000", "20261229110000"}) {
-		t.Errorf("the first start applied the migrations %v, want the engine's nine", applied)
+		t.Errorf("the first start applied the migrations %v, want the engine's own", applied)
 	}
 
 	for table, want := range map[string]bool{"MemoryNodes": true, "SecretMemoryNodes": false} {

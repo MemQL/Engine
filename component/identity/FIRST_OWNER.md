@@ -347,8 +347,12 @@ sees what the instance sells from then on. What people keep to themselves stays 
 
 A sign-in of the Owner ends it, also on the last day, and so does either of the two with
 `end`. While somebody came with the Owner's recovery key, and for a day after it opens,
-nobody finishes (`way_back_owner_returns`). An open window of the Owner's is no sign-in:
-they read `waysBack` there, and end it.
+nobody finishes (`way_back_owner_returns`).
+
+An Owner who works in an open window ends it too: a session of theirs in a browser that was
+renewed since the Manager asked. So a window that nobody looks at delays it until that
+session is over. The session of an agent provider or of a program doesn't count. For a link
+an open window ends nothing: they can be signed in and have no passkey left.
 
 Where no letter goes out this never completes. Then the recovery key remains, and whoever
 installed the instance.

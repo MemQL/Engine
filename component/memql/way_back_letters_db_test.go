@@ -14,7 +14,7 @@ import (
 
 // writesOfLetters is, by hand, each write by which somebody could keep the letters from the Owner
 // or have them: the settings of the connection in all four kinds, by a new row, over the one that
-// is there, by another name, switched off or deleted, and the address of the Owner. Whoever adds
+// is there, by another name or switched off, and the address of the Owner. Whoever adds
 // a way to write one of them adds it here.
 var writesOfLetters = map[string]string{
 	"the endpoint":                  `mutation setGlobalSecret(id: "endpoint", name: "EMAIL_ACS_ENDPOINT", encryptedValue: "x", fingerprint: "...x")`,
