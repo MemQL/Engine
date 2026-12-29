@@ -42,6 +42,8 @@ var ruleSentences = []string{
 	"a client writes no credential of type",
 	"a personal access token is made and ended by its person",
 	"permissions are not given this way here", // places do not decide
+	"there is one organization, and what",     // and here they do
+	auth.PersonSessionRequired,
 }
 
 // noSuchRow is what a tier says of a change to a row that is not there, which is
@@ -69,11 +71,10 @@ type aWrite struct {
 }
 
 func TestARecordIsWrittenByWhomItsKindNames(t *testing.T) {
-	aRecordIsWrittenByWhomItsKindNames(t, ownedByOne)
+	aRecordIsWrittenByWhomItsKindNames(t, newRecordRules(t))
 }
 
-func aRecordIsWrittenByWhomItsKindNames(t *testing.T, apart bool) {
-	r := newRecordRulesOf(t, apart)
+func aRecordIsWrittenByWhomItsKindNames(t *testing.T, r *recordRules) {
 	wrote := map[string]bool{}  // "<role> <mutation>" of everybody who wrote with one
 	last := map[string]string{} // and what the node said last to somebody it is for
 	next := 0
@@ -82,7 +83,7 @@ func aRecordIsWrittenByWhomItsKindNames(t *testing.T, apart bool) {
 			r.closeAccounts(t, r.askers[1:])
 		}
 		t.Run(c.Name, func(t *testing.T) {
-			if !c.ServerWritten && c.RowAuthz != nil && !apart {
+			if !c.ServerWritten && c.RowAuthz != nil && !r.apart {
 				require.Empty(t, c.RowAuthz.Account, "the people of an account write this kind too: say in lets which of its rows, and that a row stays whose it is")
 			}
 			before, said := r.stored(t, c.Name), map[string]bool{}
@@ -115,6 +116,8 @@ func aRecordIsWrittenByWhomItsKindNames(t *testing.T, apart bool) {
 							t.Errorf("%s: the %s wrote %s %s, which is not theirs to write: %s", w.what, p.who(), version.kind, version.id, asked[i])
 						} else if w.with != nil {
 							wrote[p.who()+" "+callName(w.with)] = true
+						} else {
+							wrote[p.who()+" "+c.Name] = true
 						}
 						switch {
 						case version.id == clientAccount+":"+primaryAccount:
@@ -142,7 +145,7 @@ func aRecordIsWrittenByWhomItsKindNames(t *testing.T, apart bool) {
 			}
 		})
 	}
-	if apart {
+	if r.apart {
 		for _, p := range r.askers {
 			// Whoever may, did. So whoever was refused it was refused for want of a place there.
 			assert.Equal(t, r.rank(p, "developer") && r.manages(p, primaryAccount), wrote[p.who()+itsRecord], "the %s%s", p.who(), itsRecord)
@@ -150,6 +153,13 @@ func aRecordIsWrittenByWhomItsKindNames(t *testing.T, apart bool) {
 				return !c.ServerWritten && c.AccountScoped() && r.mayFile(p, c, map[string]any{"accountId": primaryAccount}, nil)
 			})
 			assert.Equal(t, r.holds[p.role+"/create/data"] && files, wrote[p.who()+itsRows], "the %s%s", p.who(), itsRows)
+		}
+	}
+	if r.byPlace {
+		for _, p := range r.askers {
+			for _, c := range r.kinds {
+				assert.Equal(t, mayWriteByPlace(p, aWrite{kind: c}), wrote[p.who()+" "+c.Name], "the %s wrote %s with no mutation", p.who(), c.Name)
+			}
 		}
 	}
 	// The other side: whoever a mutation is for wrote with it, so none of the
@@ -226,6 +236,9 @@ func (r *recordRules) mutationsOf(c *concept.Concept) []*memqlengine.Function {
 // at all: some row, with some value. Whoever may read asks for the deletion of their
 // own account and calls it off, also in a role that writes nothing else.
 func (r *recordRules) mayWrite(p *rulePerson, w aWrite) bool {
+	if r.byPlace {
+		return mayWriteByPlace(p, w)
+	}
 	if w.with == nil || !w.kind.ServerWritten {
 		return r.writes(p, w.kind, nil) && (w.with == nil || r.mayCall(p, w.with))
 	}
@@ -249,6 +262,9 @@ func aboutOwnDeletion(fn *memqlengine.Function) bool {
 // keeps the role and the address, and nobody makes a person of their own role
 // or above, nor one with an address that somebody has.
 func (r *recordRules) lets(p *rulePerson, w aWrite, is version, was map[string]any) bool {
+	if r.byPlace {
+		return r.leavesByPlace(p, w, is, was)
+	}
 	if is.kind != w.kind.Name || !r.mayWrite(p, w) {
 		return false
 	}

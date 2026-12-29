@@ -424,6 +424,9 @@ func (r *recordRules) stranger(p *rulePerson, statement string) string {
 // to whom an invitation to it went, and the card and the owner of each row of the
 // instance's own account and of none, for whoever moves rows between accounts.
 func (r *recordRules) toldBesides(p *rulePerson, row *madeRow) []string {
+	if r.byPlace {
+		return r.toldByPlace(p, row)
+	}
 	account, _ := row.at("accountId").(string)
 	account = memqlengine.BareShortId(account)
 	var fields []string

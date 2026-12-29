@@ -85,11 +85,11 @@ func (c *calling) readsByRole(p *rulePerson, group string) bool {
 }
 
 func TestARecordIsReadByWhomItsKindNamesWithTwoOwners(t *testing.T) {
-	aRecordIsReadByWhomItsKindNames(t, ownedByTwo)
+	aRecordIsReadByWhomItsKindNames(t, newRecordRulesOf(t, ownedByTwo))
 }
 
 func TestARecordIsWrittenByWhomItsKindNamesWithTwoOwners(t *testing.T) {
-	aRecordIsWrittenByWhomItsKindNames(t, ownedByTwo)
+	aRecordIsWrittenByWhomItsKindNames(t, newRecordRulesOf(t, ownedByTwo))
 }
 
 func TestWhatElseAClientCallsKeepsToTheRulesWithTwoOwners(t *testing.T) {

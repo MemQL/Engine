@@ -85,6 +85,9 @@ type recordRules struct {
 
 	// apart says that the instance's own account has an owner of its own (ownedByTwo).
 	apart bool
+	// byPlace says that places decide, and who may do what stands in the tables of
+	// record_rules_by_place_db_test.go.
+	byPlace bool
 	// in is the role that an account gave each of its people, by the account's bare id
 	// and the person's id, where a test puts somebody into one. subjects are the
 	// people whom its calls are about, and elsewhere some of them with an account that
@@ -116,13 +119,26 @@ func newRecordRulesOf(t *testing.T, apart bool) *recordRules {
 	if apart {
 		takesOrders(t)
 	}
-	r := &recordRules{ruleNode: startRuleNode(t), apart: apart, rows: map[string][]*madeRow{}, word: map[string]*madeRow{}, in: map[string]map[string]auth.AccountRole{}}
+	r := emptyRecordRules(t)
+	r.apart = apart
 	r.others = []*rulePerson{r.someone(t, "developer"), r.someone(t, "reader")}
 	if apart {
 		r.askers = append(r.everyone(), r.handsOver(t)...)
 	} else {
 		r.askers = append(r.everyone(), r.someone(t, "user"), r.someone(t, "viewer"))
 	}
+	r.fills(t)
+	return r
+}
+
+func emptyRecordRules(t *testing.T) *recordRules {
+	t.Helper()
+	return &recordRules{ruleNode: startRuleNode(t), rows: map[string][]*madeRow{}, word: map[string]*madeRow{}, in: map[string]map[string]auth.AccountRole{}}
+}
+
+// fills reads what there is to ask about from the node, and makes the rows.
+func (r *recordRules) fills(t *testing.T) {
+	t.Helper()
 	for _, c := range concept.All() {
 		r.kinds = append(r.kinds, c)
 	}
@@ -133,11 +149,10 @@ func newRecordRulesOf(t *testing.T, apart bool) *recordRules {
 	})
 	sort.Slice(r.calls, func(i, j int) bool { return callName(r.calls[i]) < callName(r.calls[j]) })
 	r.readRoles(t)
-	if apart {
+	if r.apart || r.byPlace {
 		r.filesNothing(t) // a row that is in no account stays in none, where who reads it goes by the account
 	}
 	r.makeRows(t)
-	return r
 }
 
 // callName is a construct as a statement and a failure name it.
@@ -187,8 +202,9 @@ func (r *recordRules) readRoles(t *testing.T) {
 // two others own them in turn. One more for each query of the kind says what that
 // asks for, so that the query finds it. A kind whose rows name a person as theirs
 // gets one that names nobody, one that says it is nobody's, and some of each
-// person's who asks. Where the organization has an owner of its own, one of nobody's and
-// one of each person's are recorded under it besides.
+// person's who asks. Where the organization has an owner of its own, and where places decide,
+// one of nobody's and one of each person's are recorded under it besides, and where places
+// decide as many under a client's account.
 func (r *recordRules) makeRows(t *testing.T) {
 	t.Helper()
 	next := 0
@@ -234,12 +250,18 @@ func (r *recordRules) makeRows(t *testing.T) {
 					add(c, choice, false, p)
 				}
 			}
-			if r.apart && c.AccountScoped() {
+			under := func(account func() any) {
 				for _, p := range append([]*rulePerson{nil}, r.askers...) {
 					add(c, some[0], false, p)
 					its := r.rows[c.Name][len(r.rows[c.Name])-1]
-					fill = append(fill, func() { its.fields["accountId"] = r.rows[c.Name][0].fields["accountId"] })
+					fill = append(fill, func() { its.fields["accountId"] = account() })
 				}
+			}
+			if (r.apart || r.byPlace) && c.AccountScoped() {
+				under(func() any { return r.rows[c.Name][0].fields["accountId"] })
+			}
+			if r.byPlace && c.AccountScoped() {
+				under(func() any { return r.rows[clientAccount][0].id })
 			}
 		}
 	}
@@ -563,7 +585,7 @@ func (r *recordRules) samples(c *concept.Concept) []*madeRow {
 	for _, row := range r.rows[c.Name] {
 		_, named := row.at(personField(c)).(string)
 		whose := fmt.Sprint(row.whose, named)
-		if r.apart {
+		if r.apart || r.byPlace {
 			whose = fmt.Sprint(whose, row.at("accountId"))
 		}
 		if row.whose == row.id && len(out) < 2 || row.whose != row.id && !seen[whose] {
@@ -572,7 +594,7 @@ func (r *recordRules) samples(c *concept.Concept) []*madeRow {
 		}
 	}
 	for _, p := range r.askers {
-		if c.Name == personKind {
+		if c.Name == personKind && !slices.Contains(out, r.held[p.user]) {
 			out = append(out, r.held[p.user])
 		}
 	}
@@ -588,6 +610,9 @@ func (r *recordRules) rank(p *rulePerson, role string) bool {
 // does, by what they are. The rows a kind leaves to the gate of a query are
 // asked with the queries.
 func (r *recordRules) reads(p *rulePerson, row *madeRow) bool {
+	if r.byPlace {
+		return r.readsByPlace(p, row)
+	}
 	says := row.kind.RowAuthz
 	if says == nil {
 		return false // it does not say who reads it
@@ -636,6 +661,9 @@ func (r *recordRules) reads(p *rulePerson, row *madeRow) bool {
 // toldWhoMade is what the row's kind says about who is told its maker: whoever
 // reads the row, and of a kind that is open to everybody whoever reads people.
 func (r *recordRules) toldWhoMade(p *rulePerson, row *madeRow) bool {
+	if r.byPlace && row.kind.RowAuthz.Tier == langparser.RowAuthzPublic {
+		return tellsWhoMade.names(p)
+	}
 	says := row.kind.RowAuthz
 	return says == nil || says.Tier != langparser.RowAuthzPublic || r.holds[p.role+"/read/principal"]
 }
@@ -669,6 +697,9 @@ var runsTheInstance = []string{
 
 // mayCall says whether a construct answers this person at all.
 func (r *recordRules) mayCall(p *rulePerson, fn *memqlengine.Function) bool {
+	if r.byPlace {
+		return callsByPlace.names(p, callName(fn))
+	}
 	if fn.ServerOnly {
 		return false
 	}

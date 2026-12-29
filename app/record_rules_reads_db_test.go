@@ -83,11 +83,10 @@ var around = []string{
 var whatOneSignsInWith = regexp.MustCompile(`(?i)(token|code|key|binding)hash$`)
 
 func TestARecordIsReadByWhomItsKindNames(t *testing.T) {
-	aRecordIsReadByWhomItsKindNames(t, ownedByOne)
+	aRecordIsReadByWhomItsKindNames(t, newRecordRules(t))
 }
 
-func aRecordIsReadByWhomItsKindNames(t *testing.T, apart bool) {
-	r := newRecordRulesOf(t, apart)
+func aRecordIsReadByWhomItsKindNames(t *testing.T, r *recordRules) {
 	r.takeStock(t)
 	saw := newTally() // what showed somebody something
 	for _, c := range r.kinds {
