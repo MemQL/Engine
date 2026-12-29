@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/badge"
@@ -240,7 +241,10 @@ func with(args map[string]any, name string, value any) map[string]any {
 // Who may act on whom is adminops' table (component/identity/adminops,
 // badges_test.go). This holds the messages to it with real rows.
 func TestBadgesAreRegisteredAndEndedOverTheStream(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, badgesAreRegisteredAndEndedOverTheStream)
+}
+
+func badgesAreRegisteredAndEndedOverTheStream(t *testing.T) {
 	n := startRuleNode(t)
 	const kind = "v1:identity:identity"
 
@@ -303,7 +307,11 @@ func TestBadgesAreRegisteredAndEndedOverTheStream(t *testing.T) {
 	// a number, and ends one with the id as it was found.
 	ofTheWriter := rendered("query", "badgeIdentitiesForUser", map[string]any{"userId": n.writer.user})
 	var found string
-	for _, p := range []*rulePerson{n.owner, n.developer, n.admin} {
+	others := []*rulePerson{n.writer, n.reader}
+	if auth.PlacesDecide() {
+		others = append(others, n.developer)
+	}
+	for _, p := range n.administrators() {
 		for _, got := range p.everyRoute(t, ofTheWriter) {
 			require.Empty(t, got.refused, "%s, as the %s", got.route, p.role)
 			require.Len(t, got.rows, 2, "%s, as the %s: %s", got.route, p.role, got.text)
@@ -317,7 +325,7 @@ func TestBadgesAreRegisteredAndEndedOverTheStream(t *testing.T) {
 			found, _ = got.rows[0]["id"].(string)
 		}
 	}
-	for _, p := range []*rulePerson{n.writer, n.reader} {
+	for _, p := range others {
 		for _, got := range p.everyRoute(t, ofTheWriter) {
 			assert.Contains(t, got.refused, "update on principal", "%s, as the %s", got.route, p.role)
 		}

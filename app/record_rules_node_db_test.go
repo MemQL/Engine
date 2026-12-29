@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -77,6 +78,15 @@ func startRuleNode(t *testing.T, changes ...func(*App)) *ruleNode {
 // everyone is a person of each role, the highest first.
 func (n *ruleNode) everyone() []*rulePerson {
 	return []*rulePerson{n.owner, n.developer, n.admin, n.writer, n.reader}
+}
+
+// administrators is whoever looks after people, the owner first. Where places decide the admin
+// is a manager (person), and a developer a member.
+func (n *ruleNode) administrators() []*rulePerson {
+	if auth.PlacesDecide() {
+		return []*rulePerson{n.owner, n.admin}
+	}
+	return []*rulePerson{n.owner, n.developer, n.admin}
 }
 
 // someone is one more person of the role, signed in and connected.

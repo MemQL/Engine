@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
 
@@ -22,6 +23,10 @@ func (n *ruleNode) waysOut() []wayOut {
 	return []wayOut{
 		{"suspended", "account_not_active", "account not active", func(t *testing.T, p *rulePerson) { n.suspend(t, p, true) }},
 		{"a reader by now", "token_revoked", "token revoked", func(t *testing.T, p *rulePerson) {
+			if auth.PlacesDecide() {
+				n.change(t, p.user, map[string]any{"place": "member"})
+				return
+			}
 			require.Empty(t, n.owner.setsRole(t, p.user, "reader"))
 		}},
 	}
@@ -35,7 +40,10 @@ func (n *ruleNode) waysOut() []wayOut {
 // is done, and the stream ends. Every message of this kind is tried without a node, in
 // component/grpc/restricted_messages_test.go.
 func TestWhoeverIsOutChangesNothingThatOutlastsTheirStream(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, whoeverIsOutChangesNothingThatOutlastsTheirStream)
+}
+
+func whoeverIsOutChangesNothingThatOutlastsTheirStream(t *testing.T) {
 	n := startRuleNode(t)
 	registers := func(p *rulePerson) *memqlv1.MemqlClientMessage {
 		return &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateBadge{CreateBadge: &memqlv1.CreateBadgeMsg{
@@ -92,33 +100,44 @@ func TestWhoeverIsOutChangesNothingThatOutlastsTheirStream(t *testing.T) {
 // again and again: the app's ends, and says what happened. On a new one it may do what its
 // person may, which for somebody suspended is nothing.
 func TestAnAppActsForSomebodyAsTheyAreNow(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, anAppActsForSomebodyAsTheyAreNow)
+}
+
+func anAppActsForSomebodyAsTheyAreNow(t *testing.T) {
 	n := startRuleNode(t, func(node *App) { node.grpcServer.SetStandingRecheckInterval(recheckEvery) })
 	for _, out := range n.waysOut() {
 		about := fmt.Sprintf("the app of an administrator who is %s", out.how)
 		whose := n.someone(t, "admin")
 		app := n.aProgramOf(t, whose)
+		kind, reads := customerKind, "reader"
 		keeps := func(name string) ruleAnswer {
 			return app.overTheStream(t, rendered("mutation", "createAccount", map[string]any{"accountId": name, "name": name}))
 		}
-		before := n.versionsOf(t, customerKind)
+		if auth.PlacesDecide() {
+			// Everybody keeps such records of their own. A variable is a manager's to set.
+			kind, reads = "v1:platform:globalVariable", "member"
+			keeps = func(name string) ruleAnswer {
+				return app.overTheStream(t, rendered("mutation", "setGlobalVariable", map[string]any{"id": name, "name": name, "value": "x"}))
+			}
+		}
+		before := n.versionsOf(t, kind)
 		require.Empty(t, keeps("before-"+whose.sid).refused, about)
-		require.Greater(t, n.versionsOf(t, customerKind), before, "%s: before that", about)
+		require.Greater(t, n.versionsOf(t, kind), before, "%s: before that", about)
 
 		out.does(t, whose)
 		app.isCutOff(t, about)
 		assert.True(t, refusedAs(app.conn.Dispatcher().RecvErr(), out.code), "%s: the stream ended with %v", about, app.conn.Dispatcher().RecvErr())
 
-		before = n.versionsOf(t, customerKind)
+		before = n.versionsOf(t, kind)
 		_, who, err := n.dial(t, app.first)
 		if out.how == "suspended" {
 			assert.True(t, refusedAs(err, out.code), "%s: a new stream: %v", about, err)
 			continue
 		}
 		require.NoError(t, err, about)
-		assert.Equal(t, "reader", who.GetRole(), about)
+		assert.Equal(t, reads, who.GetRole(), about)
 		app.opensAStream(t)
 		assert.NotEmpty(t, keeps("again-"+whose.sid).refused, "%s: on a new stream", about)
-		assert.Equal(t, before, n.versionsOf(t, customerKind), "%s: what was kept on a new stream", about)
+		assert.Equal(t, before, n.versionsOf(t, kind), "%s: what was kept on a new stream", about)
 	}
 }

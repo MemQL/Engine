@@ -165,10 +165,16 @@ func (s *Service) badgesUnreadable(ctx context.Context, action string, act actor
 }
 
 // authorizeBadgeOfAnother asks for the owner or admin role, who run the shared
-// terminals. A developer lets people in with an enrolment link.
+// terminals. A developer lets people in with an enrolment link. Where places
+// decide it is the Owner's and a Manager's.
 func (s *Service) authorizeBadgeOfAnother(ctx context.Context, detail map[string]any) (Result, bool) {
 	_, refusal, allowed := s.authorizeWith(ctx, "managing somebody else's badge", detail,
-		func(caller auth.UserContext) bool { return auth.IsOwner(caller) || auth.IsAdmin(caller) },
+		func(caller auth.UserContext) bool {
+			if auth.PlacesDecide() {
+				return auth.IsClusterOperator(caller.Role)
+			}
+			return auth.IsOwner(caller) || auth.IsAdmin(caller)
+		},
 		"the owner or admin role", "role_not_admin")
 	return refusal, allowed
 }

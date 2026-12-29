@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -38,25 +39,39 @@ import (
 //   - Whether the person is suspended makes no difference. A session, a token and a
 //     badge are ended by whoever outranks the person, and by nobody else. A developer
 //     ends nobody else's badge. A link is ended by whoever lets people in.
+//
 //   - A person who is not there has no rank, so what goes by rank is an owner's to
 //     end.
+//
 //   - A session that has ended already is said to have ended, and its row keeps
 //     how it did.
+//
 //   - A refusal reaches the caller with a code of its own, and the node's log
 //     has it as a refusal.
+//
+//   - Where places decide the two who may are the Owner and a Manager. A Manager ends nothing
+//     of the Owner's and nothing of another Manager's, but the link, and does end a member's
+//     badge.
 //
 // Each asking leaves one audit event, and the event names the person as they
 // are, where the operation reads who they are.
 func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, administratorsEndWhatAPersonSignsInWith)
+}
+
+func administratorsEndWhatAPersonSignsInWith(t *testing.T) {
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 	cluster, api, log := startAPINode(t, ctx, "an API node whose administrators end sign-ins")
 	n := &signInEndings{api: api, cluster: cluster, tokens: &pat.Store{Engine: api.app.engine},
 		badges: &badge.Store{Engine: api.app.engine}, links: &enrolment.Store{Engine: api.app.engine}}
-	admin, developer, owner := n.administrator(t, ctx, "admin"), n.administrator(t, ctx, "developer"), n.administrator(t, ctx, "owner")
-	administrators := []*administrator{admin, developer, owner}
+	admin, owner := n.administrator(t, ctx, "admin"), n.administrator(t, ctx, "owner")
+	administrators := []*administrator{admin, owner}
+	places := auth.PlacesDecide()
+	if !places {
+		administrators = append(administrators, n.administrator(t, ctx, "developer"))
+	}
 
 	// asks has an administrator end everything that somebody of a role signs in with.
 	// The role is "" for somebody who is not there.
@@ -70,14 +85,22 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 					found = append(found, row["id"].(string))
 				}
 			}
-			require.Len(t, found, 1, "%s: the administrators' list", what)
-			id := memqlengine.BareShortId(found[0])
-			require.Equal(t, one.of(theirs), id, "%s: the administrators' list", what)
+			// The owner has the session that they ask with, too, and what was not ended.
+			at := slices.IndexFunc(found, func(id string) bool { return memqlengine.BareShortId(id) == one.of(theirs) })
+			require.GreaterOrEqual(t, at, 0, "%s: the administrators' list", what)
+			if role != "owner" || !places {
+				require.Len(t, found, 1, "%s: the administrators' list", what)
+			}
+			ended := found[at]
+			id := memqlengine.BareShortId(ended)
 
-			event, says := auditEvent{Action: one.action, Outcome: "success", ActorRole: by.role}, ""
+			event, says := auditEvent{Action: one.action, Outcome: "success", ActorRole: actsAs(by.role)}, ""
 			why := one.isKeptFrom(by.role, role)
 			if one.readsThePerson(by.role) {
-				event.TargetId, event.TargetEmail, event.Role = theirs.user, theirs.email, role
+				event.TargetId, event.TargetEmail, event.Role = theirs.user, theirs.email, actsAs(role)
+			}
+			if one.what == "badge" && theirs.user == by.user {
+				event.Role = "" // their own badge is ended without asking how they stand to its person
 			}
 			if why != "" {
 				event.Outcome, event.FailureReason, says = "blocked", why, codes.PermissionDenied.String()
@@ -85,7 +108,7 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 			if why == "role_not_admin" {
 				event.Action = "admin_auth_forbidden"
 			}
-			assert.Equal(t, says, one.end(by, found[0]), what)
+			assert.Equal(t, says, one.end(by, ended), what)
 			assert.Equal(t, why != "", one.stands(theirs), "%s: it stands", what)
 			assert.Equal(t, []auditEvent{event}, n.recorded(t, ctx, id), "%s: the event", what)
 		}
@@ -94,8 +117,8 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 	for _, suspended := range []bool{false, true} {
 		t.Run(fmt.Sprintf("suspended=%t", suspended), func(t *testing.T) {
 			for _, role := range []string{"writer", "admin", "developer", "owner"} {
-				if role == "owner" && !suspended {
-					continue // a cluster has one active owner, who asks
+				if role == "owner" && (places || !suspended) {
+					continue // there is one owner, who asks
 				}
 				for _, by := range administrators {
 					theirs := n.somebody(t, ctx, role)
@@ -104,7 +127,7 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 						// No operation suspends them.
 						api.change(t, theirs.user, map[string]any{"role": "owner", "active": false,
 							"suspendedAt": time.Now().UTC().Format(time.RFC3339Nano), "suspendedReason": "left"})
-					case suspended && slices.Contains(outranks[role], by.role):
+					case suspended && slices.Contains(above(role), by.role):
 						by.suspend(t, ctx, theirs.user)
 					case suspended:
 						owner.suspend(t, ctx, theirs.user)
@@ -114,6 +137,15 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("of the owner, where places decide", func(t *testing.T) {
+		if !places {
+			t.Skip("somebody who was the owner is asked about above")
+		}
+		for _, by := range administrators {
+			asks(t, by, n.signInsOf(t, ctx, owner.user), "owner")
+		}
+	})
 
 	t.Run("of a person who is not there", func(t *testing.T) {
 		for _, by := range administrators {
@@ -143,8 +175,8 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 		says(true)
 		assert.Equal(t, "reuse_detected", n.ended(t, ctx, theirs.sid))
 		assert.Equal(t, before, n.versions(t, ctx, theirs.sid), "a session that had ended was written")
-		assert.Equal(t, []auditEvent{{Action: "session_revoked_admin", Outcome: "success", TargetId: theirs.user, TargetEmail: theirs.email, ActorRole: "admin",
-			Role: "writer", AlreadyEnded: true, EndedReason: "reuse_detected"}}, n.recorded(t, ctx, theirs.sid))
+		assert.Equal(t, []auditEvent{{Action: "session_revoked_admin", Outcome: "success", TargetId: theirs.user, TargetEmail: theirs.email, ActorRole: actsAs("admin"),
+			Role: actsAs("writer"), AlreadyEnded: true, EndedReason: "reuse_detected"}}, n.recorded(t, ctx, theirs.sid))
 
 		// One that stands, and the second asking.
 		theirs = n.somebody(t, ctx, "writer")
@@ -155,6 +187,9 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 
 	t.Run("a refusal", func(t *testing.T) {
 		theirs := n.somebody(t, ctx, "developer")
+		if places {
+			theirs = n.signInsOf(t, ctx, owner.user)
+		}
 		for _, tc := range []struct{ what, sid, code, protocolCode, why string }{
 			{"somebody who outranks the caller", theirs.sid, "PermissionDenied", "target_outranks_caller", "not one your role may act on"},
 			{"an id no session has", "no-such-session", "NotFound", "session_not_found", "no such session"},
@@ -179,6 +214,26 @@ func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
 // there has no role, and an owner stands above everybody.
 var outranks = map[string][]string{
 	"writer": {"admin", "developer", "owner"}, "admin": {"developer", "owner"}, "developer": {"owner"}, "owner": {"owner"}, "": {"owner"},
+}
+
+// above are the administrators above a person of a role. Where places decide the admin is a
+// manager, who stands above every member, and a developer is one.
+func above(role string) []string {
+	if auth.PlacesDecide() && role == "developer" {
+		role = "writer"
+	}
+	return outranks[role]
+}
+
+// actsAs is what the trail calls somebody of a role.
+func actsAs(role string) string {
+	switch {
+	case !auth.PlacesDecide() || role == "" || role == "owner":
+		return role
+	case role == "admin":
+		return "manager"
+	}
+	return "member"
 }
 
 // signInEndings is the node and what its people sign in with.
@@ -212,7 +267,7 @@ func (s signIn) isKeptFrom(administrator, role string) string {
 		return ""
 	case s.what == "badge" && administrator == "developer":
 		return "role_not_admin"
-	case slices.Contains(outranks[role], administrator):
+	case slices.Contains(above(role), administrator):
 		return ""
 	case role == "":
 		return "target_rank_unknown"
@@ -318,20 +373,22 @@ func (n *signInEndings) signIns(t *testing.T, ctx context.Context) []signIn {
 // their own.
 type administrator struct {
 	role    string
+	user    string
 	conn    *client.Connection
 	queries *client.QueryClient
 }
 
 func (n *signInEndings) administrator(t *testing.T, ctx context.Context, role string) *administrator {
 	t.Helper()
+	user := n.api.person(t, role)
 	conn, err := client.Connect(ctx, client.ConnectConfig{
 		Endpoint: n.api.app.grpcServer.Address(),
-		Token:    n.api.signIn(t, n.cluster, n.api.person(t, role)).first,
+		Token:    n.api.signIn(t, n.cluster, user).first,
 		Logger:   n.api.app.Logger,
 	})
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	return &administrator{role: role, conn: conn, queries: client.NewQueryClient(conn.Dispatcher())}
+	return &administrator{role: role, user: user, conn: conn, queries: client.NewQueryClient(conn.Dispatcher())}
 }
 
 func (a *administrator) ask(t *testing.T, ctx context.Context, msg *memqlv1.IdentityAdminMsg) *memqlv1.IdentityAdminResult {
@@ -359,7 +416,12 @@ func (n *signInEndings) somebody(t *testing.T, ctx context.Context, role string)
 	if role == "owner" {
 		role = "writer"
 	}
-	user := n.api.person(t, role)
+	return n.signInsOf(t, ctx, n.api.person(t, role))
+}
+
+// signInsOf is one of each for a person who is there.
+func (n *signInEndings) signInsOf(t *testing.T, ctx context.Context, user string) somebodysSignIns {
+	t.Helper()
 	row, err := n.api.store.LookupUserById(ctx, user)
 	require.NoError(t, err)
 	_, hash, err := pat.Mint()
