@@ -148,10 +148,16 @@ func RegisterPersonal(concept string) {
 	registerKindShown("memql.RegisterPersonal", concept, kindShown{personal: true})
 }
 
-// IsPersonal reports whether an app has said that a kind is personal (RegisterPersonal).
+// onesOwnKinds are the Engine's own kinds of which a row is one person's alone: what they note
+// of their customers, and what they uploaded. Their row rules say who reads them. Where places
+// decide nobody else makes, changes or hands on a row of them, the Owner included.
+var onesOwnKinds = map[string]bool{conceptIdentityAccount: true, "v1:common:attachment": true}
+
+// IsPersonal reports whether a row of a kind is its owner's alone: an app has said so
+// (RegisterPersonal), or it is one of the Engine's own.
 func IsPersonal(concept string) bool {
 	shown, _ := readersSaid(concept)
-	return shown.personal
+	return shown.personal || onesOwnKinds[strings.TrimSpace(concept)]
 }
 
 func registerKindShown(caller, concept string, shown kindShown) {

@@ -20,6 +20,11 @@ is not there is about something else, and its message says what to write. The bu
 | `@serverWritten @rowAuthz(gatedQueries)` | Whoever may call a query that says who may call it. | The server. |
 | `@serverWritten @rowAuthz(public, requiresIdentity, reason="A note takes its colour from this list.")` | Everybody who has signed in. | The server. |
 
+Where places decide, nobody but its person changes a row of a personal kind, the owner of the
+instance included, and it stays theirs: `v1:identity:account`, `v1:common:attachment`, and a
+kind that an app names with `memql.RegisterPersonal`. Of the first two nobody makes a row in
+somebody else's name either.
+
 Whoever reads a row can read all of its fields, `@internal` and `@secret` ones too,
 unless only a query shows it to them whose `shape` names fewer.
 

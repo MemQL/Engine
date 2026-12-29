@@ -195,8 +195,8 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	case clientAccount: // the organization is handed on at the ownership page, and a Manager changes its name alone
 		return (is.fields["ownerUserId"] == was["ownerUserId"] || was["ownerUserId"] == "" && is.fields["ownerUserId"] == p.user) &&
 			(p.who() == theOwner || is.id == clientAccount+":"+primaryAccount && len(differ(was, is.fields, "name", "configuredAt")) == 0)
-	case "v1:identity:account": // the Owner changes anybody's
-		return theirs || p.who() == theOwner
+	case "v1:identity:account", attachmentKind: // whose it is, and nobody else
+		return theirs
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another
 		return theirs && (was == nil || callName(w.with) == "identity.revokePATIdentity")
 	case personKind:
@@ -347,7 +347,6 @@ var leftByPlace = map[string][]string{
 	"identity.personInvite":            {invitationKind},
 	"identity.revokeUserSession":       {sessionKind},
 	"identity.setUserDisplayName":      {personKind},
-	"identity.transferRowOwnership":    {attachmentKind, "v1:identity:account"},
 	"rbac.personPermissionsSet":        {"v1:rbac:tick"},
 }
 

@@ -53,9 +53,9 @@ package identity
 // moved or as left, with the reason. A row is never counted as moved because a
 // write was attempted. Four reasons leave a row where it was:
 //
-//   - personal: where places decide, a row of a kind that an app registered as
-//     personal (memql.RegisterPersonal) stays with whoever it is of, and nobody
-//     else is shown it. It is never written, and the answer and the audit entry
+//   - personal: where places decide, a row of a personal kind (memql.IsPersonal:
+//     one that an app registered, or one of the Engine's own) stays with
+//     whoever it is of, and nobody else is shown it. It is never written, and the answer and the audit entry
 //     say how many rows of the kind stayed, and not which.
 //   - client_account: the client boundary refuses the person running the
 //     transfer a write onto the row, because it is recorded under a client

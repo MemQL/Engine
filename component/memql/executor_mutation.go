@@ -1267,8 +1267,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		}
 	}
 	// Nor does the owner of a personal row make it somebody else's, by whatever the write or a
-	// hook of it names.
-	if meta.priorExisted && someoneElsesPersonal(ctx, conceptMeta.Name, payload) {
+	// hook of it names. A new one of the Engine's own kinds is made by whoever it is of.
+	if (meta.priorExisted || onesOwnKinds[conceptMeta.Name]) && someoneElsesPersonal(ctx, conceptMeta.Name, payload) {
 		return nil, meta, fmt.Errorf("row-authz: a row of %s is its owner's alone and stays theirs", conceptMeta.Name)
 	}
 	// THE APP'S GUARD, after every stamp and rule of the engine's own, so it

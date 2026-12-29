@@ -56,7 +56,7 @@ func (e *MemQLEngine) asToldToItsWriter(ctx context.Context, mutation MutationNo
 // this context acts for, or none, where a place decides about them. Nobody writes such a row,
 // the Owner of the instance included, and whoever has no id owns none: a write that names a new owner would show it to them.
 func someoneElsesPersonal(ctx context.Context, concept string, row map[string]any) bool {
-	if shown, _ := readersSaid(concept); !shown.personal || !goesByPlace(ctx) {
+	if !IsPersonal(concept) || !goesByPlace(ctx) {
 		return false
 	}
 	decl := rowAuthzDeclFor(concept)
