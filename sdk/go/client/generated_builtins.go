@@ -681,7 +681,7 @@ func LanguageStatusBuild(args LanguageStatusArgs) string {
 	return "builtin languageStatus()"
 }
 
-// MyPermissions -- What the caller may do: {place, badge, permissions: [{app, permission, says}], rights: [{verb, resource}]}. place is owner, manager or member. With a badge it is member, and the rest is what the badge gives. rights are the (verb, resource) pairs that they hold outside of an action, of those that a permission opens and those on the engine's own resources; the Owner holds any other too. For a client that decides what to offer. Whoever has no place is refused with no_place.
+// MyPermissions -- What the caller may do: {place, badge, roles, permissions: [{app, permission, says}], rights: [{verb, resource}]}. place is owner, manager or member. roles are the names of theirs, which a member alone has. With a badge it is member, and the rest is what the badge gives. rights are the (verb, resource) pairs that they hold outside of an action, of those that a permission opens and those on the engine's own resources; the Owner holds any other too. For a client that decides what to offer. Whoever has no place is refused with no_place.
 type MyPermissionsArgs struct {
 }
 

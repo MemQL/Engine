@@ -29,9 +29,12 @@ const personPermissionsChanged = "person_permissions_changed"
 // TickedPerson is somebody as their rows say it at the moment.
 type TickedPerson struct {
 	ID        string        // bare
+	Name      string        // what people call them
 	Known     bool          // there is a row of them
 	Suspended bool          // for now
 	Place     auth.Place    // also while they are suspended
+	Ticks     []string      // what is ticked for them alone, beside their roles
+	Roles     []TeamRole    // a member's
 	Standing  auth.Standing // what counts: no place while they are suspended or shut out
 }
 
@@ -39,9 +42,10 @@ type TickedPerson struct {
 type personsRows struct {
 	user  memorynodes.MemoryNode
 	ticks []memorynodes.MemoryNode
+	roles []memorynodes.MemoryNode // that they have them
 }
 
-// PersonsTicks reads somebody's place and ticks, by either spelling of their id, and not from
+// PersonsTicks reads somebody's place, ticks and roles, by either spelling of their id, and not from
 // what the request has kept.
 func (e *MemQLEngine) PersonsTicks(ctx context.Context, userID string) (TickedPerson, error) {
 	person, _, err := e.personsTicks(ctx, userID)
@@ -52,31 +56,11 @@ func (e *MemQLEngine) PersonsTicks(ctx context.Context, userID string) (TickedPe
 }
 
 func (e *MemQLEngine) personsTicks(ctx context.Context, userID string) (TickedPerson, personsRows, error) {
-	person := TickedPerson{ID: strings.TrimPrefix(strings.TrimSpace(userID), conceptIdentityUser+":")}
-	var of personsRows
-	if strings.Contains(person.ID, ":") {
-		return person, of, nil // an id of another kind, which is nobody's
+	person := strings.TrimPrefix(strings.TrimSpace(userID), conceptIdentityUser+":")
+	if strings.Contains(person, ":") {
+		return TickedPerson{ID: person}, personsRows{}, nil // an id of another kind, which is nobody's
 	}
-	rows, err := e.standingRows(ctx, person.ID)
-	if err != nil {
-		return TickedPerson{}, of, err
-	}
-	if person.Standing, err = standingOf(rows); err != nil {
-		return TickedPerson{}, of, err
-	}
-	for _, row := range rows {
-		if row.Concept == conceptIdentityUser {
-			of.user = row
-		} else {
-			of.ticks = append(of.ticks, row)
-		}
-	}
-	if user := accountRowPayload(of.user); user != nil {
-		person.Known = true
-		person.Suspended = user["suspendedAt"] != nil && user["suspendedAt"] != ""
-		person.Place = auth.Place(auth.StoredRoleInAnyState(user))
-	}
-	return person, of, nil
+	return e.readPerson(ctx, person)
 }
 
 // ChangeTicks makes what is ticked for somebody what decide says, in one transaction under
@@ -124,7 +108,7 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 		missingFrom := func(list, from []string) []string {
 			return slices.DeleteFunc(slices.Clone(list), func(tick string) bool { return slices.Contains(from, tick) })
 		}
-		had := person.Standing.Ticks
+		had := person.Ticks
 		given, taken := missingFrom(want, had), missingFrom(had, want)
 		if len(given)+len(taken) == 0 {
 			after = person
@@ -157,7 +141,7 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 		if after, _, err = e.personsTicks(ctx, person.ID); err != nil {
 			return err
 		}
-		if !slices.Equal(after.Standing.Ticks, want) {
+		if !slices.Equal(after.Ticks, want) {
 			return errors.New("what is stored is not what was to be saved")
 		}
 		written = w.written
@@ -225,7 +209,7 @@ func (e *MemQLEngine) myPermissionsBuiltin(ctx context.Context, _ map[string]any
 	if standing.Badge {
 		place = auth.PlaceMember
 	}
-	payload, err := json.Marshal(map[string]any{"place": place, "badge": standing.Badge, "permissions": permissions, "rights": rights})
+	payload, err := json.Marshal(map[string]any{"place": place, "badge": standing.Badge, "roles": append([]string{}, standing.Roles...), "permissions": permissions, "rights": rights})
 	if err != nil {
 		return nil, fmt.Errorf("myPermissions: %w", err)
 	}

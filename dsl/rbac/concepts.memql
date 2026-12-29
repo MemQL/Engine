@@ -172,3 +172,43 @@ concept tick {
   givenBy     string   @description("The BARE id of the v1:identity:user who wrote this version: who gave the permission or took it away. NOT the owner of the row.")
   active      bool     @description("Whether the permission is ticked. Taking it away writes false at the same derived id, so both decisions are history.")
 }
+
+/// A ROLE OF THE TEAM: a name for a set of permissions. Where places decide who may do what
+/// (MEMQL_PLACES, component/auth/places.go), a member holds what any of their roles gives. Every text
+/// for people calls it a role. The kind has another name because v1:rbac:role is the older ladder.
+///
+/// WHAT COMES WITH THE PROGRAM IS IN ITS CODE (auth.RegisterTeamRole) and has no row until somebody
+/// changes it. Then the row counts, and with `active: false` the original does again, as the program
+/// that runs has it. Any other role is its row, and with `active: false` it is deleted.
+///
+/// A CHANGE IS ONE ROW, and whoever has the role goes by it from their next request on. A permission
+/// that is money gives nothing here, and neither does one that no app declares, which stays stored.
+///
+/// It is readable from admin rank and written by the server alone.
+@displayCard(primary="name", status="active")
+@serverWritten
+@rowAuthz(clusterOwner, rankFloor="admin")
+@belongsTo(cluster)
+concept permissionSet {
+  name         string!    @description("What people call the role. No two roles have the same name, capitals and spaces aside.")
+  permissions  []string!  @description("What the role gives, each as `campaigns/send`, sorted. At least one.")
+  savedBy      string     @description("The BARE id of the v1:identity:user who wrote this version. NOT the owner of the row.")
+  active       bool       @description("Whether the row counts. False on a role that comes with the program: the original counts. False on any other: it is deleted and gives nothing.")
+}
+
+/// ONE ROLE OF ONE PERSON. A member has at least one, and may have several that give the same. The
+/// Owner and Managers have none: a row that names one of them gives nothing.
+///
+/// THE ROW ID IS DERIVED from the person and the role (auth.PersonsRoleRowID), as a tick's is, and
+/// only a newest version that says `active: true` counts. It carries no owner field, for the reason
+/// that `tick` gives. It is readable from admin rank and written by the server alone.
+@displayCard(primary="setId", secondary="userId", status="active")
+@serverWritten
+@rowAuthz(clusterOwner, rankFloor="admin")
+@belongsTo(cluster)
+concept personSet {
+  userId   string!  @description("The BARE id of the v1:identity:user who has the role. Read in both spellings.")
+  setId    string!  @description("The BARE id of the v1:rbac:permissionSet. One that comes with the program is `shipped-` and its slug, and may have no row.")
+  givenBy  string   @description("The BARE id of the v1:identity:user who wrote this version: who gave the role or took it away. NOT the owner of the row.")
+  active   bool     @description("Whether the person has the role. Taking it away writes false at the same derived id, so both decisions are history.")
+}

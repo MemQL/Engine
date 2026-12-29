@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -212,7 +211,7 @@ func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error
 }
 
 // takeOver has the new Owner own what else there is, and leaves the one before them a member with
-// nothing ticked. named is whom the primary account named until now, the same person or another one.
+// no role and nothing ticked. named is whom the primary account named until now, the same person or another one.
 // The owner of a client's account decides nothing where places decide. Where roles decide again
 // it does, and by then nobody from before may own one. detail gets the accounts that went over.
 func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named string, detail map[string]any) error {
@@ -237,17 +236,20 @@ func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named
 		return err
 	}
 	was, rows, err := w.e.personsTicks(contextWithAuthorityTx(ctx, w.tx), former)
-	if err != nil || len(was.Standing.Ticks) == 0 {
+	if err != nil {
 		return err
 	}
-	given := slices.DeleteFunc(rows.ticks, func(row memorynodes.MemoryNode) bool { return accountRowPayload(row)["active"] != true })
-	if _, err := w.changeRows(ctx, conceptRbacTick, given, func(p map[string]any) {
-		p["active"], p["givenBy"] = false, owner
-	}); err != nil {
+	if err := w.end(ctx, conceptPersonsRole, rows.roles, owner); err != nil {
+		return err
+	}
+	if len(was.Ticks) == 0 {
+		return nil
+	}
+	if err := w.end(ctx, conceptRbacTick, rows.ticks, owner); err != nil {
 		return err
 	}
 	return w.record(ctx, personPermissionsChanged, "user", former, map[string]any{
-		"userId": former, "given": []string{}, "taken": was.Standing.Ticks, "actorPlace": string(auth.PlaceOwner),
+		"userId": former, "given": []string{}, "taken": was.Ticks, "actorPlace": string(auth.PlaceOwner),
 	})
 }
 

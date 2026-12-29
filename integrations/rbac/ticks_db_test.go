@@ -137,7 +137,7 @@ func (w *tickWorld) ticks(person string) []string {
 	w.t.Helper()
 	read, err := w.eng.PersonsTicks(context.Background(), person)
 	require.NoError(w.t, err)
-	return read.Standing.Ticks
+	return read.Ticks
 }
 
 // entries is what the log says about a person's permissions, the oldest first.
@@ -761,4 +761,37 @@ func TestWithoutPlacesNobodyIsGivenPermissionsThisWay(t *testing.T) {
 	}
 	assert.Zero(t, w.versions(w.member))
 	assert.Empty(t, w.entries(w.member))
+}
+
+// role stores a role of the team, as the server does, and answers its id.
+func (w *tickWorld) role(name string, permissions ...string) string {
+	w.t.Helper()
+	id := w.id(strings.ToLower(name))
+	payload, _ := json.Marshal(map[string]any{"name": name, "permissions": permissions, "active": true})
+	w.exec(fmt.Sprintf(`insert("v1:rbac:permissionSet", id=%q, payload=%s)`, id, payload))
+	return id
+}
+
+// has gives a person a role, as the server does.
+func (w *tickWorld) has(person, role string) {
+	w.t.Helper()
+	w.exec(fmt.Sprintf(`insert("v1:rbac:personSet", id=%q, payload={"userId": %q, "setId": %q, "active": true})`, componentAuth.PersonsRoleRowID(person, role), person, role))
+}
+
+// What is ticked for one person stands beside their roles: what a role gives is there for a
+// permission that needs it, and is not ticked.
+func TestTicksStandBesideTheRoles(t *testing.T) {
+	w := newTickWorld(t)
+	const see, send, stamp = "letters/see", "letters/send", "letters/stamp"
+	w.has(w.member, w.role("Seer", see))
+	shown := w.saves(w.owner, w.member, []string{stamp}, stamp)
+	for name, want := range map[string][]any{see: {false, true}, stamp: {true, true}, send: {false, false}} {
+		assert.Equal(t, want, []any{permissionIn(t, shown, name)["ticked"], permissionIn(t, shown, name)["held"]}, name)
+	}
+	w.saves(w.manager, w.member, []string{send, stamp}, send)
+	w.saves(w.manager, w.member, []string{see, stamp}, see) // ticked as well, for them alone
+	w.saves(w.owner, w.member, nil)
+	assert.Contains(t, w.refuses("permission_needs", w.owner, w.other, stamp), "Give both or neither.", "whoever has no role")
+	entries := w.entries(w.member)
+	assert.Equal(t, []any{see, stamp}, entries[len(entries)-1]["detail"].(map[string]any)["taken"])
 }

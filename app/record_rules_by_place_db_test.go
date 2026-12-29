@@ -88,6 +88,8 @@ var readByPlace = map[string]struct {
 	"v1:platform:partitionVariable": {all: everyPlace},
 	"v1:rbac:capability":            {all: everyPlace},
 	"v1:rbac:grant":                 {all: runsIt},
+	"v1:rbac:permissionSet":         {all: runsIt},
+	"v1:rbac:personSet":             {all: runsIt},
 	"v1:rbac:role":                  {all: everyPlace},
 	"v1:rbac:tick":                  {all: runsIt},
 }

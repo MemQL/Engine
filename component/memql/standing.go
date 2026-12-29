@@ -14,16 +14,22 @@ import (
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
-// standing.go -- a person's place and what is ticked for them, as they are stored
+// standing.go -- a person's place, their roles and what is ticked for them, as they are stored
 // (component/auth, places.go, says what they give).
 
 // conceptRbacTick is the kind whose rows tick a permission for a person.
 const conceptRbacTick = "v1:rbac:tick"
 
+// The kinds of a role of the team, and of one that a person has (team_roles.go).
+const (
+	conceptTeamRole    = "v1:rbac:permissionSet"
+	conceptPersonsRole = "v1:rbac:personSet"
+)
+
 var _ auth.StandingSource = (*MemQLEngine)(nil)
 
-// StandingOf implements auth.StandingSource: the person's place and active ticks, by
-// either spelling of their id. It is read once in a request (auth.KeepStanding) and never
+// StandingOf implements auth.StandingSource: the person's place, and what their active
+// ticks and roles give, by either spelling of their id. It is read once in a request (auth.KeepStanding) and never
 // kept beyond it, so a change counts from the next request on, on every node.
 //
 // Test: TestATickIsReadAtTheNextRequest.
@@ -31,15 +37,24 @@ func (e *MemQLEngine) StandingOf(ctx context.Context, userID string) (auth.Stand
 	return auth.KeepStanding(ctx, userID, func(person string) (auth.Standing, error) { return e.readStanding(ctx, person) })
 }
 
-// readStanding reads the row and the ticks of a person, by their bare id, in one statement,
-// the newest version of each. A tick counts when that version says that it is active, and no
-// other does.
+// readStanding reads the row, the ticks and the roles of a person, by their bare id, in one
+// statement, the newest version of each. A tick counts when that version says that it is
+// active, and no other does, and so do a role and somebody's having it.
 func (e *MemQLEngine) readStanding(ctx context.Context, person string) (auth.Standing, error) {
+	read, _, err := e.readPerson(ctx, person)
+	return read.Standing, err
+}
+
+func (e *MemQLEngine) readPerson(ctx context.Context, person string) (TickedPerson, personsRows, error) {
 	rows, err := e.standingRows(ctx, person)
 	if err != nil {
-		return auth.Standing{}, err
+		return TickedPerson{}, personsRows{}, err
 	}
-	return standingOf(rows)
+	roles, err := teamRolesIn(rows)
+	if err != nil {
+		return TickedPerson{}, personsRows{}, err
+	}
+	return personIn(person, rows, roles)
 }
 
 func (e *MemQLEngine) standingRows(ctx context.Context, person string) ([]memorynodes.MemoryNode, error) {
@@ -55,35 +70,66 @@ func (e *MemQLEngine) standingRows(ctx context.Context, person string) ([]memory
 		Where("concept = ?", conceptIdentityUser).
 		Where("id IN (?)", spellings).
 		OrderExpr(`"createdAt" DESC`).Limit(1)
-	ticks := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+	theirs := func(concept string) *bun.SelectQuery {
+		return db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
+			DistinctOn("id").
+			Where("concept = ?", concept).
+			Where("payload->>'userId' IN (?)", spellings).
+			OrderExpr(`id ASC, "createdAt" DESC`)
+	}
+	// The roles that any version of theirs names. Which of them they have now, personIn says.
+	roles := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).
 		DistinctOn("id").
-		Where("concept = ?", conceptRbacTick).
-		Where("payload->>'userId' IN (?)", spellings).
+		Where("concept = ?", conceptTeamRole).
+		Where("id IN (SELECT ? || (payload->>'setId') FROM \"MemoryNodes\" WHERE concept = ? AND payload->>'userId' IN (?))",
+			conceptTeamRole+":", conceptPersonsRole, spellings).
 		OrderExpr(`id ASC, "createdAt" DESC`)
 	var rows []memorynodes.MemoryNode
-	if err := db.NewRaw("(?) UNION ALL (?)", row, ticks).Scan(ctx, &rows); err != nil {
-		return nil, fmt.Errorf("read the place and the ticks of a person: %w", err)
+	if err := db.NewRaw("(?) UNION ALL (?) UNION ALL (?) UNION ALL (?)", row, theirs(conceptRbacTick), theirs(conceptPersonsRole), roles).Scan(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("read the place, the ticks and the roles of a person: %w", err)
 	}
 	return rows, nil
 }
 
-// standingOf is what the rows of a person say (standingRows).
-func standingOf(rows []memorynodes.MemoryNode) (auth.Standing, error) {
-	var standing auth.Standing
+// personIn is what the rows of a person say, by the roles that there are.
+func personIn(person string, rows []memorynodes.MemoryNode, roles map[string]TeamRole) (TickedPerson, personsRows, error) {
+	is := TickedPerson{ID: person}
+	var of personsRows
+	var place auth.Place
+	has := map[string]TeamRole{}
 	for _, row := range rows {
+		if row.Concept == conceptTeamRole {
+			continue
+		}
 		var payload map[string]any
 		if err := json.Unmarshal(row.Payload, &payload); err != nil {
-			return auth.Standing{}, fmt.Errorf("read the row %s: %w", row.ID, err)
+			return TickedPerson{}, personsRows{}, fmt.Errorf("read the row %s: %w", row.ID, err)
 		}
-		if row.Concept == conceptIdentityUser {
-			standing.Place = auth.PlaceOf(payload)
-		} else if permission, _ := payload["permission"].(string); payload["active"] == true && permission != "" {
-			standing.Ticks = append(standing.Ticks, permission)
+		switch row.Concept {
+		case conceptIdentityUser:
+			of.user, is.Known = row, true
+			is.Name, _ = payload["displayName"].(string)
+			is.Suspended = payload["suspendedAt"] != nil && payload["suspendedAt"] != ""
+			is.Place, place = auth.Place(auth.StoredRoleInAnyState(payload)), auth.PlaceOf(payload)
+		case conceptRbacTick:
+			of.ticks = append(of.ticks, row)
+			if permission, _ := payload["permission"].(string); payload["active"] == true && permission != "" {
+				is.Ticks = append(is.Ticks, permission)
+			}
+		case conceptPersonsRole:
+			of.roles = append(of.roles, row)
+			set, _ := payload["setId"].(string)
+			if role, there := roles[set]; there && payload["active"] == true {
+				has[role.ID] = role
+			}
 		}
 	}
-	slices.Sort(standing.Ticks)
-	standing.Ticks = slices.Compact(standing.Ticks)
-	return standing, nil
+	is.Ticks = auth.SortedPermissions(is.Ticks)
+	if is.Place == auth.PlaceMember {
+		is.Roles = inOrder(has)
+	}
+	is.Standing = standingWith(place, is.Ticks, is.Roles)
+	return is, of, nil
 }
 
 // HoldersOf is who has an app's permission, as a decision about each of them says: the bare
@@ -108,13 +154,13 @@ func (e *MemQLEngine) HoldersOf(ctx context.Context, app, permission string) ([]
 	}) {
 		return nil, fmt.Errorf("the permission %q is not declared", app+"/"+permission)
 	}
-	standings, err := e.everybodysStanding(ctx)
+	team, err := e.readTeam(ctx)
 	if err != nil {
 		return nil, unreadRefusal(ctx, CodeAccessUnavailable, "who has this permission", err)
 	}
 	holders := []string{}
-	for person, standing := range standings {
-		if standing.HoldsPermission(app, permission) {
+	for person, is := range team.people {
+		if is.Standing.HoldsPermission(app, permission) {
 			holders = append(holders, person)
 		}
 	}
@@ -124,8 +170,15 @@ func (e *MemQLEngine) HoldersOf(ctx context.Context, app, permission string) ([]
 
 var errHoldersForTheServer = errors.New("who has a permission is for the server's own work to ask")
 
-// everybodysStanding is readStanding of everybody who is stored, by their bare id.
-func (e *MemQLEngine) everybodysStanding(ctx context.Context) (map[string]auth.Standing, error) {
+// wholeTeam is everybody who is stored, by their bare id, and every role that there is.
+type wholeTeam struct {
+	roles  map[string]TeamRole
+	people map[string]TickedPerson
+	rows   map[string]personsRows
+}
+
+// readTeam is readPerson of everybody, in one statement.
+func (e *MemQLEngine) readTeam(ctx context.Context) (*wholeTeam, error) {
 	db := e.authorityReader(ctx)
 	if db == nil {
 		return nil, errNoDatabaseForCatalog
@@ -135,35 +188,38 @@ func (e *MemQLEngine) everybodysStanding(ctx context.Context) (map[string]auth.S
 			Where("concept = ?", concept).OrderExpr(`id ASC, "createdAt" DESC`)
 	}
 	var rows []memorynodes.MemoryNode
-	if err := db.NewRaw("(?) UNION ALL (?)", newest(conceptIdentityUser), newest(conceptRbacTick)).Scan(ctx, &rows); err != nil {
-		return nil, fmt.Errorf("read the places and the ticks of everybody: %w", err)
+	if err := db.NewRaw("(?) UNION ALL (?) UNION ALL (?) UNION ALL (?)", newest(conceptIdentityUser), newest(conceptRbacTick),
+		newest(conceptPersonsRole), newest(conceptTeamRole)).Scan(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("read the places, the ticks and the roles of everybody: %w", err)
+	}
+	roles, err := teamRolesIn(rows)
+	if err != nil {
+		return nil, err
 	}
 	theirs := map[string][]memorynodes.MemoryNode{}
 	for person, row := range newestOfEach(rows) {
 		theirs[person] = append(theirs[person], row)
 	}
 	for _, row := range rows {
-		if row.Concept != conceptRbacTick {
+		if row.Concept != conceptRbacTick && row.Concept != conceptPersonsRole {
 			continue
 		}
-		var tick map[string]any
-		if err := json.Unmarshal(row.Payload, &tick); err != nil {
+		var of map[string]any
+		if err := json.Unmarshal(row.Payload, &of); err != nil {
 			return nil, fmt.Errorf("read the row %s: %w", row.ID, err)
 		}
-		userID, _ := tick["userId"].(string)
+		userID, _ := of["userId"].(string)
 		if person := bareSpelling(userID); theirs[person] != nil {
 			theirs[person] = append(theirs[person], row)
 		}
 	}
-	standings := make(map[string]auth.Standing, len(theirs))
+	all := &wholeTeam{roles: roles, people: make(map[string]TickedPerson, len(theirs)), rows: make(map[string]personsRows, len(theirs))}
 	for person, rows := range theirs {
-		standing, err := standingOf(rows)
-		if err != nil {
+		if all.people[person], all.rows[person], err = personIn(person, rows, roles); err != nil {
 			return nil, err
 		}
-		standings[person] = standing
 	}
-	return standings, nil
+	return all, nil
 }
 
 // bareSpelling is the bare id of a stored one. Nothing else of it is changed, as standingRows

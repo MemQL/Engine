@@ -63,6 +63,8 @@ var authorityKinds = map[string]bool{
 	"v1:identity:user":             true,
 	"v1:rbac:capability":           true,
 	"v1:rbac:grant":                true,
+	"v1:rbac:permissionSet":        true,
+	"v1:rbac:personSet":            true,
 	"v1:rbac:role":                 true,
 	"v1:rbac:tick":                 true,
 }

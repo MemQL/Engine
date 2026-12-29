@@ -85,7 +85,7 @@ func TestWhoHoldsAPermission(t *testing.T) {
 	// By hand: money, and a tick without what it needs.
 	pay, err := e.HoldersOf(theServer(), "cast", "pay")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"everything-ticked", "has-cast-pay", "has-cast-tip", "manager-with-the-money", "primary-owner"}, pay)
+	assert.Equal(t, []string{"everything-ticked", "has-cast-pay", "has-cast-tip", "manager-with-the-money", "primary-owner", "tips-by-a-role"}, pay)
 	encore, err := e.HoldersOf(theServer(), "cast", "encore")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"everything-ticked", "has-cast-encore", "manager", "manager-with-the-money", "primary-owner"}, encore)
@@ -98,7 +98,7 @@ func TestWhoHoldsAPermission(t *testing.T) {
 	require.NoError(t, err)
 	pay, err = e.HoldersOf(theServer(), "cast", "pay")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"everything-ticked", "manager-with-the-money", "primary-owner"}, pay)
+	assert.Equal(t, []string{"everything-ticked", "manager-with-the-money", "primary-owner", "tips-by-a-role"}, pay)
 }
 
 func TestWhoMayAskWhoHoldsAPermission(t *testing.T) {

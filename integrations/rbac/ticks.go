@@ -5,7 +5,8 @@ package rbac
 // The Owner gives a member every permission that is the team's, and a Manager the money,
 // since they have the rest by their place. A Manager gives a member what is not money, also
 // if they have the money themselves. What is ticked for a member and is not the saver's to
-// give stays as it is, so a save says only what the saver may say. Nobody changes their own,
+// give stays as it is, so a save says only what the saver may say. What a role of theirs gives
+// (memql, team_roles.go) stands beside it, and is not ticked. Nobody changes their own,
 // and the Owner has none ticked.
 //
 // A save is judged under the lock of all authority, by the saver and the person as they
@@ -94,7 +95,7 @@ func neededBy(name string, p componentAuth.Permission) string {
 // leave to be given any more: that gives nothing, and ends with the next save. One that no
 // app declares is in it.
 func standingTicks(person memql.TickedPerson, declared map[string]componentAuth.Permission) []string {
-	return slices.DeleteFunc(slices.Clone(person.Standing.Ticks), func(name string) bool {
+	return slices.DeleteFunc(slices.Clone(person.Ticks), func(name string) bool {
 		p, known := declared[name]
 		return known && p.For != componentAuth.ForTeam
 	})
@@ -184,10 +185,11 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 	}
 	slices.Sort(want)
 	want = slices.Compact(want)
+	byRoles := person.GivenByRoles()
 	for _, name := range want {
 		p := declared[name]
 		needed := neededBy(name, p)
-		if needed == "" || slices.Contains(want, needed) || hasByPlace(to, needed) {
+		if needed == "" || slices.Contains(want, needed) || slices.Contains(byRoles, needed) || hasByPlace(to, needed) {
 			continue
 		}
 		its := declared[needed]
@@ -344,7 +346,7 @@ func offerAnswer(asker memql.TickedPerson, to componentAuth.Place, person *memql
 			}
 			ticked := false
 			if person != nil {
-				ticked = chosen && slices.Contains(person.Standing.Ticks, name)
+				ticked = chosen && slices.Contains(person.Ticks, name)
 				one["ticked"], one["held"] = ticked, person.Standing.HoldsPermission(app.App, p.ID)
 			}
 			if !may && blocked == nil && p.For == componentAuth.ForTeam {

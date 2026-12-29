@@ -102,6 +102,13 @@ func (w *accountAccessWriter) changeRows(ctx context.Context, concept string, ro
 	return changed, err
 }
 
+// end takes away what these rows of a person give them, ticks or roles, of those that still do.
+func (w *accountAccessWriter) end(ctx context.Context, concept string, rows []memorynodes.MemoryNode, by string) error {
+	active := slices.DeleteFunc(slices.Clone(rows), func(row memorynodes.MemoryNode) bool { return accountRowPayload(row)["active"] != true })
+	_, err := w.changeRows(ctx, concept, active, func(p map[string]any) { p["active"], p["givenBy"] = false, by })
+	return err
+}
+
 // composedRows keeps the rows that it is given, to be stored together.
 type composedRows struct {
 	memorynodes.Store
@@ -123,6 +130,8 @@ func (w *accountAccessWriter) compose(ctx context.Context, store memorynodes.Sto
 	case conceptAccount, conceptIdentityUser, conceptIdentityGroup, conceptIdentityGroupMembership, "v1:identity:invitation":
 	case conceptRbacTick:
 		// What is ticked for a person, all that one save changes of it (ticks.go).
+	case conceptTeamRole, conceptPersonsRole:
+		// The roles of the team and who has them (team_roles.go).
 	case conceptIdentityAuditEvent:
 		// The audit row of an operation that records itself in its own
 		// transaction (the change of a client account's owner,

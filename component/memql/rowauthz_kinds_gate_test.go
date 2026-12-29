@@ -67,6 +67,8 @@ var readByWhom = map[string]string{
 	"v1:platform:partitionVariable": `@rowAuthz(public, requiresIdentity, reason="…")`,
 	"v1:rbac:capability":            `@rowAuthz(public, requiresIdentity, reason="…")`,
 	"v1:rbac:grant":                 `@rowAuthz(clusterOwner, rankFloor="admin")`,
+	"v1:rbac:permissionSet":         `@rowAuthz(clusterOwner, rankFloor="admin")`,
+	"v1:rbac:personSet":             `@rowAuthz(clusterOwner, rankFloor="admin")`,
 	"v1:rbac:role":                  `@rowAuthz(public, requiresIdentity, reason="…")`,
 	"v1:rbac:tick":                  `@rowAuthz(clusterOwner, rankFloor="admin")`,
 }
