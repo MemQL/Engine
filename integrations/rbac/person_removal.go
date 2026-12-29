@@ -168,6 +168,6 @@ func removalInWords(is memql.Removal) map[string]any {
 	answer["broughtIn"], answer["kept"] = brought, append([]string{}, is.Kept...)
 	answer["signInKeys"], answer["sessions"], answer["connections"], answer["invitations"] = is.Keys, is.Sessions, is.Connections, is.Invitations
 	answer["daysToKeep"], answer["daysToBringBack"] = int(memql.StaysWithoutManager.Hours()/24), int(memql.RemovedDataStays.Hours()/24)
-	answer["revision"] = is.Revision
+	answer["revision"], answer["settings"] = is.Revision, append([]memql.HoldsAddress{}, is.Settings...)
 	return answer
 }

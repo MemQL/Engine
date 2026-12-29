@@ -36,13 +36,23 @@ func TestAPageRemovesSomebodyAndBringsThemBack(t *testing.T) {
 	w.has(w.member, post)
 	w.saves(w.owner, w.member, []string{stamp}, stamp)
 	user := func(person string) map[string]any { return map[string]any{"userId": "v1:identity:user:" + person} }
+	w.change(w.member, `{primaryEmail: "holds@example.test"}`)
+	setting := memorynodes.MemoryNode{ID: "v1:platform:globalVariable:WRITE_TO", Concept: "v1:platform:globalVariable", Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), CreatedBy: "test",
+		Schema: json.RawMessage(`{}`), Payload: json.RawMessage(`{"name": "WRITE_TO", "value": "Holds@example.test"}`)}
+	_, err := accessEngineState.db.NewInsert().Model(&setting).Exec(t.Context())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := accessEngineState.db.NewDelete().Model((*memorynodes.MemoryNode)(nil)).Where("id = ?", setting.ID).Exec(context.Background())
+		require.NoError(t, err)
+	})
 	check := w.asks(w.manager, "personRemoveCheck", user(w.member))
+	require.Equal(t, []any{map[string]any{"kind": "v1:platform:globalVariable", "id": "WRITE_TO"}}, check["settings"])
 	require.Equal(t, []any{true, w.member, "member", []any{map[string]any{"roleId": post, "name": "Post"}}, float64(7), float64(30), []any{}, []any{}},
 		[]any{check["ok"], check["userId"], check["place"], check["roles"], check["daysToKeep"], check["daysToBringBack"], check["goesOn"], check["broughtIn"]})
 	require.Equal(t, []any{map[string]any{"permission": stamp, "app": "letters", "says": "Buy stamps"}}, check["permissions"])
 
 	remove := with(user(w.member), "revision", check["revision"])
-	_, err := w.ask(w.as(w.manager, map[string]any{"class": "assistant"}), called("personRemove", remove))
+	_, err = w.ask(w.as(w.manager, map[string]any{"class": "assistant"}), called("personRemove", remove))
 	require.ErrorContains(t, err, componentAuth.PersonSessionRequired)
 	refused := w.asks(w.manager, "personRemove", with(remove, "revision", "another"))
 	require.Equal(t, []any{false, "roles_look_again"}, []any{refused["ok"], refused["code"]})

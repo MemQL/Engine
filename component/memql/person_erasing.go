@@ -25,7 +25,8 @@ import (
 //
 // THIS CAN'T BE UNDONE. Of their row the id and the name stay, and nothing else. Their keys,
 // sign-ins, invitations and personal rows are deleted, with every earlier version. Their
-// address goes from every row of the Engine's own kinds; in the log the name stays. What an app
+// address goes from every row of the Engine's own kinds, but for settings that count now, which
+// the log names (inSettings); in the log the name stays. What an app
 // keeps of the organization's work is the app's (RegisterErasing). whatBecomes and
 // whatBecomesOfTables say it kind by kind.
 //
@@ -105,7 +106,7 @@ var whatBecomes = map[string]afterErasing{
 	"v1:rbac:grant":                {person: []string{"subjectId"}, why: "what they might once do"},
 	"v1:platform:globalSecret":     {why: "the organization's; who added it stays, by the id"},
 	"v1:platform:partitionSecret":  {why: "the organization's; who added it stays, by the id"},
-	"v1:platform:globalVariable":   {why: "the organization's"},
+	"v1:platform:globalVariable":   {why: "the organization's, as it is (inSettings)"},
 	"v1:platform:partitionVariable": {
 		why: "the organization's"},
 	"v1:platform:outboundRequest": {why: "what was sent stays, without their address"},
@@ -350,10 +351,14 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 			return nil
 		}
 		x := &erasing{tx: tx, person: person, ids: []string{person, conceptIdentityUser + ":" + person}}
-		if x.addresses, err = x.theirAddresses(ctx); err != nil {
+		if x.addresses, err = theirAddresses(ctx, tx, x.ids); err != nil {
 			return err
 		}
 		if err := errors.Join(x.askTheApps(ctx), x.deleteTheirs(ctx), x.eraseFromSettings(ctx)); err != nil {
+			return err
+		}
+		holds, err := settingsHolding(ctx, tx, x.addresses)
+		if err != nil {
 			return err
 		}
 		if err := x.eraseTheAddress(ctx); err != nil {
@@ -372,7 +377,7 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 			conceptIdentityUser, bun.In(x.ids), w.s.users[person].CreatedAt); err != nil {
 			return err
 		}
-		if err := w.record(ctx, personErased, "user", person, map[string]any{"userId": person, "removedAt": is["removedAt"]}); err != nil {
+		if err := w.record(ctx, personErased, "user", person, map[string]any{"userId": person, "removedAt": is["removedAt"], "settings": holds}); err != nil {
 			return err
 		}
 		var versions int
@@ -408,14 +413,45 @@ type erasing struct {
 
 // theirAddresses are the addresses that any version of the person's row had, but for one that
 // is somebody else's by now.
-func (x *erasing) theirAddresses(ctx context.Context) (addresses []string, err error) {
-	err = x.tx.NewRaw(`WITH theirs AS (
+func theirAddresses(ctx context.Context, db bun.IDB, ids []string) (addresses []string, err error) {
+	err = db.NewRaw(`WITH theirs AS (
 			SELECT DISTINCT lower(trim(payload->>'primaryEmail')) AS address FROM "MemoryNodes" WHERE concept = ? AND id IN (?)
 		), others AS (
 			SELECT DISTINCT ON (id) lower(trim(payload->>'primaryEmail')) AS address FROM "MemoryNodes" WHERE concept = ? AND id NOT IN (?) ORDER BY id, "createdAt" DESC
 		) SELECT address FROM theirs WHERE address <> '' AND address NOT IN (SELECT address FROM others WHERE address IS NOT NULL) ORDER BY address`,
-		conceptIdentityUser, bun.In(x.ids), conceptIdentityUser, bun.In(x.ids)).Scan(ctx, &addresses)
+		conceptIdentityUser, bun.In(ids), conceptIdentityUser, bun.In(ids)).Scan(ctx, &addresses)
 	return addresses, err
+}
+
+// inSettings are the kinds by which the instance runs, or which say whom it writes to. What such
+// a row says now stays as it is: without the address it would do something else. Whoever
+// removes somebody is told of it, and changes it.
+var inSettings = []string{conceptAccount, "v1:identity:clusterSettings", "v1:platform:globalVariable", "v1:platform:partitionVariable"}
+
+// HoldsAddress is a setting that has the address of somebody in it.
+type HoldsAddress struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+func settingsHolding(ctx context.Context, db bun.IDB, addresses []string) ([]HoldsAddress, error) {
+	holds := []HoldsAddress{}
+	if len(addresses) == 0 {
+		return holds, nil
+	}
+	patterns := make([]string, len(addresses))
+	for i, address := range addresses {
+		var err error
+		if patterns[i], err = addressInText(address); err != nil {
+			return nil, err
+		}
+	}
+	err := db.NewRaw(`SELECT concept AS kind, id FROM (SELECT DISTINCT ON (concept, id) concept, id, payload FROM "MemoryNodes" WHERE concept IN (?) ORDER BY concept, id, "createdAt" DESC) newest
+		WHERE payload::text ~* ANY(?) ORDER BY 1, 2`, bun.In(inSettings), pgdialect.Array(patterns)).Scan(ctx, &holds)
+	for i := range holds {
+		holds[i].ID = BareShortId(holds[i].ID)
+	}
+	return holds, err
 }
 
 func personalKinds() []string {
@@ -481,7 +517,7 @@ func (x *erasing) deleteTheirs(ctx context.Context) error {
 }
 
 // eraseFromSettings takes out what the settings have of whoever set the instance up, but for
-// the name. The address goes from them with every other.
+// the name. The address stays (inSettings).
 func (x *erasing) eraseFromSettings(ctx context.Context) error {
 	if len(x.addresses) == 0 {
 		return nil
@@ -504,10 +540,10 @@ func (x *erasing) askTheApps(ctx context.Context) error {
 	return nil
 }
 
-// eraseTheAddress takes it out of every row of the Engine's kinds that stays, in each version.
+// eraseTheAddress takes it out of every row of the Engine's kinds that stays, in each version, but
+// for what a setting says now. Somebody else may have had it before them.
 func (x *erasing) eraseTheAddress(ctx context.Context) error {
 	kinds := slices.Sorted(maps.Keys(whatBecomes))
-	kinds = slices.DeleteFunc(kinds, func(concept string) bool { return concept == conceptIdentityUser })
 	// An entry about them has their address also where it is somebody else's by now.
 	for field, id := range map[string]string{"actorEmail": "actorUserId", "targetEmail": "targetId"} {
 		if _, err := x.tx.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, ARRAY[?], '""') WHERE concept IN (?) AND payload->>? IN (?) AND payload->>? <> ''`,
@@ -528,8 +564,10 @@ func (x *erasing) eraseTheAddress(ctx context.Context) error {
 		for _, table := range []string{memorynodes.MemoryNodesTable, memorynodes.SecretMemoryNodesTable} {
 			for _, column := range []string{"payload", "metadata", "provenance"} {
 				set, args := without(column, "jsonb")
-				args = append(append([]any{bun.Ident(table)}, args...), pgdialect.Array(kinds), bun.Ident(column), part, bun.Ident(column), pattern)
-				if _, err := x.tx.ExecContext(ctx, `UPDATE ? SET `+set+` WHERE concept = ANY(?) AND ?::text ILIKE ? AND ?::text ~* ?`, args...); err != nil {
+				args = append(append([]any{bun.Ident(table)}, args...), pgdialect.Array(kinds), conceptIdentityUser, bun.In(x.ids), bun.In(inSettings), bun.Ident(table), bun.Ident(column), part, bun.Ident(column), pattern)
+				if _, err := x.tx.ExecContext(ctx, `UPDATE ? AS n SET `+set+` WHERE concept = ANY(?) AND NOT (concept = ? AND id IN (?))
+					AND NOT (concept IN (?) AND "createdAt" = (SELECT max(v."createdAt") FROM ? v WHERE v.concept = n.concept AND v.id = n.id))
+					AND ?::text ILIKE ? AND ?::text ~* ?`, args...); err != nil {
 					return fmt.Errorf("the address in %s: %w", table, err)
 				}
 			}

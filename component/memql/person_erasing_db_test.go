@@ -83,6 +83,10 @@ func somebodyToErase(t *testing.T) (e, other *MemQLEngine, reads string) {
 	seed("v1:identity:authActivity", "of-then", entry)
 	seed("v1:platform:outboundRequest", "letter", map[string]any{"medium": "email", "target": theirAddress, "subject": "Hello Mia", "body": "Dear Mia, " + theirAddress, "status": "sent"})
 	seed("v1:platform:inboundRequest", "letter", map[string]any{"medium": "email", "source": "mail", "body": `{"from":"` + theirAddress + `"}`, "status": "processed"})
+	seed("v1:platform:globalVariable", "WRITE_TO", map[string]any{"name": "WRITE_TO", "value": "then: " + theirAddress})
+	seed("v1:platform:globalVariable", "WRITE_TO", map[string]any{"name": "WRITE_TO", "value": theirAddress})
+	seed("v1:platform:globalVariable", "WROTE_TO", map[string]any{"name": "WROTE_TO", "value": theirAddress})
+	seed("v1:platform:globalVariable", "WROTE_TO", map[string]any{"name": "WROTE_TO", "value": "her-" + theirAddress})
 	seed(conceptAccount, "a-client", map[string]any{"name": "A client", "ownerUserId": userRef("primary-owner"), "primaryContactName": "Mia", "primaryContactEmail": theirAddress, "status": "active"})
 	seed(conceptIdentityAccount, "note", map[string]any{"ownerUserId": "member", "name": "A customer", "status": "active"})
 	seed(conceptIdentityAccount, "handed-on", map[string]any{"ownerUserId": "member", "name": "Another", "status": "active"})
@@ -193,7 +197,15 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 	for _, text := range []string{"mia.old@example.test", "0123 456", "2000-01-02", "mia.o%2Bx%40example.test"} {
 		assert.Empty(t, tablesNaming(t, e, text), text)
 	}
+	// Settings that count stay as they are, and the log names them for somebody to change.
+	holds := []any{map[string]any{"kind": conceptAccount, "id": "a-client"}, map[string]any{"kind": "v1:identity:clusterSettings", "id": "of-then"}, map[string]any{"kind": "v1:platform:globalVariable", "id": "WRITE_TO"}}
+	require.Equal(t, holds, logged(t, e, personErased)[0]["detail"].(map[string]any)["settings"])
+	require.Equal(t, theirAddress, storedVersionOf(t, e, conceptAccount, "a-client")["primaryContactEmail"])
+	require.Equal(t, theirAddress, storedVersionOf(t, e, "v1:platform:globalVariable", "WRITE_TO")["value"])
 	for _, still := range tablesNaming(t, e, theirAddress) {
+		if strings.Contains(still, "a-client") || strings.Contains(still, "of-then") && strings.Contains(still, "clusterSettings") || strings.Contains(still, "WRITE_TO") && !strings.Contains(still, "then: ") {
+			continue
+		}
 		assert.True(t, strings.Contains(still, "her-"+theirAddress) || strings.Contains(still, theirAddress+".org"), still)
 		assert.NotContains(t, strings.ReplaceAll(strings.ReplaceAll(still, "her-"+theirAddress, ""), theirAddress+".org", ""), theirAddress)
 	}
@@ -224,7 +236,7 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 	require.Len(t, said, 1)
 	require.Equal(t, []any{"member", ""}, []any{BareShortId(stringFromAny(said[0]["targetId"])), said[0]["targetEmail"]})
 	require.Equal(t, "Dear Mia, ", storedVersionOf(t, e, "v1:platform:outboundRequest", "letter")["body"])
-	require.Equal(t, ",her-"+theirAddress, storedVersionOf(t, e, "v1:identity:clusterSettings", "of-then")["accessRequestNotifyEmails"])
+	require.Equal(t, theirAddress+",her-"+theirAddress, storedVersionOf(t, e, "v1:identity:clusterSettings", "of-then")["accessRequestNotifyEmails"])
 
 	// They have no place on any node, nobody brings them back, and the address is free.
 	for _, node := range []*MemQLEngine{e, other} {
@@ -421,6 +433,18 @@ func TestAnAddressThatIsSomebodyElsesNowStays(t *testing.T) {
 	require.Equal(t, []any{"", "mia.old@example.test"}, []any{entry["actorEmail"], entry["targetEmail"]})
 	require.NotNil(t, storedVersionOf(t, e, "v1:identity:accessRequest", "theirs"))
 	require.Equal(t, "mia.old@example.test", storedVersionOf(t, e, conceptIdentityUser, "client-owner")["primaryEmail"])
+}
+
+// An address that somebody else had before them goes from the older versions of that row too.
+func TestAnAddressGoesFromOlderVersionsOfAnother(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	changePerson(t, e, "client-owner", `{primaryEmail: "Mia.old@example.test"}`)
+	changePerson(t, e, "client-owner", `{primaryEmail: "other@example.test"}`)
+	erased, err := e.EraseWhoeverIsDue(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+	require.Empty(t, tablesNaming(t, e, "mia.old@example.test"))
+	require.Equal(t, "other@example.test", storedVersionOf(t, e, conceptIdentityUser, "client-owner")["primaryEmail"])
 }
 
 // Whoever had no name but their address is somebody who left.

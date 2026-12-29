@@ -57,6 +57,7 @@ type Removal struct {
 
 	BroughtIn []LeavingPerson // by a Manager, by name
 	Kept      []string        // of those, whom the Owner keeps
+	Settings  []HoldsAddress  // with an address of theirs, which stay as they are when their data is erased
 	Revision  string
 }
 
@@ -107,6 +108,13 @@ func (e *MemQLEngine) checkRemoval(ctx context.Context, judge func(*wholeTeam) (
 		for _, row := range rows {
 			is.counts(access.concept, accountRowPayload(row))
 		}
+	}
+	addresses, err := theirAddresses(ctx, db, []string{person.ID, conceptIdentityUser + ":" + person.ID})
+	if err != nil {
+		return Removal{}, unread(err)
+	}
+	if is.Settings, err = settingsHolding(ctx, db, addresses); err != nil {
+		return Removal{}, unread(err)
 	}
 	invitations, err := authorityRows(ctx, db, conceptIdentityInvitation)
 	if err != nil {
@@ -209,7 +217,7 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 	if err != nil {
 		return Removal{}, err
 	}
-	done.Revision = ""
+	done.Revision, done.Settings = "", seen.Settings
 	return done, nil
 }
 

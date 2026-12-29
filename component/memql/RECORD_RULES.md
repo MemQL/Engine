@@ -248,7 +248,9 @@ owner of the instance transfers it to somebody who is active.
 Somebody who is removed or leaves loses all access at once. For 30 days they can be brought
 back, and nobody else gets their address. Then the sign-in nodes erase them: of their row the id
 and the name stay, their keys, sign-ins, invitations and personal rows are deleted in every
-version, and their address goes from every row of the Engine's kinds. That can't be undone.
+version, and their address goes from every row of the Engine's kinds. Settings stay as they are:
+the instance's own, variables and accounts. `personRemoveCheck` and the entry `person_erased` name
+those that hold an address of theirs. That can't be undone.
 
 - `MEMQL_ERASE_REMOVED_PEOPLE=off` on every sign-in node keeps everything. A node erases nobody
   in its first hour.
