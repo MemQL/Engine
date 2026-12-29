@@ -331,7 +331,10 @@ when the page was opened, and `separate` opens it again afterwards:
    the claim mailbox: Identity does not start with the mailbox alone.
 2. Run `owner-roles undo` as above. It needs that no invitation is open. For
    separate roles it needs one person in both as well, and nobody who is an
-   Admin or Developer of the organization but not of the instance. With the two roles one, everybody is
-   in the organization what their instance role is, so theirs would end.
+   Admin or Developer of the organization but not of the instance. With the two
+   roles one, everybody is in the organization what their instance role is, so
+   theirs would end. That goes by the roles that are stored, also where places
+   decide. A role in the organization is changed where roles decide, so for such
+   a refusal set `MEMQL_PLACES=off` first.
 
 After a handover of one role the way back is closed until one person has both.

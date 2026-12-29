@@ -181,10 +181,18 @@ func (w *accountAccessWriter) keepRoles(ctx context.Context, owner string, roles
 
 // managesWithoutInstanceRole is somebody who manages the organization's people
 // by a role in it alone. Where the owner roles are one, everybody is there what
-// their instance role is, and that role would end unsaid.
+// their instance role is, and that role would end unsaid. It goes by the rows as
+// they are stored, also where places decide, because the way back leads to roles.
 func (s *accountAccessState) managesWithoutInstanceRole() bool {
-	for user := range s.users {
-		if user != s.owner() && !s.operator(user) && auth.AccountRoleRank(s.role(user)) >= auth.AccountRoleRank(auth.AccountAdmin) {
+	for user, row := range s.users {
+		person := accountRowPayload(row)
+		_, operator := auth.OlderRole(auth.Role(stringFromAny(person["role"])))
+		if user == s.namedOwner() || operator || !activeAuthorityUser(person) {
+			continue
+		}
+		// Such a role counts only when somebody in the organization approved it.
+		member, _ := s.member(user)
+		if auth.AccountRoleRank(approvedPrimaryRole(accountRowPayload(member), user)) >= auth.AccountRoleRank(auth.AccountAdmin) {
 			return true
 		}
 	}

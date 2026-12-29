@@ -23,6 +23,7 @@ var roleAsStored = map[string]struct {
 }{
 	"accountAccessState.asker":                                 {1, "writes the role that a badge acts with"},
 	"accountAccessState.invitationLapseAudit":                  {1, "an audit entry"},
+	"accountAccessState.managesWithoutInstanceRole":            {1, "the role as the row stores it, for the way back to where roles decide"},
 	"accountAccessState.planOwnerChange":                       {1, "an audit entry"},
 	"accountAccessWriter.changeRole":                           {2, "writes the role, and records the one before it"},
 	"accountAccessWriter.endRecoveryKeysOf":                    {1, "an audit entry"},

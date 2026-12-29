@@ -278,10 +278,21 @@ func TestTheUndoWaitsForRolesOfTheOrganizationAlone(t *testing.T) {
 		give(role)
 		rows, settings := installerLeaves(t, e)
 		require.ErrorContains(t, e.UndoSeparateOwnership(ctx, nothingToRecord), "make them Member or Viewer first", role)
+		// It goes by what is stored, so the answer is the same where places decide.
+		back := auth.SetPlacesDecide(true)
+		require.ErrorContains(t, e.CloseOwnershipPage(ctx, nothingToRecord), "make them Member or Viewer first", role)
+		back()
 		rowsAfter, settingsAfter := installerLeaves(t, e)
 		require.Equal(t, rows, rowsAfter)
 		require.Equal(t, settings, settingsAfter)
 	}
+	// Nor does a place count: a Manager by place has no role on the instance there.
+	person := storedVersionOf(t, e, conceptIdentityUser, "recipient")
+	person["place"] = "manager"
+	seedAuthorityFixture(t, e, conceptIdentityUser, "recipient", person)
+	back := auth.SetPlacesDecide(true)
+	require.ErrorContains(t, e.CloseOwnershipPage(ctx, nothingToRecord), "make them Member or Viewer first")
+	back()
 	give("member")
 	require.NoError(t, e.UndoSeparateOwnership(ctx, nothingToRecord))
 }
