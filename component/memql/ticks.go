@@ -126,6 +126,26 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 	return after, nil
 }
 
+// ErrNoPlace is what somebody is told who is signed in and not on the team. A client shows them
+// a page that says so.
+var ErrNoPlace = &BuiltinRefusal{Status: 7 /* PermissionDenied */, Code: "no_place", Sentence: "you have no place in this organization"}
+
+// AskForAPlace refuses whoever a place decides about and who has none. It is asked where somebody
+// makes a way in for themselves. A place that could not be read is an error to try again.
+func AskForAPlace(ctx context.Context) error {
+	if !goesByPlace(ctx) {
+		return nil
+	}
+	place, err := auth.PlaceOnCall(ctx)
+	if err != nil {
+		return unreadRefusal(ctx, CodeAccessUnavailable, "whether you are on the team", err)
+	}
+	if place == auth.PlaceNone {
+		return ErrNoPlace
+	}
+	return nil
+}
+
 // standingOnCall is the standing of whoever calls a builtin that is for everybody with a place.
 // Whoever has none is refused, and so is everybody where places do not decide.
 func (e *MemQLEngine) standingOnCall(ctx context.Context) (auth.Standing, error) {
@@ -141,7 +161,7 @@ func (e *MemQLEngine) standingOnCall(ctx context.Context) (auth.Standing, error)
 		}
 	}
 	if standing.Place == auth.PlaceNone {
-		return auth.Standing{}, &BuiltinRefusal{Status: 7 /* PermissionDenied */, Code: "no_place", Sentence: "you have no place in this organization"}
+		return auth.Standing{}, ErrNoPlace
 	}
 	return standing, nil
 }

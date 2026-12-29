@@ -43,6 +43,7 @@ func TestAMemberHoldsWhatAnyOfTheirRolesGives(t *testing.T) {
 	a, b, _ := boundaryFixture(t)
 	firstApp(t)
 	placesDecide(t, a)
+	changePerson(t, a, "member", `{place: "member"}`)
 	const see, publish = "first/see", "first/publish"
 	shipRole(t, "reader", "Reader", see)
 	is := func(want []string, names []string, when string) {
@@ -190,6 +191,7 @@ func TestRolesAreReadInOneStatement(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	firstApp(t)
 	placesDecide(t, e)
+	changePerson(t, e, "member", `{place: "member"}`)
 	signIn := signedInOn(t, e, "member")
 	sent := &statements{}
 	e.database().AddQueryHook(sent)
@@ -225,6 +227,7 @@ func TestAnUnreadRoleGivesNothingAndSaysTryAgain(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	firstApp(t)
 	placesDecide(t, e)
+	changePerson(t, e, "member", `{place: "member"}`)
 	setRole(t, e, "seer", "Seer", true, "first/see")
 	giveRole(t, e, "member", "seer", true)
 	signIn := signedInOn(t, e, "member")
@@ -261,6 +264,9 @@ func TestTheKeyOfAnAnswerSaysWhatTheRolesGive(t *testing.T) {
 	e, _, _ := boundaryFixture(t)
 	firstApp(t)
 	placesDecide(t, e)
+	for _, person := range []string{"member", "developer-a"} {
+		changePerson(t, e, person, `{place: "member"}`)
+	}
 	key := func(person string) string {
 		t.Helper()
 		term, read := e.standingFingerprint(request(e, signedInOn(t, e, person)))

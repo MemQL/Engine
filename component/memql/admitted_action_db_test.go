@@ -814,8 +814,9 @@ func TestEverybodyHasTokensOfTheirOwn(t *testing.T) {
 	gate := &Function{RequiresCapability: CapabilityRequirement{Verb: auth.VerbCreate, Resource: auth.ResourceData}}
 	stranger := request(a.MemQLEngine, auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "nobody", Role: auth.RoleMember}))
 	require.ErrorIs(t, a.refuseBelowRequiredCapability(stranger, gate, "f"), ErrCapabilityNotHeld)
+	owner := session("primary-owner")
 	auth.SetStandingSource(&MemQLEngine{db: closedDatabase(t)})
-	unread, failures := auth.ContextWithReadFailures(session("primary-owner"))
+	unread, failures := auth.ContextWithReadFailures(owner)
 	require.Error(t, a.refuseBelowRequiredCapability(unread, gate, "f"))
 	require.Error(t, failures.Err(), "whoever answers is told, and says to try again")
 }

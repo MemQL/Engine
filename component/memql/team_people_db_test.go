@@ -174,7 +174,7 @@ func TestATeamThatIsNotReadIsNoShorterTeam(t *testing.T) {
 	unavailable(err, "the people")
 	require.NotZero(t, people.hit.Load())
 
-	_, err = teamOf([]memorynodes.MemoryNode{{ID: "broken", Concept: conceptIdentityUser, Payload: json.RawMessage(`[]`)}})
+	_, err = teamOf(map[string][]memorynodes.MemoryNode{"broken": {{ID: "broken", Concept: conceptIdentityUser, Payload: json.RawMessage(`[]`)}}})
 	require.Error(t, err, "a row that cannot be read")
 
 	defer auth.SetPlacesDecide(false)()

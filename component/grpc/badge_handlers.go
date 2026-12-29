@@ -88,6 +88,9 @@ func badgeErrorCode(res adminops.Result) string {
 	case adminops.CodeInvalidArgument:
 		return "bad_request"
 	case adminops.CodePermissionDenied:
+		if res.Reason == memqlengine.ErrNoPlace.Code {
+			return res.Reason
+		}
 		return "permission_denied"
 	case adminops.CodeNotFound:
 		return "not_found"

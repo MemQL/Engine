@@ -75,7 +75,7 @@ func (w *accountAccessWriter) appendRow(ctx context.Context, concept, id string,
 	case conceptIdentityUser:
 		s.users[BareShortId(id)] = row
 	case conceptIdentityGroupMembership:
-		s.members[BareShortId(id)] = row
+		s.members[BareShortId(id)], s.belongs = row, nil
 	case conceptIdentityGroup:
 		s.groups[BareShortId(id)] = row
 	case "v1:identity:invitation":
@@ -359,6 +359,7 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	if err != nil {
 		return err
 	}
+	belonged := s.belongsTo(userID)
 	p := accountRowPayload(s.members[memberID])
 	if p == nil {
 		p = map[string]any{}
@@ -412,19 +413,43 @@ func (w *accountAccessWriter) writeMember(ctx context.Context, groupID, userID s
 	if err := w.appendRow(ctx, conceptIdentityGroupMembership, memberID, p); err != nil {
 		return err
 	}
-	if person := accountRowPayload(s.users[userID]); remove && groupID == "acct-self" && person["place"] != nil && !(auth.PlacesDecide() && origin == membershipOriginTransfer) {
-		// Nobody who was taken out of the organization comes back as a Manager. With the
-		// hand-over by places goes only what owning it had given somebody.
-		delete(person, "place")
-		if err := w.appendRow(ctx, conceptIdentityUser, userID, person); err != nil {
-			return err
-		}
+	if err := w.changePlace(ctx, groupID, userID, belonged, remove); err != nil {
+		return err
 	}
 	has, err := w.placeInGroup(groupID, userID)
 	if err != nil {
 		return err
 	}
 	return w.recordMember(ctx, groupID, userID, had, has)
+}
+
+// changePlace puts on a person's row what a membership has just made of their place. Whoever was
+// taken out of the organization has none stored. Where places decide, whoever is let into it is
+// stored as a member, and nobody who was taken out comes back as a Manager. Whatever they have
+// open ends when they have another place now, also where nothing was stored of the one before.
+func (w *accountAccessWriter) changePlace(ctx context.Context, groupID, userID string, belonged auth.Belonging, remove bool) error {
+	person := accountRowPayload(w.s.users[userID])
+	if person == nil {
+		return nil
+	}
+	places, stored := auth.PlacesDecide(), person["place"]
+	before := auth.PlaceIn(person, belonged)
+	if groupID == "acct-"+primaryAccountBareId() {
+		if remove {
+			delete(person, "place")
+		} else if places && before != auth.PlaceOwner && (stored == nil || belonged == auth.BelongsNoMore) {
+			person["place"] = string(auth.PlaceMember)
+		}
+	}
+	ends := places && before != auth.PlaceIn(person, w.s.belongsTo(userID))
+	if !ends && person["place"] == stored {
+		return nil
+	}
+	if ends {
+		epoch, _ := intWithOkFromAny(person["revocationEpoch"])
+		person["revocationEpoch"] = epoch + 1
+	}
+	return w.appendRow(ctx, conceptIdentityUser, userID, person)
 }
 
 // announceAccountAccessWrites runs after the transaction commits: cache

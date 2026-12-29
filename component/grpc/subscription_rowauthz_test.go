@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -44,6 +45,7 @@ func knownKind(t *testing.T, name string) {
 // and restores the registry afterwards.
 func fanoutFixtures(t *testing.T) {
 	t.Helper()
+	authtest.EverybodyIs(t, auth.PlaceMember)
 	if _, err := memqlengine.LoadUnifiedConcepts(nil); err != nil {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
 	}

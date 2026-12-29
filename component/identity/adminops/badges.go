@@ -2,6 +2,7 @@ package adminops
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -46,6 +47,14 @@ func (s *Service) RegisterBadge(ctx context.Context, in BadgeRegistration) (Regi
 	act, refusal, known := s.signedInCaller(ctx, action, detail)
 	if !known {
 		return RegisteredBadge{}, refusal
+	}
+	// Ending a badge asks nothing of this: whoever has no place ends their own (EndBadge).
+	switch err := memqlengine.AskForAPlace(ctx); {
+	case errors.Is(err, memqlengine.ErrNoPlace):
+		return RegisteredBadge{}, s.finish(ctx, identity.AuditCategoryIdentity, action, act, owner, "", detail, "", err)
+	case err != nil:
+		return RegisteredBadge{}, fail(CodeUnavailable, s.emit(ctx, identity.AuditCategoryIdentity, action,
+			act, owner, "", detail, identity.AuditOutcomeFailure, err.Error()), "identity admin: "+err.Error())
 	}
 	own := owner == "" || samePerson(owner, act.userID)
 	if !own {

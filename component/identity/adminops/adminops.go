@@ -739,7 +739,7 @@ func (s *Service) finish(
 	message string,
 	runErr error,
 ) Result {
-	for _, refusal := range []*memqlengine.BuiltinRefusal{memqlengine.ErrOwnAddressNotShown, memqlengine.ErrBecameOwner} {
+	for _, refusal := range []*memqlengine.BuiltinRefusal{memqlengine.ErrOwnAddressNotShown, memqlengine.ErrBecameOwner, memqlengine.ErrNoPlace} {
 		if !errors.Is(runErr, refusal) {
 			continue
 		}

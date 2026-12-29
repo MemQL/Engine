@@ -237,6 +237,7 @@ func TestAStreamWhoseRowIsReadLateIsThePersonsOwnFromThenOn(t *testing.T) {
 // A ROW IS READ AGAIN FOR WHOEVER THE STREAM ACTS AS. One that has gone on with another
 // person's token does not go back to whoever opened it, whose row could not be read then.
 func TestAStreamThatWentOnReadsNoRoleOfWhoeverOpenedIt(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceMember)
 	const another, theirSession = "v1:identity:user:stream-another", "stream-session-2"
 	f, row := newStreamStandingFixture(t), &readableRow{}
 	f.rows.set(func(r *streamRows) { r.epochs[another], r.revoked[theirSession] = 0, false })

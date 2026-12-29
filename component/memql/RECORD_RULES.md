@@ -20,6 +20,11 @@ is not there is about something else, and its message says what to write. The bu
 | `@serverWritten @rowAuthz(gatedQueries)` | Whoever may call a query that says who may call it. | The server. |
 | `@serverWritten @rowAuthz(public, requiresIdentity, reason="A note takes its colour from this list.")` | Everybody who has signed in. | The server. |
 
+Where places decide, nobody but its person changes a row of a personal kind, the owner of the
+instance included, and it stays theirs: `v1:identity:account`, `v1:common:attachment`, and a
+kind that an app names with `memql.RegisterPersonal`. Of the first two nobody makes a row in
+somebody else's name either.
+
 Whoever reads a row can read all of its fields, `@internal` and `@secret` ones too,
 unless only a query shows it to them whose `shape` names fewer.
 
@@ -165,6 +170,13 @@ organization has an owner of its own, as people with a role there and without on
 one where places decide, as the Owner, a Manager, a member with nothing ticked and
 somebody with a badge.
 
+Somebody can sign in and have no place there: they were taken out of the organization, or
+belong to other accounts alone. They read their own row and the accounts they are in, may ask
+for their account to be deleted, and are answered `no_place` for everything else
+(`memql.OwnThings`). A subscription tells them of their own rows alone. They make no
+badge and no token of an account, and end those that they have. A client shows them a page that
+says so.
+
 ## 4. What to extend when you add something
 
 | You add | The list | The test that asks for it |
@@ -215,6 +227,10 @@ hand-over the new Owner owns the instance, its organization and the accounts of 
 the owner before, there too. After a hand-over by roles and then one by places the client
 accounts of an owner from before both stay theirs, until the owner of the instance transfers
 them.
+
+Stored roles, grants and groups count again, also for somebody whom the owner left with less
+where places decide. Whoever came in meanwhile has the role viewer, and permissions that were
+ticked count for nothing. So look at who is there before the setting changes.
 
 An instance that was set up or opened where places decide needs `owner-roles separate` with
 `off`, and before an earlier version takes over, or nobody can hand it on. What to do when the

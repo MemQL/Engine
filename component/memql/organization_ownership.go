@@ -516,6 +516,10 @@ func (e *MemQLEngine) storedUserRole(ctx context.Context, userID string) (auth.R
 // storedRoleOf is storedUserRole, which with anyState finds an inactive person's
 // role as well (MayManageClientPerson).
 func (e *MemQLEngine) storedRoleOf(ctx context.Context, userID string, anyState bool) (auth.Role, bool, error) {
+	if auth.PlacesDecide() && !anyState {
+		standing, err := e.readStanding(ctx, BareShortId(userID))
+		return standing.Place.Role(), standing.Place != auth.PlaceNone, err
+	}
 	row, err := e.storedPerson(ctx, userID, anyState)
 	if row == nil || err != nil {
 		return "", false, err

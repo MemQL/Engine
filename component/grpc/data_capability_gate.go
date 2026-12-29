@@ -29,12 +29,14 @@ package memql
 // with its reason, asserted by TestDataPlaneGateExemptions_AreEnumerated so it
 // cannot grow silently. It is two calls: whoever is signed in as themselves and
 // may read the cluster's data may ask for their own account to be deleted, and
-// call that off.
+// call that off. And two reads: whoever is signed in as themselves and has no
+// place in the organization makes these and the two, and nothing else.
 //
 // SINGLE BUCKET. `data` is one resource, not one per concept.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -77,6 +79,16 @@ var dataPlaneGateExemptions = []dataPlaneGateExemption{
 		Enforced: true,
 		Reason: "a person calls off the deletion that they asked for. It acts on nobody but whoever calls it, " +
 			"and takes back what they only asked, so whoever may ask may also do this",
+	},
+	{
+		Name:     "identity.currentUser",
+		Enforced: true,
+		Reason:   "a person without a place in the organization reads their own row",
+	},
+	{
+		Name:     "accounts.myAccounts",
+		Enforced: true,
+		Reason:   "a person without a place in the organization is told which accounts they are in, so that a client can say that there is none",
 	},
 }
 
@@ -138,7 +150,13 @@ func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) 
 	// all" is a real question the model answers, and a role authored without
 	// the grant (custom roles, v1:rbac:role) must be refused here rather than
 	// read silently.
+	//
+	// Somebody who is signed in and has no place in the organization keeps their own things.
 	if !capable(auth.VerbRead) {
+		if withoutAPlace(ctx) && s.service != nil && s.service.engine != nil && s.isAPersonsOwnSession(ctx) &&
+			s.service.engine.AboutOwnThings(ctx, query) {
+			return true, ""
+		}
 		return false, fmt.Sprintf("permission denied: role %q holds no read capability on the data plane", role)
 	}
 
@@ -161,15 +179,39 @@ func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) 
 	return true, ""
 }
 
+// withoutAPlace reports whether whoever calls is signed in and stands, and has no place in the
+// organization. It is false where their place could not be read.
+func withoutAPlace(ctx context.Context) bool {
+	return errors.Is(whoIsOut(ctx), memqlengine.ErrNoPlace)
+}
+
 // whoIsOut is why somebody without a place holds nothing where places decide: they are
-// suspended, or their session has ended, and are told that instead of what they do not hold.
-// Nil says that it is about a right. It is asked only of whoever is refused, so it costs
-// nobody else a read.
+// suspended, or their session has ended, or they are not on the team, and are told that instead
+// of what they do not hold. Nil says that it is about a right, or that their place could not be
+// read. It is asked only of whoever is refused, so it costs nobody else a read.
 func whoIsOut(ctx context.Context) error {
 	if who, known := auth.SubjectFromContext(ctx); !known || !who.GoesByPlace() || auth.HasAPlace(ctx, who) {
 		return nil
 	}
-	return auth.CredentialStands(ctx)
+	if err := auth.CredentialStands(ctx); err != nil {
+		return err
+	}
+	if _, err := auth.PlaceOnCall(ctx); err != nil {
+		return nil
+	}
+	return memqlengine.ErrNoPlace
+}
+
+// isAPersonsOwnSession reports whether a person calls here signed in as themselves. The
+// assertion is made anew because the one on ctx is empty for a person whose role nobody knows
+// (bindQueryAuthority). They read here like a reader, and they ask like one.
+func (s *streamSession) isAPersonsOwnSession(ctx context.Context) bool {
+	principal, err := s.forwardedPrincipal()
+	if err != nil {
+		return false
+	}
+	_, err = auth.RequirePersonSession(auth.ContextWithForwardedAuthority(ctx, principal.Authority))
+	return err == nil
 }
 
 // isExemptCall reports whether query is one of the calls in dataPlaneGateExemptions, with
@@ -184,15 +226,8 @@ func whoIsOut(ctx context.Context) error {
 //
 // Nothing that comes beside the query is stored with the row. Its origin is taken from a
 // node's message alone, and here the engine stores its own (contextWithEnvelopeProvenance).
-//
-// The assertion is made anew because the one on ctx is empty for a person whose role nobody
-// knows (bindQueryAuthority). They read here like a reader, and they ask like one.
 func (s *streamSession) isExemptCall(ctx context.Context, query string) bool {
-	principal, err := s.forwardedPrincipal()
-	if err != nil {
-		return false
-	}
-	if _, err := auth.RequirePersonSession(auth.ContextWithForwardedAuthority(ctx, principal.Authority)); err != nil {
+	if !s.isAPersonsOwnSession(ctx) {
 		return false
 	}
 	call := s.service.engine.LoneMutation(ctx, query)

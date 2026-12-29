@@ -492,6 +492,8 @@ func (t *wholeTeam) judgeRolesOf(by, person TickedPerson, asked []string, revisi
 		return GivenRoles{}, roleRefused("roles_unknown_person", "This person is not here.")
 	case person.Suspended:
 		return GivenRoles{}, roleRefused("roles_person_suspended", "This person is suspended. End the suspension first, then change their roles.")
+	case person.Place == auth.PlaceNone:
+		return GivenRoles{}, roleRefused("roles_person_closed", "This person is not on the team, so there is nothing to change.")
 	case person.shutOut():
 		return GivenRoles{}, roleRefused("roles_person_closed", "This person's account is closed, so there is nothing to change.")
 	case person.Place == auth.PlaceOwner:

@@ -197,8 +197,8 @@ func (r *recordRules) leavesByPlace(p *rulePerson, w aWrite, is version, was map
 	case clientAccount: // the organization is handed on at the ownership page, and a Manager changes its name alone
 		return (is.fields["ownerUserId"] == was["ownerUserId"] || was["ownerUserId"] == "" && is.fields["ownerUserId"] == p.user) &&
 			(p.who() == theOwner || is.id == clientAccount+":"+primaryAccount && len(differ(was, is.fields, "name", "configuredAt")) == 0)
-	case "v1:identity:account": // the Owner changes anybody's
-		return theirs || p.who() == theOwner
+	case "v1:identity:account", attachmentKind: // whose it is, and nobody else
+		return theirs
 	case "v1:identity:identity": // a token is its person's alone, and no new one takes the place of another
 		return theirs && (was == nil || callName(w.with) == "identity.revokePATIdentity")
 	case personKind:
@@ -338,14 +338,13 @@ var answeredByPlace = calledByPlace{
 // leftByPlace is what each of them writes besides the trail. The others write nothing.
 var leftByPlace = map[string][]string{
 	"accounts.accountConflictLeaveOut": {"account_assignment_conflict"},
-	"accounts.accountRowsMove":         {"account_row_moves", "account_follow_tasks", "account_assignment_conflict", attachmentKind, membershipKind},
+	"accounts.accountRowsMove":         {"account_row_moves", "account_follow_tasks", "account_assignment_conflict", attachmentKind},
 	"accounts.accountSwitch":           {"session_account", "account_last_used"},
 	"identity.cancelUserDeletion":      {personKind},
 	"identity.personInvitationCallOff": {invitationKind},
 	"identity.personInvite":            {invitationKind},
 	"identity.revokeUserSession":       {sessionKind},
 	"identity.setUserDisplayName":      {personKind},
-	"identity.transferRowOwnership":    {attachmentKind, "v1:identity:account"},
 	"rbac.personPermissionsSet":        {"v1:rbac:tick"},
 	"rbac.personRolesSet":              {personsRoleKind},
 	"rbac.roleDelete":                  {teamRoleKind, personsRoleKind},

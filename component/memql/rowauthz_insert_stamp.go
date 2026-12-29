@@ -124,7 +124,10 @@ func stampRowAuthzOwner(ctx context.Context, conceptName string, payload map[str
 	// them here would break every server-side provisioning path that
 	// creates a row FOR a user. `admin` is deliberately not among them,
 	// nor is a cluster owner who changes nothing about who may do what.
-	if _, escaped := rowAuthzWriteEscape(ctx); escaped && !keepsWhoseItIs(ctx) {
+	// Of what is one person's own nobody makes a row for another (onesOwnKinds), so one that names
+	// nobody is whoever makes it's.
+	unnamed := onesOwnKinds[conceptName] && goesByPlace(ctx) && strings.TrimSpace(stringFromAny(payload[field])) == ""
+	if _, escaped := rowAuthzWriteEscape(ctx); escaped && !keepsWhoseItIs(ctx) && !unnamed {
 		return nil
 	}
 

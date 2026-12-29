@@ -35,7 +35,7 @@ func TestASignInGoesByTheStoredPlace(t *testing.T) {
 		{"the owner's role before the place", map[string]any{"active": true, "role": "owner", "place": "member"}, RoleOwner, RoleOwner},
 		{"a suspended person", map[string]any{"active": true, "role": "owner", "suspendedAt": "2026-01-01T00:00:00Z"}, "", RoleOwner},
 		{"a row that does not say active", map[string]any{"role": "owner"}, "", RoleOwner},
-		{"a place that is none", map[string]any{"active": true, "role": "admin", "place": "owner"}, "", RoleAdmin},
+		{"a place that is none", map[string]any{"active": true, "role": "admin", "place": "owner"}, RoleReader, RoleAdmin},
 	}
 	for _, c := range rows {
 		withPlaces(t, true, nil)

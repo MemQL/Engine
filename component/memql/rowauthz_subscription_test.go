@@ -148,6 +148,11 @@ func TestSubscriptionFanOutAppliesTheRowGate(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			place := auth.PlaceMember
+			if tc.access != nil && tc.access.Role == auth.RoleOwner {
+				place = auth.PlaceOwner
+			}
+			authtest.EverybodyIs(t, place)
 			got := AdmitSubscriptionRow(context.Background(), tc.access,
 				tc.concept, tc.id, subPayload(t, tc.payload))
 			if got != tc.want {

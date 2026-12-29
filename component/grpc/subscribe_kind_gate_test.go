@@ -194,6 +194,9 @@ func TestAnEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
 }
 
 func anEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
+	if auth.PlacesDecide() {
+		authtest.EverybodyIs(t, auth.PlaceMember) // what they may do their row says, below
+	}
 	issue, v := newRotateAuthFixture(t)
 	happened := []events.Event{
 		{Topic: "telemetry.channel.fill", Kind: events.KindTelemetry, Payload: map[string]any{"channel": "engine", "depth": 3}},

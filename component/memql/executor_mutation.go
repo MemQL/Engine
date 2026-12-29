@@ -1241,10 +1241,10 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 			return nil, meta, err
 		}
 		// Where places decide, everybody new is stored as a viewer: an older title
-		// gives nothing. The role owner stays, which the store takes from the first
-		// owner alone (account_authority_store.go).
+		// gives nothing. They are a member from then on. The role owner stays, which the
+		// store takes from the first owner alone (account_authority_store.go).
 		if auth.PlacesDecide() && !meta.priorExisted && stringFromAny(payload["role"]) != string(auth.RoleOwner) {
-			payload["role"] = auth.ArrivalRole("")
+			payload["role"], payload["place"] = auth.ArrivalRole(""), string(auth.PlaceMember)
 		}
 		if err := e.refuseAddressOfSomebody(ctx, mutation.ID, payload, meta); err != nil {
 			return nil, meta, err
@@ -1275,8 +1275,8 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		}
 	}
 	// Nor does the owner of a personal row make it somebody else's, by whatever the write or a
-	// hook of it names.
-	if meta.priorExisted && someoneElsesPersonal(ctx, conceptMeta.Name, payload) {
+	// hook of it names. A new one of the Engine's own kinds is made by whoever it is of.
+	if (meta.priorExisted || onesOwnKinds[conceptMeta.Name]) && someoneElsesPersonal(ctx, conceptMeta.Name, payload) {
 		return nil, meta, fmt.Errorf("row-authz: a row of %s is its owner's alone and stays theirs", conceptMeta.Name)
 	}
 	// Whoever a client adds has their roles from the first moment, where places decide.

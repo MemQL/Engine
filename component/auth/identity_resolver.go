@@ -55,8 +55,9 @@ var ErrUserUnread = errors.New("auth: user could not be read")
 //
 // If step 2 returns no rows, ErrUserNotProvisioned is returned so the
 // caller can decide whether to short-circuit with a claims-based
-// fallback. Where places decide it is returned for a row without a place
-// too. A read that failed is ErrUserUnread.
+// fallback. Where places decide it is returned for somebody suspended too, and
+// whoever has no place is resolved, as a reader. A read that failed is
+// ErrUserUnread.
 //
 // The actor records whom this sign-in resolved and the role it read off the
 // row (AccessContext.signIn). No other constructor records them, so
@@ -97,8 +98,26 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 	}
 
 	stored := StoredRole(userRow)
-	if PlacesDecide() && stored == "" {
-		return nil, ErrUserNotProvisioned
+	acts := stored
+	if PlacesDecide() {
+		if shutOut(userRow) {
+			return nil, ErrUserNotProvisioned
+		}
+		// Their memberships may take the place of the row away, and the installed source reads
+		// them. Whoever has none signs in all the same, and acts as a reader, whose standing
+		// gives them nothing.
+		if src := InstalledStandingSource(); src != nil {
+			standing, err := src.StandingOf(ctx, userId)
+			if err != nil {
+				return nil, fmt.Errorf("%w: their place: %w", ErrUserUnread, err)
+			}
+			if standing.Place == PlaceNone {
+				stored = ""
+			}
+		}
+		if acts = stored; acts == "" {
+			acts = RoleReader
+		}
 	}
 	return &AccessContext{
 		badgeCredential: stringClaim(claims, "class") == ForwardedClassBadge,
@@ -116,7 +135,7 @@ func (r *IdentityResolver) LoadFromClaims(ctx context.Context, claims map[string
 		// note on AccessContext.DisplayName for why it is not an
 		// authorization input and is not in the actor envelope.
 		DisplayName: stringField(userRow, "displayName"),
-		Role:        applyBadgeRoleCeiling(claims, stored),
+		Role:        applyBadgeRoleCeiling(claims, acts),
 	}, nil
 }
 

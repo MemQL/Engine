@@ -30,7 +30,7 @@ type addedByHand struct {
 }
 
 // addsSomebody is the person whom this write adds, or nil where it adds nobody or comes from the
-// server's own code. It puts on the row what everybody new has. A first owner has no roles, and
+// server's own code. It puts on the row who brought them in. A first owner has no roles, and
 // the store takes one from nobody else.
 func (e *MemQLEngine) addsSomebody(ctx context.Context, concept, id string, roles []string, payload map[string]any, meta writeMeta) (*addedByHand, error) {
 	if concept != conceptIdentityUser || !auth.PlacesDecide() || meta.priorExisted || auth.OriginFromContext(ctx).IsInternal() || auth.StoredRoleInAnyState(payload) == auth.RoleOwner {
@@ -41,7 +41,7 @@ func (e *MemQLEngine) addsSomebody(ctx context.Context, concept, id string, role
 		return nil, fmt.Errorf("%s: %w", concept, err)
 	}
 	by = BareShortId(by)
-	payload["place"], payload["broughtInBy"] = string(auth.PlaceMember), by
+	payload["broughtInBy"] = by
 	return &addedByHand{e: e, by: by, id: BareShortId(id), roles: roles, person: payload}, nil
 }
 

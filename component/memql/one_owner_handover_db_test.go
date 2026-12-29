@@ -134,7 +134,8 @@ func TestTheOneOwnerHandsEverythingOn(t *testing.T) {
 		former, err := e.PersonsTicks(ctx, "operator")
 		require.NoError(t, err)
 		require.Equal(t, auth.PlaceMember, former.Place)
-		require.Empty(t, former.Standing.Ticks)
+		require.Equal(t, auth.Standing{Place: auth.PlaceMember}, former.Standing)
+		require.Equal(t, "member", storedVersionOf(t, e, conceptIdentityUser, "operator")["place"])
 		for _, who := range []string{"operator", "staff", "second"} {
 			refusesOwnership(t, e, OwnershipRequest{Actor: who, Action: "home"})
 		}
@@ -154,10 +155,10 @@ func TestTheOneOwnerHandsEverythingOn(t *testing.T) {
 		}
 		s := boundaryState(t, other, "self")
 		require.Equal(t, "recipient", s.owner())
-		require.Empty(t, s.role("operator"))
-		if second != "" {
-			_, member := s.member(second)
-			require.False(t, member)
+		for _, before := range []string{"operator", second} {
+			if before != "" {
+				require.Contains(t, []auth.AccountRole{auth.AccountViewer, auth.AccountMember}, s.role(before), "%s is on the team", before)
+			}
 		}
 		off()
 

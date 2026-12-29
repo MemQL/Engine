@@ -59,8 +59,9 @@ func TestCheckPermissionGoesByThePlace(t *testing.T) {
 			require.Equal(t, asked == c.role, payload["hasRole"], "%s asks for %s", name, asked)
 		}
 	}
+	asks := call("o", nil)
 	source.fail = errors.New("the place is unread")
 	componentAuth.SetStandingSource(source)
-	_, err := NewAuthIntegration().handleCheckPermission(call("o", nil), map[string]any{"role": "owner"}, 0)
+	_, err := NewAuthIntegration().handleCheckPermission(asks, map[string]any{"role": "owner"}, 0)
 	require.ErrorContains(t, err, "the place is unread")
 }

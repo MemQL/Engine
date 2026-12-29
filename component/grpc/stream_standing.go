@@ -214,10 +214,15 @@ func (s *streamSession) standingOf(ctx context.Context, vc *verifier.VerifiedCla
 		return err
 	}
 	now, err := s.accessNow(ctx, vc, ac)
-	if err == nil && now.Role != ac.Role {
-		return verifier.ErrTokenSuperseded
+	if err != nil || now.Role == ac.Role {
+		return err
 	}
-	return err
+	// Whoever was suspended between the two reads acts as less by now, and is told that they
+	// are suspended.
+	if err := s.service.verifier.CheckStanding(ctx, vc); err != nil {
+		return err
+	}
+	return verifier.ErrTokenSuperseded
 }
 
 // endsWithItsToken reports whether a stream lasts only as long as the token that
