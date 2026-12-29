@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -17,6 +18,8 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
@@ -171,4 +174,42 @@ func TestTheCapabilitiesRefuseWithoutADatabase(t *testing.T) {
 	nodes, err = d.handleStats(context.Background(), nil, 0)
 	require.Nil(t, nodes)
 	require.EqualError(t, err, "database not available")
+}
+
+// NODES THAT DECIDE DIFFERENTLY WHO MAY DO WHAT are in the answer for the Owner and for a
+// Manager, for as long as they do, and in nobody else's.
+func TestTheHealthCheckSaysThatNodesDecideDifferently(t *testing.T) {
+	db := testDB(t)
+	ctx := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "v1:identity:user:somebody", Role: auth.RoleOwner})
+	node := func(name, says string) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"nodeType": "bff", "address": "a:1", "health": "healthy", "lastSeen": %q, "mesh": {"places": %q}}`, time.Now().UTC().Format(time.RFC3339), says)
+		_, err := db.ExecContext(ctx, `INSERT INTO "MemoryNodes" (id, concept, type, schema, payload, metadata, provenance, "createdBy", "createdAt") VALUES (?, 'v1:cluster:node', 'object', '{}', ?::jsonb, '{}', '{}', 'test', clock_timestamp())`, "v1:cluster:node:"+name, payload)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(ctx, `DELETE FROM "MemoryNodes" WHERE concept = 'v1:cluster:node' AND id LIKE 'v1:cluster:node:health-%'`)
+	})
+	says := func(ctx context.Context) any {
+		t.Helper()
+		nodes, err := handleOf(db).handleHealthCheck(ctx, nil, 0)
+		_, payload := onePayload(t, nodes, err)
+		require.Equal(t, "healthy", payload["status"])
+		return payload["warning"]
+	}
+	const sentence = `Not every node of this instance decides the same way who may do what: MEMQL_PLACES is another at health-two. Set it alike everywhere.`
+
+	authtest.EverybodyIs(t, auth.PlaceOwner)
+	node("health-one", "on")
+	require.Nil(t, says(ctx), "they agree")
+	node("health-two", "off")
+	require.Equal(t, sentence, says(ctx))
+	require.Nil(t, says(context.Background()), "nobody asks")
+	authtest.EverybodyIs(t, auth.PlaceManager)
+	require.Equal(t, sentence, says(ctx))
+	authtest.EverybodyIs(t, auth.PlaceMember)
+	require.Nil(t, says(ctx), "a member asks")
+	authtest.EverybodyIs(t, auth.PlaceOwner)
+	node("health-two", "on")
+	require.Nil(t, says(ctx), "they agree again")
 }

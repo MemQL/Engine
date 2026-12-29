@@ -26,6 +26,7 @@ replace (
 )
 
 require (
+	github.com/MemQL/Engine/component/auth v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/database v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/memql v1.0.0-alpha.10
 	github.com/stretchr/testify v1.12.1
@@ -35,7 +36,6 @@ require (
 )
 
 require (
-	github.com/MemQL/Engine/component/auth v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/bus v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/bus/gen v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/config v1.0.0-alpha.10 // indirect

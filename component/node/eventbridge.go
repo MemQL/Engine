@@ -10,6 +10,7 @@ import (
 
 	"github.com/MemQL/Engine/component/bus"
 	"github.com/MemQL/Engine/component/events"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/metrics"
 	nodev1 "github.com/MemQL/Engine/component/node/gen"
 	"github.com/MemQL/Engine/core/common"
@@ -440,6 +441,7 @@ func (r MeshReport) Wire() map[string]any {
 	if !r.LastHeardAt.IsZero() {
 		out["lastHeardAt"] = r.LastHeardAt.UTC().Format(time.RFC3339)
 	}
+	memqlengine.SayHowPlacesDecide(out)
 	return out
 }
 

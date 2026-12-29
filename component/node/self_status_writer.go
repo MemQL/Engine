@@ -25,6 +25,8 @@ type SelfStatusWriter struct {
 	writeMu                   sync.Mutex
 	stateMu                   sync.Mutex
 	meshReport                func() MeshReport
+	differing                 func(context.Context) ([]string, error)
+	differed                  map[string]bool // the nodes named in the log; under writeMu
 	activeCancel              context.CancelFunc
 	stopped                   bool
 	stop                      chan struct{}
@@ -36,7 +38,11 @@ func NewSelfStatusWriter(self *Identity, lifecycle *NodeLifecycle, engine *memql
 	if engine == nil {
 		return nil
 	}
-	return newSelfStatusWriter(self, lifecycle, &engineExecutorAdapter{engine: engine}, logger)
+	w := newSelfStatusWriter(self, lifecycle, &engineExecutorAdapter{engine: engine}, logger)
+	if w != nil {
+		w.differing = engine.NodesThatDecideDifferently
+	}
+	return w
 }
 
 func newSelfStatusWriter(self *Identity, lifecycle *NodeLifecycle, engine EngineExecutor, logger *slog.Logger) *SelfStatusWriter {
@@ -158,5 +164,40 @@ func (w *SelfStatusWriter) persistLocked(parent context.Context, terminal bool) 
 	}
 	// The deployment's own actor, as in NodeStatusWriter.Handle.
 	ctx = auth.ContextWithSystemActor(ctx, "node-self-status-writer")
-	return w.writer.persistHealthTransition(ctx, query, w.nodeID, w.nodeType, w.address, health, at)
+	if err := w.writer.persistHealthTransition(ctx, query, w.nodeID, w.nodeType, w.address, health, at); err != nil {
+		return err
+	}
+	if !terminal {
+		w.nameWhoeverDiffers(ctx)
+	}
+	return nil
+}
+
+// nameWhoeverDiffers says in the log which other nodes decide differently who may do what,
+// each once for as long as it does. Caller holds writeMu.
+func (w *SelfStatusWriter) nameWhoeverDiffers(ctx context.Context) {
+	if w.differing == nil {
+		return
+	}
+	nodes, err := w.differing(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			w.writer.logger.Warn("how the other nodes decide could not be read", "node_id", w.nodeID, "error", err)
+		}
+		return
+	}
+	differ := make(map[string]bool, len(nodes))
+	for _, node := range nodes {
+		if node == w.nodeID {
+			continue
+		}
+		if differ[node] = true; !w.differed[node] {
+			there, here := "off", "on"
+			if !auth.PlacesDecide() {
+				there, here = here, there
+			}
+			w.writer.logger.Warn("another node decides differently who may do what; set it alike on every node", "setting", auth.PlacesEnv, "node", node, "there", there, "here", here)
+		}
+	}
+	w.differed = differ
 }

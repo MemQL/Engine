@@ -39,7 +39,7 @@ builtin contentId {
 
 @executor("integration.database.healthCheck")
 @args(profile="object")
-@description("Check database connectivity. Returns healthy/unhealthy status and response time in milliseconds.")
+@description("Check database connectivity. Returns healthy/unhealthy status and response time in milliseconds. While nodes of the instance decide differently who may do what, whoever may change people also gets a warning with their names.")
 builtin databaseHealthCheck {
 }
 

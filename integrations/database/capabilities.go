@@ -8,10 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/memql"
 )
@@ -70,19 +72,21 @@ func (d *DatabaseIntegration) handleHealthCheck(ctx context.Context, _ map[strin
 	if err != nil {
 		status = "unhealthy"
 		errMsg = "The database did not answer."
-		logger := d.Logger
-		if logger == nil {
-			logger = slog.Default()
-		}
-		logger.WarnContext(ctx, "database health check: the database did not answer", slog.String("error", err.Error()))
+		d.logger().WarnContext(ctx, "database health check: the database did not answer", slog.String("error", err.Error()))
 	}
 
-	payloadBytes, _ := json.Marshal(map[string]any{
+	answer := map[string]any{
 		"status":     status,
 		"responseMs": elapsed.Milliseconds(),
 		"error":      errMsg,
 		"checkedAt":  time.Now().UTC().Format(time.RFC3339),
-	})
+	}
+	if err == nil {
+		if warning := d.nodesDiffer(ctx, db); warning != "" {
+			answer["warning"] = warning
+		}
+	}
+	payloadBytes, _ := json.Marshal(answer)
 
 	return []memorynodes.MemoryNode{{
 		ID:        fmt.Sprintf("db-health:%d", time.Now().UnixNano()),
@@ -91,6 +95,31 @@ func (d *DatabaseIntegration) handleHealthCheck(ctx context.Context, _ map[strin
 		CreatedAt: time.Now().UTC(),
 		Payload:   payloadBytes,
 	}}, nil
+}
+
+// nodesDiffer says, to whoever looks after the instance, which nodes decide differently who may
+// do what, and to nobody else that there are any.
+func (d *DatabaseIntegration) nodesDiffer(ctx context.Context, db *bun.DB) string {
+	who, known := auth.SubjectFromContext(ctx)
+	if !known || !auth.CapableFor(ctx, who, auth.VerbUpdate, auth.ResourcePrincipal) {
+		return ""
+	}
+	nodes, err := memql.NodesThatDecideDifferently(ctx, db)
+	if err != nil {
+		d.logger().WarnContext(ctx, "database health check: how the nodes decide could not be read", slog.String("error", err.Error()))
+		return ""
+	}
+	if len(nodes) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Not every node of this instance decides the same way who may do what: %s is another at %s. Set it alike everywhere.", auth.PlacesEnv, strings.Join(nodes, ", "))
+}
+
+func (d *DatabaseIntegration) logger() *slog.Logger {
+	if d.Logger != nil {
+		return d.Logger
+	}
+	return slog.Default()
 }
 
 func (d *DatabaseIntegration) handleStats(ctx context.Context, _ map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
