@@ -43,6 +43,25 @@ func TestANodeStartsWithAValueOfTheSettingThatIsOne(t *testing.T) {
 	}
 }
 
+// So it is with the setting that says whether the data of people who were removed is erased.
+func TestANodeStartsWithAValueOfErasingThatIsOne(t *testing.T) {
+	keepProcessState(t)
+	for value, wants := range map[string]string{"": "erases=true", "on": "erases=true", "off": "erases=false", "no": ""} {
+		t.Setenv(memql.ErasingEnv, value)
+		var said bytes.Buffer
+		why := ""
+		newApp(slog.New(slog.NewTextHandler(&said, nil)), "test", Overrides{FatalWithLogger: func(_ *slog.Logger, msg string, args ...any) {
+			why = msg
+		}})
+		if wants == "" {
+			require.Contains(t, why, `MEMQL_ERASE_REMOVED_PEOPLE is "no": it has to be empty, "off" or "on"`)
+			continue
+		}
+		require.Empty(t, why)
+		require.Contains(t, said.String(), wants)
+	}
+}
+
 // The first start of an empty instance where places decide: its rows are seeded, and the one
 // who claims it is its Owner, the only one.
 func TestAnEmptyInstanceStartsWherePlacesDecide(t *testing.T) {

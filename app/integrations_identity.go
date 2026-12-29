@@ -399,6 +399,7 @@ func (a *App) integrationsIdentity() {
 	a.startAuthActivityRetention(cfg)
 	go a.sweepApprovalRequests(context.Background(), store)
 	go a.removesWhoeverIsDue(context.Background())
+	go a.erasesWhoeverIsDue(context.Background(), time.Hour)
 	go a.sweepApprovalLinks(context.Background(), store)
 	if send := magiclink.InvitationLetters(cfg, signIn, invite); send != nil {
 		go a.sendInvitationLetters(context.Background(), store, send)
@@ -480,6 +481,29 @@ func (a *App) removesWhoeverIsDue(ctx context.Context) {
 			a.Logger.Warn("identity: whoever was to go is still on the team; it is tried again", "error", err, "component", identity.ComponentName)
 		} else if removed > 0 {
 			a.Logger.Info("identity: people went whose Manager left", "removed", removed, "component", identity.ComponentName)
+		}
+	}
+}
+
+// erasesWhoeverIsDue erases everybody who was removed long enough ago, but for the name
+// (component/memql, person_erasing.go). Nobody is erased before the first of these times is
+// over, so that whoever starts a node with a wrong clock or setting can stop it. Any number of
+// replicas run it at once.
+func (a *App) erasesWhoeverIsDue(ctx context.Context, every time.Duration) {
+	next := time.NewTicker(every)
+	defer next.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-next.C:
+		}
+		erased, err := a.engine.EraseWhoeverIsDue(ctx)
+		if err != nil {
+			a.Logger.Warn("identity: somebody who was removed is not erased yet; it is tried again", "error", err, "component", identity.ComponentName)
+		}
+		if erased > 0 {
+			a.Logger.Info("identity: people who were removed are erased but for the name", "erased", erased, "component", identity.ComponentName)
 		}
 	}
 }

@@ -241,3 +241,19 @@ One more thing is left to do by hand. Where places decide, the owner of a client
 like anybody else, because nobody could hand the account on. Where roles decide again, an
 account whose owner is gone is refused every edit with `account_owner_required`, until the
 owner of the instance transfers it to somebody who is active.
+
+## 7. Whoever is removed
+
+Somebody who is removed or leaves loses all access at once. For 30 days they can be brought
+back, and nobody else gets their address. Then the sign-in nodes erase them: of their row the id
+and the name stay, their keys, sign-ins, invitations and personal rows are deleted in every
+version, and their address goes from every row of the Engine's kinds. That can't be undone.
+
+- `MEMQL_ERASE_REMOVED_PEOPLE=off` on every sign-in node keeps everything. A node erases nobody
+  in its first hour.
+- Nobody is erased who has a place, who belongs to a client's account or owns one, or who was
+  taken out before the day of a removal was kept.
+- What becomes of each kind and each table stands in `person_erasing.go`, and a test fails for
+  one that is missing there. An app says with `memql.RegisterErasing` what else it deletes, and
+  with `memql.RegisterGoesOn` what goes on through somebody who is about to be removed. Its rows
+  of kinds that are personal (`memql.RegisterPersonal`) go without that.
