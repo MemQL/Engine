@@ -128,6 +128,9 @@ func conceptSearchFields(concept *memorynodes.Concept) ([]string, error) {
 	for _, name := range concept.SecretFields() {
 		secrets[name] = true
 	}
+	for _, name := range keptOnServer[concept.Name] {
+		secrets[name] = true
+	}
 	fields := []string{}
 	for name, property := range schema.Properties {
 		if secrets[name] {

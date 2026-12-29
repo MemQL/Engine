@@ -3049,9 +3049,7 @@ func (e *MemQLEngine) executeFilterQuery(ctx context.Context, kinds []string, fi
 	if kinds == nil {
 		kinds = e.knownKinds()
 	}
-	if filter.goesByWhoMade() {
-		ctx = contextAskingWhoMade(ctx)
-	}
+	ctx = contextAsking(ctx, filter)
 	rule := e.readableKinds(ctx, kinds)
 
 	// THE SQL ENUMERATION HAS TO BE THE RESULT SET, the same way

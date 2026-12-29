@@ -505,7 +505,6 @@ shape user userFull {
   deletionScheduledAt
   letInBy
   addressShownAt
-  leavesAt
   removedAt
   row.createdAt
 }
