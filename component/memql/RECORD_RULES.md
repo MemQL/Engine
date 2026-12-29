@@ -207,9 +207,16 @@ that says who may do what.
 
 `MEMQL_PLACES=off` on every node is the way back, and what is stored needs no change. After a
 hand-over the new Owner owns the instance, its organization and the accounts of whoever was
-the owner before, there too.
+the owner before, there too. After a hand-over by roles and then one by places the client
+accounts of an owner from before both stay theirs, until the owner of the instance transfers
+them.
 
-One thing is left to do by hand. Where places decide, the owner of a client's account is deleted
+An instance that was set up or opened where places decide needs `owner-roles separate` with
+`off`, and before an earlier version takes over, or nobody can hand it on. What to do when the
+setting changes in the middle of a setup is in
+[FIRST_OWNER.md](../identity/FIRST_OWNER.md#one-owner).
+
+One more thing is left to do by hand. Where places decide, the owner of a client's account is deleted
 like anybody else, because nobody could hand the account on. Where roles decide again, an
 account whose owner is gone is refused every edit with `account_owner_required`, until the
 owner of the instance transfers it to somebody who is active.

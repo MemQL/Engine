@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -171,19 +172,44 @@ func TestTheOneOwnerHandsEverythingOn(t *testing.T) {
 // The setting only names whom the page proposes. The installer is the Owner until they have
 // handed on, to that address or to another one.
 func TestTheProposedAddressTakesTheInstanceOver(t *testing.T) {
-	eachStoredInstance(t, func(t *testing.T, e, _ *MemQLEngine, _, proposes string) {
-		if proposes == "" {
-			return // nobody is proposed
-		}
-		seedPrincipal(t, e, "client", "viewer")
-		handOn(t, e, "instance", "operator", "client")
-		owners, named := whoOwns(t, e)
-		require.Equal(t, []string{"client"}, owners)
-		require.Equal(t, "client", named)
-		v, err := e.Ownership(context.Background(), OwnershipRequest{Actor: "client", Action: "read"})
-		require.NoError(t, err)
-		require.False(t, v.Managed)
-	})
+	for _, name := range []string{"set up for an address", "set up for an address by places"} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := claimedInstance(t)
+			storedInstances[name].arrange(t, e)
+			placesDecide(t, e)
+			seedPrincipal(t, e, "client", "viewer")
+			read := func(person string) OwnershipView {
+				t.Helper()
+				v, err := e.Ownership(context.Background(), OwnershipRequest{Actor: person, Action: "read"})
+				require.NoError(t, err)
+				return v
+			}
+			require.Equal(t, "client@example.test", read("operator").Recipient)
+			handOn(t, e, "instance", "operator", "client")
+			owners, named := whoOwns(t, e)
+			require.Equal(t, []string{"client"}, owners)
+			require.Equal(t, "client", named)
+			require.False(t, read("client").Managed)
+			require.Empty(t, read("client").Recipient)
+		})
+	}
+}
+
+// A setup that began with the other setting is finished with the one that the nodes have now.
+func TestASetupGoesOnAfterTheSettingHasChanged(t *testing.T) {
+	for name, places := range map[string]bool{"to places": true, "to roles": false} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := claimedInstance(t)
+			ctx := context.Background()
+			t.Cleanup(auth.SetPlacesDecide(!places))
+			require.NoError(t, e.StartOwnership(ctx, "operator", "client@example.test"))
+			auth.SetPlacesDecide(places)
+			require.NoError(t, e.StartOwnership(ctx, "operator", "client@example.test"))
+			v, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
+			require.NoError(t, err)
+			require.Equal(t, []any{true, places, !places, true, "client@example.test"}, []any{v.Instance, v.Organization, v.Choose, v.Managed, v.Recipient})
+		})
+	}
 }
 
 // A setup that was interrupted goes on, and nobody is proposed their own address.
@@ -383,6 +409,21 @@ func TestAHandoverThatFailsChangesNothing(t *testing.T) {
 	})
 }
 
+// A hand-over by roles moves no client account, and one of everything only those of the two owners
+// that it finds. The owner of the instance transfers what an earlier one still has.
+func TestAnOwnerFromBeforeBothKeepsTheirClientAccounts(t *testing.T) {
+	e, _ := claimedInstance(t)
+	storedInstances["two owners"].arrange(t, e)
+	seedPrincipal(t, e, "third", "viewer")
+	seedAccountOwnedBy(t, e, "operator", auth.RoleOwner, "client", "Client")
+	handOn(t, e, "instance", "operator", "recipient")
+	seedAccountOwnedBy(t, e, "recipient", auth.RoleOwner, "later", "Later")
+	placesDecide(t, e)
+	handOn(t, e, "instance", "recipient", "third")
+	require.Equal(t, userRef("third"), storedVersionOf(t, e, conceptAccount, "later")["ownerUserId"])
+	require.Equal(t, "operator", BareShortId(stringFromAny(storedVersionOf(t, e, conceptAccount, "client")["ownerUserId"])))
+}
+
 // The installer opens the ownership page of an instance that was claimed without one, once, and
 // can close it again. Neither changes who owns anything.
 func TestTheInstallerOpensTheOwnershipPage(t *testing.T) {
@@ -490,12 +531,29 @@ func TestSeparatingTheRolesEndsAnInvitationToEverything(t *testing.T) {
 	require.NoError(t, e.UndoSeparateOwnership(ctx, nothingToRecord))
 }
 
-// Whom the organization names beside the Owner is written to as no owner.
+// Of a key that waits its person hears, and the Owner. Whom the organization names beside them is no
+// owner here: no letter goes to them, and their screen says nothing.
 func TestOnlyTheOwnerHearsOfARecoveryKey(t *testing.T) {
-	e, _ := claimedInstance(t)
-	storedInstances["two owners"].arrange(t, e)
-	placesDecide(t, e)
-	second, err := organizationOwner(context.Background(), e.database())
-	require.NoError(t, err)
-	require.Empty(t, second)
+	for whose, told := range map[string][]string{"operator": {"operator"}, "staff": {"operator", "staff"}, "second": {"operator", "second"}} {
+		t.Run("a key of "+whose, func(t *testing.T) {
+			e, _ := claimedInstance(t)
+			storedInstances["two owners"].arrange(t, e)
+			placesDecide(t, e)
+			seedPasskey(t, e, whose, "theirs")
+			seedRecoveryKey(t, e, "operator", "fetched", nil)
+			seedRecoveryKey(t, e, whose, "the-key", nil)
+			asked, err := e.AskToUseRecoveryKey(context.Background(), recoveryAt(theMoment()))
+			require.NoError(t, err)
+			require.Equal(t, whose == "operator", asked.Owns == "instance")
+			require.NotEqual(t, "organization", asked.Owns)
+			var letters []ToldOfRecovery
+			for _, person := range told {
+				letters = append(letters, ToldOfRecovery{Address: person + "@example.test", Own: person == whose})
+			}
+			require.ElementsMatch(t, letters, asked.Tell)
+			for _, person := range []string{"operator", "staff", "second"} {
+				require.Equal(t, slices.Contains(told, person), newsOf(t, e, person) != nil, person)
+			}
+		})
+	}
 }

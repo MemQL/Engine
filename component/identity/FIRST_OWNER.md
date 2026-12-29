@@ -83,6 +83,21 @@ An invitation gives what it said when it was sent. One that is open while
 everything by an earlier version, which knows the two roles alone. The Owner
 sends another after such a change.
 
+`MEMQL_PLACES` changes on every node together. Before the setup is over, finish
+it with the setting that the nodes have now: `/resume` takes up an interrupted
+claim, and the instance then has the owners of that setting. With `off` the
+address that `MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL` names has to be another
+than the installer's. After the setup, places go on from whatever roles have
+stored. The other way round, run `owner-roles separate`
+[with `off`](#an-installation-that-already-has-its-owner) before anybody hands
+anything on, and invite the named address by hand.
+
+A hand-over by roles moves no client account, and one of everything moves those
+of the Owner before it and of a second owner alone. So after one by roles and
+then one by places, an owner from before both keeps theirs, unless the store
+still names them as the second owner. With `off` those accounts are theirs
+again, until the Instance Owner transfers them.
+
 What follows about passkeys, letters, answers and ways in holds here too.
 
 ## Independent ownership
@@ -310,7 +325,9 @@ With `MEMQL_PLACES=off` the command gives the one owner both roles, separately.
 Give it the setting that the nodes have. An instance that was set up, or whose
 page was opened, where places decide needs the command again with that setting,
 before anybody hands one role on. An invitation that is still open from there ends
-with it.
+with it. Run it with this version, before an earlier one takes over: an earlier
+version hands on nothing of such an instance as it is, and its own command
+refuses a claim that names its address.
 Whoever opened the organization by their instance role keeps that role in it,
 recorded as the owner's approval. Everybody else in it has the role there that
 their instance role names, and a Viewer's if theirs is one that was made on the
