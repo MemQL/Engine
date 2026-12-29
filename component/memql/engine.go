@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1731,7 +1732,7 @@ func (e *MemQLEngine) cacheTTLForBundle(bundle *memqlv1.GraphBundle, hints map[s
 	// -- the "at least one dependency concept must be named" invariant and the
 	// staleness denylist -- are enforced at the cache-set call site in execute(),
 	// where the dependency concept set is in hand.
-	def := time.Duration(defaultResultCacheTTLSeconds) * time.Second
+	def := time.Duration(cmp.Or(e.config.CacheTTLSeconds, defaultResultCacheTTLSeconds)) * time.Second
 	if globalMax > 0 && def > globalMax {
 		def = globalMax
 	}

@@ -36,6 +36,9 @@ type engineConfig struct {
 	DefaultListCap     int
 	CacheSize          int64
 	CacheMaxTTLSeconds int64
+	// CacheTTLSeconds is defaultResultCacheTTLSeconds where it is 0. No setting changes it, only
+	// a test that must not depend on how fast the machine is.
+	CacheTTLSeconds int64
 }
 
 func loadEngineConfigFromEnv() engineConfig {
