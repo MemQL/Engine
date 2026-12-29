@@ -143,7 +143,8 @@ func RegisterShownBy(concept string, permissions ...string) {
 // RegisterPersonal says that a row of an app's kind is for its owner alone where places
 // decide. Nobody else reads or writes it, the Owner of the instance included, and it stays
 // theirs. An app that has to change one for somebody else writes as the instance, after it has
-// asked for its permission. The kind needs a row rule that names the field with its owner.
+// asked for its permission. The kind needs a row rule that names the field with its owner, and
+// @serverWritten or a write guard against a new row in somebody else's name.
 func RegisterPersonal(concept string) {
 	registerKindShown("memql.RegisterPersonal", concept, kindShown{personal: true})
 }

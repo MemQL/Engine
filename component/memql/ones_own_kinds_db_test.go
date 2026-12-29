@@ -66,6 +66,15 @@ func TestWhatIsAPersonsOwnIsWrittenByThemAlone(t *testing.T) {
 		require.NoError(t, err, who)
 	}
 
+	// A new row that names nobody is whoever makes it's.
+	for kind, field := range whose {
+		for _, none := range []string{"", fmt.Sprintf("%q:\"\",", field)} {
+			_, err := e.Execute(as("primary-owner"), fmt.Sprintf(`insert(%q, id="unsaid", payload={%s%s})`, kind, none, whole[kind]))
+			require.NoError(t, err, kind)
+			assert.Equal(t, "primary-owner", BareShortId(stringFromAny(storedVersionOf(t, e, kind, "unsaid")[field])), kind)
+		}
+	}
+
 	// Where roles decide the Owner writes them, as before.
 	t.Cleanup(auth.SetPlacesDecide(false))
 	for kind := range whose {
