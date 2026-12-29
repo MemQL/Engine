@@ -489,7 +489,8 @@ func (s *Scheduler) subscribeToEventTrigger(automation *Automation) error {
 	a := automation
 	pattern := automation.Trigger.Event
 
-	unsub := s.eventBus.Subscribe(pattern, func(event events.Event) {
+	unsub := s.eventBus.Subscribe(pattern, func(heard events.Event) {
+		event := *toldTo(a, &heard)
 		// A THINNED COPY NEVER FIRES. It is a row too large to broadcast, heard
 		// without its largest fields (component/node/eventbridge_thin.go), and
 		// the node that wrote the row fires from the whole event. Firing here

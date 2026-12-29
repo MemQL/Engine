@@ -36,6 +36,7 @@ func TestEveryFieldOfAPersonGoesOutOrIsKept(t *testing.T) {
 	said := append(goesOut, keptOnServer[conceptIdentityUser]...)
 	slices.Sort(said)
 	require.Equal(t, said, declared)
+	require.ElementsMatch(t, []string{"removedAt", "removedBy"}, keptOnServer[conceptIdentityGroupMembership], "who took somebody out of a group, and when")
 
 	fields, err := conceptSearchFields(person)
 	require.NoError(t, err)
