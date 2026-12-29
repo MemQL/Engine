@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -20,6 +21,7 @@ const laterKind = "v1:cluster:laterrecord"
 // the owner too. The kind is known and says nothing where a mounted folder has it,
 // and there an event is told as a statement answers.
 func TestAnEventOfAKindTheNodeDoesNotKnowIsToldToNobody(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceMember)
 	before := concept.All()
 	t.Cleanup(func() { concept.ReplaceAll(before) })
 	who := map[string]*auth.AccessContext{"nobody yet": nil}

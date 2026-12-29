@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -15,6 +16,7 @@ import (
 // that is nothing, however the row is asked for and whoever asks: here one that was
 // stored while the kind was known. A statement that names the kind is refused.
 func TestAKindTheNodeDoesNotKnowIsNeitherReadNorTold(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceMember)
 	before := concept.All()
 	t.Cleanup(func() { concept.ReplaceAll(before) })
 	const kind = "v1:library:leaflet"

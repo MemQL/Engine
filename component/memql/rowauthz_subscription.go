@@ -42,6 +42,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
 // SubscriptionAdmission is what the row gate concluded about one graph
@@ -167,6 +168,58 @@ func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conce
 	if _, err := memorynodes.Get(strings.TrimSpace(conceptName)); err != nil {
 		return SubscriptionDeny
 	}
+	ctx = subscriptionReadContext(eventContext(ctx, conceptName), access)
+	if withoutAPlace(ctx) && !isTheReadersOwn(ctx, conceptName, id, payload) {
+		return SubscriptionDeny
+	}
+	switch rowAuthzAdmits(ctx, conceptName, id, payload) {
+	case rowAuthzAdmit:
+		return SubscriptionAdmit
+	case rowAuthzUndecided:
+		return SubscriptionIdOnly
+	default:
+		// rowAuthzDeny, and anything a future admission value could add.
+		// Defaulting to deny is the direction an authorization switch has
+		// to fail in: a new outcome nobody taught this function about must
+		// not become "send the row".
+		return SubscriptionDeny
+	}
+}
+
+// SubscriberHasNoPlace reports whether the reader of a stream is somebody whom a place decides
+// about and who has none. It answers from the window of the stream, as the events do. An event
+// that is no row goes to nobody like that.
+func SubscriberHasNoPlace(ctx context.Context, access *auth.AccessContext) bool {
+	return auth.PlacesDecide() && withoutAPlace(subscriptionReadContext(eventContext(ctx, ""), access))
+}
+
+// withoutAPlace is the same of whoever ctx acts for. Whoever comes without an id is no such
+// person: what they are shown the rules of each kind say.
+func withoutAPlace(ctx context.Context) bool {
+	if !goesByPlace(ctx) {
+		return false
+	}
+	subject, _ := auth.SubjectFromContext(ctx)
+	return subject.UserId != "" && !auth.HasAPlace(ctx, subject)
+}
+
+// isTheReadersOwn reports whether the row rule of a kind names whoever ctx acts for as the one
+// whose row this is.
+func isTheReadersOwn(ctx context.Context, conceptName, id string, payload []byte) bool {
+	decl := rowAuthzDeclFor(conceptName)
+	if decl == nil || decl.Tier != langparser.RowAuthzOwned {
+		return false
+	}
+	owner := id
+	if field := strings.TrimSpace(decl.Owner); field != langparser.RowAuthzSelfOwnedField {
+		owner, _ = rowAuthzOwnerValue(payload, field)
+	}
+	return sameRowAuthzOwner(owner, rowAuthzActorUserId(ctx))
+}
+
+// eventContext is the context of a stream for one event about this kind, with what the events of
+// its window share.
+func eventContext(ctx context.Context, conceptName string) context.Context {
 	if ctx != nil {
 		if memo, _ := ctx.Value(accountScopeMemoKey{}).(*accountScopeMemo); memo != nil && memo.engine != nil {
 			// AN EVENT ANSWERS FROM THE STREAM MEMO'S CHILD, at most two
@@ -203,16 +256,5 @@ func AdmitSubscriptionRow(ctx context.Context, access *auth.AccessContext, conce
 			ctx = context.WithValue(ctx, accountScopeMemoKey{}, recent)
 		}
 	}
-	switch rowAuthzAdmits(subscriptionReadContext(ctx, access), conceptName, id, payload) {
-	case rowAuthzAdmit:
-		return SubscriptionAdmit
-	case rowAuthzUndecided:
-		return SubscriptionIdOnly
-	default:
-		// rowAuthzDeny, and anything a future admission value could add.
-		// Defaulting to deny is the direction an authorization switch has
-		// to fail in: a new outcome nobody taught this function about must
-		// not become "send the row".
-		return SubscriptionDeny
-	}
+	return ctx
 }

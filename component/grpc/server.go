@@ -1152,7 +1152,7 @@ func (s *streamSession) handleBusEvent(event events.Event) {
 			// through the authorized read path.
 			payload = idOnlyEventPayload(payload)
 		}
-	} else if !isOwnerOrAdmin(reader) {
+	} else if !isOwnerOrAdmin(reader) || memqlengine.SubscriberHasNoPlace(s.rankScopeContext(reader), reader) {
 		// AN EVENT THAT IS NO ROW has no concept to say who is told of it: who
 		// signed in, what an automation did. It goes to whoever is the owner or
 		// an administrator NOW. handleSubscribe takes a subscription to one from
