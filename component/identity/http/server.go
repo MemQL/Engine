@@ -399,6 +399,10 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/logout", wrap(s.cors(s.handleLogout)))
 	mux.HandleFunc("OPTIONS /auth/logout", wrap(s.cors(s.handleOptions)))
 
+	// Leaving the team, with a passkey, on the shell's page (leaving.go).
+	mux.HandleFunc("POST /auth/leave", wrap(s.cors(s.leavingRequest)))
+	mux.HandleFunc("OPTIONS /auth/leave", wrap(s.cors(s.handleOptions)))
+
 	// Whether a sign-in still stands, and its person's access revision while
 	// it does: asked by a server holding the sign-in's token, never by a
 	// page, so it has no CORS (standing_read.go).

@@ -94,9 +94,15 @@ func olderInstance(t *testing.T, ctx context.Context) (address string, passkey *
 // shell asks it.
 func ownershipOnNode(t *testing.T, address, token string, request any) (int, []byte) {
 	t.Helper()
+	return shellAsksNode(t, address, "/auth/ownership", token, request)
+}
+
+// shellAsksNode posts to a sign-in node, as the shell does on its own origin.
+func shellAsksNode(t *testing.T, address, path, token string, request any) (int, []byte) {
+	t.Helper()
 	raw, err := json.Marshal(request)
 	require.NoError(t, err)
-	req, err := http.NewRequest(http.MethodPost, "http://"+address+"/auth/ownership", bytes.NewReader(raw))
+	req, err := http.NewRequest(http.MethodPost, "http://"+address+path, bytes.NewReader(raw))
 	require.NoError(t, err)
 	asBehindTheProxy(req)
 	req.Header.Set("Content-Type", "application/json")
