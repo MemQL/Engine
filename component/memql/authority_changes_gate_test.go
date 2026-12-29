@@ -44,6 +44,7 @@ var noAuthority = map[string]string{
 	"v1:cluster:cluster":            "what the deployment is made of",
 	"v1:cluster:database":           "the database behind the deployment",
 	"v1:cluster:identityProvider":   "a record of the service that people sign in with, by which nothing is decided",
+	"v1:cluster:license":            "which apps the instance has, for everybody alike, by the signature in it",
 	"v1:cluster:node":               "a node, where it listens and how it fares",
 	"v1:cluster:nodeType":           "a sort of node, and the image that it runs",
 	"v1:cluster:spawnEvent":         "when a node started, stopped or failed",

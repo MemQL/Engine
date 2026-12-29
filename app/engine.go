@@ -48,6 +48,9 @@ func (a *App) engineAndBus() {
 	}
 	a.checkAppPermissions()
 	a.checkOpenByPlace()
+	if a.licensor.Named() {
+		a.engine.SetLicensor(a.licensor)
+	}
 	a.checkLicensedApps()
 	a.engine.SetServiceVersion(a.Version)
 

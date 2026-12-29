@@ -55,6 +55,7 @@ var readByPlace = map[string]struct {
 	"v1:cluster:cluster":            {all: runsIt},
 	"v1:cluster:database":           {all: theOwner},
 	"v1:cluster:identityProvider":   {all: theOwner},
+	"v1:cluster:license":            {all: theOwner},
 	"v1:cluster:node":               {all: runsIt},
 	"v1:cluster:nodeType":           {all: runsIt},
 	"v1:cluster:spawnEvent":         {all: runsIt},

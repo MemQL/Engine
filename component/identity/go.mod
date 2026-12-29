@@ -43,6 +43,7 @@ require (
 	github.com/MemQL/Engine/component/events v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.10 // indirect
+	github.com/MemQL/Engine/component/license v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.10 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
@@ -94,3 +95,5 @@ replace (
 	github.com/MemQL/Engine/core => ../../core
 	github.com/MemQL/Engine/dsl => ../../dsl
 )
+
+replace github.com/MemQL/Engine/component/license => ../license

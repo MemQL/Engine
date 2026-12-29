@@ -50,6 +50,7 @@ require (
 	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.10 // indirect
+	github.com/MemQL/Engine/component/license v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/node/gen v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/dsl v1.0.0-alpha.10 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -111,3 +112,5 @@ replace (
 	github.com/MemQL/Engine/integrations/groups => ../../integrations/groups
 	github.com/MemQL/Engine/sdk/go => ../../sdk/go
 )
+
+replace github.com/MemQL/Engine/component/license => ../license

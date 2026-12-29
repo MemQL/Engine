@@ -76,6 +76,9 @@ type App struct {
 
 	overrides Overrides
 
+	// licensor is what this node was told about a licensor, empty without one.
+	licensor license.Settings
+
 	// verifierRequired is false on the sign-in node only: it is the key set's
 	// authority and verifies no bearer itself, so it has no HTTP auth
 	// middleware and its whole route table is asserted declared instead.
@@ -229,6 +232,7 @@ func (a *App) checkLicensorSettings() {
 	if err != nil {
 		a.fatal("memql cannot start: "+err.Error(), "setting", license.URLEnv)
 	}
+	a.licensor = settings
 	if a.Logger != nil && settings.Named() {
 		a.Logger.Info("a licensor says which apps this instance has", "setting", license.URLEnv, "onlyTell", settings.OnlyTell)
 	}

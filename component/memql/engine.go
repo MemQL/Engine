@@ -17,6 +17,7 @@ import (
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
+	"github.com/MemQL/Engine/component/license"
 	"github.com/MemQL/Engine/component/metrics"
 	"github.com/MemQL/Engine/component/provenance"
 	"github.com/MemQL/Engine/core/common"
@@ -66,6 +67,10 @@ type MemQLEngine struct {
 	// the first successful load, which is exactly the window the compiled
 	// mirror in component/auth answers. See rbac_catalog.go.
 	rbacCatalog atomic.Pointer[rbacCatalog]
+	// license is what this instance has by its licensor, nil without one, and licenseCheck
+	// how the last fetch of it went (instance_license.go).
+	license      atomic.Pointer[license.Held]
+	licenseCheck atomic.Pointer[LicenseCheck]
 	// rbacReloads takes the requests to read it again, once
 	// StartCapabilityCatalog has run. rbacSeedsSwept is set when this node's own
 	// sweep has been through every global seed. rbacReading lets one read run at
@@ -1989,6 +1994,9 @@ func (e *MemQLEngine) run(ctx context.Context, markStarted func()) error {
 	// replica B, so the person who created it sees it work on one page and
 	// refuse on the next, with both replicas reporting healthy.
 	e.StartCapabilityCatalog(ctx)
+
+	// The license, where this instance names a licensor: before anybody is served as well.
+	e.StartInstanceLicense(ctx)
 
 	// Wire result-cache invalidation to the graph event bus. A
 	// write to a concept evicts the dependent cached query results so a

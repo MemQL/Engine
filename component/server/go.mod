@@ -23,6 +23,7 @@ require (
 	github.com/MemQL/Engine/component/language/annotations v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.10 // indirect
+	github.com/MemQL/Engine/component/license v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/secret v1.0.0-alpha.10 // indirect
@@ -84,3 +85,5 @@ replace (
 	github.com/MemQL/Engine/core => ../../core
 	github.com/MemQL/Engine/dsl => ../../dsl
 )
+
+replace github.com/MemQL/Engine/component/license => ../license

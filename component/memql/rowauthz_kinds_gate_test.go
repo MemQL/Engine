@@ -34,6 +34,7 @@ var readByWhom = map[string]string{
 	"v1:cluster:cluster":            `@rowAuthz(clusterOwner, rankFloor="admin")`,
 	"v1:cluster:database":           `@rowAuthz(clusterOwner)`,
 	"v1:cluster:identityProvider":   `@rowAuthz(clusterOwner)`,
+	"v1:cluster:license":            `@rowAuthz(clusterOwner)`,
 	"v1:cluster:node":               `@rowAuthz(clusterOwner, rankFloor="admin")`,
 	"v1:cluster:nodeType":           `@rowAuthz(clusterOwner, rankFloor="admin")`,
 	"v1:cluster:spawnEvent":         `@rowAuthz(clusterOwner, rankFloor="admin")`,

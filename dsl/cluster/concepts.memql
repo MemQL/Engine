@@ -162,3 +162,19 @@ concept spawnEvent {
   metadata      object  @description("Additional context about the event.")
 }
 
+/// The license of this instance as the licensor signed it, and how the last fetch went. Every node
+/// checks the signature itself and goes by the highest number that it has read, so a row that
+/// somebody changed opens nothing. Without a licensor there is no row.
+///
+/// WRITTEN BY THE SERVER ALONE, by the one node that fetches. Read by the Owner.
+@displayCard(primary="outcome", secondary="checkedAt", status="outcome")
+@serverWritten
+@rowAuthz(clusterOwner)
+@belongsTo(cluster)
+concept license {
+  text          string   @description("The license as it came, with its signature. Empty while there was none.")
+  outcome       enum("fetched", "unreachable", "refused", "unreadable", "older")! @description("How the last fetch went: worked, no answer, an answer without a license, a text that is no license for this instance, or one with a lower number than the stored one.")
+  checkedAt     datetime @description("When the last fetch was.")
+  fetchedAt     datetime @description("When a fetch last worked.")
+  withoutSince  datetime @description("Since when a license is asked for and none is stored. Absent while one is.")
+}

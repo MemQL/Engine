@@ -9,6 +9,7 @@ require (
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.10
+	github.com/MemQL/Engine/component/license v1.0.0-alpha.10
 	github.com/MemQL/Engine/core v1.0.0-alpha.10
 	github.com/MemQL/Engine/dsl v1.0.0-alpha.10
 )
@@ -92,3 +93,5 @@ replace github.com/MemQL/Engine/component/metrics => ../metrics
 replace github.com/MemQL/Engine/component/provenance => ../provenance
 
 replace github.com/MemQL/Engine/component/secret => ../secret
+
+replace github.com/MemQL/Engine/component/license => ../license
