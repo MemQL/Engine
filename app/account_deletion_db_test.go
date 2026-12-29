@@ -239,8 +239,9 @@ func TestAMessageDoesNotSayWhereARequestAboutOnesAccountComesFrom(t *testing.T) 
 // for as long as they are in. Then they are suspended or their session is ended,
 // while they are connected. Over the same stream they are told what happened,
 // nothing is stored, and the stream ends.
-func TestWhoeverIsOutAsksForNoDeletion(t *testing.T) {
-	rolesDecide(t)
+func TestWhoeverIsOutAsksForNoDeletion(t *testing.T) { bothWays(t, whoeverIsOutAsksForNoDeletion) }
+
+func whoeverIsOutAsksForNoDeletion(t *testing.T) {
 	n := startRuleNode(t)
 	for _, out := range []wayOut{
 		{"suspended", "account_not_active", "account not active", func(t *testing.T, p *rulePerson) { n.suspend(t, p, true) }},

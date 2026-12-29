@@ -161,6 +161,17 @@ func (s *streamSession) allowDataPlaneAccess(ctx context.Context, query string) 
 	return true, ""
 }
 
+// whoIsOut is why somebody without a place holds nothing where places decide: they are
+// suspended, or their session has ended, and are told that instead of what they do not hold.
+// Nil says that it is about a right. It is asked only of whoever is refused, so it costs
+// nobody else a read.
+func whoIsOut(ctx context.Context) error {
+	if who, known := auth.SubjectFromContext(ctx); !known || !who.GoesByPlace() || auth.HasAPlace(ctx, who) {
+		return nil
+	}
+	return auth.CredentialStands(ctx)
+}
+
 // isExemptCall reports whether query is one of the calls in dataPlaneGateExemptions, with
 // nothing beside it, made by a person in their own session. It is asked about whoever may
 // read here and may not write: what either call gives back is a row.

@@ -21,6 +21,17 @@ func rolesDecide(t *testing.T) {
 	authtest.RolesDecide(t)
 }
 
+// bothWays runs a test where places decide and where roles do. It is for one that says the same
+// of both.
+func bothWays(t *testing.T, test func(*testing.T)) {
+	t.Helper()
+	t.Run("where places decide", test)
+	t.Run("where roles decide", func(t *testing.T) {
+		rolesDecide(t)
+		test(t)
+	})
+}
+
 // The tests have a database of this process's own, with the engine's tables in it, and it
 // goes when they have ended.
 //

@@ -107,14 +107,23 @@ func newStandingNode(t *testing.T, cluster *standingCluster) *standingNode {
 
 // person creates an active person with the given cluster role. Their name and their
 // address are nobody else's.
+// Their row is one from before places decided. Where they do, an administrator has been made
+// a manager since, the owner is the Owner, and everybody else is a member.
 func (n *standingNode) person(t *testing.T, role string) string {
 	t.Helper()
 	user, word := "v1:identity:user:"+id.NewShortId(), id.NewShortId()
 	t.Cleanup(func() {
 		_, _ = n.db.ExecContext(context.Background(), `DELETE FROM "MemoryNodes" WHERE concept='v1:identity:user' AND id=?`, user)
 	})
-	if err := n.store.CreateUserOnFirstLogin(standingWriter(), user, "Standing "+word, "standing-"+word+"@example.test", role, false, identity.UserProfileSeed{}); err != nil {
+	places := auth.PlacesDecide()
+	undo := auth.SetPlacesDecide(false)
+	err := n.store.CreateUserOnFirstLogin(standingWriter(), user, "Standing "+word, "standing-"+word+"@example.test", role, false, identity.UserProfileSeed{})
+	undo()
+	if err != nil {
 		t.Fatal(err)
+	}
+	if places && role == string(auth.RoleAdmin) {
+		isAManager(t, n.app, user)
 	}
 	return user
 }

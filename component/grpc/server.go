@@ -2177,8 +2177,13 @@ func (s *streamSession) handleExecuteQuery(envelope *memqlv1.MemqlClientMessage,
 	// and the surfaces it deliberately does NOT cover: data_capability_gate.go.
 	if allowed, refusal := s.allowDataPlaneAccess(ctx, query); !allowed {
 		err := refusedOrUnread(ctx, rights, &structuredQueryError{code: codes.PermissionDenied, message: refusal})
+		if out := whoIsOut(ctx); out != nil {
+			err = s.service.queryFailure(ctx, out)
+		}
 		cancel()
-		return s.answerQueryFailure(requestId, envelope.GetMessageId(), err)
+		answered := s.answerQueryFailure(requestId, envelope.GetMessageId(), err)
+		s.standingAfterAnswer(err)
+		return answered
 	}
 
 	s.activeRequests.Store(requestId, cancel)
