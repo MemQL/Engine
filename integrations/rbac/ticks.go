@@ -114,10 +114,11 @@ func mayGive(by, to componentAuth.Place, p componentAuth.Permission) bool {
 	}
 }
 
-// hasByPlace reports whether everybody at this place has the permission of this name.
+// hasByPlace reports whether everybody at this place has the permission of this name, whether
+// or not the instance has the app: a tick is stored for the day that it has.
 func hasByPlace(place componentAuth.Place, name string) bool {
 	app, id, _ := strings.Cut(name, "/")
-	return componentAuth.Standing{Place: place}.HoldsPermission(app, id)
+	return componentAuth.Standing{Place: place}.GivenPermission(app, id)
 }
 
 // refuseAbout says why the permissions of this person are not the saver's to change, whatever

@@ -136,6 +136,9 @@ type AccountScopeExpression struct {
 	// and every other field is ignored.
 	ShownConcept string
 	ShownAlone   bool
+	// OffConcept makes the node "this instance has the app of the kind" (kindIsOff), and
+	// every other field is ignored. Only a node with a licensor has one.
+	OffConcept string
 	// RankExempt makes the node a fact about the CALLER rather than a row
 	// term: it lowers to true for a caller the declared tier does not bind --
 	// anyone who is not an organization operator (the boundary decides them)
@@ -1102,6 +1105,9 @@ func (e *MemQLEngine) accountScopeComparison(ctx context.Context, n *AccountScop
 	}
 	if n.ClusterOwnerConcept != "" {
 		return e.clusterOwnerArmPredicate(ctx, n.ClusterOwnerConcept)
+	}
+	if n.OffConcept != "" {
+		return &constantBoolExpression{value: !kindIsOff(ctx, n.OffConcept)}
 	}
 	if n.ShownConcept != "" {
 		return shownTerm(ctx, n.ShownConcept, n.ShownAlone)

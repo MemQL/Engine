@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // Place is what somebody is on the team.
@@ -241,10 +242,17 @@ func (s Standing) Holds(verb, resource string) bool {
 	}
 }
 
-// HoldsPermission reports whether the standing has an app's permission. A member has one
+// HoldsPermission reports whether the standing has an app's permission and this instance the
+// app (InstanceHas). Without the app nobody has one, the Owner neither.
+func (s Standing) HoldsPermission(app, id string) bool {
+	return s.GivenPermission(app, id) && AnyAppAskedFor([]string{app}, app+"/"+id, time.Now())
+}
+
+// GivenPermission reports whether place and ticks give an app's permission, whether or not
+// this instance has the app: what is ticked waits for the app to come back. A member has one
 // that is ticked for them, if they have the one that it needs as well, and so has a Manager
 // one that is money. A tick that the app does not declare gives nothing.
-func (s Standing) HoldsPermission(app, id string) bool {
+func (s Standing) GivenPermission(app, id string) bool {
 	// What is registered is never changed, so it can be read after the lock.
 	permissionsMu.RLock()
 	declared := appPermissions[app].Permissions

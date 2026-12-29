@@ -278,7 +278,17 @@ func enforceRowAuthzOnPlan(plan *QueryPlan) error {
 // THE KEY OF A KEPT ANSWER GOES BY THE SAME TERMS (partsOfTheKey), those of
 // every kind whose rows can be in the answer. A symbolic node that goes by a
 // fact about its caller needs that fact in the key.
+//
+// Where a licensor is named, a kind of an app has one term more: whether the app is there.
 func rowAuthzReadTerms(conceptName string, gated bool) (terms []ExpressionNode, tier bool, err error) {
+	terms, tier, err = rowAuthzRuleTerms(conceptName, gated)
+	if err == nil && auth.LicensorNamed() && len(appsOfKind(conceptName)) > 0 {
+		terms = append(terms, &AccountScopeExpression{OffConcept: conceptName})
+	}
+	return terms, tier, err
+}
+
+func rowAuthzRuleTerms(conceptName string, gated bool) (terms []ExpressionNode, tier bool, err error) {
 	decl := rowAuthzDeclFor(conceptName)
 	// THE CLIENT BOUNDARY (client_boundary.go) is one more AND on every bound
 	// read of a kind that records an account, whatever the kind declares. The
@@ -554,6 +564,12 @@ func rowAuthzAdmitsMode(ctx context.Context, conceptName string, id string, payl
 		if admitted {
 			return rowAuthzAdmit
 		}
+		return rowAuthzDeny
+	}
+
+	// AN APP THAT THIS INSTANCE HAS NOT shows no row to anybody who goes by a place, and lets
+	// none be changed (instance_apps.go). The SQL half is the node with OffConcept.
+	if kindIsOff(ctx, conceptName) {
 		return rowAuthzDeny
 	}
 

@@ -980,6 +980,9 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 		}
 	}
 
+	if err := e.refuseOffKinds(ctx, plan); err != nil {
+		return nil, err
+	}
 	if err := e.refuseUnreadStanding(ctx, plan); err != nil {
 		return nil, err
 	}
@@ -1304,7 +1307,7 @@ func (e *MemQLEngine) planCacheSignature(ctx context.Context, plan *QueryPlan, k
 	}
 	// THE STANDING (standingFingerprint), on every plan of a person where places decide: a
 	// tick that is given or taken changes what they may read, and neither who they are nor
-	// the role on the call.
+	// the role on the call. So does an app by license that comes or goes.
 	if fp, _ := e.standingFingerprint(ctx); fp != "" {
 		signature = "standing:" + fp + "\x1f" + signature
 	}

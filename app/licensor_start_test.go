@@ -13,6 +13,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/license"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // licensorSettings names a licensor for this test, and answers with the key that it signs by.
@@ -58,4 +59,29 @@ func TestANodeStartsWithAWholeLicensorOrNone(t *testing.T) {
 	t.Setenv(license.KeysEnv, "")
 	why, _ = started()
 	require.Contains(t, why, license.KeysEnv+" is empty")
+}
+
+// With a licensor a node does not start with an app that has not said how an instance comes by
+// it. Without one that is no question.
+func TestANodeWithALicensorAsksEveryAppHowAnInstanceComesByIt(t *testing.T) {
+	var stopped string
+	a := &App{Logger: slog.New(slog.DiscardHandler), overrides: Overrides{FatalWithLogger: func(_ *slog.Logger, msg string, args ...any) {
+		stopped = msg + fmt.Sprint(args...)
+	}}}
+	auth.RegisterPermissions("stall", auth.Licensed, auth.Permission{ID: "see", Says: "See it", For: auth.ForEverybody, Money: auth.NotMoney,
+		Opens: []auth.VerbResource{{Verb: auth.VerbRead, Resource: "app:stall"}}})
+	t.Cleanup(func() { auth.UnregisterPermissions("stall") })
+	a.checkLicensedApps()
+	require.Empty(t, stopped)
+
+	t.Cleanup(auth.SetInstanceLicense(nil, false))
+	t.Setenv(memql.AllowSkipsEnvVar, "true")
+	a.checkLicensedApps()
+	require.Contains(t, stopped, "stall is by license, and in no bundle")
+
+	auth.RegisterBundle("trade", "stall")
+	t.Cleanup(func() { auth.UnregisterBundle("trade") })
+	stopped = ""
+	a.checkLicensedApps()
+	require.Empty(t, stopped, "the Engine's own have said it")
 }

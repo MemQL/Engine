@@ -1355,6 +1355,9 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 // guess.
 func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id string, payload map[string]any) (bool, error) {
 	concept = strings.TrimSpace(concept)
+	if person := BareShortId(strings.TrimSpace(userID)); person != "" && kindIsOff(auth.ContextWithUserActor(ctx, person), concept) {
+		return false, nil
+	}
 	// A kind that says who reads it is asked about whichever account the row names.
 	_, says := readersSaid(concept)
 	client := accountContentConcept(concept) && recordsClientAccount(concept, payload)

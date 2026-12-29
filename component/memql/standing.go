@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/uptrace/bun"
 
@@ -250,7 +251,8 @@ func newestOfEach(rows []memorynodes.MemoryNode) map[string]memorynodes.MemoryNo
 
 // standingFingerprint is what the key of a kept answer says of the caller's standing where
 // a place decides about them, and "" elsewhere. Two callers share an answer only if they have
-// the same place, the same ticks and both a badge or neither. read is false where the
+// the same place, the same ticks and both a badge or neither, and while the same apps by
+// license are there. read is false where the
 // standing could not be read, which whoever listens hears (auth.NoteReadFailure): there is no
 // key then, and that request neither takes a kept answer nor leaves one.
 func (e *MemQLEngine) standingFingerprint(ctx context.Context) (term string, read bool) {
@@ -263,5 +265,9 @@ func (e *MemQLEngine) standingFingerprint(ctx context.Context) (term string, rea
 		auth.NoteReadFailure(ctx, err)
 		return "", false
 	}
-	return fmt.Sprintf("%s|%t|%q", standing.Place, standing.Badge, standing.Ticks), true
+	term = fmt.Sprintf("%s|%t|%q", standing.Place, standing.Badge, standing.Ticks)
+	if apps := auth.LicensedAppsAt(time.Now()); auth.LicensorNamed() {
+		term += "|" + apps
+	}
+	return term, true
 }

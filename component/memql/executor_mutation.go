@@ -748,6 +748,9 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	guard := writeGuardFor(conceptMeta.Name)
 	var guardSupplied, guardPrior map[string]any
 
+	if err := RefuseOffKind(ctx, conceptMeta.Name); err != nil {
+		return nil, meta, err
+	}
 	// A concept can reserve its writes for validated server capabilities, and
 	// name who else writes it (server_written.go). Check before reading the
 	// stored row, covering raw and named writes alike. This is independent of
