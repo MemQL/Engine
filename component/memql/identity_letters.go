@@ -36,7 +36,7 @@ const LetterRecoveryKey = "recovery-key"
 
 // identityLetterKinds are the letters that this release can write. A node leaves any other to
 // one that knows it.
-var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink}
+var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink, LetterTakeOver}
 
 // IdentityLetter is a letter that a node has taken, with what it says.
 type IdentityLetter struct {
@@ -44,10 +44,12 @@ type IdentityLetter struct {
 
 	// Of a recovery key: whether it is the reader's own, what its person owns, and when it
 	// opens. Zero while the day begins with this letter. A letter of a way back (way_back.go)
-	// has none of these.
+	// has none of these. DaysLeft are the days until the instance can go to the Manager.
 	Own     bool
 	Owns    string
 	OpensAt time.Time
+
+	DaysLeft int
 
 	row identityLetterRow
 }
@@ -108,7 +110,7 @@ func (e *MemQLEngine) readIdentityLetter(ctx context.Context, db bun.IDB, row id
 	switch row.Kind {
 	case LetterRecoveryKey:
 		stands, err = letter.readRecovery(ctx, db)
-	case LetterWayBack, LetterWayBackLink:
+	case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 		stands, err = letter.readWayBack(ctx, db, now)
 	}
 	if err != nil || !stands {
@@ -136,7 +138,7 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 		switch letter.Kind {
 		case LetterRecoveryKey:
 			written, err = e.recoveryLetterIsOut(ctx, tx, letter.row, now)
-		case LetterWayBack, LetterWayBackLink:
+		case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 			written, err = e.wayBackLetterIsOut(ctx, tx, letter.row, now)
 		}
 		return err

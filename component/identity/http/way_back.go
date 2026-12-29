@@ -1,6 +1,7 @@
 package http
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,28 +9,39 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/enrolment"
 	"github.com/MemQL/Engine/component/identity/magiclink"
+	"github.com/MemQL/Engine/component/identity/webauthn"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
-// way_back.go -- POST /auth/way-back, with which the Manager helps the Owner back in
-// (component/memql, way_back.go).
+// way_back.go -- POST /auth/way-back, with which the Manager helps the Owner back in, and asks
+// for the instance when the Owner is gone (component/memql, way_back.go).
 //
 //	{"action": "read"}                  the ways back that stand, for the Owner and the Manager
 //	{"action": "start", "kind": "link"} starts one, or reads how it stands
 //	{"action": "end", "kind": "link"}   ends it, for either of the two
+//	{"action": "start", "kind": "instance"}, {"action": "finish", "kind": "instance"}
+//	                                    ask for the instance, and take it once it is ready
+//
+// The last two need a passkey. The first call answers {challenge, options}, and the same call
+// with that challenge and the credential does it.
 //
 // Each answers {"waysBack": [...]}. No answer has an address or a link: the link goes to the
 // Owner's address and nowhere else. Where roles decide there is no such call.
 
-type wayBackInput struct{ Action, Kind string }
+type wayBackInput struct {
+	Action, Kind, Challenge string
+	Credential              json.RawMessage
+}
 
 type wayBackAnswer struct {
 	WaysBack []memqlengine.WayBack `json:"waysBack"`
+	Taken    bool                  `json:"taken,omitempty"` // the instance is theirs now
 }
 
 func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
@@ -66,8 +78,24 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 	r, cancel := toItsEnd(r)
 	defer cancel()
 	var err error
+	taken := false
+	if in.Kind == memqlengine.WayBackInstance && (in.Action == "start" || in.Action == "finish") {
+		var goesOn bool
+		if act.Passkey, goesOn, err = s.touchForWayBack(w, r, in, act); err == nil && !goesOn {
+			return
+		}
+	}
+	if err != nil {
+		s.refuseWayBack(w, r, err)
+		return
+	}
 	switch in.Action {
 	case "read":
+	case "finish":
+		if err = s.Store.TakeOver(r.Context(), act); err == nil {
+			taken = true
+			s.ownerClaimed(r.Context()) // they get a recovery key as every Owner does
+		}
 	case "start":
 		if _, err = s.Store.StartWayBack(r.Context(), act); err == nil {
 			go s.SendLetters(context.WithoutCancel(r.Context()))
@@ -78,8 +106,8 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 		s.writeCodedError(w, r, http.StatusBadRequest, "bad_request", "unknown action")
 		return
 	}
-	out := wayBackAnswer{WaysBack: []memqlengine.WayBack{}}
-	if err == nil {
+	out := wayBackAnswer{WaysBack: []memqlengine.WayBack{}, Taken: taken}
+	if err == nil && !taken {
 		var stand []memqlengine.WayBack
 		stand, err = s.Store.WaysBack(r.Context(), claims.Subject, act.Now)
 		out.WaysBack = append(out.WaysBack, stand...)
@@ -89,6 +117,60 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// touchForWayBack has a Manager touch their passkey for the instance, and answers with which one
+// they did. Before that it asks whether they may. goesOn is false once the request is answered.
+func (s *Server) touchForWayBack(w http.ResponseWriter, r *http.Request, in wayBackInput, act memqlengine.WayBackAct) (passkey string, goesOn bool, err error) {
+	ctx := memqlengine.ContextWithFreshRead(r.Context())
+	if ok, _ := passkeyLimiter(s).Allow(clientIP(r)); !ok {
+		s.writeCodedError(w, r, http.StatusTooManyRequests, "rate_limited", "too many passkey attempts from this address")
+		return "", false, nil
+	}
+	ceremony, err := s.webauthnCeremonyFor(r)
+	if err != nil {
+		return "", false, err
+	}
+	actor := memqlengine.BareShortId(act.Actor)
+	binding := digest(strings.Join([]string{"way-back", in.Action, in.Kind, actor, act.Session}, "\x00"))
+	if in.Challenge == "" {
+		if in.Action == "finish" {
+			err = s.Store.TakeOver(ctx, act)
+		} else {
+			var stands memqlengine.WayBack
+			if stands, err = s.Store.StartWayBack(ctx, act); stands.Kind != "" {
+				return "", true, err // they have asked, and read how it stands
+			}
+		}
+		if err != nil {
+			return "", false, err
+		}
+		challenge, err := ceremony.BeginOwnership(binding)
+		if err != nil {
+			return "", false, err
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"challenge": challenge.ChallengeId, "options": challenge.Options})
+		return "", false, nil
+	}
+	store := &webauthn.Store{Engine: s.Store.Engine, Logger: s.Logger}
+	var unread error // a passkey that could not be read is not a wrong one
+	asserted, err := ceremony.FinishOwnership(in.Challenge, binding, bytes.NewReader(in.Credential), func(id string) (row *webauthn.Row, err error) {
+		row, unread = store.LookupByCredentialId(ctx, id)
+		return row, unread
+	})
+	if unread != nil {
+		return "", false, unread
+	}
+	if err != nil || asserted.Origin != s.Cfg.ShellOrigin() || memqlengine.BareShortId(asserted.Row.UserId) != actor {
+		s.writeCodedError(w, r, http.StatusForbidden, "passkey_refused", "this needs a passkey of the person who asks, touched for it on this page")
+		return "", false, nil
+	}
+	if err := s.callOffRecovery(r, actor, asserted.Row.ID, "passkey"); errors.Is(err, identity.ErrAccessEnded) {
+		return "", false, memqlengine.ErrSignInEnded
+	} else if err != nil {
+		return "", false, err
+	}
+	return asserted.Row.ID, true, store.RecordAssertion(identity.ContextWithSystemCredentialActor(ctx), &asserted.Row, asserted.SignCount, asserted.BackupState, s.now())
 }
 
 // refuseWayBack answers a refusal of the engine, or that it could not say.
@@ -108,7 +190,7 @@ func (s *Server) sendsWaysBack() bool { return s.RecoveryLetters != nil && s.Cfg
 // sendWayBack sends a letter of a way back. The link is made here, for this letter alone, and
 // only its hash is stored. Nothing that is returned or logged has the link.
 func (s *Server) sendWayBack(ctx context.Context, letter memqlengine.IdentityLetter) error {
-	said := magiclink.RecoveryLetter{To: letter.To, About: letter.Kind}
+	said := magiclink.RecoveryLetter{To: letter.To, About: letter.Kind, DaysLeft: letter.DaysLeft}
 	if letter.Kind == memqlengine.LetterWayBackLink {
 		if !s.sendsWaysBack() {
 			return errors.New("there is no page for the link")

@@ -327,6 +327,30 @@ ends the way, repairs what sends the letters, and starts anew. An instance that 
 email refuses with `way_back_no_letters`. Then the recovery key remains, and whoever
 installed the instance.
 
+## When the Owner is gone
+
+Where places decide, the Manager can ask for the instance with a passkey:
+`POST /auth/way-back` with `{"action": "start", "kind": "instance"}`. The first call
+answers a challenge, and the same call with it and the credential does it. The Owner
+gets a letter at once and one each week, until the Manager has taken the instance.
+
+Each letter that went out counts for the days until the next one, seven at most. So the
+days between the time that a letter was due and the time that it went out don't count.
+`read` answers `days` of `needed`, and `letterOwed` while nothing counts. Once thirty
+have counted it says `ready`, and the Manager becomes the Owner with
+`{"action": "finish", "kind": "instance"}` and one more passkey. That is the change that
+a handover by hand makes ([One Owner](#one-owner)): the former Owner stays as a member
+with nothing ticked, their recovery key ends, and client accounts go along. The new Owner
+sees what the instance sells from then on. What people keep to themselves stays theirs.
+
+A sign-in of the Owner ends it, also on the last day, and so does either of the two with
+`end`. While somebody came with the Owner's recovery key, and for a day after it opens,
+nobody finishes (`way_back_owner_returns`). An open window of the Owner's is no sign-in:
+they read `waysBack` there, and end it.
+
+Where no letter goes out this never completes. Then the recovery key remains, and whoever
+installed the instance.
+
 ## An installation that already has its owner
 
 An installation claimed before owner invitations has one owner of both the

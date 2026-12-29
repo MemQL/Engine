@@ -20,7 +20,9 @@ type RecoveryLetter struct {
 	OpensAt time.Time
 	// About is another letter than one about a key: "way-back" tells the Owner that the Manager
 	// started a way back for them, and "way-back-link" has the Link, which is good until OpensAt.
+	// "take-over" says that the Manager asked for the instance, and how many days are left.
 	About, Link string
+	DaysLeft    int
 }
 
 // OwnerLetterDelivery sends an owner words, in one letter a link for a passkey among them. So it
@@ -76,6 +78,15 @@ func (in RecoveryLetter) words(at string) (subject, text string) {
 
 If you can sign in, do so before that, at %[1]s/passkeys or where you always do. That stops it.
 `, at)
+	case "take-over":
+		when := "It can go to them now, whenever they confirm it."
+		if in.DaysLeft > 0 {
+			when = fmt.Sprintf("It can go to them in %s.", days(in.DaysLeft))
+		}
+		return "The Manager asked to become the Owner", fmt.Sprintf(`The Manager of %[1]s says that you are gone, and asked to become its Owner in your place. %[2]s You get this letter each week until then.
+
+If you are still there, sign in once, at %[1]s/passkeys or where you always do. That stops it. If you cannot sign in, ask the Manager for a way back.
+`, at, when)
 	case "way-back-link":
 		return "Your link for a new passkey", fmt.Sprintf(`This link adds a passkey for you at %[1]s. It works once, and until %[2]s. Never forward it.
 
@@ -100,4 +111,11 @@ If it was not you, sign in before that time, at %[1]s/passkeys or where you alwa
 
 %s If it was not, they sign in before that time, which calls it off.
 `, at, whose, opens, ask)
+}
+
+func days(n int) string {
+	if n == 1 {
+		return "one day"
+	}
+	return fmt.Sprintf("%d days", n)
 }

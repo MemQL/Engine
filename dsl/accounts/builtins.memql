@@ -246,7 +246,9 @@ builtin teamPeople { }
 /// started for the Owner: [{kind: "link", askedAt, letterAt, letterOwed, linkAt, linkSent,
 /// linkEndsAt}]. The day begins at letterAt, once the Owner was written to. With letterOwed a
 /// letter is due that has not gone out, and nothing goes on before it does. The link
-/// goes to the Owner's address at linkAt, or went then with linkSent. A sign-in of the Owner ends it.
+/// goes to the Owner's address at linkAt, or went then with linkSent. {kind: "instance", askedAt,
+/// letterAt, letterOwed, days, needed, ready} says that the Manager asked to become the Owner,
+/// letterAt being that of the last letter. A sign-in of the Owner ends either.
 @executor("myAccounts")
 builtin myAccounts { }
 

@@ -56,6 +56,14 @@ The audit log says who it is. Ask them now whether it was them. If it was not, t
 		got = nil
 		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "way-back"}))
 		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "way-back-link", Link: "https://os.example.test/identity/enroll#code=c", OpensAt: opens}))
+		for _, left := range []int{12, 1, 0} {
+			require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "take-over", DaysLeft: left}))
+		}
+		for i, says := range []string{"in 12 days.", "in one day.", "now, whenever they confirm it."} {
+			require.Equal(t, "The Manager asked to become the Owner", got[2+i].subject)
+			require.Contains(t, got[2+i].text, says)
+		}
+		got = got[:2]
 		require.Equal(t, []letter{
 			{"signin@example.test", "owner@example.test", "You are being helped back in",
 				`The Manager of https://identity.example.test says that you cannot sign in there. A day after this letter another one comes to this address, with a link that adds a passkey for you. Nobody else gets that link.

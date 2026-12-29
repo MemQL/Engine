@@ -16,6 +16,7 @@ type wayBackAuthority interface {
 	WaysBack(ctx context.Context, reader string, now time.Time) ([]memqlengine.WayBack, error)
 	StartWayBack(ctx context.Context, act memqlengine.WayBackAct) (memqlengine.WayBack, error)
 	EndWayBack(ctx context.Context, act memqlengine.WayBackAct) error
+	TakeOver(ctx context.Context, act memqlengine.WayBackAct) error
 	WayBackWaits(ctx context.Context, person string) (bool, error)
 	WayBackLinkFor(ctx context.Context, letter memqlengine.IdentityLetter, link memqlengine.NewLink, now time.Time) (time.Time, error)
 	SpendWayBackLink(ctx context.Context, link string, by memqlengine.WayBackAct) (bool, error)
@@ -54,6 +55,15 @@ func (s *Store) EndWayBack(ctx context.Context, act memqlengine.WayBackAct) erro
 		return err
 	}
 	return engine.EndWayBack(ctx, act)
+}
+
+// TakeOver makes the Manager the Owner once the days have counted.
+func (s *Store) TakeOver(ctx context.Context, act memqlengine.WayBackAct) error {
+	engine, err := s.waysBack()
+	if err != nil {
+		return err
+	}
+	return engine.TakeOver(ctx, act)
 }
 
 // WayBackLinkFor stores the link that a letter is about to take to the Owner, by its hash.

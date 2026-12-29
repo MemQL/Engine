@@ -689,80 +689,10 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return errOwnership
 		}
 		if previousTech != tech || previousBusiness != business {
-			ctx, w := e.newAccountAccessWriter(ctx, tx, s, r.Actor, accountAuthorityMutation{primaryOwner: tech, ownership: true}, "ownership")
-			if previousTech != tech {
-				for _, x := range []struct{ uid, role string }{{previousTech, "viewer"}, {tech, "owner"}} {
-					u := accountRowPayload(s.users[x.uid])
-					u["role"] = x.role
-					delete(u, "place") // the owner has none, and whoever was the owner is a member
-					if err := w.appendRow(ctx, conceptIdentityUser, x.uid, u); err != nil {
-						return err
-					}
-				}
-			}
-			if previousTech != tech && previousTech != business {
-				// Where places decide, whoever was the Owner stays on the team as a member.
-				role, origin := auth.AccountRole(""), membershipOriginTransfer
-				if places {
-					role, origin = auth.AccountMember, "added"
-				}
-				if err := w.writeMember(ctx, "acct-self", previousTech, role, !places, nil, origin); err != nil {
-					return err
-				}
-			}
-			if business != "" {
-				if err := w.placeOwner(ctx, business); err != nil {
-					return err
-				}
-			}
-			account := accountRowPayload(s.account)
-			if !places {
-				account["separateOwnership"] = true
-			}
-			account["accessRevision"] = id.NewShortId()
-			delete(account, "ownerUserId")
-			if business != "" {
-				account["ownerUserId"] = conceptIdentityUser + ":" + business
-			}
-			if err := w.appendRow(ctx, conceptAccount, "self", account); err != nil {
+			change := ownersChange{action: r.Action, former: previousTech, instance: tech, organization: business, named: named, now: now}
+			if written, err = e.changeOwners(ctx, tx, s, r.Actor, change); err != nil {
 				return err
 			}
-			// Only remove membership introduced for ownership. An independent
-			// assignment survives a handoff.
-			if !places && named != business && named != "" && named != tech {
-				if row, ok := s.member(named); ok && accountRowPayload(row)["origin"] == membershipOriginTransfer {
-					if err := w.writeMember(ctx, "acct-self", named, "", true, nil, membershipOriginTransfer); err != nil {
-						return err
-					}
-				}
-			}
-			detail := map[string]any{"instance": tech, "organization": business, "previousInstance": previousTech, "previousOrganization": named}
-			if places {
-				if err := w.takeOver(ctx, tech, previousTech, named, detail); err != nil {
-					return err
-				}
-			}
-			if r.Action == "accept" {
-				if err := w.endWaysInOthersMade(ctx, r.Actor, person, now); err != nil {
-					return err
-				}
-				if previousTech != tech {
-					if err := w.endRecoveryKeysOf(ctx, previousTech, tech, now); err != nil {
-						return err
-					}
-					if err := w.endWaysBackOf(ctx, previousTech, "another-owner", WayBackAct{Actor: tech, Now: now}); err != nil {
-						return err
-					}
-				}
-			}
-			if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
-				"occurredAt": now.Format(time.RFC3339Nano), "category": "admin", "action": "ownership_" + r.Action, "actorUserId": conceptIdentityUser + ":" + r.Actor,
-				"actorRole": person["role"], "targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
-				"detail": detail,
-			}); err != nil {
-				return err
-			}
-			written = w.written
 			*p = ownershipPreference{}
 			state.Deferred = false
 			if business == tech && r.Action == "claim" {
@@ -830,6 +760,95 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 		e.announceAccountAccessWrites(ctx, r.Actor, written)
 	}
 	return out, nil
+}
+
+// ownersChange is a change of who owns the instance, its organization or both: what brought it
+// about, who owned the instance and whom the primary account named, and who has both now.
+type ownersChange struct {
+	action                                string
+	former, named, instance, organization string
+	now                                   time.Time
+}
+
+// changeOwners writes such a change, whoever decided it: the two people's rows, the primary
+// account, what else goes over to the new Owner, and what ends with the former one. actor is who
+// does it. The caller holds the lock of all authority and has asked whether they may.
+func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAccessState, actor string, c ownersChange) ([]memorynodes.Node, error) {
+	places, person := auth.PlacesDecide(), accountRowPayload(s.users[actor])
+	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, accountAuthorityMutation{primaryOwner: c.instance, ownership: true}, "ownership")
+	if c.former != c.instance {
+		for _, x := range []struct{ uid, role string }{{c.former, "viewer"}, {c.instance, "owner"}} {
+			u := accountRowPayload(s.users[x.uid])
+			u["role"] = x.role
+			delete(u, "place") // the owner has none, and whoever was the owner is a member
+			if err := w.appendRow(ctx, conceptIdentityUser, x.uid, u); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if c.former != c.instance && c.former != c.organization {
+		// Where places decide, whoever was the Owner stays on the team as a member.
+		role, origin := auth.AccountRole(""), membershipOriginTransfer
+		if places {
+			role, origin = auth.AccountMember, "added"
+		}
+		if err := w.writeMember(ctx, "acct-self", c.former, role, !places, nil, origin); err != nil {
+			return nil, err
+		}
+	}
+	if c.organization != "" {
+		if err := w.placeOwner(ctx, c.organization); err != nil {
+			return nil, err
+		}
+	}
+	account := accountRowPayload(s.account)
+	if !places {
+		account["separateOwnership"] = true
+	}
+	account["accessRevision"] = id.NewShortId()
+	delete(account, "ownerUserId")
+	if c.organization != "" {
+		account["ownerUserId"] = conceptIdentityUser + ":" + c.organization
+	}
+	if err := w.appendRow(ctx, conceptAccount, "self", account); err != nil {
+		return nil, err
+	}
+	// Only remove membership introduced for ownership. An independent
+	// assignment survives a handoff.
+	if !places && c.named != c.organization && c.named != "" && c.named != c.instance {
+		if row, ok := s.member(c.named); ok && accountRowPayload(row)["origin"] == membershipOriginTransfer {
+			if err := w.writeMember(ctx, "acct-self", c.named, "", true, nil, membershipOriginTransfer); err != nil {
+				return nil, err
+			}
+		}
+	}
+	detail := map[string]any{"instance": c.instance, "organization": c.organization, "previousInstance": c.former, "previousOrganization": c.named}
+	if places {
+		if err := w.takeOver(ctx, c.instance, c.former, c.named, detail); err != nil {
+			return nil, err
+		}
+	}
+	if c.action == "accept" || c.action == "take_over" {
+		if err := w.endWaysInOthersMade(ctx, w.actor, person, c.now); err != nil {
+			return nil, err
+		}
+		if c.former != c.instance {
+			if err := w.endRecoveryKeysOf(ctx, c.former, c.instance, c.now); err != nil {
+				return nil, err
+			}
+			if err := w.endWaysBackOf(ctx, c.former, "another-owner", WayBackAct{Actor: c.instance, Now: c.now}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
+		"occurredAt": c.now.Format(time.RFC3339Nano), "category": "admin", "action": "ownership_" + c.action, "actorUserId": conceptIdentityUser + ":" + w.actor,
+		"actorRole": person["role"], "targetType": "account", "targetId": "self", "outcome": "success", "correlationId": w.correlationId,
+		"detail": detail,
+	}); err != nil {
+		return nil, err
+	}
+	return w.written, nil
 }
 
 // ownershipIsStored says whether a change whose commit gave an error is stored all the same:

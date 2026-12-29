@@ -261,3 +261,160 @@ func TestASignInAndTheLinkOfAWayBackAtOnce(t *testing.T) {
 		require.Equal(t, []any{"", "used"}, []any{link["revokedAt"], endedAs(t, e)})
 	}
 }
+
+func asksFor(now time.Time) WayBackAct {
+	act := helps("manager", now)
+	act.Kind, act.Passkey = WayBackInstance, "theirs"
+	return act
+}
+
+// askedForIt is a Manager with a passkey who has asked for the instance.
+func askedForIt(t *testing.T) (e, other *MemQLEngine, now time.Time) {
+	t.Helper()
+	e, other = managedInstance(t)
+	seedPasskey(t, e, "manager", "theirs")
+	now = aMoment()
+	started, err := e.StartWayBack(context.Background(), asksFor(now))
+	require.NoError(t, err)
+	require.Equal(t, WayBack{Kind: "instance", AskedAt: now.Format(time.RFC3339), LetterOwed: true, Needed: 30}, started)
+	return e, other, now
+}
+
+// weekly sends the letters of the days after now, and answers when the last one went.
+func weekly(t *testing.T, e *MemQLEngine, now time.Time, days ...int) {
+	t.Helper()
+	for _, day := range days {
+		goesOut(t, e, LetterTakeOver, now.Add(time.Duration(day)*24*time.Hour))
+	}
+}
+
+// AN INSTANCE WITHOUT ITS OWNER GOES TO ITS MANAGER, who asks with a passkey and takes it with
+// one once thirty days have counted. The former Owner is a member with nothing then, and their
+// recovery key and what they had begun ends. There is one Owner at every moment.
+func TestAnInstanceWithoutItsOwnerGoesToItsManager(t *testing.T) {
+	e, other, now := askedForIt(t)
+	ctx := context.Background()
+	seedRecoveryKey(t, e, "operator", "the-key", nil)
+	require.NoError(t, e.StartOwnership(ctx, "operator", "next@example.test"))
+	day := func(n int) time.Time { return now.Add(time.Duration(n) * 24 * time.Hour) }
+	require.ErrorIs(t, e.TakeOver(ctx, asksFor(day(300))), ErrWayBackTooEarly, "no letter went out")
+	weekly(t, e, now, 0, 7, 14, 21, 28)
+	ways := waysBackOf(t, other, "operator", day(29))
+	require.Len(t, ways, 1)
+	require.Equal(t, []any{29, 30, false, false}, []any{ways[0].Days, ways[0].Needed, ways[0].Ready, ways[0].LetterOwed})
+	require.ErrorIs(t, e.TakeOver(ctx, asksFor(day(30).Add(-time.Second))), ErrWayBackTooEarly)
+	require.True(t, waysBackOf(t, other, "manager", day(30))[0].Ready)
+
+	for name, tc := range map[string]struct {
+		actor, passkey string
+		refusal        error
+	}{
+		"a member": {"staff", "theirs", ErrWayBackNotYours}, "the Owner": {"operator", "lost", ErrWayBackNotYours},
+		"with the passkey of another": {"manager", "lost", ErrSignInEnded}, "with none that there is": {"manager", "nothing", ErrSignInEnded},
+	} {
+		act := asksFor(day(30))
+		act.Actor, act.Passkey = tc.actor, tc.passkey
+		require.ErrorIs(t, e.TakeOver(ctx, act), tc.refusal, name)
+	}
+	untouched := asksFor(day(30))
+	untouched.Passkey = ""
+	require.NoError(t, e.TakeOver(ctx, untouched))
+	require.Equal(t, "owner", shownRow(t, e, conceptIdentityUser, "operator")["role"], "without a touch it only says that they may")
+
+	// Two at once: one of them takes it.
+	errs := make(chan error, 2)
+	for _, node := range []*MemQLEngine{e, other} {
+		go func() { errs <- node.TakeOver(ctx, asksFor(day(30))) }()
+	}
+	one, two := <-errs, <-errs
+	if one != nil {
+		one, two = two, one
+	}
+	require.NoError(t, one)
+	require.ErrorIs(t, two, ErrWayBackNotYours, "they are the Manager no more")
+	owners, err := activePrimaryOwners(ctx, e.database())
+	require.NoError(t, err)
+	require.Equal(t, []string{"manager"}, owners)
+	require.NotContains(t, shownRow(t, e, conceptIdentityUser, "manager"), "place")
+	former := shownRow(t, e, conceptIdentityUser, "operator")
+	require.Equal(t, []any{"viewer", true, "member"}, []any{former["role"], former["active"], former["place"]})
+	require.Equal(t, userRef("manager"), shownRow(t, e, conceptAccount, "self")["ownerUserId"])
+	require.Equal(t, false, shownRow(t, e, conceptIdentityIdentity, "the-key")["active"])
+	require.Len(t, entriesOf(t, e, "ownership_take_over"), 1)
+	require.Equal(t, "taken", endedAs(t, e))
+	page, err := e.Ownership(ctx, OwnershipRequest{Actor: "manager", Action: "settings"})
+	require.NoError(t, err)
+	require.False(t, page.Managed, "whom the former Owner had in mind is forgotten")
+	require.Empty(t, lettersOf(t, e, day(60)))
+}
+
+// DAYS WITHOUT A LETTER THAT WENT OUT DON'T COUNT, so whoever keeps letters from the Owner gains
+// nothing by it.
+func TestDaysWithoutALetterDontCount(t *testing.T) {
+	e, _, now := askedForIt(t)
+	at := func(day int) (int, bool) {
+		way := waysBackOf(t, e, "manager", now.Add(time.Duration(day)*24*time.Hour))[0]
+		return way.Days, way.LetterOwed
+	}
+	require.Len(t, lettersOf(t, e, now.Add(9*24*time.Hour)), 1) // it did not go
+	days, owed := at(9)
+	require.Equal(t, []any{0, true}, []any{days, owed})
+	weekly(t, e, now, 10, 17)
+	for day, want := range map[int]int{17: 7, 20: 10, 24: 14, 40: 14, 400: 14} {
+		days, _ = at(day)
+		require.Equal(t, want, days, day)
+	}
+	weekly(t, e, now, 40, 47, 54)
+	days, _ = at(55)
+	require.Equal(t, 29, days)
+	act := asksFor(now.Add(55 * 24 * time.Hour))
+	require.ErrorIs(t, e.TakeOver(context.Background(), act), ErrWayBackTooEarly)
+	act.Now = now.Add(56 * 24 * time.Hour)
+	require.NoError(t, e.TakeOver(context.Background(), act))
+}
+
+// WHAT KEEPS THE INSTANCE WITH ITS OWNER, also on the last day: a sign-in of theirs, and their
+// way back by the recovery key or by a link of the Manager's.
+func TestWhatKeepsAnInstanceWithItsOwner(t *testing.T) {
+	for name, does := range map[string]func(t *testing.T, e *MemQLEngine, now time.Time) error{
+		"a sign-in": func(t *testing.T, e *MemQLEngine, now time.Time) error {
+			require.NoError(t, e.CallOffRecovery(context.Background(), RecoverySignIn{Person: "operator", How: "letter", Now: now}))
+			return ErrWayBackTooEarly
+		},
+		"their recovery key": func(t *testing.T, e *MemQLEngine, now time.Time) error {
+			seedRecoveryKey(t, e, "operator", "the-key", nil)
+			_, err := e.AskToUseRecoveryKey(context.Background(), recoveryAt(now.Add(-47*time.Hour)))
+			require.NoError(t, err)
+			return ErrWayBackOwnerReturns
+		},
+		"the Manager's place": func(t *testing.T, e *MemQLEngine, now time.Time) error {
+			seedPlace(t, e, "manager", "member", true)
+			return ErrWayBackNotYours
+		},
+		"an address that nobody has shown": func(t *testing.T, e *MemQLEngine, now time.Time) error {
+			seedAuthorityFixture(t, e, conceptIdentityUser, "manager", map[string]any{"displayName": "Manager", "primaryEmail": "manager@example.test",
+				"role": "viewer", "place": "manager", "active": true, "letInBy": "an-invitation"})
+			return ErrAddressNotShown
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _, now := askedForIt(t)
+			weekly(t, e, now, 0, 7, 14, 21, 28)
+			now = now.Add(30 * 24 * time.Hour)
+			want := does(t, e, now)
+			require.ErrorIs(t, e.TakeOver(context.Background(), asksFor(now)), want)
+			require.Equal(t, "owner", shownRow(t, e, conceptIdentityUser, "operator")["role"])
+		})
+	}
+	t.Run("nobody who has not shown a passkey asks", func(t *testing.T) {
+		e, _ := managedInstance(t)
+		act := asksFor(aMoment())
+		_, err := e.StartWayBack(context.Background(), act)
+		require.ErrorIs(t, err, ErrSignInEnded)
+		act.Passkey = ""
+		started, err := e.StartWayBack(context.Background(), act)
+		require.NoError(t, err)
+		require.Zero(t, started)
+		require.Empty(t, waysBackOf(t, e, "manager", act.Now))
+	})
+}

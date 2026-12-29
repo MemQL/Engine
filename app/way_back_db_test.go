@@ -198,3 +198,65 @@ func TestThereIsNoWayBackWhereRolesDecide(t *testing.T) {
 	status, _ := wayBackOnNode(t, address, token, map[string]any{"action": "read"})
 	require.Equal(t, http.StatusNotFound, status)
 }
+
+// touches sends a request that needs a passkey: asked once, the node answers with a challenge.
+func (m *managedNodes) touches(t *testing.T, address, token string, passkey *nodesPasskey, handle string, request map[string]any) (int, []byte) {
+	t.Helper()
+	status, body := wayBackOnNode(t, address, token, request)
+	require.Equal(t, http.StatusOK, status, string(body))
+	var asked struct {
+		Challenge string
+		Options   struct {
+			PublicKey struct{ Challenge string }
+		}
+	}
+	require.NoError(t, json.Unmarshal(body, &asked))
+	require.NotEmpty(t, asked.Challenge, string(body))
+	passkey.origin = nodesShellOrigin
+	defer func() { passkey.origin = nodesIdentityOrigin }()
+	touched := map[string]any{"challenge": asked.Challenge, "credential": passkey.assert(t, asked.Options.PublicKey.Challenge, handle)}
+	for key, value := range request {
+		touched[key] = value
+	}
+	return wayBackOnNode(t, address, token, touched)
+}
+
+// AN INSTANCE WITHOUT ITS OWNER GOES TO ITS MANAGER, on running nodes: they touch their passkey
+// to ask and to take it, the Owner is written to, and the new Owner gets a recovery key.
+func TestTheManagerTakesAnInstanceWithoutItsOwner(t *testing.T) {
+	keepProcessState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	m := startManaged(t, ctx)
+	manager := passkeySignIn(t, ctx, m.signIn[0], m.manager, theManager, "manager").AccessToken
+	start, finish := map[string]any{"action": "start", "kind": "instance"}, map[string]any{"action": "finish", "kind": "instance"}
+
+	status, body := m.touches(t, m.signIn[0], manager, m.owner, m.handle, start)
+	require.Equal(t, http.StatusForbidden, status, "the passkey of another")
+	require.Contains(t, string(body), "passkey_refused")
+	status, body = m.touches(t, m.signIn[0], manager, m.manager, theManager, start)
+	require.Equal(t, http.StatusOK, status, string(body))
+	require.Contains(t, nextLetter(t, "The Manager asked to become the Owner").text, "in 30 days.")
+	require.Eventually(t, func() bool {
+		ways := waysBackOnNode(t, m.signIn[1], manager, start)
+		return len(ways) == 1 && ways[0].LetterAt != "" && ways[0].Needed == 30
+	}, 10*time.Second, 50*time.Millisecond)
+	status, body = wayBackOnNode(t, m.signIn[1], manager, finish)
+	require.Equal(t, http.StatusForbidden, status)
+	require.Contains(t, string(body), "way_back_too_early")
+
+	_, err := m.nodes[0].BunDB().ExecContext(ctx, `UPDATE identity_way_back SET counted = 30 * 24 * 3600`)
+	require.NoError(t, err)
+	status, body = m.touches(t, m.signIn[1], manager, m.manager, theManager, finish)
+	require.Equal(t, http.StatusOK, status, string(body))
+	require.JSONEq(t, `{"waysBack": [], "taken": true}`, string(body))
+	var owner string
+	require.NoError(t, m.nodes[0].BunDB().QueryRowContext(ctx, `SELECT id FROM (SELECT DISTINCT ON (id) id, payload FROM "MemoryNodes" WHERE concept = 'v1:identity:user' ORDER BY id, "createdAt" DESC) n
+		WHERE payload->>'role' = 'owner'`).Scan(&owner))
+	require.Equal(t, "v1:identity:user:"+theManager, owner)
+	var keys int
+	require.NoError(t, m.nodes[0].BunDB().QueryRowContext(ctx, `SELECT count(*) FROM (SELECT DISTINCT ON (id) payload FROM "MemoryNodes" WHERE concept = 'v1:identity:identity' ORDER BY id, "createdAt" DESC) n
+		WHERE payload->>'identityType' = 'recovery_key' AND payload->>'active' = 'true' AND payload->>'userId' LIKE '%the-manager'`).Scan(&keys))
+	require.Equal(t, 1, keys)
+	passkeySignIn(t, ctx, m.signIn[0], m.owner, m.handle, "former") // they are a member, and come in as one
+}
