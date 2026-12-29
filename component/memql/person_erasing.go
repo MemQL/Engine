@@ -292,7 +292,8 @@ func nobodyAnswersFor(ctx context.Context, tx bun.Tx, person string) (not, err e
 	}
 	stored = slices.DeleteFunc(stored, func(concept string) bool {
 		_, ours := whatBecomes[concept]
-		return ours || slices.Contains(answered, concept)
+		// The database notes there what was done to its tables (component/database).
+		return ours || concept == "system.migration" || slices.Contains(answered, concept)
 	})
 	if len(stored) > 0 {
 		return fmt.Errorf("no app on this node says what becomes of %s (memql.RegisterErasing)", strings.Join(stored, ", ")), nil

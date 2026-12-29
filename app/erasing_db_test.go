@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,6 +26,11 @@ func TestANodeErasesNobodyAsItStarts(t *testing.T) {
 		})
 	}
 	n.change(t, user, map[string]any{"active": false, "removedAt": time.Now().Add(-40 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)})
+	// What was stored of them before the removal is older than it.
+	const columns = `id, "createdBy", schema, payload, metadata, "type", concept, provenance`
+	_, err := n.db.ExecContext(t.Context(), `WITH gone AS (DELETE FROM "MemoryNodes" WHERE id = ? AND coalesce(payload->>'removedAt', '') = '' RETURNING *)
+		INSERT INTO "MemoryNodes" ("createdAt", `+columns+`) SELECT "createdAt" - interval '41 days', `+columns+` FROM gone`, user)
+	require.NoError(t, err)
 	erased := func() bool {
 		var erased bool
 		require.NoError(t, n.db.QueryRowContext(t.Context(), `SELECT payload->>'primaryEmail' = '' AND payload->>'erasedAt' <> '' FROM "MemoryNodes" WHERE id = ? ORDER BY "createdAt" DESC LIMIT 1`, user).Scan(&erased))
@@ -36,7 +42,10 @@ func TestANodeErasesNobodyAsItStarts(t *testing.T) {
 	go func() { n.app.erasesWhoeverIsDue(ctx, 2*time.Second); close(ended) }()
 	time.Sleep(time.Second)
 	require.False(t, erased())
-	require.Eventually(t, erased, 30*time.Second, 100*time.Millisecond)
+	if !assert.Eventually(t, erased, 30*time.Second, 100*time.Millisecond) {
+		_, err := n.app.engine.EraseWhoeverIsDue(ctx)
+		t.Fatalf("a pass says: %v", err)
+	}
 	stop()
 	<-ended
 }

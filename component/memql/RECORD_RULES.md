@@ -233,6 +233,10 @@ Stored roles, grants and groups count again, also for somebody whom the owner le
 where places decide. Whoever came in meanwhile has the role viewer, and permissions that were
 ticked count for nothing. So look at who is there before the setting changes.
 
+The addresses of people who were removed stay held there: nobody new gets one of them, and nobody
+is erased, so that does not end by itself. Bring back whom you want to let in again before the
+setting changes.
+
 An instance that was set up or opened where places decide needs `owner-roles separate` with
 `off`, and before an earlier version takes over, or nobody can hand it on. What to do when the
 setting changes in the middle of a setup is in
