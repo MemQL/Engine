@@ -38,6 +38,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/events"
@@ -242,6 +243,7 @@ func openWireTestDB(t *testing.T) *bun.DB {
 }
 
 func TestWireBareIds_EngineRoundTrip(t *testing.T) {
+	authtest.RolesDecide(t)
 	db := openWireTestDB(t) // migrate-on-start; owned by the lifecycle, not closed per-test
 	ctx := provenance.ContextWithProvenance(context.Background(), provenance.Direct("test:#2441"))
 

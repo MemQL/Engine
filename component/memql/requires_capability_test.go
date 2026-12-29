@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // @requiresCapability.
@@ -78,6 +79,7 @@ func asCaller(role string) context.Context {
 }
 
 func TestRequiresCapabilityAdmitsAHolderAndRefusesEverybodyElse(t *testing.T) {
+	authtest.RolesDecide(t)
 	installCapabilityFake(t)
 	e := &MemQLEngine{}
 	fn := &Function{RequiresCapability: CapabilityRequirement{
@@ -142,6 +144,7 @@ func TestACapabilityRefusalIsMatchedByItsIdentity(t *testing.T) {
 // requiresOwnerOrAdmin spec produced is preserved by a rule that says what it
 // means instead of naming two slugs.
 func TestUpdateOnPrincipalPreservesTodaysExclusion(t *testing.T) {
+	authtest.RolesDecide(t)
 	installCapabilityFake(t)
 	e := &MemQLEngine{}
 	fn := &Function{RequiresCapability: CapabilityRequirement{
@@ -191,6 +194,7 @@ func TestInternalOriginPassesTheCapabilityGate(t *testing.T) {
 // each answers a different question, and a construct declaring both is
 // declaring that a caller must clear the floor AND hold the grant.
 func TestBothAnnotationsTogetherRequireBoth(t *testing.T) {
+	authtest.RolesDecide(t)
 	installCapabilityFake(t)
 	e := &MemQLEngine{}
 	fn := &Function{
@@ -308,6 +312,7 @@ func TestAWellFormedRequirementLoadsCleanly(t *testing.T) {
 // call is bypassed by a query that EXPANDS the floored construct, which is the
 // same hole refusePlanBelowRequiredRank exists to close for ranks.
 func TestPlanLevelCapabilitiesAreEnforced(t *testing.T) {
+	authtest.RolesDecide(t)
 	installCapabilityFake(t)
 	e := &MemQLEngine{}
 	plan := &QueryPlan{RequiredCapabilities: map[string]CapabilityRequirement{

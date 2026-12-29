@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/stretchr/testify/require"
 )
@@ -329,6 +330,7 @@ func TestTheWriteAndTheReadAgree(t *testing.T) {
 // more, so a replica that has not read the pass yet writes as the cluster did
 // before it, and refuses once it has.
 func TestAnotherReplicaRefusesALeftoverWriteAfterItsRefresh(t *testing.T) {
+	authtest.RolesDecide(t)
 	a, b := unplacedReplicas(t)
 	ctx := context.Background()
 	seedPrincipal(t, a, "primary-owner", auth.RoleOwner)

@@ -27,6 +27,8 @@ import (
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -59,6 +61,7 @@ const firstOwnerIdentityOrigin = "https://identity.test"
 // token it gets. The same client then reads back the organization the claim
 // set up: the self account, its group and the owner's place in it.
 func TestTheOwnerOfAFreshDatabaseIsClaimedAndANamedQueryAnswersThroughTheSDK(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	db := brandNewDatabase(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

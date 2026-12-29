@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/language/parser"
@@ -131,6 +132,7 @@ const gateReadQuery = `accountById(accountId: "gate-3179")`
 // mutation the DSL exposes, a writer is not. It drives handleExecuteQuery --
 // the real request-path handler -- not the engine directly.
 func TestExecuteQueryGate_ReaderRefusedMutation(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 
 	// Precondition, straight from the consolidated RBAC model.
@@ -199,6 +201,7 @@ func TestExecuteQueryGate_ReaderRefusedMutation(t *testing.T) {
 // @default that is NOT applied on insert (memql#2960), so an empty role on a
 // user row is reachable.
 func TestExecuteQueryGate_UnknownRoleIsReader(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 
 	for _, role := range []auth.Role{"", "system", "nonsense"} {
@@ -433,6 +436,7 @@ func gateSays(t *testing.T, s *streamSession, cs *captureStream, log *logLines, 
 // role that nobody knows, which reads here as a reader. Their id may be the bare or the
 // full one, as the token has it. Everything else that writes is refused to them.
 func TestExecuteQueryGate_WhoeverOnlyReadsAsksForTheirOwnDeletion(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	for _, role := range []string{"reader", "READER", " Reader ", "", "nonsense"} {
 		for _, id := range []string{"v1:identity:user:gate-reader", "gate-reader"} {
@@ -459,6 +463,7 @@ func TestExecuteQueryGate_WhoeverOnlyReadsAsksForTheirOwnDeletion(t *testing.T) 
 // the role like any other, and one that the engine cannot read does nothing. Every way to
 // spell the calls, and what is like them, is in component/memql/lone_mutation_test.go.
 func TestExecuteQueryGate_ACallWithSomethingBesideItIsJudgedByTheRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	s, _, _ := gateSignedIn(t, eng, map[string]any{"sub": "gate-reader", "sid": "a-session", "role": "reader"})
 	ctx, _ := s.callerContext()
@@ -491,6 +496,7 @@ func TestExecuteQueryGate_ACallWithSomethingBesideItIsJudgedByTheRole(t *testing
 // NO OTHER CALL THAT WRITES PASSES. Every mutation and every logic there is, called by its
 // name alone.
 func TestExecuteQueryGate_AReaderMakesTheTwoCallsAndNoOther(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	s, _, _ := gateSignedIn(t, eng, map[string]any{"sub": "gate-reader", "sid": "a-session", "role": "reader"})
 	ctx, _ := s.callerContext()
@@ -514,6 +520,7 @@ func TestExecuteQueryGate_AReaderMakesTheTwoCallsAndNoOther(t *testing.T) {
 // ONLY THE PERSON THEMSELVES ASKS. What acts for them or in their name goes the ordinary
 // way, and so does what is nobody.
 func TestExecuteQueryGate_OnlyThePersonThemselvesAsksForTheirDeletion(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	soon := float64(time.Now().Add(time.Hour).Unix())
 	for who, claims := range map[string]map[string]any{
@@ -561,6 +568,7 @@ func TestExecuteQueryGate_OnlyThePersonThemselvesAsksForTheirDeletion(t *testing
 // THE CREDENTIAL IS THE ONE THAT THE STREAM HAS NOW. Somebody's stream goes on as their badge
 // once they hold it to the terminal, and what it asks for from then on the badge asks for.
 func TestExecuteQueryGate_AStreamThatGoesOnAsABadgeAsksForNoDeletion(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	s, cs, log := gateSignedIn(t, eng, map[string]any{"sub": "gate-reader", "sid": "a-session", "role": "reader"})
 	for _, call := range ownDeletionCalls {
@@ -581,6 +589,7 @@ func TestExecuteQueryGate_AStreamThatGoesOnAsABadgeAsksForNoDeletion(t *testing.
 // AN APP'S MUTATION OF THE SAME NAME IS NOT ONE OF THE TWO. While there is one, the name
 // alone names neither, and the Engine's own is called with its domain.
 func TestExecuteQueryGate_AnAppsMutationOfTheSameNameIsJudgedByTheRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	kinds := concept.All()
 	mutations := "use annex.concepts.{ leaving }\n"
 	for _, name := range []string{"scheduleMyAccountDeletion", "cancelMyScheduledDeletion"} {
@@ -641,6 +650,7 @@ func grantsAre(t *testing.T, grants auth.GrantSource) {
 // not wait for that: what lets them through is the request and the session it came with, and
 // neither is a row.
 func TestExecuteQueryGate_ACallAboutOnesOwnDeletionWaitsForTheRightToReadAlone(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	for _, call := range ownDeletionCalls {
 		for question, refused := range []string{`role \"reader\" holds no read capability`, ""} {
@@ -667,6 +677,7 @@ func TestExecuteQueryGate_ACallAboutOnesOwnDeletionWaitsForTheRightToReadAlone(t
 // asks like a reader. Whoever may not read here makes no call at all, and neither of these
 // two: what comes back is a row.
 func TestExecuteQueryGate_WhoMayOnlyReadByAGrantAsksAndWhoMayNotReadDoesNot(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	for _, c := range []struct{ role, denied, says string }{
 		{"writer", auth.VerbCreate, ""},

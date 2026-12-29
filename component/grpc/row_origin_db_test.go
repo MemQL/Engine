@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -64,6 +65,7 @@ func (p *placedPeople) originStored(t *testing.T, s *streamSession, sent *captur
 // The credential alone decides. So the same call for the same person is made here with one of
 // each kind, beside the two that whoever only reads makes with their own session.
 func TestTheOriginOfARowIsWhatTheEngineKnows(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	const reader, writer = "v1:identity:user:a-viewer", "v1:identity:user:a-user"
 	p, f, now := newPlacedPeople(t), newStreamStandingFixture(t), time.Now().UTC()
 	f.rows.set(func(r *streamRows) { r.epochs[reader], r.epochs[writer] = 0, 0 })

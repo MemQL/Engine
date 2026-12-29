@@ -15,6 +15,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/component/provenance"
@@ -259,6 +260,7 @@ func personCtx(name, role string) context.Context {
 // The mutations a declaration names are the only way a client writes the kind,
 // and each still asks who is calling.
 func TestServerWrittenKindIsWrittenThroughTheMutationsItNames(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, db := serverWrittenEngine(t)
 	const kind = "v1:fixture:notice"
 	run := func(ctx context.Context, statement string) error {
@@ -309,6 +311,7 @@ func TestServerWrittenKindIsWrittenThroughTheMutationsItNames(t *testing.T) {
 // the kind does not name (server_written_load_gate_test.go). Nobody writes with
 // it, whatever their role, and the one it names goes on working.
 func TestAMutationThatABundlesOwnKindDoesNotNameWritesNothing(t *testing.T) {
+	authtest.RolesDecide(t)
 	before := concept.All()
 	t.Cleanup(func() { concept.ReplaceAll(before) })
 	mountBundle(t, serverWrittenDomain, memoBundle(`@serverWritten(through="addMemoAsAdmin")`, "addMemoAsAdmin", "addMemo", "rewordMemo"))
@@ -358,6 +361,7 @@ func TestServerWrittenKindTheClusterOwnerWritesToo(t *testing.T) {
 // that writes a person's own address another way. The server asks before it makes
 // somebody (component/identity), so its own writes are not asked again.
 func TestAnAddressIsOnePersonsWhateverAClientWritesThemWith(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, db, _ := sharedReadMergeEngine(t)
 	sfx := uniqueSuffix("one-persons")
 	address := func(name string) string { return name + "." + sfx + "@example.test" }

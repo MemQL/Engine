@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,6 +59,7 @@ func TestAskingForTheDeletionOfTheLastOwnerIsRefused(t *testing.T) {
 // account that comes to them after they asked changes nothing about the other
 // edits of their row.
 func TestAskingForTheDeletionOfAnAccountsOwnerIsRefused(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := hierarchyTestEngine(t)
 	ctx := auth.ContextWithInternalOrigin(systemActorContext(context.Background()))
 	person := newReader(t, eng, ctx, "asking-owner")

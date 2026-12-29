@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/stretchr/testify/require"
 )
@@ -110,6 +111,7 @@ func waitForAccountAuthorityWaiter(t *testing.T, e *MemQLEngine) {
 // runs. Read from the embedded tree and the seeds' own catalog, the shape of
 // export_capability_gate_test.go.
 func TestThePlacementBuiltinsRequireThePlacementPart(t *testing.T) {
+	authtest.RolesDecide(t)
 	installSeededCatalog(t)
 	e := treeBuiltinEngine(t)
 	require.NoError(t, e.initBuiltinExecutorHandlers())

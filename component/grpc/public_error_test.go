@@ -26,6 +26,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -434,10 +435,12 @@ func (p *panicOnceStream) Send(m *memqlv1.MemqlServerMessage) error {
 // A panic on the query's own goroutine ended the node. It is recovered, its
 // stack logged under a reference, and the request answered Internal with it.
 func TestAPanicInAQueryIsAnsweredWithItsReference(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	log := &logLines{}
 	stream := &panicOnceStream{recordingClientStream: newRecordingClientStream(context.Background())}
 	s := newTestStreamSession(&service{logger: log.logger()}, stream)
 
+	s.access, s.accessLoaded = &auth.AccessContext{UserId: "v1:identity:user:somebody", Role: auth.RoleOwner}, true
 	env := executeQueryEnvelope("q-panics")
 	if err := s.handleMessage(env); err != nil {
 		t.Fatal(err)

@@ -38,6 +38,7 @@ import (
 // THE ANSWERS OF POST /memql/query ARE THE ONES IT GAVE BEFORE a door's calls
 // went down the same stream: every header and every byte, recorded then.
 func TestQueryStillAnswersAsBefore(t *testing.T) {
+	rolesDecide(t)
 	n := startNotesNode(t)
 	n.user = n.person(t, "writer")
 	token, app := n.signIn(t, n.cluster, n.user).first, n.plugin(t)
@@ -137,6 +138,7 @@ const readsLikeARefusal = "the archive requires an argument it was not started w
 // WHAT A CALL AT THE DOOR ANSWERS IS WHAT THE PERSON IS ANSWERED when they ask
 // it themselves, page by page: neither a row more nor one less.
 func TestADoorCallRunsAsThePerson(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	for _, title := range []string{"one", "three", "two"} {
 		n.note(t, "a1", title)
@@ -187,6 +189,7 @@ func TestADoorCallRunsAsThePerson(t *testing.T) {
 // THE CONNECTION'S ACCOUNT IS THE ONE ITS CALLS WORK IN, whichever account the
 // person works in themselves, and no call changes it.
 func TestADoorCallWorksInTheConnectionsAccount(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1", "a2")
 	n.note(t, "a1", "one")
 	n.note(t, "a2", "two")
@@ -222,6 +225,7 @@ func TestADoorCallWorksInTheConnectionsAccount(t *testing.T) {
 // it is not run. An app that keeps accounts apart compares the call's account
 // with a row's, and a call that names none has every account of its person.
 func TestEveryDoorCallIsBoundToTheConnectionsAccountOrRefused(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1", "a2")
 	n.give(t, n.person(t, "writer"), "a3")
 	app := n.plugin(t)
@@ -258,6 +262,7 @@ func TestEveryDoorCallIsBoundToTheConnectionsAccountOrRefused(t *testing.T) {
 // who is calling. A call that writes by itself is judged by its person's role
 // alone, and they may make it: at the door it is refused, however it is spelled.
 func TestACallThatWritesByItselfIsRefusedAtTheDoor(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	n.note(t, "a1", "there")
 	own, assistant := n.signIn(t, n.cluster, n.user).first, n.token(t, nil)
@@ -303,6 +308,7 @@ func TestACallThatWritesByItselfIsRefusedAtTheDoor(t *testing.T) {
 // WHAT A BUILTIN'S HANDLER WRITES FOR AN ASSISTANT IS WRITTEN, as it is for the
 // person: by the same mutation they may call themselves, and in their name.
 func TestABuiltinWritesForAnAssistantAsForThePerson(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	stored := func(title string) (row struct{ CreatedBy, Account string }) {
 		t.Helper()
@@ -324,6 +330,7 @@ func TestABuiltinWritesForAnAssistantAsForThePerson(t *testing.T) {
 // A CHANGE OF THE PERSON'S ROLE SHOWS AT THE NEXT CALL. It also ends the
 // tokens handed out before it, so the assistant has to refresh first.
 func TestAssistantCallSeesARoleChange(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "admin", "a1")
 	const needsAdmin = "builtin languageStatus()"
 	before := n.token(t, nil)
@@ -348,6 +355,7 @@ func TestAssistantCallSeesARoleChange(t *testing.T) {
 // A PERSON WHO LEFT THE CONNECTION'S ACCOUNT has no call run for them there,
 // nor in another account of theirs.
 func TestAssistantCallRefusedAfterLeavingTheAccount(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1", "a2")
 	n.note(t, "a1", "one")
 	n.note(t, "a2", "two")
@@ -373,6 +381,7 @@ func TestAssistantCallRefusedAfterLeavingTheAccount(t *testing.T) {
 // unless that one asked before it changed anything. Somebody suspended is in no account
 // either, which every call asks for.
 func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "admin", "a1")
 	app, made := n.plugin(t), 0
 	type told struct {
@@ -469,6 +478,7 @@ func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 // A BUILTIN KNOWS IT ANSWERS AN ASSISTANT, whose, and in which account, and one
 // that insists on the person themselves refuses it.
 func TestAHandlerSeesTheAssistant(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1", "a2")
 	got, err := n.operate(t, n.inAccount(t, "a2"), "whoAsks", nil, "")
 	require.NoError(t, err)
@@ -488,6 +498,7 @@ func TestAHandlerSeesTheAssistant(t *testing.T) {
 // builtin is at work is none, whatever a call of its own was refused for: each
 // of these has written a note by then.
 func TestWhatGoesWrongInsideABuiltinIsNoRefusal(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	app, assistant, notes := n.plugin(t), n.token(t, nil), 0
 	// fails has the handler write a note, make a call and return what came of
@@ -552,6 +563,7 @@ func TestWhatGoesWrongInsideABuiltinIsNoRefusal(t *testing.T) {
 // A HANDLER THAT REFUSES SAYS SO ITSELF, with an error of the Engine's. The app
 // is told which refusal it is, and nothing failed on the node.
 func TestAHandlersOwnRefusalIsOne(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	app, assistant := n.plugin(t), n.token(t, nil)
 	says := func(err error) func(context.Context) error {
@@ -610,6 +622,7 @@ func TestAHandlersOwnRefusalIsOne(t *testing.T) {
 // calling: an admin's assistant has them run once an app has named them, and
 // not before.
 func TestADoorRunsOnlyWhatItNamed(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "admin", "a1")
 	other := memql.BareShortId(n.person(t, "viewer"))
 	assistant, own, engines := n.token(t, nil), n.calls, n.engines
@@ -938,6 +951,7 @@ func (notUTF8) MarshalJSON() ([]byte, error) { return []byte("\"\xff\""), nil }
 // it ends the call, begins another, or is worked out: not a quote, a bracket, a
 // line break or a zero byte, and not what reads like a part of the language.
 func TestAValueArrivesAsItWasGiven(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	assistant, app := n.token(t, nil), n.plugin(t)
 	arrives := func(args map[string]any) {
@@ -1091,6 +1105,7 @@ func TestRunNeedsADoorRequest(t *testing.T) {
 // WHAT WENT WRONG IS IN THE NODE'S LOG, under the reference the app is given.
 // The app is told which kind of failure it was, and nothing else.
 func TestAFailureIsARefusalWithItsReference(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	n.plugin(t).acts = func(context.Context) error { return errors.New(readsLikeARefusal) }
 	assistant := n.token(t, nil)
@@ -1154,6 +1169,7 @@ func (n *notesNode) requireAnswer(t *testing.T, err error, code string, status i
 // A CALL ENDS WITH THE REQUEST IT IS RUN FOR, and leaves no stream open,
 // whatever came of it.
 func TestACallEndsWithItsRequest(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	for _, title := range []string{"one", "three", "two"} {
 		n.note(t, "a1", title)
@@ -1230,6 +1246,7 @@ func TestACallEndsWithItsRequest(t *testing.T) {
 // given, nor on the context its builtins are, however either is printed, and
 // not in an answer, in an error or on the node's log.
 func TestTheAppNeverSeesTheAssistantsToken(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "writer", "a1")
 	app, assistant := n.plugin(t), n.token(t, nil)
 	var seen []string

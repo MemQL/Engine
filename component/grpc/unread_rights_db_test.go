@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/automations"
 	"github.com/MemQL/Engine/component/automations/steps"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -171,6 +172,7 @@ func (c *cloakroom) hangs(t *testing.T, coat string) int64 {
 // For each call the gate reads the grants twice, and then the engine once, for the right that
 // the call names. So the sixth read is the engine's in the second call, and that one fails.
 func TestARightThatACallAsksForIsNotMissingWhileItCannotBeRead(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newCloakroom(t)
 	turnedAway := func() float64 {
 		return metrics.AuthRejectValue(metrics.SurfaceGRPC, metrics.ReasonRevocationCheckError, metrics.CodeUnavailable)
@@ -236,6 +238,7 @@ func (*unreadable) AfterQuery(context.Context, *bun.QueryEvent) {}
 // and the groups themselves fail to be read in turn. Then they are all told to try again, and
 // nothing is stored. Before and after it, on the same stream, each is answered by their right.
 func TestNobodyIsServedByARightWhileItCannotBeReadWhetherTheyHaveIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newCloakroom(t)
 	grants, memberships := auth.InstalledGrantSource(), auth.InstalledMembershipSource()
 	c.engine.InstallGrantResolution()
@@ -384,6 +387,7 @@ func (g *unreadOnce) ActiveGrantsForUser(ctx context.Context, user string) ([]au
 // whoever has the right is told to try again like whoever has it not. The read that failed says
 // nothing of the next call on the same stream, which goes by the grants.
 func TestACallEndsAtTheQuestionWhoseReadFailed(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newCloakroom(t)
 	right := func(effect string) []auth.Grant {
 		return []auth.Grant{{Verb: auth.VerbUpdate, Resource: auth.ResourcePrincipal, Effect: effect}}
@@ -443,6 +447,7 @@ func TestACallEndsAtTheQuestionWhoseReadFailed(t *testing.T) {
 // Whoever calls may read and write here by grants of their own, which are read all along. What
 // cannot be read is which groups they are in. So the gate lets each call through to its handler.
 func TestWhatABuiltinRefusesForARightWaitsUntilItCanBeRead(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newCloakroom(t)
 	grantsAre(t, &sameGrants{grants: []auth.Grant{
 		{Verb: auth.VerbRead, Resource: auth.ResourceData, Effect: auth.GrantAllow},
@@ -519,6 +524,7 @@ func TestWhatABuiltinRefusesForARightWaitsUntilItCanBeRead(t *testing.T) {
 // none. While nobody can read which it is, that says nothing about them. That the session is
 // another person's is an answer, and reading it again gives no other.
 func TestTheAccountOfASessionIsNotMissingWhileItCannotBeRead(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newCloakroom(t)
 	const refused = "they work in no account"
 	c.says = func(ctx context.Context) error {

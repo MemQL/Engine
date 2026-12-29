@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/stretchr/testify/require"
@@ -38,7 +39,7 @@ func ownSessionContext(t testing.TB, ctx context.Context, user string, role auth
 	t.Helper()
 	claims := map[string]any{"sub": conceptIdentityUser + ":" + BareShortId(user)}
 	resolver := auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
-		return map[string]any{"role": string(role)}, nil
+		return map[string]any{"role": string(role), "active": true}, nil
 	}), nil)
 	ac, err := resolver.LoadFromClaims(ctx, claims)
 	require.NoError(t, err)
@@ -189,6 +190,7 @@ func TestTheRowsThatFollowAnOrganizationRowAreClassified(t *testing.T) {
 }
 
 func TestWhoTheBoundaryJudges(t *testing.T) {
+	authtest.RolesDecide(t)
 	previous := auth.InstalledCapabilityCatalog()
 	auth.SetCapabilityCatalog(staffCatalog{})
 	t.Cleanup(func() { auth.SetCapabilityCatalog(previous) })
@@ -261,6 +263,7 @@ func TestWhoTheBoundaryJudges(t *testing.T) {
 // caller that made it. The judged answer is kept per actor, so the inner
 // actor is judged for itself and never inherits the outer one's answer.
 func TestTheBoundaryJudgesANestedActorForItself(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := &MemQLEngine{}
 	viewer := contextWithAccountScopeMemo(ownSessionContext(t, context.Background(), "v", auth.Role("viewer")), e)
 	require.False(t, e.humanContentOperator(viewer))
@@ -279,6 +282,7 @@ func TestTheBoundaryJudgesANestedActorForItself(t *testing.T) {
 // by row shape, on the catalog kinds (mountCatalogKinds): an offer has neither
 // a list nor an owner arm, a sheet has an owner arm, and an item has both.
 func TestTheBoundarySqlAndThePostFilterAgree(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	ctx := boundaryTestSession(t, "u", auth.RoleOwner,
 		map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}})
@@ -426,6 +430,7 @@ func TestTheBoundaryNodeIsNotAnAccountNode(t *testing.T) {
 }
 
 func TestAnUnattendedAccountJoinsTheAllowedSet(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}, "v": {}}
 	plain := boundaryTestSession(t, "u", auth.RoleOwner, in)
@@ -473,6 +478,7 @@ func TestAnUnattendedAccountJoinsTheAllowedSet(t *testing.T) {
 // for everybody else exactly what the account stamp asks
 // (callerMayWriteAccount).
 func TestAccessToAnAccountsContentFollowsTheAllowedSet(t *testing.T) {
+	authtest.RolesDecide(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountViewer}}
 	judged := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
 	e := contentEngine(judged)
@@ -507,6 +513,7 @@ func TestAccessToAnAccountsContentFollowsTheAllowedSet(t *testing.T) {
 }
 
 func TestAFailedRoleReadOpensNothing(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	// Borrowed authority on an engine with no database: the stored role cannot
 	// be read. Nobody knows that this person is primary staff, so they are
@@ -555,6 +562,7 @@ func TestAFailedRoleReadOpensNothing(t *testing.T) {
 }
 
 func TestTheBoundaryFingerprintFollowsTheAccountsAndTheRoles(t *testing.T) {
+	authtest.RolesDecide(t)
 	fingerprint := func(ctx context.Context) string {
 		return contentEngine(ctx).clientBoundaryFingerprint(ctx)
 	}
@@ -637,6 +645,7 @@ func TestTheBoundaryFingerprintFollowsTheAccountsAndTheRoles(t *testing.T) {
 // Only the stored role differs, and it alone decides. A person's own session
 // is judged by its role, and nothing asks for the stored role.
 func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
+	authtest.RolesDecide(t)
 	// The compiled role ladder, so that the forwarded assertion and the
 	// persisted owner accept every role used below, whatever catalog an
 	// earlier test left installed.
@@ -766,6 +775,7 @@ func TestWhoTheBoundaryJudgesWhenTheContextIsNotTheirSession(t *testing.T) {
 // A blank target names nobody, so a judged caller is refused rather than told
 // the target is in no client account and therefore manageable.
 func TestABlankPersonIsNotManagedByAJudgedCaller(t *testing.T) {
+	authtest.RolesDecide(t)
 	var none *MemQLEngine
 	judged := ownSessionContext(t, context.Background(), "u", auth.RoleDeveloper)
 	for _, target := range []string{"", "   "} {
@@ -792,6 +802,7 @@ func TestABlankPersonIsNotManagedByAJudgedCaller(t *testing.T) {
 // stand-in's role is not counted, and a person's own session still reads
 // nothing.
 func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
+	authtest.RolesDecide(t)
 	// The compiled role ladder, as in the test above.
 	previous := auth.InstalledCapabilityCatalog()
 	auth.SetCapabilityCatalog(nil)
@@ -865,6 +876,7 @@ func TestAStaleOperatorRoleOnTheContextIsStillJudged(t *testing.T) {
 // all read that answer; a new actor of the same person asked after the failure
 // gets the narrow set in all three.
 func TestOneActorsKeyAndPredicateShareOneAllowedAccountSet(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	const bin = catalogBin
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
@@ -973,6 +985,7 @@ func TestTheOwnRowKindsAreTheOwnedKindsThatAreNotOrganizationKinds(t *testing.T)
 }
 
 func TestTheLoweredBoundaryHasTheStatedShape(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
 	owner := boundaryTestSession(t, "u", auth.RoleOwner, in)
@@ -1030,6 +1043,7 @@ func TestTheLoweredBoundaryHasTheStatedShape(t *testing.T) {
 // The exported questions other packages ask answer "no" or "not judged"
 // without an engine, and never panic.
 func TestTheBoundarysExportedQuestionsAreSafeWithNoEngine(t *testing.T) {
+	authtest.RolesDecide(t)
 	var none *MemQLEngine
 	judged := ownSessionContext(t, context.Background(), "u", auth.RoleOwner)
 	viewer := ownSessionContext(t, context.Background(), "u", auth.Role("viewer"))
@@ -1064,6 +1078,7 @@ func TestTheBoundarysExportedQuestionsAreSafeWithNoEngine(t *testing.T) {
 // their own account scope, so they are not judged in any context and there is
 // no read to fail (boundaryMayJudge).
 func TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"d": {"acme": auth.AccountDeveloper}, "m": {"acme": auth.AccountViewer}}
 	// besideAnother is the actor on ctx, unchanged, beside the claims of a
@@ -1111,6 +1126,7 @@ func TestAFailedRoleReadHoldsForTheOwnSessionOfTheSameRequest(t *testing.T) {
 // wherever it fires, the filter with the boundary predicate and the filter
 // with true select the same rows.
 func TestABoundaryTheReadsOwnOwnerTermDecidesLowersToTrue(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
 	session := boundaryTestSession(t, "u", auth.RoleDeveloper, in)
@@ -1170,6 +1186,7 @@ func (g *grantReads) ActiveGrantsForGroups(context.Context, []string) ([]auth.Gr
 // A request keeps an answer for each kind, and a read of every kind asks for all of
 // them: they rest on the one reading of the grants that the request has made.
 func TestTheAnswersOfARequestReadTheGrantsOnce(t *testing.T) {
+	authtest.RolesDecide(t)
 	grants := &grantReads{}
 	auth.SetGrantSource(grants)
 	t.Cleanup(func() { auth.SetGrantSource(nil) })

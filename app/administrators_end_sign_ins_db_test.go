@@ -48,6 +48,7 @@ import (
 // Each asking leaves one audit event, and the event names the person as they
 // are, where the operation reads who they are.
 func TestAdministratorsEndWhatAPersonSignsInWith(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()

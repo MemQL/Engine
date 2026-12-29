@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/provenance"
@@ -36,6 +37,7 @@ import (
 // claim lives in component/memql/rowauthz_insert_stamp_test.go, which
 // proves the stamp answers correctly and that executeWrite consults it.
 func TestRawInsertStampsTheDeclaredOwnerAgainstLiveDatabase(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	db := openWireTestDB(t)
 	bg := provenance.ContextWithProvenance(context.Background(), provenance.Direct("test:#3175"))
 

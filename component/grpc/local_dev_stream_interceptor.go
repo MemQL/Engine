@@ -41,6 +41,8 @@ func NewLocalDevStreamInterceptor(logger *slog.Logger) grpc.StreamServerIntercep
 			"role":  "owner",
 			"roles": []string{"owner"},
 			"name":  "Local Dev (no-auth)",
+
+			auth.LocalDevClaimKey: "1",
 		}
 		ctx := ss.Context()
 		ctx = auth.ContextWithClaims(ctx, claims)

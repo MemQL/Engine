@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity/verifier"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -27,6 +28,7 @@ func (v *testVerifier) VerifyRoleTest(context.Context, string) (*verifier.Verifi
 	return &verifier.VerifiedClaims{UserId: "v1:identity:user:role-test-example", Class: auth.RoleTestClass, Role: "reader", Source: verifier.SourceRoleTest, ExpiresAt: v.expiry, ClaimsMap: map[string]any{"sub": "v1:identity:user:role-test-example", "role": "reader", "class": auth.RoleTestClass, "exp": v.expiry.Unix()}}, nil
 }
 func TestRoleTestRechecksEachMessageAndHTTPGetsDeadline(t *testing.T) {
+	authtest.RolesDecide(t)
 	v := newVerifier(t, "https://identity.example.test")
 	source := &testVerifier{expiry: time.Now().Add(time.Minute)}
 	v.SetRoleTestVerifier(source)
@@ -62,6 +64,7 @@ func TestRoleTestRechecksEachMessageAndHTTPGetsDeadline(t *testing.T) {
 
 // Where places decide nobody tries out a role.
 func TestNoRoleIsTriedOutWithPlaces(t *testing.T) {
+	authtest.RolesDecide(t)
 	v := newVerifier(t, "https://identity.example.test")
 	v.SetRoleTestVerifier(&testVerifier{expiry: time.Now().Add(time.Minute)})
 	_, err := v.VerifyBearer(context.Background(), "mql_test_example")

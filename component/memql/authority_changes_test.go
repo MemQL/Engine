@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -118,6 +119,7 @@ func everyOperation(t *testing.T, reached *string) (*MemQLEngine, []*BuiltinFunc
 // runs for somebody, and to work carried on without a grant. Every other operation answers
 // them, and every one answers the owner's own session and their personal access tokens.
 func TestNoOperationChangesWhoMayDoWhatForABadge(t *testing.T) {
+	authtest.RolesDecide(t)
 	var reached string
 	e, calls := everyOperation(t, &reached)
 	refused := 0
@@ -184,6 +186,7 @@ func everyWrite(t *testing.T) (*MemQLEngine, []aWrite) {
 // whoever called that may write. There is no database here, so whatever is let through
 // asks for one.
 func TestNoWriteChangesWhoMayDoWhatForABadge(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, writes := everyWrite(t)
 	for who, caller := range callers(t) {
 		if ac, _ := auth.AccessFromContext(caller.ctx); !ac.IsClusterOwner() {
@@ -217,6 +220,7 @@ func TestNoWriteChangesWhoMayDoWhatForABadge(t *testing.T) {
 // neither do a badge and a program, which are refused as they are, nor what the server does
 // for itself.
 func TestWhoMayDoWhatIsChangedWithACredentialThatStands(t *testing.T) {
+	authtest.RolesDecide(t)
 	var reached string
 	asked, ended := 0, errors.New("the credential has ended")
 	operations, calls := everyOperation(t, &reached)
@@ -268,6 +272,7 @@ func aGrant(ctx context.Context) error {
 // way does all that it does. A handler may store from several goroutines, and each of them
 // waits for the answer.
 func TestTheAnswerHoldsForTheRestOfAnOperation(t *testing.T) {
+	authtest.RolesDecide(t)
 	ended := errors.New("the credential has ended")
 	for _, tc := range []struct {
 		executor string
@@ -304,6 +309,7 @@ func TestTheAnswerHoldsForTheRestOfAnOperation(t *testing.T) {
 // that the handler stores as a client asks about that client, though not about the
 // credential again.
 func TestAnOperationThatAnotherCallsIsAskedForBoth(t *testing.T) {
+	authtest.RolesDecide(t)
 	are, ended := callers(t), errors.New("the credential has ended")
 	system := systemActorContext
 	with := func(who string) func(context.Context) context.Context {
@@ -356,6 +362,7 @@ func TestAnOperationThatAnotherCallsIsAskedForBoth(t *testing.T) {
 // called with: in the server's own work, for itself or on the way of somebody's request,
 // and for a person whose way in has nothing that can end.
 func TestAnOperationWithNothingToAskHasItsCallersContext(t *testing.T) {
+	authtest.RolesDecide(t)
 	are := callers(t)
 	ended := func() error { return errors.New("the credential has ended") }
 	for name, ctx := range map[string]context.Context{

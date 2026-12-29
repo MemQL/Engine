@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -30,6 +31,7 @@ func (pendingRequest) ReadAccessRequest(context.Context, string) (*identity.Acce
 }
 
 func TestTheReviewRequestCarriesTheAccountAndItsRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := &invitationAccountEngine{}
 	svc, err := adminops.New(&adminops.Service{
 		Engine: eng, Audit: discardIdentityAudit{}, AccessRequests: pendingRequest{},

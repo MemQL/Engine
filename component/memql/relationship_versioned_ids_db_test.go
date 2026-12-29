@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqldsl "github.com/MemQL/Engine/dsl"
@@ -130,6 +132,7 @@ func seedRawRow(
 // most recently written records, and the other 8 would be logged as missing
 // references and dropped.
 func TestRelationshipParentOf_ClusteredVersionsReachesEveryParent(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	before := memorynodes.All()
 	memqldsl.RegisterTree(relVersionsDomain, withLanguageLine(fstest.MapFS{
 		"concepts.memql": {Data: []byte(relVersionsConcepts)},

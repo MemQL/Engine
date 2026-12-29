@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/metrics"
 	"github.com/stretchr/testify/require"
@@ -445,6 +446,7 @@ func TestAccountHierarchyInvitationProjectionAndRevocation(t *testing.T) {
 // Even a clock ahead of the winner must not turn an absent-row check into
 // permission to overwrite a removal.
 func TestAuthorityAppendRechecksMembershipAbsenceUnderLock(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := hierarchyTestEngine(t)
 	ctx := ContextWithRowVersionFence(groupSeedCtx(), conceptIdentityGroupMembership, "acct-self-dev", time.Time{})
 	seedMembership(t, eng, "acct-self", "dev", "removed")

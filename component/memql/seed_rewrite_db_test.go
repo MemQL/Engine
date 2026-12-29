@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -99,6 +100,7 @@ mutation %[1]s create%[2]s {
 // readers. The instance is a reader too, and a rule can keep a row from it. A start
 // finds the row all the same, and takes back nothing of what the seed does not name.
 func TestARowThatSomebodyChangedStandsAfterTheNextStart(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountEverySeed(t)
 	first, second, _ := twoNodes(t)
 	for _, node := range []*MemQLEngine{first, second} {

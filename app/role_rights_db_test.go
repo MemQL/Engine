@@ -89,6 +89,7 @@ func bareInsert(t *testing.T, kind, id string, payload map[string]any) string {
 }
 
 func TestNobodyWritesWhatDecidesRights(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	const (
 		capability = "v1:rbac:capability"
@@ -214,6 +215,7 @@ func (n *ruleNode) takeBack(t *testing.T, kind, id string, since time.Time) {
 // The operations that give and take rights go on working for whoever may, over
 // both routes, and the node takes a changed role in by itself.
 func TestRolesGrantsAndAccountsAreChangedThroughTheirOperations(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	soon := func(t *testing.T, want bool, right func() bool, what string) {
 		t.Helper()
@@ -303,6 +305,7 @@ func TestRolesGrantsAndAccountsAreChangedThroughTheirOperations(t *testing.T) {
 // instance's own that has no other right on people or by a grant beside their role. Nobody
 // else is, whatever other right on people they hold.
 func TestWhoMayChangeAPersonWhoIsThere(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for i, verb := range []string{"update", "create"} {
 		made, reply := decided(t, n.owner.overHTTP(t, rendered("builtin", "roleCreate", map[string]any{"slug": "may-" + verb, "name": "May " + verb, "rank": 150 + i,

@@ -19,6 +19,7 @@ import (
 // says so to anybody else. What the automations do is told to whoever holds the
 // capability for it, and a role holds that one at any rank.
 func TestWhoReadsWhatADeploymentIsMadeOf(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	made, _ := decided(t, n.owner.overTheStream(t, `builtin roleCreate(slug: "watcher", name: "Watcher", rank: 60, `+
 		`grants: [{verb: "read", resource: "data"}, {verb: "read", resource: "app:cluster/automations"}])`))

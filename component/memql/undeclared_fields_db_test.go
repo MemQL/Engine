@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/component/provenance"
@@ -35,6 +36,7 @@ func decoded(t *testing.T, raw string) map[string]any {
 }
 
 func TestAWriteLeavesAloneWhatItsConceptDoesNotDeclare(t *testing.T) {
+	authtest.RolesDecide(t)
 	// The process keeps the schema that a row is checked by under the concept's id, so
 	// this book has an id that no other test writes.
 	const domain, book = "bindery", "v1:bindery:book"

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -138,6 +139,7 @@ func TestSubjectMatchNormalizesIdSpelling(t *testing.T) {
 // Owner and admin keep the cross-user read: whoever runs the node looks
 // after what its bundles hold.
 func TestOwnerAndAdminCanBrowseAnyUserRow(t *testing.T) {
+	authtest.RolesDecide(t)
 	loadGuests(t)
 	id, payload := userRow(t, piiConcept+":person-a")
 
@@ -236,6 +238,7 @@ func TestInternalOriginIsNotGated(t *testing.T) {
 // The gate is keyed off the annotation, not off a concept allow-list, so
 // browsing an ordinary concept must behave exactly as before.
 func TestNonPIIConceptIsUnaffectedOnUnboundReads(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	mountCatalogKinds(t)
 
 	const plain = catalogCategory

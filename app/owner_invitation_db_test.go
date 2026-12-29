@@ -143,6 +143,7 @@ func answerOwnership(t *testing.T, address, token string, passkey *nodesPasskey,
 // The organization is handed over through that sender, from the owner's
 // request on one sign-in node to a new person's acceptance on another.
 func TestAClaimedInstanceInvitesItsOwnersThroughTheSignInSender(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()

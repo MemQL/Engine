@@ -35,6 +35,7 @@ func (n *ruleNode) waysOut() []wayOut {
 // is done, and the stream ends. Every message of this kind is tried without a node, in
 // component/grpc/restricted_messages_test.go.
 func TestWhoeverIsOutChangesNothingThatOutlastsTheirStream(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	registers := func(p *rulePerson) *memqlv1.MemqlClientMessage {
 		return &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateBadge{CreateBadge: &memqlv1.CreateBadgeMsg{
@@ -91,6 +92,7 @@ func TestWhoeverIsOutChangesNothingThatOutlastsTheirStream(t *testing.T) {
 // again and again: the app's ends, and says what happened. On a new one it may do what its
 // person may, which for somebody suspended is nothing.
 func TestAnAppActsForSomebodyAsTheyAreNow(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t, func(node *App) { node.grpcServer.SetStandingRecheckInterval(recheckEvery) })
 	for _, out := range n.waysOut() {
 		about := fmt.Sprintf("the app of an administrator who is %s", out.how)

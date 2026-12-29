@@ -15,6 +15,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/accounttoken"
@@ -56,6 +57,7 @@ import (
 // persistence, the shape's keyHash-free projection) lives in
 // component/identity/accounttoken.
 func TestAccountIsolationAndTokenLifecycleAgainstLiveDatabase(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	db := openWireTestDB(t)
 	bg := context.Background()
 

@@ -378,6 +378,7 @@ func TestHandleBadgeGrant_EmptyTerminalRole(t *testing.T) {
 // code of its own before the badge is looked up, and the audit trail has it once. Every
 // other terminal takes badges, one whose role this node does not know too.
 func TestBadgeGrant_AnOwnersTerminalIsRefused(t *testing.T) {
+	authtest.RolesDecide(t)
 	const badgeId = "04:A3:1B:9C"
 	hash := badge.HashBadgeId(badgeId)
 	for name, node := range authtest.Nodes {

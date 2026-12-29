@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
@@ -30,6 +31,7 @@ import (
 // string that wins the merge. That says what `??` does. It does not say what a
 // BARE `args.x` does, and the walk depends on the bare form. This measures it.
 func TestAnOmittedOptionalArgLeavesItsStampFieldUntouched(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("partialstamp")
 	accountId := "acct-" + suffix

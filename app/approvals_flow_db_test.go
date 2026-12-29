@@ -146,7 +146,7 @@ func TestAPersonApprovesWhatIsAsked(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(owner.Close)
 	passkey, handle := bringIn(t, ctx, owner, instance.signInHTTP, client.CreateUserArgs{
-		UserId: "grace", DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "developer",
+		UserId: "grace", DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "viewer",
 	})
 	counterHTTP := loopbackAddress(t)
 	nodeEnv(t, lendingDesk, counterHTTP)

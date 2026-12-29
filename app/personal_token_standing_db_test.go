@@ -14,6 +14,7 @@ import (
 // ends it, and with what its person may do. The client here is only listening. Another token of
 // the same person keeps its stream.
 func TestAStreamEndsWithThePersonalTokenItRunsOn(t *testing.T) {
+	rolesDecide(t)
 	cluster := newStandingCluster(t)
 	a := newStandingNode(t, cluster)
 	tokens := &pat.Store{Engine: a.app.engine}

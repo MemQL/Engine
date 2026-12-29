@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -57,6 +58,7 @@ func asOfThen(what string, at time.Time) string {
 // Asked of everybody, for every rule there is, about a row for each holder it can
 // have had and each it can have now.
 func TestAnEarlierTimeShowsARowToWhomItIsForThenAndNow(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountEveryRule(t)
 	e := boundaryCast(t)
 	seedPrincipal(t, e, "wri", auth.RoleWriter)

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -267,6 +268,7 @@ func TestACursorIsAPlaceAmongTheRowsOfOneRead(t *testing.T) {
 // Whoever reads and whatever a kind says of its readers, the pages hold together what one
 // page holds that is large enough.
 func TestEveryPageOfAListIsReadByTheSameRights(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountEveryRule(t)
 	e := boundaryCast(t)
 	seedPrincipal(t, e, "wri", auth.RoleWriter)

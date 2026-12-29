@@ -111,6 +111,7 @@ func (e *arrivalRowsEngine) Execute(ctx context.Context, q string) (any, error) 
 // primary staff by rule or a domain join places them. Anything else waits, and
 // a check that cannot be read is an error, never a "no" and never a "yes".
 func TestAnArrivalIsPlacedByAPrimaryStaffRoleOrADomainJoin(t *testing.T) {
+	rolesDecide(t)
 	joining := func() *arrivalRowsEngine {
 		return &arrivalRowsEngine{
 			joinDomains: map[string]string{"client.test": "client"},
@@ -208,6 +209,7 @@ func (e *membershipWritesEngine) Execute(_ context.Context, q string) (any, erro
 // invitation that names no account role is placed exactly as before, even
 // when it carries an account as its label.
 func TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine(t *testing.T) {
+	rolesDecide(t)
 	for _, tc := range []struct {
 		name string
 		row  identity.InvitationRow
@@ -246,6 +248,7 @@ func TestTheGroupsPlacerLeavesTheAccountsOwnGroupToTheEngine(t *testing.T) {
 // domain, use the link themselves, and be placed in that company's account. A letter that
 // was followed does show it.
 func TestTheHolderOfALinkIsPlacedNowhereByTheAddress(t *testing.T) {
+	rolesDecide(t)
 	for name, place := range map[string]struct {
 		by     func(*groupPlacer) func(context.Context, string, *identity.InvitationRow)
 		placed []string

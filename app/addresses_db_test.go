@@ -99,6 +99,7 @@ func (n *ruleNode) somebodyWith(t *testing.T, id, address string) *rulePerson {
 // the first to let them in. Each of them signs in with a letter where nobody may register, and
 // with the directory, which writes the address with its capitals.
 func TestAnAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	server, door := n.signInRoutes(t)
 	server.Cfg.RegistrationMode = identity.RegistrationModeInviteOnly
@@ -150,6 +151,7 @@ func TestAnAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
 // not while they are suspended either. An administrator's link signs in whoever neither of them
 // finds.
 func TestSomebodyWithCapitalsInTheirAddressIsFoundWithThem(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	server, door := n.signInRoutes(t)
 	letters := n.mailsLetters(server)
@@ -203,6 +205,7 @@ func TestSomebodyWithCapitalsInTheirAddressIsFoundWithThem(t *testing.T) {
 // nobody has is free, as is one whose person was deleted, and whoever adds the same person twice
 // is told so the second time.
 func TestNobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	server, door := n.signInRoutes(t)
 	letters := n.mailsLetters(server)
@@ -281,6 +284,7 @@ func TestNobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
 // letter signs in whoever has it, so text that is no address is refused, and so are two of them.
 // Blanks around it are no part of it.
 func TestWhoeverIsAddedByHandHasOneAddressOrNone(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for i, one := range []struct {
 		written, kept string

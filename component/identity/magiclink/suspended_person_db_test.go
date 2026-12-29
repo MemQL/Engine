@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	"github.com/MemQL/Engine/component/identity/recoverykey"
@@ -16,6 +17,7 @@ import (
 // A LINK MAILED TO AN ADDRESS THAT SOMEBODY HAS IN OTHER LETTERS MAKES NOBODY NEW, an invitation
 // or not. Nothing is written but the entry in the audit trail, which names whose the address is.
 func TestALinkToSomebodysAddressInOtherLettersMakesNobodyNew(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	person, audit := "r4-in-use-"+c.stamp, &mlCapturingAudit{}
 	address, theirs := person+"@example.test", strings.ToUpper(person)+"@example.test"
@@ -46,6 +48,7 @@ func TestALinkToSomebodysAddressInOtherLettersMakesNobodyNew(t *testing.T) {
 // entry in the audit trail, and the same link signs the same person in, as who they were, once
 // the suspension is lifted.
 func TestALinkOfASuspendedPersonWaitsForTheSuspensionToBeLifted(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	person, audit := "r4-suspended-"+c.stamp, &mlCapturingAudit{}
 	address := person + "@example.test"

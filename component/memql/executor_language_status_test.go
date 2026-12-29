@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/deprecation"
 	languageParser "github.com/MemQL/Engine/component/language/parser"
@@ -196,6 +197,7 @@ func languageStatusOverlayEngine(t *testing.T, tree fstest.MapFS) (*MemQLEngine,
 // promise made about it, and the table's forms each carrying the place this
 // node's own load found them.
 func TestLanguageStatusAnswersTheLineTheFormsAndWhereTheLoadedTreeUsesThem(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	installSeededCatalog(t)
 	eng, initErr := languageStatusOverlayEngine(t, fstest.MapFS{
 		"memql.toml":     {Data: []byte("memql = \"1.0\"\nedition = \"2026\"\n")},
@@ -299,6 +301,7 @@ func TestLanguageStatusAnswersTheLineTheFormsAndWhereTheLoadedTreeUsesThem(t *te
 // can gate it, and the builtin must refuse every caller the seeds do not grant
 // it.
 func TestLanguageStatusRequiresReadOnTheLanguageSection(t *testing.T) {
+	authtest.RolesDecide(t)
 	installSeededCatalog(t)
 	e := treeBuiltinEngine(t)
 

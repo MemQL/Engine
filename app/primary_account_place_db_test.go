@@ -80,6 +80,7 @@ func (n *ruleNode) rolesGiven(t *testing.T, user string) []string {
 // them and by nobody else, whether they are suspended or not. The log has every role
 // that was changed, there and on the people page, and nothing of what was refused.
 func TestAPlaceInThePrimaryAccountIsChangedByWhomeverTheRoleIsBelow(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	waitForStartupRow(t, context.Background(), n.db, "v1:identity:group", groups.AccountGroupID(primaryAccount))
 	own, team := groups.AccountGroupID(primaryAccount), "a-team-of-the-instance"
@@ -159,6 +160,7 @@ func TestAPlaceInThePrimaryAccountIsChangedByWhomeverTheRoleIsBelow(t *testing.T
 // nothing on and make no person: they are told to sign in as themselves. They read who
 // is in the account where the terminal's role does, and change their own name.
 func TestWhoeverComesWithABadgeChangesNothingAboutWhoMayDoWhat(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	waitForStartupRow(t, context.Background(), n.db, "v1:identity:group", groups.AccountGroupID(primaryAccount))
 	member := memqlengine.BareShortId(n.person(t, "writer"))
@@ -220,6 +222,7 @@ func TestWhoeverComesWithABadgeChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 // people page. The account lists them as that. What they ask about its people is
 // refused, and carried out for an administrator.
 func TestWhatSomebodyIsInThePrimaryAccountIsTheRoleOnTheirRow(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	waitForStartupRow(t, context.Background(), n.db, "v1:identity:group", groups.AccountGroupID(primaryAccount))
 	team := "a-team-of-the-instance"
@@ -274,6 +277,7 @@ func TestWhatSomebodyIsInThePrimaryAccountIsTheRoleOnTheirRow(t *testing.T) {
 // they are in no account, read nothing of it and wait to be placed. Once its owner
 // places them they are in it.
 func TestWhoeverLosesARoleIsInTheOrganizationWhatItMadeThem(t *testing.T) {
+	rolesDecide(t)
 	n, ctx := startRuleNode(t), context.Background()
 	own := groups.AccountGroupID(primaryAccount)
 	waitForStartupRow(t, ctx, n.db, "v1:identity:group", own)

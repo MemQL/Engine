@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -619,6 +620,7 @@ func (p *people) PersonAccounts(_ context.Context, userID string) ([]memqlengine
 // AT ALL. A person who left it leaves the assistant nothing: no other account
 // of theirs is tried.
 func TestAnAssistantsCallRunsOnlyWhileItsPersonIsInItsAccount(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	// The engine has no database, so a call that reaches it fails Internal.
 	engine := newRealDSLEngine(t)
 	assistant := auth.AssistantCaller{UserID: accountStreamUser, SessionID: "sess-1", Label: "helper", Account: "v1:accounts:account:a2"}
@@ -666,6 +668,7 @@ func TestAnAssistantsCallRunsOnlyWhileItsPersonIsInItsAccount(t *testing.T) {
 // do. Nor is one that cannot be read, which nobody can say it of, nor any while
 // there is no engine to say it.
 func TestAnAssistantsCallThatWritesByItselfIsNotRun(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	engine := newRealDSLEngine(t)
 	const (
 		// On the log line of a call that reached the engine, which has no

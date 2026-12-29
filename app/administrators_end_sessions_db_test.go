@@ -14,6 +14,7 @@ import (
 // route, with the operation beside the list of a person's sessions. The session
 // row itself is identity's to write, whoever asks.
 func TestAdministratorsEndTheSessionsOfPeopleTheyOutrank(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	// How a session ended, "" while it stands.
 	ended := func(sid string) string {

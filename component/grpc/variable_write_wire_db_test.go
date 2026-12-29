@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -134,6 +135,7 @@ func (h *wireConfigHarness) outcome(cs *captureStream, requestId string) (nodes 
 }
 
 func TestVariableRowsOverTheStreamAreWrittenByTheClusterOwner(t *testing.T) {
+	authtest.RolesDecide(t)
 	h := newWireConfigHarness(t)
 	// Every value rides through the parser's own quoter, never %q
 	// (the parser's quote_test.go).

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/stretchr/testify/require"
@@ -53,6 +54,7 @@ func TestOnlyAPureClusterOwnerTierKindIsAnOperatorRecord(t *testing.T) {
 }
 
 func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountViewer}}
 	const offer, bin = catalogOffer, catalogBin
@@ -111,6 +113,7 @@ func TestTheOwnerRoleIsTheStoredRole(t *testing.T) {
 // record as anywhere: the boundary and the hold cut it for them as for that role. Their
 // stored role is not even asked for to say so.
 func TestABadgeDoesNotActInTheOwnerRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
 	for _, terminal := range []auth.Role{auth.RoleDeveloper, auth.RoleAdmin, auth.RoleWriter} {
@@ -147,6 +150,7 @@ func TestABadgeDoesNotActInTheOwnerRole(t *testing.T) {
 // holds: a failed read gives the marked account alone,
 // TestAFailedRoleReadOpensNothing.)
 func TestAFailedOwnerRoleReadInTheOwnSessionNarrowsNothing(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	in := map[string]map[string]auth.AccountRole{"u": {"acme": auth.AccountDeveloper}}
 	own := boundaryTestSession(t, "u", auth.RoleOwner, in)

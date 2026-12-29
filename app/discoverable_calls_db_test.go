@@ -243,6 +243,7 @@ var refusedForARow = regexp.MustCompile(`declares the owned tier|no such (user|s
 // node's own registry, so one declared tomorrow is called without anybody adding
 // it here.
 func TestWhatAsksNoAccountIsToldAsItRuns(t *testing.T) {
+	rolesDecide(t)
 	declareCatalogue(t)
 	r := newRecordRules(t)
 	engine := r.app.engine
@@ -317,6 +318,7 @@ func TestWhatAsksNoAccountIsToldAsItRuns(t *testing.T) {
 // they are in is told of the query and not of the mutation, and that is how
 // their calls go. The cluster's owner has every right there, whosever it is.
 func TestAWriteOverAnAccountsKindAsksTheAccount(t *testing.T) {
+	rolesDecide(t)
 	declareCatalogue(t)
 	n := startRuleNode(t)
 	engine := n.app.engine
@@ -346,6 +348,7 @@ func TestAWriteOverAnAccountsKindAsksTheAccount(t *testing.T) {
 // right that a developer has in the instance's account. In a client's account
 // where they only look on they do not have it.
 func TestAnAccountsToolIsToldOfWhereTheAccountGivesTheRight(t *testing.T) {
+	rolesDecide(t)
 	declareCatalogue(t)
 	n := startRuleNode(t)
 	require.NoError(t, n.app.engine.RegisterIntegration(catalogue{n.app.engine}))

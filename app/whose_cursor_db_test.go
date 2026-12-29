@@ -100,6 +100,7 @@ logic lastVisitors {
 }
 
 func TestALogicReadsItsPageFromTheFrontWhateverCursorComesWithTheCall(t *testing.T) {
+	rolesDecide(t)
 	memqldsl.RegisterTree(reception, receptionFiles)
 	t.Cleanup(func() { memqldsl.UnregisterTree(reception) })
 	n := startRuleNode(t)
@@ -129,6 +130,7 @@ func TestALogicReadsItsPageFromTheFrontWhateverCursorComesWithTheCall(t *testing
 // A group stands as high as the highest of its people. So an administrator denies nothing
 // to one that a developer is in, and it is found that they are.
 func TestACallOverHTTPFindsEverybodyInAGroupWhateverCursorItBrings(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	asks := func(p *rulePerson, name string, args map[string]any) map[string]any {
 		t.Helper()

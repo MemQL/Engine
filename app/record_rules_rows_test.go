@@ -108,9 +108,11 @@ type recordRules struct {
 
 func newRecordRules(t *testing.T) *recordRules { return newRecordRulesOf(t, ownedByOne) }
 
-// newRecordRulesOf is that for an instance with one owner, or with two.
+// newRecordRulesOf is that for an instance with one owner, or with two. The rules of a kind
+// tell people apart by their roles, which decide where places do not.
 func newRecordRulesOf(t *testing.T, apart bool) *recordRules {
 	t.Helper()
+	rolesDecide(t)
 	if apart {
 		takesOrders(t)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/core/publicerror"
 )
@@ -107,6 +108,7 @@ func TestNodeMaintenance_OwnerTriggersDrain(t *testing.T) {
 // TestNodeMaintenance_AdminTriggersDrain: admin is also allowed (the gate
 // is owner OR admin).
 func TestNodeMaintenance_AdminTriggersDrain(t *testing.T) {
+	authtest.RolesDecide(t)
 	h := &fakeMaintenanceHandler{nodeID: "identity-1", state: "draining"}
 	s, cs := newMaintenanceSession(t, auth.RoleAdmin, h)
 
@@ -148,6 +150,7 @@ func TestNodeMaintenance_NonAdminRejected(t *testing.T) {
 // service until it is started again. So the role is read once more, and a
 // row that cannot be read drains nothing.
 func TestNodeMaintenance_AsksForTheRoleOfTheMoment(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, tc := range []struct {
 		name  string
 		now   any // what the person's row says by then: a role, nobody, or an error

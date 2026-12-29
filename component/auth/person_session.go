@@ -28,6 +28,10 @@ const (
 	OperatorClaimKey = "identity.operator"
 )
 
+// LocalDevClaimKey is the claim that the no-auth troubleshooting shim stamps. No token has
+// it: the identity service never signs it.
+const LocalDevClaimKey = forwardedClaimLocalDev
+
 // isLocalDevShim reports whether id and claims are the no-auth troubleshooting
 // shim's: its subject, or the claim a forwarded hop carries for it
 // (ForwardedClaimsWithLocalDev). One recognition for both readers,

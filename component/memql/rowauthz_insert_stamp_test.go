@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/component/provenance"
@@ -196,6 +197,7 @@ func TestTheStampLeavesTheOtherTiersAlone(t *testing.T) {
 // write the owner they supply; everybody else is stamped, and so is a
 // cluster owner who comes with a badge (keepsWhoseItIs).
 func TestTheStampReusesTheWriteGuardEscapeSet(t *testing.T) {
+	authtest.RolesDecide(t)
 	withDeclaredTierConcepts(t)
 	decl := declFor(t, declaredOwnedConcept)
 	cases := []struct {

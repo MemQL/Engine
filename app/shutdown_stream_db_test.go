@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -29,6 +30,9 @@ func shutdownStreamFixture(t *testing.T) (*App, *bun.DB, memqlv1.MemqlService_St
 	t.Setenv("MEMQL_GRPC_TLS_CERT_FILE", "")
 	t.Setenv("MEMQL_GRPC_TLS_KEY_FILE", "")
 	engine, pool := testEngineAndDB(t)
+	standings := auth.InstalledStandingSource()
+	auth.SetStandingSource(engine)
+	t.Cleanup(func() { auth.SetStandingSource(standings) })
 	db, err := memorynodes.NewMemoryNodesDatabase(database.WithDSN(dbtest.DSN()))
 	require.NoError(t, err)
 	// TestMain migrated the isolated database. Attach this real pool without

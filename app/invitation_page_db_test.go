@@ -21,6 +21,7 @@ import (
 // it then is told what somebody is who made the link up. No code is in a row, a line of the
 // trail or a line of a node's log.
 func TestAnInvitedPersonComesIn(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))
 	serveInvitingDesk(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)

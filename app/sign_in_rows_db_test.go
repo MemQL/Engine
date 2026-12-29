@@ -42,6 +42,7 @@ import (
 //   - a person ends their own sessions, and an administrator those of somebody
 //     they outrank.
 func TestSignInSessionsAndCodesAreTheServersOwn(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

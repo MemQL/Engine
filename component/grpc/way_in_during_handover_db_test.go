@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -100,6 +101,7 @@ func (h *handedOver) becameOwner(t *testing.T, what, user, with string, res admi
 }
 
 func TestAHandoverComesBetweenTheQuestionAndTheStoringOfAWayIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, role := range []string{"organization", "instance"} {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
@@ -120,6 +122,7 @@ func TestAHandoverComesBetweenTheQuestionAndTheStoringOfAWayIn(t *testing.T) {
 // A recovery key is claimed once it is stored, and the one from before it is ended. A handover
 // that comes in between ends the new one, and leaves the person the one that they made.
 func TestAHandoverLeavesAnOwnRecoveryKeyThatIsBeingReplaced(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, role := range []string{"organization", "instance"} {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
@@ -138,6 +141,7 @@ func TestAHandoverLeavesAnOwnRecoveryKeyThatIsBeingReplaced(t *testing.T) {
 // Whoever may make one for an owner makes it at that moment too, and so does anybody for
 // somebody who takes nothing over. An Instance Owner who hands the instance on is none by then.
 func TestAHandoverKeepsNobodyFromAWayInWhoMayMakeIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, role := range []string{"organization", "instance"} {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
@@ -206,6 +210,7 @@ func (h *handedOver) waits(t *testing.T, one, two int) (waits bool) {
 const theLockOfAllAuthority = 1297173610 // component/memql, accountAuthorityLock
 
 func TestAWayInAndAHandoverAtTheSameMoment(t *testing.T) {
+	authtest.RolesDecide(t)
 	soon := func(t *testing.T, is func() bool, what string) {
 		t.Helper()
 		require.Eventually(t, is, 10*time.Second, 5*time.Millisecond, what)
@@ -269,6 +274,7 @@ func TestAWayInAndAHandoverAtTheSameMoment(t *testing.T) {
 // Who the owners are could not be read when a way in was about to be stored. That says nothing
 // about anybody, so none is stored, and whoever asked tries again.
 func TestAWayInIsNotStoredWhenNobodyCanSayWhoTheOwnersAre(t *testing.T) {
+	authtest.RolesDecide(t)
 	h := newHandedOver(t)
 	h.handOn(t, "organization", "a-owner", "a-lead")
 	for what := range storedAs {
@@ -306,6 +312,7 @@ func TestAWayInIsNotStoredWhenNobodyCanSayWhoTheOwnersAre(t *testing.T) {
 // Many of each at the same moment, and uses of what is there. They take locks of each other, and
 // nobody waits for good.
 func TestManyWaysInAndHandoversAtTheSameMomentAllEnd(t *testing.T) {
+	authtest.RolesDecide(t)
 	h := newHandedOver(t)
 	owns := map[string]string{"organization": "a-owner", "instance": "a-owner"}
 	for round := range 12 {

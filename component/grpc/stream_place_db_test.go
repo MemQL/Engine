@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -44,6 +45,7 @@ concept run {
 // seconds, and when they get it back, they come again. Meanwhile the stream stays open, and the
 // rows of the account that the session acts in go on coming.
 func TestAStreamBringsTheRowsOfTheAccountsItsPersonIsInNow(t *testing.T) {
+	authtest.RolesDecide(t)
 	kinds := concept.All()
 	memqldsl.RegisterTree("jobs", jobsTree)
 	t.Cleanup(func() { memqldsl.UnregisterTree("jobs"); concept.ReplaceAll(kinds) })

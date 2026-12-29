@@ -67,6 +67,7 @@ func (p *rulePerson) isCutOff(t *testing.T, about string) {
 // and over the same stream they ask for one more. They are told what happened, nothing is
 // stored, and the stream ends.
 func TestWhoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for what, statement := range map[string]func(string) string{
 		"a person": func(name string) string {

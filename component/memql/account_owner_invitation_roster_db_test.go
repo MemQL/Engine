@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -108,6 +109,7 @@ func TestTheRosterListsAnOwnerInvitationAsOne(t *testing.T) {
 // which every primary person may file under; a client account the inviter is
 // not in is the boundary's question, held by the test below.
 func TestAnOrdinaryInvitationStoresNoAccountRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, db, _ := sharedReadMergeEngine(t)
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	inviter := "c3-inviter-" + suffix

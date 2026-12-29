@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/provenance"
@@ -26,6 +27,7 @@ import (
 // exercises the handler path and the refusal in every environment; this test
 // is what proves the ADMITTED half actually writes.
 func TestExecuteQueryGate_AgainstLiveDatabase(t *testing.T) {
+	authtest.RolesDecide(t)
 	db := openWireTestDB(t)
 	ctx := provenance.ContextWithProvenance(context.Background(), provenance.Direct("test:#3179"))
 

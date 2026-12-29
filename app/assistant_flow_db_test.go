@@ -9,7 +9,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/sdk/go/client"
 )
@@ -55,7 +54,7 @@ func TestAnAssistantConnectsCallsAndIsEnded(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(owner.Close)
 	passkey, handle := bringIn(t, ctx, owner, instance.signInHTTP, client.CreateUserArgs{
-		UserId: personID, DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "developer",
+		UserId: personID, DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "viewer",
 	})
 	own := passkeySignIn(t, ctx, instance.signInHTTP, passkey, handle, "own").AccessToken
 	grace := &person{handle: handle, passkeys: map[string]*nodesPasskey{nodesIdentityOrigin: passkey}, outside: outside{
@@ -101,12 +100,10 @@ func TestAnAssistantConnectsCallsAndIsEnded(t *testing.T) {
 	atOurs.requireShutOut(t, theirDoor, atTheirs.pointer)
 	atTheirs.requireShutOut(t, helperDoor, atOurs.pointer)
 
-	// The owner changes the person's role, on the API node. The token was given for
-	// the role before and opens the door no more; the sign-in node gives one for
-	// the new role.
-	administer(t, ctx, owner, &memqlv1.IdentityAdminMsg{RequestId: "role", Request: &memqlv1.IdentityAdminMsg_SetUserRole{
-		SetUserRole: &memqlv1.SetUserRoleRequest{UserId: personID, Role: "admin"},
-	}})
+	// The person becomes a manager, on the API node. The token was given for
+	// their place before and opens the door no more; the sign-in node gives one for
+	// the new one.
+	isAManager(t, instance.api, personID)
 	for _, h := range []*helper{atOurs, atTheirs} {
 		h.requireShutOut(t, h.door, h.pointer)
 		h.gets(t, h.refreshing())
@@ -117,7 +114,7 @@ func TestAnAssistantConnectsCallsAndIsEnded(t *testing.T) {
 	// 10. The person sees both connections, by the sessions that the doors were told
 	// of, and ends the first.
 	shown := grace.connections(t, nodesIdentityOrigin)
-	require.Len(t, shown.Connections, 2, "a refresh makes no connection, and neither does a change of role")
+	require.Len(t, shown.Connections, 2, "a refresh makes no connection, and neither does another place")
 	for i, want := range []saysNoticeboard{second, first} { // the latest connected first
 		got := shown.Connections[i]
 		require.Equal(t, []string{want.Who.SessionID, "Helper", want.Who.AccountName}, []string{got.ID, got.Assistant, got.Account})

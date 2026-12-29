@@ -105,6 +105,7 @@ func writesRoles(t *testing.T, node *memql.MemQLEngine, leftOut ...string) {
 }
 
 func TestTheRolesAStartedNodeAnswersBy(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	auth.SetCapabilityCatalog(nil) // as in a process that has just begun
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -244,6 +245,7 @@ func TestTheRolesAStartedNodeAnswersBy(t *testing.T) {
 // be written the node writes them, without another start and without anybody telling
 // it, and answers by the rows.
 func TestANodeWritesWhatItCouldNotAtItsStart(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	auth.SetCapabilityCatalog(nil) // as in a process that has just begun
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)

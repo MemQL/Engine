@@ -12,6 +12,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 )
 
@@ -55,6 +56,7 @@ func awaitAuthorityLockWaiters(t *testing.T, side *bun.DB, want int) {
 // a token's request reaches a preview, also reads their stored role
 // (storedUserRole), because its role is not shown to be the person's own.
 func TestAMoveUnderTheAuthorityLockAsksOnItsOwnTransaction(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, db := recordingEngine(t)
 	for _, c := range []struct {
 		name    string

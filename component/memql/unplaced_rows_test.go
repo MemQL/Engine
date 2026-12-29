@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqldsl "github.com/MemQL/Engine/dsl"
@@ -216,6 +217,7 @@ func TestTheRuleCoversEngineManagedKindsTheClusterDoesNotProvide(t *testing.T) {
 }
 
 func TestWhoTheRuleBinds(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := unplacedTestEngine(t, &unplacedRowState{primaryOwner: "po"})
 	background := context.Background()
 
@@ -264,6 +266,7 @@ func TestWhoTheRuleBinds(t *testing.T) {
 }
 
 func TestTheRowHalfAnswersTheStatedVerdicts(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	e := unplacedTestEngine(t, &unplacedRowState{
@@ -583,6 +586,7 @@ func TestTheLoweredRuleHasTheStatedShape(t *testing.T) {
 }
 
 func TestTheCacheTermNamesWhatTheRuleCutsBy(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	vt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	state := &unplacedRowState{

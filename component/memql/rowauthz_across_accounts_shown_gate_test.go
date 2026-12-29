@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -151,6 +152,7 @@ var (
 // closed to them. An owner of the instance writes where the concept or the message says it.
 // Nobody else reads, changes or stores more than under the rule that was declared.
 func TestWhatIsShownInPlaceOfARankOpensRowsToThoseWhomItNames(t *testing.T) {
+	authtest.RolesDecide(t)
 	type shown struct{ rule, name, told, theyDo, from string }
 	var cases []shown
 	was, forPeople, forARole := "", "", ""
@@ -215,6 +217,7 @@ func TestWhatIsShownInPlaceOfARankOpensRowsToThoseWhomItNames(t *testing.T) {
 // to its owner, and to the people of its account where it is for them too. They change it where
 // the message says so.
 func TestWhatIsShownForAQueryOpensRowsToThoseWhomItNames(t *testing.T) {
+	authtest.RolesDecide(t)
 	registerPack(t, accountDeskDomain, everyDeskQuery())
 	type shown struct{ rule, theyDo string }
 	forPeople, forItsOwner := map[string]shown{}, map[string]shown{}

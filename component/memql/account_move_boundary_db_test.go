@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -26,6 +27,7 @@ import (
 // (boundaryTestRequest) and, for a person outside their own session, what
 // their stored role is (withStoredRole).
 func TestOnlyAnAccountsOwnerOrDevelopersHandleItInBulk(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := &MemQLEngine{}
 	places := map[string]map[string]auth.AccountRole{
 		"staff-dev":     {"acme": auth.AccountDeveloper, "beta": auth.AccountViewer},
@@ -243,6 +245,7 @@ func (c bulkMoveCast) item(t *testing.T, db *bun.DB, name, account string) strin
 // included, and a row of an account they may not handle reads as a row that
 // does not exist.
 func TestAMoveIsRefusedWhereTheCallerMayNotHandleTheAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, db := recordingEngine(t)
 	c := newBulkMoveCast(t, e)
 	inSelf := c.item(t, db, "self", "self")
@@ -382,6 +385,7 @@ func awaitMove(t *testing.T, done <-chan moveOutcome) moveOutcome {
 // memo of its own, so neither the answer its first ask memoised nor a removal
 // that committed while it waited is lost.
 func TestAMoveSeesARemovalMadeWhileItWaited(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, db := recordingEngine(t)
 
 	t.Run("into the account the move is refused whole", func(t *testing.T) {

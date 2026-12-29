@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -150,6 +151,7 @@ func TestACallerWithNoGrantIsRefusedTheEnginesBuiltinWhenAnotherNamespaceSharesI
 }
 
 func TestACallerHoldingTheGrantStillReachesTheEnginesOwnBuiltin(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	gateCatalog(t)
 	e, reached := gateEngineWithPeer(t, false)
 	owner := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "v1:identity:user:caller", Role: auth.RoleOwner})
@@ -171,6 +173,7 @@ func TestACallerHoldingTheGrantStillReachesTheEnginesOwnBuiltin(t *testing.T) {
 // namespace's builtin, which declares no requirement, answers its own callers.
 // Only the bare name is refused, since it then names more than one construct.
 func TestEachConstructOfASharedNameIsReachedByItsQualifiedName(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	gateCatalog(t)
 	e, reached := gateEngineWithPeer(t, true)
 	owner := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "v1:identity:user:caller", Role: auth.RoleOwner})
@@ -202,6 +205,7 @@ func TestEachConstructOfASharedNameIsReachedByItsQualifiedName(t *testing.T) {
 // TestTheBuiltinSeamRefusesWhatItCannotResolveToOneConstruct is the execution
 // seam alone, the one every builtin execution crosses whatever parsed it.
 func TestTheBuiltinSeamRefusesWhatItCannotResolveToOneConstruct(t *testing.T) {
+	authtest.RolesDecide(t)
 	gateCatalog(t)
 	e, reached := gateEngineWithPeer(t, true)
 	owner := auth.ContextWithAccess(context.Background(), &auth.AccessContext{UserId: "v1:identity:user:caller", Role: auth.RoleOwner})

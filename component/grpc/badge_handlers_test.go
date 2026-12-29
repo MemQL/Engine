@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -58,6 +59,7 @@ func (e peopleEngine) Execute(ctx context.Context, q string) (*memqlengine.Execu
 // it had to read first, or the row itself. The code is all a client gets beside
 // the reference.
 func TestABadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
+	authtest.RolesDecide(t)
 	type reply interface {
 		GetSuccess() bool
 		GetErrorCode() string

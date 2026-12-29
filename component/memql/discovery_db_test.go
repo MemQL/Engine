@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,6 +112,7 @@ func TestDiscoveryTellsNothingToARoleOfOneAccount(t *testing.T) {
 // brings over a kind of another tree reads it like a query that states nothing, so
 // the account its caller is in has a say in it.
 func TestDiscoveryAsksTheAccountAboutAQueryOfAnotherTree(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountFolders(t, map[string]map[string]string{"annex": {"queries.memql": `use identity.concepts.{ invitation }
 
 /// Every open invitation.

@@ -31,6 +31,7 @@ import (
 // right after it. That is no part of the handover: when it fails, the role is theirs all the
 // same.
 func TestAHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()

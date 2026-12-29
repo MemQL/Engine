@@ -6,11 +6,13 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
 func TestAccountCreationDefaultsPersistAcrossReplicas(t *testing.T) {
+	authtest.RolesDecide(t)
 	engine, db, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("domain-defaults")
 	ownerID, account := "owner-"+suffix, "account-"+suffix

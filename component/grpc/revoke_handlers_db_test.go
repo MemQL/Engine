@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -438,6 +439,7 @@ func tabOpenOrClosed(ctx context.Context, closed bool) context.Context {
 // before the change nor after it (revokeUserSession is for that). The stream ends when it is
 // done, so that the client goes on with a token of the new role where the session still stands.
 func TestAChangeOfRoleKeepsNobodySignedIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	f := newRevokeFixture(t)
 	for _, tc := range []struct {
 		name        string

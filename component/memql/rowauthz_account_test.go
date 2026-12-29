@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/uptrace/bun"
@@ -96,6 +97,7 @@ func rowPayload(t *testing.T, fields map[string]any) []byte {
 // The row gate
 
 func TestAccountGrantAdmitsAMemberOfTheRowsAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	decl := accountFixture(t, declaredAccountConcept, "accountId")
 	ctx := accountCtx(t, "u-member", accountScopeWith("v1:accounts:account:acme"))
 
@@ -114,6 +116,7 @@ func TestAccountGrantAdmitsAMemberOfTheRowsAccount(t *testing.T) {
 }
 
 func TestAccountGrantAdmitsBothIdSpellings(t *testing.T) {
+	authtest.RolesDecide(t)
 	accountFixture(t, declaredAccountConcept, "accountId")
 	// The scope was resolved from a BARE id; the row stores the canonical
 	// one, because an account field is an outgoing @relationship and is
@@ -126,6 +129,7 @@ func TestAccountGrantAdmitsBothIdSpellings(t *testing.T) {
 }
 
 func TestAccountGrantHandlesAListField(t *testing.T) {
+	authtest.RolesDecide(t)
 	accountFixture(t, declaredAccountListConcept, "accountIds")
 	ctx := accountCtx(t, "u-member", accountScopeWith("v1:accounts:account:acme"))
 
@@ -146,6 +150,7 @@ func TestAccountGrantHandlesAListField(t *testing.T) {
 }
 
 func TestAccountGrantAdmitsWritesOnTheSameTerms(t *testing.T) {
+	authtest.RolesDecide(t)
 	// A member may WRITE a tied row whatever the owner's rank,
 	// if their role holds the verb. The verb is decided upstream, so what
 	// this asserts is that the row gate does not narrow writes the way the
@@ -174,6 +179,7 @@ func TestAccountGrantMemberOfNothingIsAdmittedNothing(t *testing.T) {
 }
 
 func TestAccountGrantStaffReadEveryTiedRowAndNoUntiedOne(t *testing.T) {
+	authtest.RolesDecide(t)
 	accountFixture(t, declaredAccountConcept, "accountId")
 	staff := accountCtx(t, "u-dev", &accountScope{accounts: map[string]struct{}{}, everyAccount: true})
 
@@ -245,6 +251,7 @@ func TestAccountScopeIsAbsentWhenNotDeclared(t *testing.T) {
 }
 
 func TestAccountScopeLowersToTheThreeCases(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := &MemQLEngine{}
 	node := &AccountScopeExpression{Field: "accountId"}
 
@@ -284,6 +291,7 @@ func TestAccountScopeLowersToTheThreeCases(t *testing.T) {
 // (TestAPageFullOfHigherRankedRowsDoesNotReadAsExhaustion is the end-to-end
 // case; this one needs no database, so `make test` sees it too).
 func TestAnAccountsReadCarriesTheTierForOperatorsOnly(t *testing.T) {
+	authtest.RolesDecide(t)
 	if _, err := LoadUnifiedConcepts(nil); err != nil {
 		t.Fatalf("LoadUnifiedConcepts: %v", err)
 	}
@@ -344,6 +352,7 @@ func TestAnAccountsReadCarriesTheTierForOperatorsOnly(t *testing.T) {
 // one client's organization never qualifies, whatever rank its author gave it:
 // a client moderator ranked 350 must not see every other client's account.
 func TestAScopedRoleIsNeverAccountsStaffWhateverItsRank(t *testing.T) {
+	authtest.RolesDecide(t)
 	cat := staffCatalog{}
 	auth.SetCapabilityCatalog(cat)
 	t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
@@ -398,6 +407,7 @@ func holdsOperatorArmBesideTier(expr ExpressionNode) bool {
 }
 
 func TestAccountScopeSqlAndPostFilterAgree(t *testing.T) {
+	authtest.RolesDecide(t)
 	// They must, and the failure if they do not is quiet: a paginated read
 	// whose SQL admitted a row and whose post-filter dropped it looks
 	// exactly like exhaustion.

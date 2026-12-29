@@ -8,6 +8,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
@@ -36,6 +38,7 @@ concept entry {
 `
 
 func TestCountReportsBoundedAndExhaustedSources(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	before := memorynodes.All()
 	memqldsl.RegisterTree(countBoundDomain, withLanguageLine(fstest.MapFS{
 		"concepts.memql": {Data: []byte(countBoundConcepts)},

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -104,7 +105,8 @@ func TestTheMeshReportIsWrittenKeptAndRead(t *testing.T) {
 	require.Equal(t, float64(1204), latestMesh(t, ctx, db, rowID)["heard"], "a write that carries no report blanked the node's own")
 
 	// 3. THE READ AN ADMINISTRATOR MAKES RETURNS IT.
-	admin := auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: "v1:identity:user:mesh-report-admin", Role: auth.RoleAdmin})
+	authtest.EverybodyIs(t, auth.PlaceManager)
+	admin := auth.ContextWithAccess(ctx, &auth.AccessContext{UserId: "v1:identity:user:mesh-report-admin", Role: auth.RoleManager})
 	result, err := engine.Execute(admin, "query clusterNodes()")
 	require.NoError(t, err)
 	require.NotNil(t, result.Bundle)

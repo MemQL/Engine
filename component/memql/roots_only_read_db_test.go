@@ -12,6 +12,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/core/id"
@@ -115,6 +116,7 @@ query item rootsProbeItemById {
 // and throws the rest away, and it is what would keep a point read from being a point
 // read.
 func TestARootsOnlyReadSkipsTheRelationships(t *testing.T) {
+	authtest.RolesDecide(t)
 	before := memorynodes.All()
 	memqldsl.RegisterTree(rootsOnlyDomain, withLanguageLine(fstest.MapFS{
 		"concepts.memql": {Data: []byte(rootsOnlyConcepts)},

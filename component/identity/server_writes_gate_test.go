@@ -41,6 +41,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -74,7 +75,8 @@ func TestTheIdentityServiceSendsAsTheServer(t *testing.T) {
 	declared := shippedConstructs(t)
 	source := readSource(t)
 	engine := &statementEngine{}
-	for state := range 1 << 6 {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
+	for state := range 1 << 7 {
 		has := func(bit int) bool { return state&(1<<bit) != 0 }
 		with := values{ctx: signedInOwner(rowsPerson), engine: engine, yes: has(0)}
 		if has(1) {
@@ -85,6 +87,7 @@ func TestTheIdentityServiceSendsAsTheServer(t *testing.T) {
 		engine.refusesSecondWrite = has(4)
 		engine.empty = has(5)
 		with.taken = has(5)
+		undo := auth.SetPlacesDecide(has(6)) // some of it is sent on one of the two ways alone
 		for _, sender := range whatSends() {
 			v := reflect.ValueOf(sender)
 			with.fill(v.Elem())
@@ -93,6 +96,7 @@ func TestTheIdentityServiceSendsAsTheServer(t *testing.T) {
 				with.call(v.Method(i), source.parameters[v.Elem().Type().String()+"."+v.Type().Method(i).Name])
 			}
 		}
+		undo()
 	}
 
 	sent := map[written]bool{}

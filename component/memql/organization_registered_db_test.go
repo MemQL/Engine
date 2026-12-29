@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -253,6 +254,7 @@ func TestARightInAnAccountThatCouldNotBeReadOpensNothingThere(t *testing.T) {
 // two rows, and the same account and owner fields on their actor-filtered
 // point read as on their guarded change.
 func TestRegisteredRowsInTheInstancesOwnAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	mountFixtureDomain(t, "orgreads", fstest.MapFS{
 		"seeds.memql": {Data: []byte(`seed capability cap-owner-publish-registered-board {roleSlug: "owner" verb: "execute" resourceType: "app:first/publish" predefined: true}

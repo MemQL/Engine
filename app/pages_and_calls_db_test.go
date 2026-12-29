@@ -19,6 +19,7 @@ import (
 // first row, so a call decides the same with it and without, also where it stands in a
 // page beside other rows.
 func TestACallDecidesTheSameWhereverAPageGoesOn(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	group := func(name string) string {
 		return fmt.Sprint(replyOf(t, n.owner.overTheStream(t, rendered("builtin", "groupCreate", map[string]any{"name": name, "accountId": "self"})))["groupId"])

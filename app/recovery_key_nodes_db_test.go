@@ -115,6 +115,7 @@ func (i *twoOwners) news(t *testing.T, ctx context.Context, conn *client.Connect
 // THE RECOVERY KEY OF THE INSTANCE OWNER, on running nodes. What a key does is tried in
 // component/memql and component/identity/http: this is what comes together in the programs.
 func TestTheRecoveryKeyOfAnInstanceWithTwoOwners(t *testing.T) {
+	rolesDecide(t)
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()

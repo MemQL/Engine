@@ -79,6 +79,7 @@ func TestAnArchivedAccountLeavesNobodyAnything(t *testing.T) {
 	if ofItsOwn(t) {
 		return
 	}
+	rolesDecide(t)
 	const client, right = "client", "app:cluster/automations"
 	n := startRuleNode(t)
 	owner, member := n.someone(t, "viewer"), n.someone(t, "user")

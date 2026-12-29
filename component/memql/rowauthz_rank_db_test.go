@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -112,6 +113,7 @@ func accountsVisibleTo(t *testing.T, eng *MemQLEngine, userId string, role auth.
 // `<=` one give different answers, which a same-rank-only or a
 // strictly-below-only test would not distinguish.
 func TestRankVisibleReadsPerRankPairAgainstARealDatabase(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("rankpair")
 
@@ -196,6 +198,7 @@ func TestRankVisibleReadsPerRankPairAgainstARealDatabase(t *testing.T) {
 // check one account. A developer who got zero rows there would be told
 // "organization is not active or accessible" about an account they manage.
 func TestADeveloperReadsAndEditsAnOwnersAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("staff")
 
@@ -241,6 +244,7 @@ func TestADeveloperReadsAndEditsAnOwnersAccount(t *testing.T) {
 // plan says that ranks decide about its rows. It is read again all the same when
 // somebody's rank has changed.
 func TestAStatementIsReadAgainWhenAnOwnerRises(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("rankrise")
 	admin, colleague := "admin-"+suffix, "colleague-"+suffix
@@ -314,6 +318,7 @@ func TestACallerBelowTheConstructFloorIsRefusedNotEmptied(t *testing.T) {
 // this run's row on a reused database, so one page would measure how crowded
 // the database is rather than the trap.
 func TestAPageFullOfHigherRankedRowsDoesNotReadAsExhaustion(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("rankpage")
 

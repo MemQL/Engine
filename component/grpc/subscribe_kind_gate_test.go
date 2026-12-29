@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
@@ -104,6 +105,7 @@ func TestNonGraphSubscriptionKindsAreRefusedBelowAdmin(t *testing.T) {
 
 // Owner and admin keep them -- the cockpit is an operator console.
 func TestNonGraphSubscriptionKindsAreAllowedForOwnerAndAdmin(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, role := range []auth.Role{auth.RoleOwner, auth.RoleAdmin} {
 		t.Run(string(role), func(t *testing.T) {
 			s, rec := subscribeAs(t, role, memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_ALL)
@@ -156,6 +158,7 @@ func TestNonGraphSubscriptionIsRefusedForAnUnresolvedStream(t *testing.T) {
 // The first version of this gate did exactly that, and every test above
 // missed it because they all pre-populate s.access.
 func TestNonGraphSubscriptionResolvesTheIdentityRatherThanReadingIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	rec := newRecordingClientStream(
 		auth.ContextWithClaims(context.Background(), map[string]any{
 			"sub": "u1", "email": "owner@example.com", "role": "owner",
@@ -184,6 +187,7 @@ func TestNonGraphSubscriptionResolvesTheIdentityRatherThanReadingIt(t *testing.T
 // given another token, for the role its person has by then or for somebody else. What
 // it brings goes by the role the stream has now.
 func TestAnEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
+	authtest.RolesDecide(t)
 	issue, v := newRotateAuthFixture(t)
 	happened := []events.Event{
 		{Topic: "telemetry.channel.fill", Kind: events.KindTelemetry, Payload: map[string]any{"channel": "engine", "depth": 3}},

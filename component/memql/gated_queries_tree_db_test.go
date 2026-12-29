@@ -11,10 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
 func TestAQueryOfAnotherTreeReadsWhatItsCallerReadsAnyway(t *testing.T) {
+	authtest.RolesDecide(t)
 	before := concept.All()
 	t.Cleanup(func() { concept.ReplaceAll(before) })
 	desk := frontdeskBundle()

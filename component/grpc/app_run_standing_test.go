@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -122,6 +123,7 @@ func TestAnAppsRunIsLetInWhileItsPersonIsActive(t *testing.T) {
 
 // ITS STREAM ENDS WHEN THEY MAY NOT, or not as it does. Nothing is sent on it here.
 func TestAnAppsRunEndsWithWhatItsPersonMayDo(t *testing.T) {
+	authtest.RolesDecide(t)
 	running := &serviceRef{}
 	d := newDoorServer(t, func(srv *Server) {
 		srv.serviceRef = running
@@ -159,6 +161,7 @@ func TestAnAppsRunEndsWithWhatItsPersonMayDo(t *testing.T) {
 // WHAT IS ASKED ABOUT IT, and what is said of each answer. A row that cannot be read says
 // nothing about anybody.
 func TestAnAppsRunActsWithTheRoleItsPersonHas(t *testing.T) {
+	authtest.RolesDecide(t)
 	f := newStreamStandingFixture(t)
 	for _, tc := range []struct {
 		name        string
@@ -225,6 +228,7 @@ func aPersonsRow(row any) *auth.IdentityResolver {
 // address on their row, and by their id where there is no address to read. A service account
 // has no person and goes by a name of its own.
 func TestWhatAnAppsRunStoresNamesItsPerson(t *testing.T) {
+	authtest.RolesDecide(t)
 	f := newStreamStandingFixture(t)
 	const address = "somebody@example.test"
 	bare := memqlengine.BareShortId(streamStandingUser)
@@ -262,6 +266,7 @@ func TestWhatAnAppsRunStoresNamesItsPerson(t *testing.T) {
 // stores, and does nothing more for it once its token has ended. It starts no work that goes
 // on without it.
 func TestAnAppsRunIsOneOnTheNodeThatCarriesItsCallOut(t *testing.T) {
+	authtest.RolesDecide(t)
 	f := newStreamStandingFixture(t)
 	sess, _ := f.onAppRun(t, f.appRunToken(t), aPersonsRow(map[string]any{"role": "owner", "primaryEmail": "somebody@example.test"}))
 	here, _ := sess.callerContext()

@@ -743,6 +743,7 @@ func (n *ruleNode) suspend(t *testing.T, them *rulePerson, suspended bool) {
 // nothing more to sign in with. Once they are let in again it signs them in, but for a
 // code, which is spent by then, and the invitation, which is for somebody new.
 func TestNoSecretSignsASuspendedPersonIn(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for i := range n.secrets(t, n.owner, "") {
 		them := n.someone(t, "writer")
@@ -771,6 +772,7 @@ func TestNoSecretSignsASuspendedPersonIn(t *testing.T) {
 // invites it. They come back as who they were, in the role that they had, when the owner
 // lets them in again. Once their account is deleted the address is somebody else's to have.
 func TestAnAddressStaysSomebodysWhileTheyAreSuspended(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	server, _ := n.signInRoutes(t)
 	them := n.someone(t, "writer")

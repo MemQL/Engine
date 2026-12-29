@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/pat"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -132,6 +133,7 @@ func (p *anyPAT) VerifyToken(context.Context, string) (*pat.Claims, error) {
 }
 
 func TestVerifyAssistantTakesNoOtherClass(t *testing.T) {
+	authtest.RolesDecide(t)
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)

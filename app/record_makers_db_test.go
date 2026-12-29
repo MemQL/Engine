@@ -25,6 +25,7 @@ import (
 // Asked of a node over both of its routes, and of what it sends to those who
 // listen.
 func TestWhoMadeARowForEverybodyIsToldToWhoeverReadsPeople(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	aRole := func(t *testing.T, slug string, rank int) {
 		t.Helper()

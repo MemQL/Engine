@@ -19,6 +19,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/automations"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
@@ -247,7 +248,8 @@ func TestAccountDeletionSweepGoesOnAfterAPersonItCannotDelete(t *testing.T) {
 			s.call(t, "updateUser", map[string]any{"userId": uid, "payload": map[string]any{"role": "owner"}})
 		}, "only active owner"},
 		{"owns a client account", func(t *testing.T, s *deletionSweep, uid, id string) {
-			// An administrator who added a client in the meantime.
+			// An administrator who added a client in the meantime, where roles decide.
+			authtest.RolesDecide(t)
 			s.call(t, "updateUser", map[string]any{"userId": uid, "payload": map[string]any{"role": "admin"}})
 			as := auth.ContextWithAccess(auth.ContextWithUserActor(context.Background(), id), &auth.AccessContext{UserId: id, Role: auth.RoleAdmin})
 			run := func(statement string) {

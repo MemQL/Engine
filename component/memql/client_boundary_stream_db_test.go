@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -586,6 +587,7 @@ func TestAStreamsAccountDirectoryIsReadAgainWithinTheWindow(t *testing.T) {
 // humanContentOperator then answers false with no read, in every context the
 // actor is carried in. True only means the full test must be asked.
 func TestBoundaryMayJudgeIsTheJudgedTestWithNoRead(t *testing.T) {
+	authtest.RolesDecide(t)
 	previous := auth.InstalledCapabilityCatalog()
 	auth.SetCapabilityCatalog(nil)
 	t.Cleanup(func() { auth.SetCapabilityCatalog(previous) })

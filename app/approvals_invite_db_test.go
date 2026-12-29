@@ -102,6 +102,7 @@ func (h *helper) asksInviter(t *testing.T, ask inviterIsAsked) inviterSays {
 // in no answer of the door, no row, no line of the trail and no line of a node's log. The
 // invitation is one like any other, and is called off through the assistant too.
 func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))
 	serveInvitingDesk(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)

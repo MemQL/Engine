@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -19,6 +20,7 @@ import (
 // address, and nothing from before that is left to sign in as them with. A later sign-in
 // by a letter ends nothing: what the owners made since is kept.
 func TestWhomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
+	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)
 	ctx := context.Background()
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }

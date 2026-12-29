@@ -13,6 +13,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/core/id"
 )
@@ -236,8 +237,9 @@ func TestAnAdministratorsListNamesTheAssistantAndNotItsAccount(t *testing.T) {
 	}
 	_, person := limitPeople()
 	connectHelper(t, store, db, person)
+	authtest.EverybodyIs(t, auth.PlaceManager)
 	administrator := auth.ContextWithClientOrigin(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
-		UserId: "v1:identity:user:" + id.NewShortId(), Role: auth.RoleAdmin}))
+		UserId: "v1:identity:user:" + id.NewShortId(), Role: auth.RoleManager}))
 
 	row := shaped(t, administrator, store, fmt.Sprintf(`query sessionsForSubjectAdmin(subject: %s)`, dslJSONString(person)))
 	if row["source"] != "assistant" || row["assistant"] != "helper" || row["clientId"] != helper.ClientId {
@@ -584,6 +586,7 @@ func TestAnAssistantSessionIsInEveryListSessionsAreEndedFrom(t *testing.T) {
 	}
 	_, person := limitPeople()
 	sid, _ := connectHelper(t, store, db, person)
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	administrator := auth.ContextWithAccess(context.Background(), &auth.AccessContext{
 		UserId: "v1:identity:user:" + id.NewShortId(), Role: auth.RoleOwner})
 

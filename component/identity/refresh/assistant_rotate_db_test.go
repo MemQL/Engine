@@ -39,7 +39,7 @@ func TestRotateNeverTurnsAnAssistantSessionIntoAPersons(t *testing.T) {
 		require.True(t, res.Assistant)
 		require.Equal(t, 600, res.ExpiresIn)
 		claims := n.says(res.AccessToken)
-		require.Equal(t, []string{"assistant", helperDoor, "helper", "a1", "Acme", session, "writer", "Ana"},
+		require.Equal(t, []string{"assistant", helperDoor, "helper", "a1", "Acme", session, "viewer", "Ana"},
 			[]string{claims.Class, claims.Door, claims.Assistant, claims.Account, claims.AccountName, claims.SessionId, claims.Role, claims.Name})
 		require.Equal(t, n.person, claims.Subject)
 	}

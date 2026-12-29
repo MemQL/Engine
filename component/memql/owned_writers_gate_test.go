@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -149,6 +150,7 @@ func TestWhichMutationsAreAskedForTheOwner(t *testing.T) {
 // with it as it did before, and says once which of its mutations let their caller
 // name the owner. That goes for one over the program's kind too.
 func TestAMountedMutationThatLeavesTheOwnerOpenIsToldAndTheNodeStarts(t *testing.T) {
+	authtest.RolesDecide(t)
 	const lending = "lending"
 	registerPack(t, lending, map[string]string{"concepts.memql": strings.ReplaceAll(memoConcepts(ownedMemo), "memo", "loan")})
 	var asked, want []string

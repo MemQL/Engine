@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/stretchr/testify/require"
@@ -55,6 +56,7 @@ func primaryOwnerDB(t *testing.T, rows ...memorynodes.MemoryNode) *bun.DB {
 }
 
 func TestBothWaysOfNamingThePrimaryOwnerAgree(t *testing.T) {
+	authtest.RolesDecide(t)
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	row := func(concept, id string, payload map[string]any) memorynodes.MemoryNode {
 		encoded, err := json.Marshal(payload)
@@ -316,6 +318,7 @@ func TestTheStateIsReadOnAnotherReplicaAtItsNextRefresh(t *testing.T) {
 }
 
 func TestARequestDecidesOnOneState(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, _ := unplacedReplicas(t)
 	ctx := context.Background()
 	db := e.database()

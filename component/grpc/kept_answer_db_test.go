@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/component/metrics"
@@ -50,6 +52,7 @@ query board pinnedOn {
 }
 
 func TestAKeptAnswerIsTheReadersOwnOnAStream(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	kinds := concept.All()
 	memqldsl.RegisterTree("pinboard", pinboardTree)
 	t.Cleanup(func() {

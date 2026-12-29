@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
@@ -52,6 +53,7 @@ func (clerkRole) Active(slug string) bool           { return slug == "clerk" }
 // then ends the call, which is whether they may read here at all. The same call on the same
 // stream goes by the grants as soon as they are read again, whatever they say then.
 func TestExecuteQueryGate_ARightThatCouldNotBeReadIsNotOneThatIsMissing(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	before := auth.InstalledCapabilityCatalog()
 	t.Cleanup(func() { auth.SetCapabilityCatalog(before) })
@@ -147,7 +149,7 @@ func (r *readableRow) resolver() *auth.IdentityResolver {
 		if r.role == "" {
 			return nil, notRead
 		}
-		return map[string]any{"role": r.role}, nil
+		return map[string]any{"role": r.role, "active": true}, nil
 	}), nil)
 }
 
@@ -163,6 +165,7 @@ func (s *streamSession) windowPasses() {
 // write. A later call on the same stream reads the row again, though not every one of them
 // does at once, and goes by the role on it from then on.
 func TestARoleThatCouldNotBeReadIsReadAgain(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, f := gateTestEngine(t), newStreamStandingFixture(t)
 	const refused = `role "reader" holds no create capability`
 	for role, says := range map[string]string{"writer": "", "WRITER": "", "reader": refused} {
@@ -209,6 +212,7 @@ func TestARoleThatCouldNotBeReadIsReadAgain(t *testing.T) {
 // what an event is judged by. A person whose row is read late is in their own session from
 // then on, as one whose row was read at once.
 func TestAStreamWhoseRowIsReadLateIsThePersonsOwnFromThenOn(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	row := &readableRow{}
 	s := accountStream(t, &fakeSessionAccounts{answers: map[string]auth.SessionAccount{"sess-1": {Account: "client", SetBy: auth.SessionAccountChosen}}}, ownClaims("sess-1"), nil)
 	s.service.engine, s.service.identityResolver = gateTestEngine(t), row.resolver()

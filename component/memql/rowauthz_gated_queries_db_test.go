@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -181,6 +182,7 @@ func gatedQueriesEngine(t *testing.T) *MemQLEngine {
 }
 
 func TestGatedQueriesReadWhatNobodyElseDoes(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := gatedQueriesEngine(t)
 	const guest, host = `"v1:identity:user:guest"`, `"v1:identity:user:host"`
 	everybody := []string{"visit-guest", "visit-host", "visit-nobody"}
@@ -300,6 +302,7 @@ func TestGatedQueriesReadWhatNobodyElseDoes(t *testing.T) {
 // The gate decides the rows the query selects. A row they lead to is held to
 // its own kind's rule, whoever may call the query.
 func TestAGatedQueryOpensNoRowItLeadsTo(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := gatedQueriesEngine(t)
 	seedPrincipal(t, e, "second-host", auth.RoleAdmin)
 	host := ownSessionContext(t, context.Background(), "host", auth.RoleAdmin)
@@ -339,6 +342,7 @@ func TestAGatedQueryOpensNoRowItLeadsTo(t *testing.T) {
 // A builtin hands back rows no query selected. They are held to their kind's
 // tier, and a call made while a gated query reads is a read of its own.
 func TestABuiltinIsNoGatedQuery(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := gatedQueriesEngine(t)
 	require.NoError(t, e.RegisterIntegration(deskScreen{}))
 	host := ownSessionContext(t, context.Background(), "host", auth.RoleAdmin)
@@ -419,6 +423,7 @@ func TestASubscriptionIsNoGatedQuery(t *testing.T) {
 // A write is no read: what a query's gate decides never reaches the write
 // guard, which asks the tier.
 func TestGatedQueriesSayNothingAboutAWrite(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountFixtureDomain(t, gatedQueriesDomain, fstest.MapFS{
 		"concepts.memql": {Data: []byte(gatedQueriesConcepts)},
 	})

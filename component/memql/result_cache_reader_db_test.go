@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // WHAT IS KEPT OF AN ANSWER IS THE READER'S OWN. An answer holds the rows of its kind
@@ -173,6 +174,7 @@ func everybodyIsAnsweredForThemselves(t *testing.T, e *MemQLEngine, readers []aR
 func asAsked(ctx context.Context) context.Context { return ctx }
 
 func TestAKeptAnswerIsTheReadersOwn(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	t.Setenv(envCacheSize, "100000") // room for every answer
 	e := boundaryCast(t)
@@ -208,6 +210,7 @@ func TestAKeptAnswerIsTheReadersOwn(t *testing.T) {
 
 // A row that leads to who somebody is, to their session and to their sign-in.
 func TestAKeptAnswerThatLeadsToAPersonIsTheReadersOwn(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	e := boundaryCast(t)
 	placeStaff(t, e, "other", "stranger", auth.AccountMember)
@@ -233,6 +236,7 @@ func TestAKeptAnswerThatLeadsToAPersonIsTheReadersOwn(t *testing.T) {
 // A right is given or taken while an answer is kept. The next answer goes by it, for a
 // row that the reader's own leads to as for their own.
 func TestAKeptAnswerFollowsWhatItsReaderMayRead(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	byApp, byAccount, byRank := ruleKind(`@rowAuthz(owner="ownerUserId")`), ruleKind(`@rowAuthz(owner="ownerUserId", account="accountId")`), ruleKind(`@rowAuthz(owner="ownerUserId", rankVisible)`)
 	RegisterOrganizationOwned(byApp, "app:first")
@@ -302,6 +306,7 @@ func TestAKeptAnswerFollowsWhatItsReaderMayRead(t *testing.T) {
 // What a kind leads to can change while its rows are read. An answer with a row of a kind
 // that it did not lead to when the read began answers nobody else.
 func TestAnAnswerWithARowItsKeyDoesNotSayIsNotKept(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	e := boundaryCast(t)
 	owned := leadingKind("owned") + ":of-member"
@@ -328,6 +333,7 @@ func TestAnAnswerWithARowItsKeyDoesNotSayIsNotKept(t *testing.T) {
 // A write to a kind drops the answers with a row of it. A row that does not say its kind
 // drops none, so an answer that holds one is not kept.
 func TestAnAnswerWhoseRowsDoNotSayTheirKindIsNotKept(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	e := boundaryCast(t)
 	member := userRef("member")
@@ -433,6 +439,7 @@ func TestAKeptAnswerFollowsTheRowsThatItsConditionGoesBy(t *testing.T) {
 // What a function answers goes by what it is asked, which is not in the key of a read
 // that it has a part in.
 func TestAnAnswerThatAFunctionHasAPartInIsNotKept(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	e := boundaryCast(t)
 	ctx := ownSession(t, e, "primary-owner", auth.RoleOwner)
@@ -447,6 +454,7 @@ func TestAnAnswerThatAFunctionHasAPartInIsNotKept(t *testing.T) {
 // the reader is in, for who a developer's peers are, or for whom an admin ranks above. No
 // rank decides about the rows of the others, and they read them for none.
 func TestAKeptAnswerAsksForARankOnlyWhereOneDecides(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	e := boundaryCast(t)
 	seedRowIn(t, e, leadingKind("filed"), "one", "ownerUserId", userRef("member"), "client", map[string]any{"holds0": []string{conceptAccount + ":client"}})
@@ -479,6 +487,7 @@ func TestAKeptAnswerAsksForARankOnlyWhereOneDecides(t *testing.T) {
 // Whoever is told the same shares what is kept: the people signed in, where every row is
 // everybody's, and the visitors among themselves.
 func TestAKeptAnswerIsSharedByThoseItIsTheSameFor(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	e := boundaryCast(t)
 	seedRowIn(t, e, leadingKind("open"), "one", "", "", "", nil)

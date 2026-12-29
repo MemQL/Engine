@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/oidc"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -72,6 +73,7 @@ func TestOidcProvisionRespectsTheRegistrationMode(t *testing.T) {
 }
 
 func TestOidcSavedOpenPolicyProvisionsWithSavedInternalRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	engine := &oidcJoiningEngine{mode: "open"}
 	s := &Server{Cfg: identity.Config{RegistrationMode: identity.RegistrationModeInviteOnly, InternalDefaultRole: "owner"}, Store: &identity.Store{Engine: engine}}
 	_, err := s.provisionOidcUser(t.Context(), oidc.Claims{Issuer: "https://idp", Subject: "new", Email: "new@example.com", EmailVerified: true}, arrivalOrigin{})
@@ -120,6 +122,7 @@ func TestOidcProvisionRefusesNoEmail(t *testing.T) {
 // that guarded it passed the whole time, because it only compared pairs the two
 // orderings agree on. It never named the one pair that differed.
 func TestClusterRoleRankIsTheOneModelAndNotACopy(t *testing.T) {
+	authtest.RolesDecide(t)
 	// EXACT agreement with component/auth for every role it names. A
 	// restatement reintroduced here fails on the first slug it gets wrong,
 	// rather than on whichever pair a hand-written table happened to compare.

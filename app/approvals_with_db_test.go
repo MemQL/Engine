@@ -83,6 +83,7 @@ func (n *approvingNode) runsWith(t *testing.T, r *http.Request) string {
 // sees which one it is, and so does one that it calls. Before, for something else, for
 // another connection's request and for another app there is none.
 func TestAnApprovedChangeRunsWithItsApproval(t *testing.T) {
+	rolesDecide(t)
 	n := newApprovingNode(t)
 	asked := n.approved(t)
 	row := memql.BareShortId(n.row(t, asked.ID).ID)
@@ -141,6 +142,7 @@ func TestAnApprovedChangeRunsWithItsApproval(t *testing.T) {
 // A change that starts right after an approval was taken in its request's last second runs
 // with it. The approval is used up by then, and the person was told that it is done.
 func TestAnApprovalOfTheLastSecondStillCounts(t *testing.T) {
+	rolesDecide(t)
 	n := newApprovingNode(t)
 	asked := n.approved(t)
 	_, err := n.askingNode.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{expiresAt}', to_jsonb(?::text)) WHERE concept = 'v1:identity:approvalRequest' AND payload->>'requestHash' = ?`,
@@ -190,6 +192,7 @@ func TestAnApprovalIsNotKeptForGood(t *testing.T) {
 // Where it cannot be read once the approval is taken, the change does not run, and runs with the
 // same approval later.
 func TestAnApprovalWaitsWhileNobodyCanReadWhatItsPersonMayDo(t *testing.T) {
+	rolesDecide(t)
 	unread := &unreadable{}
 	n := newApprovingNode(t, func(w *Wiring) { w.app.BunDB().AddQueryHook(unread) })
 	for role, reads := range map[string][]string{

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -374,6 +375,7 @@ func TestACatalogWithNoRoleRowsCountsZero(t *testing.T) {
 // start, because the catalog loads before the seed materializer writes
 // v1:rbac:role.
 func TestAnEmptyCatalogIsRefusedRatherThanInstalled(t *testing.T) {
+	authtest.RolesDecide(t)
 	t.Cleanup(func() { auth.SetCapabilityCatalog(nil) })
 
 	e := &MemQLEngine{}

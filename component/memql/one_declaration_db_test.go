@@ -8,12 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/provenance"
 )
 
 // A folder that says more people read the program's book opens it to nobody.
 func TestAFoldersRuleForAnIdThatStandsShowsNoRow(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	const wider = `/// A book, which whoever writes data reads.
 @rowAuthz(owner="keeperId", rankFloor="writer")
 @belongsTo(cluster)
@@ -47,6 +49,7 @@ concept book {
 // also with the folder's own queries and mutations, which are there and find what
 // has been stored under the folder's fields.
 func TestARowOfAnIdAFolderRepeatsGoesByTheRuleThatStands(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	for _, folder := range []string{"annex", "wing"} { // read before the library, and after it
 		t.Run(folder, func(t *testing.T) {
 			before := concept.All()
@@ -110,6 +113,7 @@ func TestARowOfAnIdAFolderRepeatsGoesByTheRuleThatStands(t *testing.T) {
 // were stored by it, and for whoever asks for them (one_declaration_told.go). The same
 // folder answers here where its declaration stands, and where the program's does.
 func TestWhatIsToldOfALeftOutDeclarationFollows(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	const rule = "@rowAuthz(public, requiresIdentity, reason=\"The catalogue is for everybody who signs in.\")\n@serverWritten(clusterOwner)\n@belongsTo(cluster)\n"
 	const stand = "/// Where books stand.\n" + rule + "concept stand {\n  name string!\n}\n"
 	ask := func(kind, name, filter, shape string) string {

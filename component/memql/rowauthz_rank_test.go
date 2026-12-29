@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -210,6 +211,7 @@ func scopeWith(actorRank int, read, write []string) *rankScope {
 // to the READ admission would hand every peer write authority the moment a
 // concept declared rankVisible.
 func TestRankReadsIncludePeersAndRankWritesDoNot(t *testing.T) {
+	authtest.RolesDecide(t)
 	decl := rankFixture(t, true, "admin")
 	// The caller is a developer; `peer` is another developer, `below` is a
 	// reader. Reads admit both, writes admit only `below`.
@@ -239,6 +241,7 @@ func TestRankReadsIncludePeersAndRankWritesDoNot(t *testing.T) {
 // rankStrict is what admits a write at all. A concept declaring only
 // rankVisible gets the read widening and keeps the owned tier's write rule.
 func TestRankWritesNeedTheStrictModifier(t *testing.T) {
+	authtest.RolesDecide(t)
 	decl := rankFixture(t, false, "")
 	scope := scopeWith(300, []string{"below"}, []string{"below"})
 	ctx := rankCtx(t, auth.RoleDeveloper, "me", false, scope)
@@ -255,6 +258,7 @@ func TestRankWritesNeedTheStrictModifier(t *testing.T) {
 // the declared floor and refused below it -- and refused for WRITES at every
 // rank, because a row nobody owns has no owner to be strictly below.
 func TestUnownedRowsAreAdmittedAtTheDeclaredFloorOnly(t *testing.T) {
+	authtest.RolesDecide(t)
 	decl := rankFixture(t, true, "admin")
 	for _, c := range []struct {
 		rank  int

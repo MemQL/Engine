@@ -37,6 +37,7 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
@@ -200,6 +201,7 @@ func (c *stepUpCast) invitationNow(t *testing.T, id string) *identity.Invitation
 // engine places them in the primary account at Admin. The link row names the
 // invitation by its row id and holds no token.
 func TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	invitee := "r4-admin-" + c.stamp + "@example.test"
 	token, inv := c.invite(t, adminops.UserInvitation{Email: invitee, Role: "admin", AccountId: "self"})
@@ -238,6 +240,7 @@ func TestAStepUpLinkCompletesTheInvitationItWasIssuedUnder(t *testing.T) {
 // An invitation withdrawn after its link was sent is not spent by the link:
 // nothing is written, and the link is not consumed.
 func TestALinkWhoseInvitationWasWithdrawnWritesNothing(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	invitee := "r4-withdrawn-" + c.stamp + "@example.test"
 	token, inv := c.invite(t, adminops.UserInvitation{Email: invitee, Role: "admin", AccountId: "self"})
@@ -261,6 +264,7 @@ func TestALinkWhoseInvitationWasWithdrawnWritesNothing(t *testing.T) {
 // is the identity package's re-export of the engine's answer, so the page can
 // say so.
 func TestALinkWhoseInvitationLapsedWritesNothing(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	clientOwner := "r4-client-owner-" + c.stamp
 	require.NoError(t, c.store.CreateUserOnFirstLogin(c.system, clientOwner, "Client", clientOwner+"@example.test", "viewer", false, identity.UserProfileSeed{}))
@@ -286,6 +290,7 @@ func TestALinkWhoseInvitationLapsedWritesNothing(t *testing.T) {
 // An address that already has a user signs in as it is: an invitation creates
 // a person and never changes one, so its role is not given and it is not spent.
 func TestAnInvitationLinkForAnExistingPersonSignsThemInAsTheyAre(t *testing.T) {
+	authtest.RolesDecide(t)
 	c := newStepUpCast(t)
 	invitee := "r4-existing-" + c.stamp + "@example.test"
 	token, inv := c.invite(t, adminops.UserInvitation{Email: invitee, Role: "admin", AccountId: "self"})

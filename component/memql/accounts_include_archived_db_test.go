@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -26,6 +27,7 @@ import (
 // that made the term compile by dropping it would pass a smoke test and would
 // silently put every filed-away client back in the default list.
 func TestClientAccountsAllAnswersWithAndWithoutTheArchiveFlag(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, ctx := sharedReadMergeEngine(t)
 	seedPrincipal(t, eng, "accounts-probe", auth.RoleOwner)
 
@@ -115,6 +117,7 @@ func TestClientAccountsAllDoesNotReportAnUnsupportedArgsField(t *testing.T) {
 // configured: if the bare id did not resolve, the write would land somewhere
 // else or fail, and the owner would answer the setup question to no effect.
 func TestFirstRunSaveResolvesTheBareSelfId(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := hierarchyTestEngine(t)
 	ctx := groupSeedCtx()
 	seedPrincipal(t, eng, "accounts-probe", auth.RoleOwner)

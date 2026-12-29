@@ -65,6 +65,7 @@ func (n *ruleNode) holds(t *testing.T, user string, more map[string]any) {
 // administers them changes the rest and suspends them. Every version keeps it, but for the
 // one that their erasure writes. A write that names it is refused.
 func TestAPersonIsChangedWhateverElseTheirRowHolds(t *testing.T) {
+	rolesDecide(t)
 	peopleWithMore(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", "https://identity.example.test")
 	n := startRuleNode(t)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -166,6 +167,7 @@ func TestSubscriptionFanOutAppliesTheRowGate(t *testing.T) {
 // any signed-in stream -- which is memql#3350's generic-browse hole
 // arriving through a different door.
 func TestSubscriptionNarrowsPersonalRowsAsTheReadPathDoes(t *testing.T) {
+	authtest.RolesDecide(t)
 	loadGuests(t)
 
 	row := subPayload(t, map[string]any{"displayName": "Alice"})
@@ -233,6 +235,7 @@ func TestSubscriptionVerdictIsStableAcrossActionsOfOneRow(t *testing.T) {
 // and receives no live event for them, so the list is correct when the page
 // opens and frozen afterwards, with nothing reporting anything.
 func TestSubscriptionAppliesTheAccountGrant(t *testing.T) {
+	authtest.RolesDecide(t)
 	decl := accountFixture(t, declaredAccountConcept, "accountId")
 	_ = decl
 

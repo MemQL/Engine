@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -21,6 +22,7 @@ import (
 // Those are the ones that do, and with every other one a row a person stores or
 // changes stays theirs. Nobody changes another person's row with any of them.
 func TestARowIsItsWritersUnlessTheLoadNamesTheMutation(t *testing.T) {
+	authtest.RolesDecide(t)
 	before := concept.All()
 	t.Cleanup(func() { concept.ReplaceAll(before) })
 	var all []string

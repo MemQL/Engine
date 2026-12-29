@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -15,6 +16,7 @@ import (
 // tree rather than from the test.
 
 func TestAccountInventoryBuiltinsRequireTheInventoryPart(t *testing.T) {
+	authtest.RolesDecide(t)
 	installSeededCatalog(t)
 	e := treeBuiltinEngine(t)
 	if err := e.initBuiltinExecutorHandlers(); err != nil {

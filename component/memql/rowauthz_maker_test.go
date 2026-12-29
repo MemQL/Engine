@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -13,6 +14,7 @@ import (
 // A row that a builtin hands back names its maker as one does that is read from
 // the store: alone, inside a larger statement, and in one that goes by the maker.
 func TestARowThatABuiltinHandsBackNamesItsMakerToWhoeverIsTold(t *testing.T) {
+	authtest.RolesDecide(t)
 	open := registerProbeConcept(t, "v1:makersprobe:forEverybody", &langparser.RowAuthzDecl{Tier: langparser.RowAuthzPublic})
 	own := registerProbeConcept(t, "v1:makersprobe:ones", &langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId"})
 	for _, tc := range []struct {

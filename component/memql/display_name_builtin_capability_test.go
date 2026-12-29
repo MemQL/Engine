@@ -16,6 +16,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -157,6 +158,7 @@ func TestABuiltinOfTheTreeRequiresTheCapabilityItDeclares(t *testing.T) {
 //
 // owner, developer and admin are the roles the seeds give update on principal.
 func TestABuiltinOfTheTreeAdmitsTheRolesThatHoldTheCapability(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, reached := displayNameProbe(t)
 	for i, role := range []string{"owner", "developer", "admin"} {
 		if _, err := e.Execute(asCaller(role), displayNameCall("somebody")); err != nil {
@@ -172,6 +174,7 @@ func TestABuiltinOfTheTreeAdmitsTheRolesThatHoldTheCapability(t *testing.T) {
 // read before the handler runs, and what cannot be read is no yes. It is no refusal of
 // theirs either: they are told to try again, with the code for that.
 func TestABuiltinOfTheTreeWaitsForWhoCalls(t *testing.T) {
+	authtest.RolesDecide(t)
 	e, reached := displayNameProbe(t)
 	e.db = unusedDatabase(t)
 	_, err := e.Execute(asCaller("owner"), displayNameCall("somebody"))
@@ -247,6 +250,7 @@ func TestTheRefusalOfABuiltinTellsNothingAboutItsArguments(t *testing.T) {
 // The experiment is the pair: read the declaration and see no `@sdk`, then
 // execute the same name and watch it run.
 func TestSdkIsAGeneratorMarkerNotAGate(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	e, reached := displayNameProbe(t)
 	source, err := os.ReadFile(displayNameBuiltinSourcePath)
 	if err != nil {

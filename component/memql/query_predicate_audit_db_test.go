@@ -6,6 +6,7 @@ import (
 	"testing/fstest"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqldsl "github.com/MemQL/Engine/dsl"
 	"github.com/stretchr/testify/require"
@@ -118,6 +119,7 @@ query item probeItems {
 // ABSENCE and keeps a present false, so `probeItems(done: false)` must NARROW
 // to the open item rather than widen to everything.
 func TestQueryOptionalDoneFilterNotHardcoded(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	before := memorynodes.All()
 	memqldsl.RegisterTree(optionalGuardDomain, withLanguageLine(fstest.MapFS{
 		"concepts.memql":  {Data: []byte(optionalGuardConcepts)},
@@ -174,6 +176,7 @@ func TestQueryOptionalDoneFilterNotHardcoded(t *testing.T) {
 // --- user-deletion queries gate on deletionScheduledAt ----------------------
 
 func TestQueryUsersScheduledForDeletion_OnlyScheduled(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	eng, _, _ := sharedReadMergeEngine(t)
 	ctx := clusterOwnerCtx("u-deldel")
 	sfx := uniqueSuffix("deldel")

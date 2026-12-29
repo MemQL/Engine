@@ -21,9 +21,10 @@ import (
 // the setting that is none.
 func TestANodeStartsWithAValueOfTheSettingThatIsOne(t *testing.T) {
 	keepProcessState(t)
-	for value, refused := range map[string]bool{"": false, "off": false, "on": false, "true": true, "ON": true} {
+	for value, refused := range map[string]bool{"": false, "off": false, "off\n": false, "on": false, "true": true, "ON": true} {
 		t.Setenv(auth.PlacesEnv, value)
-		undo := auth.SetPlacesDecide(value == "on")
+		decide := strings.TrimSpace(value) != "off"
+		undo := auth.SetPlacesDecide(decide)
 		var said bytes.Buffer
 		why := ""
 		newApp(slog.New(slog.NewTextHandler(&said, nil)), "test", Overrides{FatalWithLogger: func(_ *slog.Logger, msg string, args ...any) {
@@ -36,7 +37,7 @@ func TestANodeStartsWithAValueOfTheSettingThatIsOne(t *testing.T) {
 		}
 		require.Empty(t, why)
 		require.Equal(t, 1, strings.Count(said.String(), auth.PlacesEnv), said.String())
-		require.Contains(t, said.String(), fmt.Sprintf("placesDecide=%t", value == "on"))
+		require.Contains(t, said.String(), fmt.Sprintf("placesDecide=%t", decide))
 	}
 }
 
@@ -86,4 +87,10 @@ func TestAnEmptyInstanceStartsWherePlacesDecide(t *testing.T) {
 	status, _ = postToNode(t, addr, "/setup/claim", "", map[string]string{"code": code})
 	require.NotEqual(t, http.StatusOK, status)
 	require.Equal(t, []string{"owner "}, people())
+}
+
+// isAManager makes somebody a manager, as the server writes it.
+func isAManager(t *testing.T, a *App, user string) {
+	t.Helper()
+	testMutation(t, a.engine, standingWriter(), "identity.updateUser", map[string]any{"userId": user, "payload": map[string]any{"place": "manager"}})
 }

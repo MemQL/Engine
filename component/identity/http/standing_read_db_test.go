@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -175,6 +176,7 @@ func TestARoleChangeMovesTheRevisionWithoutEndingTheSignIn(t *testing.T) {
 // person of something their role lacks changes what they may do; taking it
 // away gives them exactly the access they had, so the revision they had.
 func TestAGrantMovesTheRevisionAndItsRevokeMovesItBack(t *testing.T) {
+	authtest.RolesDecide(t)
 	f := newStandingFixture(t)
 	if f == nil {
 		return

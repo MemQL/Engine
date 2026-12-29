@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -23,6 +24,7 @@ func (s *graphReadSource) AutomationGraphRows() ([]map[string]any, error) {
 }
 
 func TestAutomationGraphRequiresReadOnAutomations(t *testing.T) {
+	authtest.RolesDecide(t)
 	installSeededCatalog(t)
 	e := treeBuiltinEngine(t)
 	source := &graphReadSource{rows: []map[string]any{{"name": "recordChange", "stratum": 0}}}

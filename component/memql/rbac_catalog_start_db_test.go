@@ -28,6 +28,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 )
 
@@ -460,6 +461,7 @@ func TestAChangeDuringTheFirstRead(t *testing.T) {
 // role of the instance's own that asks for them all, and that one stands beside it.
 // A row that says the role is retired is what counts.
 func TestEachRoleTheProgramShipsStandsWhereItPutsIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	first, second, _ := twoNodes(t)
 	ctx := context.Background()
 	writesSeeds(t, first, nil)
@@ -535,6 +537,7 @@ func TestTheReadAfterTheSweepIsTriedAgain(t *testing.T) {
 // a right taken away, a role's rank, and a role that is new. What it keeps of
 // earlier reads of the two kinds goes with it.
 func TestAChangeANodeDoesNotHearOf(t *testing.T) {
+	authtest.RolesDecide(t)
 	first, second, _ := twoNodes(t)
 	second.rbacRereadInterval = 50 * time.Millisecond
 	writesSeeds(t, first, nil)
@@ -625,6 +628,7 @@ func TestHowSoonAChangeNobodyToldOfIsInForce(t *testing.T) {
 // and again says something when it can no longer read them, and when it can
 // again, and nothing in between or while nothing has changed.
 func TestTheLogSaysOnceThatTheRolesCannotBeRead(t *testing.T) {
+	authtest.RolesDecide(t)
 	first, second, reads := twoNodes(t)
 	second.rbacRereadInterval = 10 * time.Millisecond
 	writesSeeds(t, first, nil)
@@ -662,6 +666,7 @@ func TestTheLogSaysOnceThatTheRolesCannotBeRead(t *testing.T) {
 // them stands where the program puts it, under every name it has, a right among
 // them is held as the program ships it, and the log says once which ones they are.
 func TestASeedThatCannotBeWritten(t *testing.T) {
+	authtest.RolesDecide(t)
 	first, second, reads := twoNodes(t)
 	second.rbacRereadInterval = 20 * time.Millisecond
 	ownRole(t, first, "lead", 299, "reader")
@@ -718,6 +723,7 @@ func TestASeedThatCannotBeWritten(t *testing.T) {
 // answered from the first moment as the rows have them, and what is new as the
 // program ships it, before the node's own sweep has written it and after.
 func TestAProgramThatShipsMore(t *testing.T) {
+	authtest.RolesDecide(t)
 	aRole := func(slug string) func(*SeedDefinition) bool {
 		return func(def *SeedDefinition) bool {
 			return def.UseConcept == "role" && def.Name == slug || def.UseConcept == "capability" && def.Body.fields["roleSlug"].str == slug

@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -291,6 +292,7 @@ func openNoticeDB(t *testing.T) *sql.DB {
 // arrival that nothing places files an access request and gets no link, so no
 // user row and no session can follow.
 func TestAnOpenModeArrivalWithNoAccountWaits(t *testing.T) {
+	authtest.RolesDecide(t)
 	db := openNoticeDB(t)
 	reviewer := fmt.Sprintf("reviewer-%d@example.test", time.Now().UnixNano())
 	t.Cleanup(func() {
@@ -366,6 +368,7 @@ func TestAnArrivalOnAJoiningDomainSignsIn(t *testing.T) {
 // this pins is that the issuer asks about the role the first sign-in will
 // WRITE: the internal default for the cluster's own domains, reader otherwise.
 func TestAnArrivalWhoseRoleIsPrimaryStaffSignsIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	byRole := func(_ string, role string) (bool, error) { return auth.IsClusterOperator(auth.Role(role)), nil }
 
 	t.Run("an internal address whose default role is admin", func(t *testing.T) {

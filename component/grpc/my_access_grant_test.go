@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
@@ -75,6 +76,7 @@ func askMyAccess(t *testing.T, s *streamSession, stream *captureStream, requestI
 // A primary person whose user row outranks a stale claim is
 // TestMyAccessNamesAPrimaryPersonsAccounts.
 func TestMyAccessResolvesGrantFromSessionActor(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	for _, tc := range []struct {
 		name         string
@@ -130,6 +132,7 @@ func TestMyAccessResolvesGrantFromSessionActor(t *testing.T) {
 // It was the "operator from user row" case of
 // TestMyAccessResolvesGrantFromSessionActor, which expected every_account.
 func TestMyAccessNamesAPrimaryPersonsAccounts(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	stale := func() map[string]any {
 		return map[string]any{"sub": myAccessSessionUser, "role": string(auth.RoleReader), "sid": "v1:identity:session:session-my-access"}
@@ -170,6 +173,7 @@ func TestMyAccessNamesAPrimaryPersonsAccounts(t *testing.T) {
 // Neither is primary staff, and account_ids stays empty because there is
 // nothing to enumerate.
 func TestMyAccessReportsEveryAccountForTheClusterItself(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := gateTestEngine(t)
 	wantCluster := func(t *testing.T, result *memqlv1.MyAccessResult) {
 		t.Helper()

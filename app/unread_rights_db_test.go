@@ -37,6 +37,7 @@ func (*unreadable) AfterQuery(context.Context, *bun.QueryEvent) {}
 // as when their session cannot be checked, and nothing is stored. The first question that is
 // asked of them ends the call then, which is whether they may read here.
 func TestARightThatCannotBeReadIsNoRefusal(t *testing.T) {
+	rolesDecide(t)
 	unread, grants := &unreadable{}, "'v1:rbac:grant'"
 	n := startRuleNode(t, func(a *App) { a.BunDB().AddQueryHook(unread) })
 	rename := fmt.Sprintf(`builtin setUserDisplayName(userId: %s, displayName: "Renamed")`, langparser.QuoteString(n.reader.user))
@@ -68,6 +69,7 @@ func TestARightThatCannotBeReadIsNoRefusal(t *testing.T) {
 // their team was granted. They are told to try again then, and so is a program that asks for
 // them with the Go client. Neither gets a list without the team's part. The next one has it.
 func TestAPersonsOwnListIsWholeOrThereIsNone(t *testing.T) {
+	rolesDecide(t)
 	unread, teamsGrants := &unreadable{}, "'subjectKind' = 'group'"
 	n := startRuleNode(t, func(a *App) { a.BunDB().AddQueryHook(unread) })
 	const theTeams = "app:cluster/automations"

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -61,6 +62,7 @@ func installRunPartFake(t *testing.T) {
 }
 
 func TestABuiltinDeclaringAPartRefusesARoleWithoutItAndAdmitsOneWithIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	installRunPartFake(t)
 	e, reached := installBuiltinGateProbe(t)
 	call := &BuiltinFunctionExpression{Name: gatedProbeBuiltin, Executor: "integration.probe.run"}

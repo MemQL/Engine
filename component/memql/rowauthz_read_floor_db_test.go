@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // THE READ FLOOR'S WRITE HALF, THROUGH THE REAL ENGINE.
@@ -28,6 +29,7 @@ import (
 // outer protection; this is the inner one, and the question it answers is
 // what the guard would say if that outer layer were ever removed.
 func TestTheReadFloorDoesNotWidenWrites(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("floorwrite")
 	admin := "admin-" + suffix

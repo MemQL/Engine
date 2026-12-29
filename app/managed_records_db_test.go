@@ -21,6 +21,7 @@ import (
 // choose, and shows no hash. Asked of a node over both of its routes, and ended
 // with the id as it was found.
 func TestWhoeverMayEndARecordFindsIt(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", "https://identity.example.test")
 	n := startRuleNode(t)
 	administers := func(by *rulePerson, msg *memqlv1.IdentityAdminMsg) {

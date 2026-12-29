@@ -6,6 +6,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 )
 
@@ -17,5 +18,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "dbtest.EnsureSchema: %v\n", err)
 		os.Exit(1)
 	}
+	// Most tests here are about who may act on whom by their roles and accounts, which decide
+	// where places do not. One about places lets them decide itself.
+	auth.SetPlacesDecide(false)
 	os.Exit(m.Run())
 }

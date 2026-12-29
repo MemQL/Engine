@@ -28,6 +28,7 @@ import (
 const aHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 func TestPeopleKeepTheWritesThatAreTheirs(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	user, viewer := n.someone(t, "user"), n.someone(t, "viewer")
 	const picture = "data:image/png;base64,iVBORw0KGgo="
@@ -158,6 +159,7 @@ func TestARequestWithAPersonalAccessTokenIsOnItsPersonsTrail(t *testing.T) {
 // canonical form, and a program sends either. What whoever manages people does
 // to an account of a lower role, they do to their own, and to no equal's.
 func TestAPersonIsThemselvesInEitherFormOfTheirId(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", "https://identity.example.test")
 	n := startRuleNode(t)
 	tokens := &pat.Store{Engine: n.app.engine}
@@ -238,6 +240,7 @@ func with(args map[string]any, name string, value any) map[string]any {
 // Who may act on whom is adminops' table (component/identity/adminops,
 // badges_test.go). This holds the messages to it with real rows.
 func TestBadgesAreRegisteredAndEndedOverTheStream(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	const kind = "v1:identity:identity"
 

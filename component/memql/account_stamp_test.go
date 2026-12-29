@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/stretchr/testify/require"
@@ -65,6 +66,7 @@ func TestAccountStampCarriesTheStoredAccountForward(t *testing.T) {
 // read-merge has put it over the stored value, is undone to what a write naming
 // nothing would store.
 func TestAccountStampEmptyDeltaIsNoKey(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := stampEngine(t)
 	c := stampRootConcept(langparser.BelongsToDecl{Scope: langparser.BelongsToAccount})
 

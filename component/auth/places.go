@@ -8,10 +8,10 @@ package auth
 // for them, permission by permission. What each permission opens and who it is for is in the registry
 // (permissions.go); the rights that no permission opens are in Standing.Holds.
 //
-// This decides only where MEMQL_PLACES is "on". Then a person's standing, read
+// This decides unless MEMQL_PLACES is "off". A person's standing, read
 // through the installed StandingSource, is the whole answer about them: their role,
 // the catalog, groups and grants are not asked. Work of the server that is in no
-// person's name goes by its role and the catalog, as it does without the setting.
+// person's name goes by its role and the catalog, either way.
 
 import (
 	"cmp"
@@ -42,22 +42,25 @@ const (
 	RoleMember  Role = "member"
 )
 
-// PlacesEnv is the setting that lets places decide: "on". Empty or "off" it is off, and a
-// node does not start with another value (CheckPlacesSetting).
+// PlacesEnv is the setting that says whether places decide. Empty or "on" they do, with
+// "off" the roles do as before, and a node does not start with another value
+// (CheckPlacesSetting). A space or a newline around the word is nothing.
 //
 // ALL NODES OF AN INSTANCE HAVE TO AGREE. They share its rows, and each decides by its own
 // setting: a node where it is off goes by the roles that the rows still have.
 const PlacesEnv = "MEMQL_PLACES"
 
 var (
-	placesFromEnv = sync.OnceValue(func() bool { return os.Getenv(PlacesEnv) == "on" })
+	placesFromEnv = sync.OnceValue(placesBySetting)
 	placesSet     atomic.Pointer[bool] // by SetPlacesDecide
 )
+
+func placesBySetting() bool { return strings.TrimSpace(os.Getenv(PlacesEnv)) != "off" }
 
 // CheckPlacesSetting refuses a value of the setting that is none. A node asks it as it
 // starts, before anything is decided.
 func CheckPlacesSetting() error {
-	switch value := os.Getenv(PlacesEnv); value {
+	switch value := os.Getenv(PlacesEnv); strings.TrimSpace(value) {
 	case "", "off", "on":
 		return nil
 	default:
@@ -263,8 +266,12 @@ func InstalledStandingSource() StandingSource {
 // well, and nobody holds anything by it, unless it was cut short: whoever asks next, with
 // time left, reads again. An installed source answers through it, and reads
 // the person by the id that read is given: the bare one. An id of another kind stays whole
-// there, and is nobody's.
+// there, and is nobody's. Whoever comes to a node where nobody signs in, for
+// troubleshooting, is the Owner, and nobody is read.
 func KeepStanding(ctx context.Context, userID string, read func(person string) (Standing, error)) (Standing, error) {
+	if claims, _ := ClaimsFromContext(ctx); claims[LocalDevClaimKey] != nil && ServerMadeClusterOwner(ctx, userID) {
+		return Standing{Place: PlaceOwner}, nil
+	}
 	person := bareUserId(userID)
 	var standing Standing
 	var err error

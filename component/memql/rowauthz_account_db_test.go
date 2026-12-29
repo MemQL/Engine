@@ -10,6 +10,7 @@ import (
 	"testing/fstest"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
@@ -43,9 +44,12 @@ concept sharedRow {
 }
 `
 
-// seedGroup writes a group row through the real @serverOnly mutation.
+// seedGroup writes a group row through the real @serverOnly mutation. Groups are how people
+// have rights where places do not decide, so from here on the test runs that way. One about
+// places lets them decide after it.
 func seedGroup(t *testing.T, eng *MemQLEngine, id, name, kind, accountId string) {
 	t.Helper()
+	authtest.RolesDecide(t)
 	// Organization fixtures include the account's explicit app ceiling.
 	// A group pointing at no account is not an authorization grant.
 	if accountId != "" {
@@ -251,6 +255,7 @@ func TestTheGroupsOfAnAccountAreFoundInEitherSpelling(t *testing.T) {
 // satisfy turns the walk, the backfill or domain join into a silent no-op that
 // reports success.
 func TestTheServerOnlyAccountReadsAnswerForTheirSystemActors(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, _ := sharedReadMergeEngine(t)
 	suffix := uniqueSuffix("sysreads")
 	sys := groupSeedCtx()
@@ -377,6 +382,7 @@ func TestAccountGrantAdmitsAMemberAcrossTheWholeReadPath(t *testing.T) {
 }
 
 func TestAccountGrantIgnoresRemovedMembershipsAndArchivedGroups(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountCatalogKinds(t)
 	eng, _, _ := readMergeTestEngine(t)
 	suffix := uniqueSuffix("acctstale")

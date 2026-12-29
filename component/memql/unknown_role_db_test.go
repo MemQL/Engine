@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // aRoleNotReadYet is two nodes over one store. The second one read the roles,
@@ -46,6 +47,7 @@ func aRoleNotReadYet(t *testing.T) (first, second *MemQLEngine) {
 // all are known, and below an administrator. Once the node has read the role its
 // rank decides.
 func TestTheRecordsOfAPersonWhoseRoleIsNotKnown(t *testing.T) {
+	authtest.RolesDecide(t)
 	_, second := aRoleNotReadYet(t)
 	for _, person := range []string{"a-lead", "a-head", "a-retired-lead", "nobody-yet"} {
 		seedAccountOwnedBy(t, second, person, "", "of-"+person, person)

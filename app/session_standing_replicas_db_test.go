@@ -209,6 +209,7 @@ func refusedAs(err error, code string) bool {
 }
 
 func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
+	rolesDecide(t)
 	cluster := newStandingCluster(t)
 	a := newReplica(t, cluster)
 	b := newReplica(t, cluster)

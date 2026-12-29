@@ -27,6 +27,7 @@ import (
 // makes no difference to any answer: whoever outranks them takes them out, and
 // whoever lets people in withdraws the invitation.
 func TestASuspendedPersonIsTakenOutOfWhatTheyWereIn(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", "https://identity.example.test")
 	n := startRuleNode(t)
 	routes := []func(*rulePerson, *testing.T, string) ruleAnswer{(*rulePerson).overTheStream, (*rulePerson).overHTTP}
@@ -138,6 +139,7 @@ func (n *ruleNode) isIn(t *testing.T, whom *rulePerson) bool {
 // done, and the stream ends. The owner lets them in again, and then they let in whoever
 // they stand above.
 func TestASuspendedAdministratorLetsNobodyIn(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	them := n.someone(t, "writer")
 	n.suspend(t, them, true)
@@ -166,6 +168,7 @@ func TestASuspendedAdministratorLetsNobodyIn(t *testing.T) {
 // before that would be carried out in the night after they are let in, so they are not let
 // in while it is pending. Then the sign-in that they had works as before.
 func TestSomebodyIsLetInOnceTheirDeletionIsCalledOff(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	them := n.someone(t, "writer")
 	n.change(t, them.user, map[string]any{"deletionScheduledAt": time.Now().UTC().Format(time.RFC3339)})

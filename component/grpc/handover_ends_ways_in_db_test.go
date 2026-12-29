@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -112,6 +113,7 @@ func (h *handedOver) entries(t *testing.T, action string) []map[string]any {
 }
 
 func TestAHandoverEndsTheWaysInThatOthersMade(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, role := range []string{"organization", "instance"} {
 		t.Run(role, func(t *testing.T) {
 			h := newHandedOver(t)
@@ -162,6 +164,7 @@ func TestAHandoverEndsTheWaysInThatOthersMade(t *testing.T) {
 // Each that a handover ends has an entry in the log, like one that the people page ends:
 // who had it, who made it, and that the handover ended it. It goes with the handover's.
 func TestTheLogNamesEachWayInThatAHandoverEnded(t *testing.T) {
+	authtest.RolesDecide(t)
 	h := newHandedOver(t)
 	h.makes(t, aLink, "a-developer", "developer", "a-viewer")
 	h.makes(t, aBadge, "a-admin", "admin", "a-viewer")
@@ -198,6 +201,7 @@ func TestTheLogNamesEachWayInThatAHandoverEnded(t *testing.T) {
 // The change of owner and the end of each way in are kept together or not at all: while
 // one of them cannot be recorded nobody becomes the owner, and everything works as before.
 func TestNobodyBecomesTheOwnerWhileAWayInStays(t *testing.T) {
+	authtest.RolesDecide(t)
 	h := newHandedOver(t)
 	ways := map[string]string{
 		aLink:  h.makes(t, aLink, "a-developer", "developer", "a-viewer"),

@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -397,6 +398,7 @@ func TestAPersonalTokensStreamIsAskedAgainLikeASessions(t *testing.T) {
 // It says at no counter that it was made, so the role that its stream acts with is compared
 // with the one that its person has now.
 func TestAPersonalTokenActsWithTheRoleItsPersonHas(t *testing.T) {
+	authtest.RolesDecide(t)
 	f := newStreamStandingFixture(t)
 	role := any("admin")
 	sess, sent := newSessionForRotate(&service{verifier: f.v, identityResolver: whatTheirRowSays(t, &role)})

@@ -18,6 +18,7 @@ import (
 // is asked for from outside. Every answer has the one code, nothing is stored, and their stream
 // goes on. Once their address was shown they make each of them.
 func TestWhoeverCameByALinkIsToldWhyTheyMakeNothingLasting(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	by := n.someone(t, "admin")
 	require.Empty(t, by.overTheStream(t, rendered("mutation", "identity.createAccount", map[string]any{"accountId": "a-customer", "name": "A customer"})).refused)
@@ -100,6 +101,7 @@ func TestAReaderWhoCameByALinkWaitsWithTheDeletionOfTheirAccount(t *testing.T) {
 // invitation through an app. Every answer has the one code and nothing of who may do what is
 // stored. The administrator beside them does each as before.
 func TestWhoeverCameByALinkIsToldWhyTheyManageNobody(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", nodesIdentityOrigin) // where the links go
 	n := startRuleNode(t)
 	const code = "address_not_shown"

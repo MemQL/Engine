@@ -13,6 +13,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqldsl "github.com/MemQL/Engine/dsl"
 )
@@ -184,6 +185,7 @@ func ownedRowsEngine(t *testing.T) (*MemQLEngine, *bun.DB, context.Context) {
 // without a grant, the change of what the row says is stored and the row stays whose it
 // was.
 func TestABadgesWriteLeavesAStoredRowWhoseItIs(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, db, ctx := ownedRowsEngine(t)
 	for who, caller := range callers(t) {
 		if ac, _ := auth.AccessFromContext(caller.ctx); !ac.IsClusterOwner() || auth.OriginFromContext(caller.ctx).IsInternal() {
@@ -219,6 +221,7 @@ func TestABadgesWriteLeavesAStoredRowWhoseItIs(t *testing.T) {
 // grant, the row is the caller's own, as it is for everybody who is no cluster owner. The
 // row that a program inserts is the person's whom it runs for.
 func TestTheRowOfABadgesBareInsertIsTheCallers(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, db, ctx := ownedRowsEngine(t)
 	for who, caller := range callers(t) {
 		if ac, _ := auth.AccessFromContext(caller.ctx); !ac.IsClusterOwner() || auth.OriginFromContext(caller.ctx).IsInternal() {

@@ -4,12 +4,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // The floor of a call is a role that ranks above 0. Everybody stands at or above any other
 // name, whether nothing answers to it, or a role that ranks nothing or less. So a construct
 // that asks for one is called by nobody, by itself and inside a query that is built of others.
 func TestARankThatEverybodyClearsLetsNobodyCall(t *testing.T) {
+	authtest.RolesDecide(t)
 	engine := &MemQLEngine{}
 	engine.rbacCatalog.Store(buildRbacCatalog(roleNodes(
 		roleRow{id: "clerk", slug: "clerk", rank: 10, active: true},

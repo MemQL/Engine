@@ -676,14 +676,50 @@ func TestWorkThatABadgeBeganIsTheBadges(t *testing.T) {
 	}
 }
 
-func TestTheSettingHasThreeValues(t *testing.T) {
-	for _, value := range []string{"", "on", "off"} {
+// Places decide unless a node says otherwise. A space or a newline around the word is
+// nothing, and any other word stops the node.
+// nobodyStored answers as the engine does over a database without people.
+type nobodyStored struct{}
+
+func (nobodyStored) StandingOf(ctx context.Context, userID string) (Standing, error) {
+	return KeepStanding(ctx, userID, func(string) (Standing, error) { return Standing{}, nil })
+}
+
+// Where nobody signs in for troubleshooting, whoever comes is the Owner. The word alone makes
+// nobody one, and neither does the claim about somebody else.
+func TestWhoeverComesWhereNobodySignsInIsTheOwner(t *testing.T) {
+	withPlaces(t, true, nobodyStored{})
+	local := map[string]any{"sub": LocalDevSubject, "role": "owner", LocalDevClaimKey: "1"}
+	for _, c := range []struct {
+		what   string
+		claims map[string]any
+		person string
+		holds  bool
+	}{
+		{"the shim", local, LocalDevSubject, true},
+		{"a token for its name", map[string]any{"sub": LocalDevSubject, "role": "owner"}, LocalDevSubject, false},
+		{"the shim, asked about somebody", local, "somebody", false},
+	} {
+		ctx := ContextWithClaims(context.Background(), c.claims)
+		ctx = ContextWithAccess(ctx, FallbackFromClaims(c.claims))
+		if got := CapableFor(ctx, Subject{UserId: c.person, Role: RoleOwner}, VerbUpdate, ResourceConstruct); got != c.holds {
+			t.Errorf("%s: holds %t, want %t", c.what, got, c.holds)
+		}
+	}
+}
+
+func TestPlacesDecideUnlessANodeSaysOff(t *testing.T) {
+	defer func(before *bool) { placesSet.Store(before) }(placesSet.Swap(nil))
+	for value, decide := range map[string]bool{"": true, "on": true, "off": false, " on": true, "off\n": false, "\toff ": false, " \n": true} {
 		t.Setenv(PlacesEnv, value)
 		if err := CheckPlacesSetting(); err != nil {
 			t.Errorf("%q: %v", value, err)
 		}
+		if got := placesBySetting(); got != decide {
+			t.Errorf("%q: places decide is %t, want %t", value, got, decide)
+		}
 	}
-	for _, value := range []string{"On", "true", "1", " on", "yes"} {
+	for _, value := range []string{"On", "OFF", "true", "1", "yes", "o ff"} {
 		t.Setenv(PlacesEnv, value)
 		if err := CheckPlacesSetting(); err == nil || err.Error() != fmt.Sprintf(`MEMQL_PLACES is %q: it has to be empty, "off" or "on"`, value) {
 			t.Errorf("%q: %v", value, err)

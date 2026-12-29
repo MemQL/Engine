@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity/adminops"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/core/id"
@@ -97,6 +98,7 @@ func (p *placedPeople) asked(t *testing.T, acts map[string]wayIn, person string,
 }
 
 func TestOnlyTheInstanceOwnerMakesAWayInAsTheOrganizationsOwner(t *testing.T) {
+	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
@@ -132,6 +134,7 @@ func TestOnlyTheInstanceOwnerMakesAWayInAsTheOrganizationsOwner(t *testing.T) {
 }
 
 func TestOnlyTheInstanceOwnerChangesTheAccountOfTheOrganizationsOwner(t *testing.T) {
+	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
 	theirs := func(user, field string) string { return p.stored(t, user, field) }

@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/metadata"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/frontdoor"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
@@ -78,7 +79,7 @@ func accountStream(t *testing.T, src *fakeSessionAccounts, claims map[string]any
 	stream.ctx = ctx
 	s.service.sessionAccountSource = src
 	s.service.identityResolver = auth.NewIdentityResolver(myAccessUserLookup(func(context.Context, string) (any, error) {
-		return []map[string]any{{"role": "writer", "displayName": "Account stream"}}, nil
+		return []map[string]any{{"role": "writer", "active": true, "displayName": "Account stream"}}, nil
 	}), s.logger)
 	return s
 }
@@ -99,6 +100,7 @@ func boundAccount(t *testing.T, ctx context.Context) (auth.SessionAccount, bool)
 // Every request context a stream builds carries the account, whichever helper
 // built it, and the row is read once for the stream.
 func TestAStreamsRequestsCarryTheSessionsAccount(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{"sess-1": {Account: "client", SetBy: auth.SessionAccountChosen}}}
 	s := accountStream(t, src, ownClaims("v1:identity:authSession:sess-1"), nil)
 	s.service.engine = gateTestEngine(t) // the fan-out context needs one
@@ -166,6 +168,7 @@ func doorMetadata(host, account string) metadata.MD {
 // The door the stream arrived through starts the session in that account, but
 // only when the host and the edge's stamp resolve to the same account.
 func TestADoorHeaderWithALiveDoorStartsTheSessionInThatAccount(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{
 		answers:   map[string]auth.SessionAccount{"sess-4": {Account: "client", SetBy: auth.SessionAccountDoor}},
 		doorHosts: map[string]string{"app.memql.client.test": "client", "api.memql.client.test": "client"},
@@ -184,6 +187,7 @@ func TestADoorHeaderWithALiveDoorStartsTheSessionInThatAccount(t *testing.T) {
 // A native api.<reservedName> request reaches the bff directly: the host alone
 // resolves the door, without an edge stamp.
 func TestANativeAPIDoorStartsTheSessionInItsAccount(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{
 		answers:   map[string]auth.SessionAccount{"sess-api": {Account: "client", SetBy: auth.SessionAccountDoor}},
 		doorHosts: map[string]string{"api.memql.client.test": "client"},
@@ -200,6 +204,7 @@ func TestANativeAPIDoorStartsTheSessionInItsAccount(t *testing.T) {
 }
 
 func TestADoorHeaderNamingNoLiveDoorIsIgnored(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{
 		answers:   map[string]auth.SessionAccount{"sess-5": {Account: "self", SetBy: auth.SessionAccountDefault}},
 		doorHosts: map[string]string{"app.memql.client.test": "client", "api.memql.client.test": "client"},
@@ -230,6 +235,7 @@ func TestADoorHeaderNamingNoLiveDoorIsIgnored(t *testing.T) {
 // A rotation reads the row again for the credential rotated in, and a rotation
 // to a credential with no session clears the binding.
 func TestARotationReadsTheSessionsAccountAgain(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	_, _, issueSession, v := newRotateAuthFixtureWithSessions(t)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{
 		"sess-a": {Account: "client", SetBy: auth.SessionAccountChosen},
@@ -273,6 +279,7 @@ func TestARotationReadsTheSessionsAccountAgain(t *testing.T) {
 // A read that fails binds nothing for that request, and a later request reads
 // again instead of freezing the stream unbound.
 func TestAFailedSessionAccountReadIsRetried(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{
 		answers: map[string]auth.SessionAccount{"sess-6": {Account: "client", SetBy: auth.SessionAccountChosen}},
 		err:     errors.New("database unreachable"),
@@ -329,6 +336,7 @@ func TestEveryStreamContextBindsTheCallerThroughOneHelper(t *testing.T) {
 
 // MyAccess reports what the stream is bound to.
 func TestAStreamsMyAccessShowsTheBoundAccount(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	eng := gateTestEngine(t)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{"sess-2": {Account: "other", SetBy: auth.SessionAccountDoor}}}
 	s := accountStream(t, src, ownClaims("sess-2"), nil)

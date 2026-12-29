@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	memqlengine "github.com/MemQL/Engine/component/memql"
@@ -39,6 +40,7 @@ import (
 // Skips (via openWireTestDB -> dbtest.Unreachable) when no Postgres is
 // reachable; CI's db-tests lane sets MEMQL_REQUIRE_DB=1.
 func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
+	authtest.RolesDecide(t)
 	db := openWireTestDB(t)
 	t.Setenv(secret.EnvMasterKey, strings.Repeat("b7", 32))
 	if _, err := memqlengine.LoadUnifiedConcepts(nil); err != nil {

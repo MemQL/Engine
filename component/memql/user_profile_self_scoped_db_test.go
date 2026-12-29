@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
+
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // user_profile_self_scoped_db_test.go -- the self-service profile writes,
@@ -27,6 +29,7 @@ func latestUserPayload(t *testing.T, ctx context.Context, db *bun.DB, userID str
 // TestProfileWrites_RoundTripOnTheCallersRow: two people, two rows, and a
 // supplied id that must not retarget anything.
 func TestProfileWrites_RoundTripOnTheCallersRow(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, db, ctx := sharedReadMergeEngine(t)
 	userA := newReader(t, eng, ctx, "profileA")
 	userB := newReader(t, eng, ctx, "profileB")

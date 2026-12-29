@@ -33,6 +33,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/node"
 )
@@ -88,6 +89,7 @@ func newHopReplica(t *testing.T, ctx context.Context, id string, nt node.NodeTyp
 }
 
 func TestASwitchThroughOneReplicaClosesTheSessionsStreamOnAnother(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	meshCtx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	// Two bff replicas, linked the way bff replicas link: B's parent

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/magiclink"
@@ -168,6 +169,7 @@ func openNoticeTable(t *testing.T, reviewer string) *sql.DB {
 }
 
 func TestADirectorySignInWithNoAccountWaits(t *testing.T) {
+	authtest.RolesDecide(t)
 	r := newOIDCArrivalRig(t, "directory", func(string, string) (bool, error) { return false, nil })
 	db := openNoticeTable(t, r.engine.reviewer)
 	r.srv.Store.DirectDB = func() *sql.DB { return db }
@@ -215,6 +217,7 @@ func TestADirectorySignInWithNoAccountWaits(t *testing.T) {
 // row will carry: the directory group's role, else the internal default, else
 // reader. An unset seam -- a test's server -- admits as before.
 func TestADirectorySignInThatIsPlacedSignsIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	for _, tc := range []struct {
 		name   string
 		claims oidc.Claims

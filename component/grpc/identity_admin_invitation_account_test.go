@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -104,6 +105,7 @@ func issueInvitationLogging(t *testing.T, eng *invitationAccountEngine, request 
 }
 
 func TestTheIssueRequestCarriesTheAccountAndItsRole(t *testing.T) {
+	authtest.RolesDecide(t)
 	t.Run("named", func(t *testing.T) {
 		eng := &invitationAccountEngine{}
 

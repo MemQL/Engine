@@ -42,12 +42,14 @@ import (
 // and it names an active person on a live session of theirs. That person's own
 // token is the control.
 func TestAnAssistantTokenOpensNothing(t *testing.T) {
+	rolesDecide(t)
 	opensNothing(t, "an API node that is shown an assistant's token", (*identity.JWTIssuer).IssueAssistantAccessToken)
 }
 
 // NEITHER DOES A TOKEN OF A CLASS THAT THE NODE DOES NOT KNOW, one that a newer
 // sign-in node could sign for the same person and session.
 func TestATokenOfAClassNobodyDefinedOpensNothing(t *testing.T) {
+	rolesDecide(t)
 	opensNothing(t, "an API node that is shown a token of a class it does not know",
 		func(issuer *identity.JWTIssuer, of identity.AssistantIssueInput, now time.Time) (string, time.Time, error) {
 			return issuer.IssueAccessToken(identity.IssueInput{

@@ -25,6 +25,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity/verifier"
@@ -188,6 +189,7 @@ func expiryOf(t *testing.T, token string) time.Time {
 }
 
 func TestNoEventGoesOutOnceTheBadgeOfAStreamHasEnded(t *testing.T) {
+	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)
 	own, badge, v := newRotateAuthFixtureWithBadge(t)
 	const terminal, person = "v1:identity:user:a-viewer", "v1:identity:user:a-admin"
@@ -232,6 +234,7 @@ func (*slowRead) AfterQuery(context.Context, *bun.QueryEvent) {}
 // person is told of and the terminal is not. While the database is asked about it the badge ends, or
 // the terminal goes on with its own token. The next notification says that an event is missing.
 func TestAnEventGoesOutOnlyToWhomItWasJudgedFor(t *testing.T) {
+	authtest.RolesDecide(t)
 	const terminal, person, accounts = "v1:identity:user:a-viewer", "v1:identity:user:a-admin", "v1:accounts:account"
 	for _, tc := range []struct {
 		what  string
@@ -301,6 +304,7 @@ func TestAnEventGoesOutOnlyToWhomItWasJudgedFor(t *testing.T) {
 // so, also when another one has said it before the change. Somebody whose token is renewed in time and
 // brings nothing new has missed nothing.
 func TestAStreamThatGoesOnWithOtherRightsSaysThatEventsMayBeMissing(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newClientDesk(t)
 	user := func(who string) string { return "v1:identity:user:" + who }
 	reader, token := "a-admin", d.own(user("a-admin"), "a-admin@example.test", "admin")
@@ -381,6 +385,7 @@ func (r roleTest) VerifyRoleTest(context.Context, string) (*verifier.VerifiedCla
 }
 
 func TestNoEventGoesOutOnceTheRoleTestOfAStreamHasEnded(t *testing.T) {
+	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)
 	const persona = "v1:identity:user:role-test-example"
 	p.write(t, "v1:identity:user", "role-test-example", map[string]any{

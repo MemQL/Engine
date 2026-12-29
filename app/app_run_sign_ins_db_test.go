@@ -72,6 +72,7 @@ func (p *rulePerson) everyWay(class string) []func(*testing.T, string) ruleAnswe
 // outlast the program. It acts for the owner here, who may change all of them: right after
 // it is refused a statement, the owner asks the same in their own session, and it is done.
 func TestAProgramChangesNobodysRights(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	waitForStartupRow(t, context.Background(), n.db, groupKind, groups.AccountGroupID(primaryAccount))
 	program, server := n.aProgramOf(t, n.owner), standingWriter()

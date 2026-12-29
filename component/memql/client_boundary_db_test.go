@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/database/dbtest"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 
@@ -965,6 +966,7 @@ func TestAStaleOperatorRoleIsJudgedAgainstTheRealRow(t *testing.T) {
 }
 
 func TestSeedClientAccountPlacesItsOwner(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := hierarchyTestEngine(t)
 	seedPrincipal(t, e, "dev", auth.RoleDeveloper)
 	seedCastOwner(t, e)

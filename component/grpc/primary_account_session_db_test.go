@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/automations"
 	"github.com/MemQL/Engine/component/automations/steps"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
@@ -202,6 +203,7 @@ func (d *doors) overTheStream(token string, claims map[string]any, lasts bool) c
 }
 
 func TestWhateverSomebodyCameInWithAnAccountAsksAsThePeoplePageDoes(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newDoors(t)
 	acts := []struct {
 		statement string
@@ -259,6 +261,7 @@ func TestWhateverSomebodyCameInWithAnAccountAsksAsThePeoplePageDoes(t *testing.T
 // it takes nobody out of an account and makes no person. What it reads of the account it
 // answers as it answers somebody who has the terminal's role.
 func TestALogicChangesNothingAboutWhoMayDoWhatForABadge(t *testing.T) {
+	authtest.RolesDecide(t)
 	const domain = "frontdesk"
 	memqldsl.RegisterTree(domain, fstest.MapFS{
 		dslfs.ManifestFile: {Data: []byte(dslfs.Manifest{Language: parser.LanguageVersion, Edition: parser.Edition}.Render())},
@@ -334,6 +337,7 @@ logic deskLooksUp {
 // two people do. Whoever the account answers is told where it is done, and nothing is
 // written.
 func TestNobodyHandsThePrimaryAccountOnThroughTheAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newDoors(t)
 	// One owner, or there is nobody the instance could be handed on by.
 	d.place(t, "another-owner", "viewer", true)

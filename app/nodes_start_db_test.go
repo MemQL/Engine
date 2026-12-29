@@ -150,31 +150,31 @@ func TestTheSignInAndAPINodesStartFromTheEngineAloneOnAFreshDatabase(t *testing.
 	require.Len(t, members, 1, "the owner is the group's one member")
 	require.Equal(t, string(handle), members[0]["userId"])
 
-	// 7. A DEVELOPER, BROUGHT IN BY THE OWNER WITH NO MAIL: the owner creates
+	// 7. A COLLEAGUE, BROUGHT IN BY THE OWNER WITH NO MAIL: the owner creates
 	// the person on the API node and issues an enrolment link there; the
 	// person enrols a passkey with it on the sign-in node, signs in as the
-	// owner did, and the API node answers them as a developer.
-	const developerID = "developer-one"
-	developerKey, developerHandle := bringIn(t, ctx, conn, signInHTTP, client.CreateUserArgs{
-		UserId:       developerID,
-		DisplayName:  "Grace Developer",
-		PrimaryEmail: "developer@example.test",
-		Role:         "developer",
+	// owner did, and the API node answers them as a member.
+	const colleagueID = "colleague-one"
+	colleagueKey, colleagueHandle := bringIn(t, ctx, conn, signInHTTP, client.CreateUserArgs{
+		UserId:       colleagueID,
+		DisplayName:  "Grace Colleague",
+		PrimaryEmail: "colleague@example.test",
+		Role:         "viewer",
 	})
-	developerTokens := passkeySignIn(t, ctx, signInHTTP, developerKey, developerHandle, "developer")
-	developerConn, err := client.Connect(ctx, client.ConnectConfig{
+	colleagueTokens := passkeySignIn(t, ctx, signInHTTP, colleagueKey, colleagueHandle, "colleague")
+	colleagueConn, err := client.Connect(ctx, client.ConnectConfig{
 		Endpoint: apiStream,
-		Token:    developerTokens.AccessToken,
+		Token:    colleagueTokens.AccessToken,
 		Logger:   api.Logger,
 	})
 	require.NoError(t, err)
-	t.Cleanup(developerConn.Close)
-	result, err = client.NewQueryClient(developerConn.Dispatcher()).CurrentUser(ctx, client.CurrentUserArgs{})
+	t.Cleanup(colleagueConn.Close)
+	result, err = client.NewQueryClient(colleagueConn.Dispatcher()).CurrentUser(ctx, client.CurrentUserArgs{})
 	require.NoError(t, err)
 	rows = result.Rows()
-	require.Len(t, rows, 1, "currentUser answers with the developer's own row")
-	require.Equal(t, developerID, rows[0]["id"])
-	require.Equal(t, "developer", rows[0]["role"])
+	require.Len(t, rows, 1, "currentUser answers with the colleague's own row")
+	require.Equal(t, colleagueID, rows[0]["id"])
+	require.Equal(t, "viewer", rows[0]["role"], "a member's row holds the arrival's role")
 
 	// 8. ANOTHER PASSKEY OF THE OWNER'S, by a link that they issue for themselves on
 	// the API node. An hour after they signed in there is none. Right after signing in

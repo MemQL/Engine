@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
@@ -46,6 +47,7 @@ import (
 // Postgres-gated like its neighbours. `make test` runs this package with
 // MEMQL_REQUIRE_DB=1, so a skip there is a failure rather than a green.
 func TestAnOmittedStampArgumentLeavesTheFieldAlone(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng, _, ctx := sharedReadMergeEngine(t)
 	seedPrincipal(t, eng, "stamp-omission-probe", auth.RoleOwner)
 	owner := auth.ContextWithInternalOrigin(auth.ContextWithAccess(ctx, &auth.AccessContext{

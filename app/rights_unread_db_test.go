@@ -25,6 +25,7 @@ import (
 // a stream, and are given the same. While a right cannot be read, each is told to try again and
 // is given nothing. Their streams stay open. Then it is all there again.
 func TestWhoeverAsksIsAnsweredLikeAnybodyElseInTheirPlace(t *testing.T) {
+	rolesDecide(t)
 	unread, grants := &unreadable{}, "'v1:rbac:grant'"
 	n := startRuleNode(t, func(a *App) { a.BunDB().AddQueryHook(unread) })
 	does := func(name string, args map[string]any) map[string]any {
@@ -160,6 +161,7 @@ func TestWhoeverAsksIsAnsweredLikeAnybodyElseInTheirPlace(t *testing.T) {
 // nor do anything once it is over. The request waits on, whoever touches approves it, and the
 // device gets it once.
 func TestABadgeThatEndsLeavesAnOpenApprovalAsItIs(t *testing.T) {
+	rolesDecide(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", exampleSignIn)
 	t.Setenv("MEMQL_ASSISTANT_DOOR_URL", exampleDoor)
 	n := startRuleNode(t)

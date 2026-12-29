@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -236,6 +237,7 @@ func gateOutcomes(t *testing.T, eng *MemQLEngine, ctx context.Context) grantOutc
 }
 
 func TestGrantEnforcementUserGrantAdmitsAndRevocationRefusesAgain(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := grantEngine(t)
 	suffix := uniqueSuffix("grant-user")
 	member := "member-" + suffix
@@ -306,6 +308,7 @@ func TestGrantEnforcementGroupGrantAdmitsMembersOnly(t *testing.T) {
 }
 
 func TestGrantEnforcementGroupDenyOverRoleAllowRefuses(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := grantEngine(t)
 	suffix := uniqueSuffix("grant-deny")
 	barred := "admin-barred-" + suffix
@@ -399,6 +402,7 @@ func TestGrantEnforcementIsHonouredAcrossNodes(t *testing.T) {
 // an admin is served the rows through the real tier, and a caller below the
 // floor is refused rather than served nothing.
 func TestGrantReadsAnswerForAdminAndRefuseBelowTheFloor(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := grantEngine(t)
 	suffix := uniqueSuffix("grant-reads")
 	subject := "subject-" + suffix
@@ -433,6 +437,7 @@ func TestGrantReadsAnswerForAdminAndRefuseBelowTheFloor(t *testing.T) {
 // refused. Every case above is only evidence because this one goes the other
 // way.
 func TestGrantEnforcementNegativeControlRoleOnlyResolver(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := grantEngine(t)
 	suffix := uniqueSuffix("grant-control")
 	member := "member-" + suffix
@@ -547,6 +552,7 @@ mutation grant createGrant {
 // installGrantProbes), and the gates must decide before the call reaches it.
 // This asserts both halves for both annotations.
 func TestSingleStatementLogicClearsItsFloors(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := grantEngine(t)
 	suffix := uniqueSuffix("floors")
 
@@ -575,6 +581,7 @@ func TestSingleStatementLogicClearsItsFloors(t *testing.T) {
 // effective set with provenance `user`, and after the revoke it does not --
 // the pair falls back to the role's answer.
 func TestEffectiveSetReportsAGrantWithItsProvenanceUntilRevoked(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := grantEngine(t)
 	suffix := uniqueSuffix("grant-effective")
 	member := "member-" + suffix

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/language/parser"
@@ -275,6 +276,7 @@ const (
 )
 
 func TestABadgeOpensAnAccountsRecordsOverTheStreamAsFarAsTheTerminalsRoleGoes(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newClientDesk(t)
 	d.writesPage(t, "the-page")
 	const nothing, shown, changed = "nothing", "shown", "shown and changed"
@@ -320,6 +322,7 @@ func TestABadgeOpensAnAccountsRecordsOverTheStreamAsFarAsTheTerminalsRoleGoes(t 
 // stores for them goes by their place, so at a terminal that lends writing they store a record in
 // their own account as they do in their own session, and at a viewer's they read.
 func TestAClientsMemberWorksInTheirAccountAtATerminalThatLendsWriting(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newClientDesk(t)
 	d.writesPage(t, "the-page")
 	const who = "the-clients-own"
@@ -344,6 +347,7 @@ func TestAClientsMemberWorksInTheirAccountAtATerminalThatLendsWriting(t *testing
 // owner owns the instance too or not. At every terminal they are shown its records, and at each that
 // lends writing they store one of their own.
 func TestThePrimaryAccountsOwnerWorksInItAtATerminalThatLendsWriting(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newClientDesk(t)
 	d.givesTheApp(t, "admin", "user", "viewer")
 	page := d.page("the-page")
@@ -369,6 +373,7 @@ func TestThePrimaryAccountsOwnerWorksInItAtATerminalThatLendsWriting(t *testing.
 // The person and the role are the same before and after: the terminal lends the role that they
 // have themselves.
 func TestAStreamThatGoesOnWithABadgeOpensWhatTheBadgeDoes(t *testing.T) {
+	authtest.RolesDecide(t)
 	d := newClientDesk(t)
 	d.writesPage(t, "the-page")
 	const who = "v1:identity:user:a-user"

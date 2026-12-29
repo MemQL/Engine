@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -56,6 +57,7 @@ func membershipVersions(t *testing.T, e *MemQLEngine, id string) []memorynodes.M
 }
 
 func TestADeveloperCreatesAClientAccountAndTheOwnerStandsIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "dev", auth.RoleDeveloper, "acme", "Acme")
 	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "acme"),
@@ -63,6 +65,7 @@ func TestADeveloperCreatesAClientAccountAndTheOwnerStandsIn(t *testing.T) {
 }
 
 func TestTheCreatorIsADeveloperOfTheAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "dev", auth.RoleDeveloper, "acme", "Acme")
 	// In a running cluster ensureAccountGroup writes the group right after
@@ -84,6 +87,7 @@ func TestTheCreatorIsADeveloperOfTheAccount(t *testing.T) {
 }
 
 func TestARemovedCreatorIsNotPlacedAgain(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "dev", auth.RoleDeveloper, "acme", "Acme")
 	seedGroup(t, e, "acct-acme", "Acme", "account", "acme")
@@ -99,6 +103,7 @@ func TestARemovedCreatorIsNotPlacedAgain(t *testing.T) {
 }
 
 func TestTheOwnerCreatingAClientAccountOwnsItAndGetsNoCreatorRow(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "primary-owner", auth.RoleOwner, "mine", "Mine")
 	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "mine"))
@@ -106,6 +111,7 @@ func TestTheOwnerCreatingAClientAccountOwnsItAndGetsNoCreatorRow(t *testing.T) {
 }
 
 func TestWithNoNamedPrimaryOwnerTheCreatorKeepsTheAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, false)
 	standInCreate(t, e, "dev", auth.RoleDeveloper, "acme", "Acme")
 	require.Equal(t, "dev", storedAccountOwner(t, e, "acme"),
@@ -114,6 +120,7 @@ func TestWithNoNamedPrimaryOwnerTheCreatorKeepsTheAccount(t *testing.T) {
 }
 
 func TestAnAccountUpdateDoesNotMoveItsOwner(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	seedAccountOwnedBy(t, e, "dev", auth.RoleDeveloper, "devco", "Dev Co")
 	_, err := e.Execute(rankActorCtx("dev", auth.RoleDeveloper), `mutation updateClientAccount(accountId: "devco", name: "Renamed")`)
@@ -122,6 +129,7 @@ func TestAnAccountUpdateDoesNotMoveItsOwner(t *testing.T) {
 }
 
 func TestAnAdminStillReadsAndEditsTheAccountTheyCreated(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "adm", auth.RoleAdmin, "admco", "Adm Co")
 	require.Equal(t, "primary-owner", storedAccountOwner(t, e, "admco"))
@@ -137,6 +145,7 @@ func TestAnAdminStillReadsAndEditsTheAccountTheyCreated(t *testing.T) {
 }
 
 func TestAnAdminDoesNotReadTheOwnersOtherAccounts(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "primary-owner", auth.RoleOwner, "private", "Private")
 	seedGroup(t, e, "acct-private", "Private", "account", "private")
@@ -146,6 +155,7 @@ func TestAnAdminDoesNotReadTheOwnersOtherAccounts(t *testing.T) {
 }
 
 func TestAPageOfAccountsIsFullForAnAdminInSome(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	// The owner's accounts sort first under `sort "name", "asc"`, so they fill
 	// the first scan windows; a lowered arm that did not reach SQL would cut
@@ -170,6 +180,7 @@ func TestAPageOfAccountsIsFullForAnAdminInSome(t *testing.T) {
 }
 
 func TestTwoAdminsDoNotShareAnAccountsPlan(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "adm", auth.RoleAdmin, "first", "First")
 	seedGroup(t, e, "acct-first", "First", "account", "first")
@@ -194,6 +205,7 @@ func TestTwoAdminsDoNotShareAnAccountsPlan(t *testing.T) {
 // on the other, whose cache hears of the write only through a broadcast the
 // test does not deliver.
 func TestAPlaceGivenAfterAReadIsSeenAtOnce(t *testing.T) {
+	authtest.RolesDecide(t)
 	writer, reader, _, _, _ := twoReplicaEngines(t)
 	seedPrincipal(t, writer, "primary-owner", auth.RoleOwner)
 	seedPrincipal(t, writer, "adm", auth.RoleAdmin)
@@ -209,6 +221,7 @@ func TestAPlaceGivenAfterAReadIsSeenAtOnce(t *testing.T) {
 // The write half of the account-row arm needs Developer or above: a place the
 // account gave as Viewer opens the row to reads and not to edits.
 func TestAnOperatorBelowDeveloperInAnAccountReadsItsRowAndCannotWriteIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "primary-owner", auth.RoleOwner, "viewed", "Viewed")
 	seedGroup(t, e, "acct-viewed", "Viewed", "account", "viewed")
@@ -225,6 +238,7 @@ func TestAnOperatorBelowDeveloperInAnAccountReadsItsRowAndCannotWriteIt(t *testi
 }
 
 func TestAnOperatorInNoAccountCannotWriteAnotherOwnersAccount(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	standInCreate(t, e, "primary-owner", auth.RoleOwner, "theirs", "Theirs")
 	seedGroup(t, e, "acct-theirs", "Theirs", "account", "theirs")
@@ -240,6 +254,7 @@ func TestAnOperatorInNoAccountCannotWriteAnotherOwnersAccount(t *testing.T) {
 // itself, and there is none yet), so the guard is asked directly with a self
 // row present, and the create is checked to be stored as written.
 func TestThePrimaryAccountIsStoredAsWritten(t *testing.T) {
+	authtest.RolesDecide(t)
 	named := standInFixture(t, true)
 	stood, err := standInAccountOwner(context.Background(), named.database(), "self", "dev")
 	require.NoError(t, err)
@@ -252,6 +267,7 @@ func TestThePrimaryAccountIsStoredAsWritten(t *testing.T) {
 }
 
 func TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, false)
 	seedAuthorityFixture(t, e, conceptIdentityUser, "gone", map[string]any{"displayName": "gone", "primaryEmail": "gone@example.test", "role": "owner", "active": false})
 	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"ownerUserId": "gone", "name": "Primary", "status": "active", "domainStatus": "unverified"})
@@ -266,6 +282,7 @@ func TestAPrimaryAccountNamingAnInactivePersonStandsNobodyIn(t *testing.T) {
 // exactly who must not come to own a client account: the creator keeps it, as
 // on a cluster that names nobody.
 func TestAPrimaryAccountNamingSomebodyWhoIsNotAnOwnerStandsNobodyIn(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, false)
 	seedAuthorityFixture(t, e, conceptAccount, "self", map[string]any{"ownerUserId": "adm2", "name": "Primary", "status": "active", "domainStatus": "unverified"})
 	named, err := namedPrimaryOwner(context.Background(), e.database())
@@ -287,6 +304,7 @@ func TestAPrimaryAccountNamingSomebodyWhoIsNotAnOwnerStandsNobodyIn(t *testing.T
 // the primary owner still stands in, and since the write did not name its
 // own actor nobody gets a creator place.
 func TestAnAdminNamingAnotherAdminGetsTheOwnerAndNoCreatorRow(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	require.ErrorContains(t, organizationInsert(t, e, rankActorCtx("adm", auth.RoleAdmin), conceptAccount, "bare",
 		map[string]any{"ownerUserId": "adm2", "name": "Bare", "status": "active", "domainStatus": "unverified"}), "@serverWritten")
@@ -307,6 +325,7 @@ func TestAnAdminNamingAnotherAdminGetsTheOwnerAndNoCreatorRow(t *testing.T) {
 // The cache-key term is what the arm lowers to: nothing for a caller it never
 // admits, and a digest that moves with the caller's places for one it does.
 func TestTheAccountKeyTermIsTheArmsOwnAnswer(t *testing.T) {
+	authtest.RolesDecide(t)
 	e := standInFixture(t, true)
 	seedPrincipal(t, e, "writer", auth.RoleWriter)
 	key := func(user string, role auth.Role) string {

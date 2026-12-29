@@ -41,6 +41,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/MemQL/Engine/core/id"
 )
@@ -82,6 +83,7 @@ func sessionIDsOf(t *testing.T, eng *MemQLEngine, ctx context.Context, query str
 // id it was given; the canonical spelling is asked for too, because a server
 // caller holds that one.
 func TestSessionsForSubjectAdmin_ListsEverySessionOfThePersonInBothSpellings(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	eng, _, _ := sharedReadMergeEngine(t)
 	if eng == nil {
 		return // skipped: no database

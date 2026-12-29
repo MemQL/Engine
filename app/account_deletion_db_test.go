@@ -100,6 +100,7 @@ func onlyReads(p *rulePerson) bool {
 // else's to ask for. A role written in capitals is the same role, and a person
 // is the same one by their bare id.
 func TestAPersonAsksForTheDeletionOfTheirOwnAccountAndCallsItOff(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	n.ownRole(t, onlooker, 60)
 	byTheBareId := n.connect(t, "reader", memqlengine.BareShortId(n.person(t, "reader")))
@@ -158,6 +159,7 @@ func TestAPersonAsksForTheDeletionOfTheirOwnAccountAndCallsItOff(t *testing.T) {
 // request of its own. One that holds a call and something besides is refused, and
 // nothing is stored: neither what stands beside the call nor the call itself.
 func TestWhoeverOnlyReadsWritesNothingBesideTheRequestAboutTheirAccount(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	n.ownRole(t, onlooker, 60)
 	looksOn, somebodyElse := n.someone(t, onlooker), langparser.QuoteString(n.writer.user)
@@ -238,6 +240,7 @@ func TestAMessageDoesNotSayWhereARequestAboutOnesAccountComesFrom(t *testing.T) 
 // while they are connected. Over the same stream they are told what happened,
 // nothing is stored, and the stream ends.
 func TestWhoeverIsOutAsksForNoDeletion(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for _, out := range []wayOut{
 		{"suspended", "account_not_active", "account not active", func(t *testing.T, p *rulePerson) { n.suspend(t, p, true) }},
@@ -300,6 +303,7 @@ func TestWhatActsForAPersonAsksForNoDeletion(t *testing.T) {
 // An assistant asks for nobody's deletion and calls none off, whatever its
 // person may ask for themselves. It is told that it may not.
 func TestAnAssistantAsksForNoDeletion(t *testing.T) {
+	rolesDecide(t)
 	n := connected(t, "reader")
 	own := n.signIn(t, n.cluster, n.user).first
 	pending := func() string {
@@ -382,6 +386,7 @@ func TestARequestThatCannotBeCheckedIsNoRefusal(t *testing.T) {
 // They are told when they ask, over either route, and not by a deletion that
 // never comes. A request from before they owned it is theirs to call off.
 func TestTheOwnerIsToldThatTheirAccountStays(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for _, ask := range []func(*testing.T, string) ruleAnswer{n.owner.overTheStream, n.owner.overHTTP} {
 		for _, earlier := range []string{"", time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)} {
@@ -408,6 +413,7 @@ func TestTheOwnerIsToldThatTheirAccountStays(t *testing.T) {
 // their request is not stored. Once the account is closed they ask like anybody
 // else.
 func TestTheOwnerOfAClientAccountIsToldToHandItOn(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	for i, role := range []string{"writer", "user", "reader"} {
 		user := n.person(t, role)
@@ -443,6 +449,7 @@ func TestTheOwnerOfAClientAccountIsToldToHandItOn(t *testing.T) {
 // The mutations that name a person are the server's own steps. Whoever calls one
 // is refused, whomever they name, and nobody's row changes, their own included.
 func TestNobodyAsksForSomebodyElsesDeletion(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	waiting := n.someone(t, "writer")
 	require.Empty(t, waiting.overHTTP(t, `mutation scheduleMyAccountDeletion()`).refused)
@@ -470,6 +477,7 @@ func TestNobodyAsksForSomebodyElsesDeletion(t *testing.T) {
 // nobody's. Whoever is refused is told so with a code, and the entry names the
 // person as they are.
 func TestAdministratorsCallOffADeletionThatIsPending(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	type somebody struct{ user, role, state string }
 	var people []somebody
@@ -547,6 +555,7 @@ func TestAdministratorsCallOffADeletionThatIsPending(t *testing.T) {
 // moment one does, and the others are told that there is none pending, or that
 // the person changed since they were read.
 func TestADeletionIsCalledOffOnce(t *testing.T) {
+	rolesDecide(t)
 	n := startRuleNode(t)
 	person := n.person(t, "writer")
 	statement := `builtin cancelUserDeletion(userId: ` + langparser.QuoteString(person) + `)`

@@ -48,6 +48,7 @@ func (h *heardFromOthers) has(topic string) bool {
 // sign-in, link or credential. The sign-in node hears that an answer it keeps is out of
 // date and that a role changed, and of nothing else that happens on the API node.
 func TestTheSignInNodeIsLinkedWithTheAPINode(t *testing.T) {
+	rolesDecide(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	nodesGetTokens(t)

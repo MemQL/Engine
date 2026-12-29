@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/stretchr/testify/require"
 )
@@ -71,6 +72,7 @@ func TestTheCallAccountKeyAgreesWithBareShortId(t *testing.T) {
 // TestCallAccountFromTheContextAlone is everything CallAccount decides without
 // reading a row, on an engine that has no database to read one from.
 func TestCallAccountFromTheContextAlone(t *testing.T) {
+	authtest.RolesDecide(t)
 	engine := newQuietEngine(t)
 
 	owner := rankActorCtx("call-account-owner", auth.RoleOwner)

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/language/ast"
 	memqldsl "github.com/MemQL/Engine/dsl"
@@ -209,6 +210,7 @@ func TestAnAccountsRowsAreShownByRankToNobodyBelowTheAdministrators(t *testing.T
 // is refused as no role at all once a node starts, and a check says what it would show. The
 // check calls each role by its own name, so a start takes what is shown to write.
 func TestAnAccountsRowsAreNotShownToARoleWrittenOtherwise(t *testing.T) {
+	authtest.RolesDecide(t)
 	for floor, shown := range map[string]bool{
 		"Writer": true, "WRITER": true, " user ": true, "Viewer": true, "READER": true,
 		"Admin": false, "DEVELOPER": false, " owner ": false,
@@ -292,6 +294,7 @@ func startOnAnInstance(t *testing.T, roles []roleRow, rights ...capabilityRow) (
 // that is when a concept that names one is judged. A query that names one is judged with it.
 // Both say which rank that is: whoever moved the role reads there why the node stopped.
 func TestARoleOfTheInstancesOwnMakingIsJudgedByItsRank(t *testing.T) {
+	authtest.RolesDecide(t)
 	roles := []roleRow{ofTheInstance("clerk", 150), ofTheInstance("guest", 10), ofTheInstance("steward", 250)}
 	desk := accountDesk(accountQuery("notesForClerks", `@requiresRank("clerk")`, "note", someText), accountQuery("notesForStewards", `@requiresRank("steward")`, "note", someText))
 	desk["memos.memql"] = ruledMemo("memoForClerks", `@rowAuthz(clusterOwner, rankFloor="clerk")`, "@belongsTo(account)") +
@@ -581,6 +584,7 @@ func leaveIt(file, role string) string {
 // whoever may. Over rows of accounts that is nobody below the administrators, but for a
 // query of its caller's own rows.
 func TestAQueryShowsTheRowsOfEveryAccountToNobodyBelowTheAdministrators(t *testing.T) {
+	authtest.RolesDecide(t)
 	registerPack(t, accountDeskDomain, everyDeskQuery())
 	refused := refusedStart(t)
 	var want []string
@@ -680,6 +684,7 @@ func invitesSeed(name, role, more string) string {
 // What a program ships of roles and rights is part of it: a right that it gives to a role
 // below the administrators opens each query that asks for that right, the engine's too.
 func TestARightThatAProgramShipsOpensWhatAsksForIt(t *testing.T) {
+	authtest.RolesDecide(t)
 	invites := map[string]string{"seeds.memql": invitesSeed("cap-user-create-admission", "user", "")}
 
 	t.Run("a program's", func(t *testing.T) {
@@ -784,6 +789,7 @@ func TestAQueryThatAFolderOpensIsNamedWithTheFileThatOpensIt(t *testing.T) {
 // nothing to a role that the instance has retired or ranks among the administrators, nor
 // where the instance has taken it back.
 func TestWhatAFolderOpensIsAskedOfTheInstance(t *testing.T) {
+	authtest.RolesDecide(t)
 	const invites = "cap-clerk-create-admission"
 	clerkAt := func(rank int) string {
 		return strings.Replace(clerkSeed, "rank: 150", fmt.Sprintf("rank: %d", rank), 1)
@@ -906,6 +912,7 @@ func TestAProgramIsJudgedByWhatItShipsOnEveryInstance(t *testing.T) {
 // and says once which of its concepts and queries show the rows of accounts to people of
 // others, by its own rights too. They are there, and the line says what to write.
 func TestAMountedFolderThatShowsRowsAcrossAccountsIsLoadedAndTold(t *testing.T) {
+	authtest.RolesDecide(t)
 	desk, memos, want := everyDeskQuery(), "", []string(nil)
 	for i, tc := range rankRules {
 		name := fmt.Sprintf("memo%02d", i)
@@ -956,6 +963,7 @@ func inPlaceOf(rule, shown string) string {
 // An author writes what the refusal shows. So each of it is taken by the loader as it stands,
 // and shows the rows of an account to nobody of another below the administrators.
 func TestWhatIsShownToWriteInPlaceOfARankIsWhatTheLoaderTakes(t *testing.T) {
+	authtest.RolesDecide(t)
 	starts := func(t *testing.T, desk map[string]string) {
 		t.Helper()
 		registerPack(t, accountDeskDomain, desk)

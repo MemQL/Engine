@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -91,6 +92,7 @@ func (s *ownersStream) afterwards(t *testing.T, request string) error {
 // stream ends. Where nobody can ask, nothing is done either and the stream goes on. A call
 // that changes nothing of the kind does not ask.
 func TestAChangeOfWhoMayDoWhatAsksWhetherTheCredentialStands(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	p := newPlacedPeople(t)
 	for _, tc := range []struct {
 		name    string
@@ -147,6 +149,7 @@ func TestAChangeOfWhoMayDoWhatAsksWhetherTheCredentialStands(t *testing.T) {
 // was under way has the old one and the old role, so it is refused. The stream has gone on
 // by then and does not end with it.
 func TestTheCredentialThatIsAskedAboutIsTheOneTheCallCameWith(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	s := newPlacedPeople(t).ownersStream(t)
 	underWay := s.bindCaller(s.sent.Context(), s.ensureAccess(s.sent.Context()))
 	s.rows.set(func(r *streamRows) { r.epochs[streamStandingUser] = 1 })
@@ -182,6 +185,7 @@ func (a *theApp) Capabilities() []memqlengine.IntegrationCapability {
 // between two people makes both. The next call is refused with what has become of the
 // session, makes nobody, and the stream ends once the answer is out.
 func TestAnAppsOperationAsksWhetherTheCredentialStands(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	memqldsl.RegisterTree("frontdesk", fstest.MapFS{
 		dslfs.ManifestFile: {Data: []byte(dslfs.Manifest{Language: parser.LanguageVersion, Edition: parser.Edition}.Render())},
 		"builtins.memql": {Data: []byte(`

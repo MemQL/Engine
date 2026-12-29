@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -92,6 +93,7 @@ func frontdeskBundle() map[string]string {
 // In a program, a query that would open a concept of another tree is refused, and the
 // refusal says where it belongs. One that opens nothing is not.
 func TestAGateOpensAConceptForItsOwnTreeAlone(t *testing.T) {
+	authtest.RolesDecide(t)
 	registerPack(t, gatedQueriesDomain, frontdeskBundle())
 	_, err, lines := startOverTree(t)
 	require.NoError(t, err)
@@ -195,6 +197,7 @@ func TestWhichQueriesAreOfAConceptsTree(t *testing.T) {
 // A rank that everybody has decides nothing, so it opens no concept, in its own tree
 // either.
 func TestARankThatEverybodyHasIsNoGate(t *testing.T) {
+	authtest.RolesDecide(t)
 	desk := frontdeskBundle()
 	desk["lobby.memql"] = queriesFile("visitsThere", "visitsAnywhere", "visitsForAnybody", "visitsForReaders")
 	registerPack(t, gatedQueriesDomain, desk)
@@ -210,6 +213,7 @@ func TestARankThatEverybodyHasIsNoGate(t *testing.T) {
 // it, and says once which of its queries open nothing with their gate. A bundle's own
 // queries open its own concepts.
 func TestAMountedQueryOpensNoConceptOfAnotherTree(t *testing.T) {
+	authtest.RolesDecide(t)
 	var all, want []string
 	for _, q := range elsewhereQueries {
 		all = append(all, q.name)

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	componentAuth "github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -85,6 +86,7 @@ func TestResolveUserRefusesACallWithNoIdentity(t *testing.T) {
 // asked for, not a rank or capability check: an owner asked about "developer"
 // does not have it, and neither does a role spelled in another case.
 func TestCheckPermissionComparesTheRoleStringForEquality(t *testing.T) {
+	authtest.RolesDecide(t)
 	cases := []struct {
 		name     string
 		callerIs string

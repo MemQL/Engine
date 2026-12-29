@@ -25,6 +25,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -175,6 +176,7 @@ func (p *placedPeople) place(t *testing.T, id, role string, active bool) {
 }
 
 func TestWhatAnAccountDoesWithAPlaceThePeoplePageDoes(t *testing.T) {
+	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)
 	carriedOut := map[string]int{}
 	for _, role := range p.roles {

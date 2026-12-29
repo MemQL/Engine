@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
 
@@ -31,7 +32,7 @@ const ownStreamPerson = "v1:identity:user:olga"
 // signInReading is an identity resolver whose user rows all hold role.
 func signInReading(role string) *auth.IdentityResolver {
 	return auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) {
-		return map[string]any{"role": role}, nil
+		return map[string]any{"role": role, "active": true}, nil
 	}), nil)
 }
 
@@ -78,6 +79,7 @@ func delivered(t *testing.T, s *streamSession, rec *recordingClientStream, ev ev
 // claims (FallbackFromClaims, no sign-in mark) is judged by a stored role this
 // engine cannot read, and the group is withheld.
 func TestAPersonsOwnStreamIsTheirOwnSessionAtFanOut(t *testing.T) {
+	authtest.RolesDecide(t)
 	eng := newRealDSLEngine(t)
 	claims := map[string]any{"sub": ownStreamPerson, "role": "owner"}
 
@@ -97,6 +99,7 @@ func TestAPersonsOwnStreamIsTheirOwnSessionAtFanOut(t *testing.T) {
 // session is the old actor's alone. A badge rotated in is never the person's
 // own session, as a request on the stream would find.
 func TestRotateAuthCarriesTheNewActorsOwnSession(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	issue, issueBadge, v := newRotateAuthFixtureWithBadge(t)
 	eng := newRealDSLEngine(t)
 	svc := &service{logger: testLogger(), engine: eng, identityResolver: signInReading("owner"), verifier: v}

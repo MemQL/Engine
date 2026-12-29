@@ -86,6 +86,7 @@ func TestIssueBadgeGrantToken_RequiredFields(t *testing.T) {
 // is not taken for one: that grant is minted, and a node that does not know it either holds
 // the badge to a reader's role.
 func TestIssueBadgeGrantToken_NoOwnersCeiling(t *testing.T) {
+	authtest.RolesDecide(t) // it is about roles by their rank
 	iss := newBadgeTestIssuer(t)
 	now := time.Now().UTC()
 	for name, node := range authtest.Nodes {

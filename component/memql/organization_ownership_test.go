@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -29,6 +30,7 @@ func TestOrganizationDefaultNeverSelectsAnotherOrganization(t *testing.T) {
 }
 
 func TestOrganizationPlanBoundaryCompilesAndMatches(t *testing.T) {
+	authtest.RolesDecide(t)
 	ctx := accountCtx(t, "member", accountScopeWith("acme"))
 	engine := &MemQLEngine{}
 	for _, rowID := range []bool{false, true} {
@@ -110,6 +112,7 @@ func TestAWriteToARowInAnotherOrganizationIsTheExportedRefusal(t *testing.T) {
 // is theirs to work on, and a private row recorded under no organization stays
 // the creator's.
 func TestOrganizationBoundaryOverridesTheCreator(t *testing.T) {
+	authtest.RolesDecide(t)
 	const concept = conceptIdentityGroup
 	accountFixture(t, concept, "accountId")
 	ctx := accountCtx(t, "member", accountScopeWith("acme"))

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -19,6 +20,7 @@ import (
 // judged and run here, by somebody who only reads. One that is the call changes their own
 // request and nobody else's, and one that is said to write nothing writes nothing.
 func TestALoneMutationDoesThatAndNothingElse(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	e, db, _ := readMergeTestEngine(t)
 	const person, other = "only-reads", "somebody-else"
 	seedPrincipal(t, e, person, auth.RoleReader)

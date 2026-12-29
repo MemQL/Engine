@@ -16,6 +16,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -183,6 +184,7 @@ func mayNotReadData(t *testing.T, e *MemQLEngine, user string, role auth.Role) a
 }
 
 func TestTheConditionOnAKindAdmitsWhatTheRowGateAdmits(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountEveryRule(t)
 	e := boundaryCast(t)
 	var log bytes.Buffer
@@ -280,6 +282,7 @@ func ruleKind(says string) string {
 // so, whoever has its rows and whichever account they are part of. The instance is shown
 // some rows or none of every other kind.
 func TestWhichKindsShowTheInstanceEveryRow(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountEveryRule(t)
 	e := boundaryCast(t)
 	stored := map[string]int{}
@@ -305,6 +308,7 @@ func TestWhichKindsShowTheInstanceEveryRow(t *testing.T) {
 // from before are its first owner's, and a scan that is not over one kind finds
 // them.
 func TestARowThatWentToSomebodyElseTakesNoPlace(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountEveryRule(t)
 	e := boundaryCast(t)
 	seedPrincipal(t, e, "wri", auth.RoleWriter)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
@@ -32,6 +33,7 @@ func floorCtx(t *testing.T, e *MemQLEngine, role auth.Role) context.Context {
 }
 
 func TestTheReadFloorAdmitsAtAndAboveItselfAndRefusesBelow(t *testing.T) {
+	authtest.RolesDecide(t)
 	// The whole point, in one table. The floor is `admin`, and on this ladder
 	// developer (300) outranks admin (200) -- so both clear it, and a writer
 	// does not.
@@ -137,6 +139,7 @@ func TestAPlainTierGetsNoExtraTerm(t *testing.T) {
 }
 
 func TestTheSymbolicFloorIsLoweredAndNotLeftInThePlan(t *testing.T) {
+	authtest.RolesDecide(t)
 	// A symbolic placeholder reaching the SQL compiler is the one failure this
 	// mechanism must not have, and it is what happens if treeHasRankScope does
 	// not know the node -- the lowering walk is skipped entirely.
@@ -250,6 +253,7 @@ func TestTheCompositeTierStillReachesItsOwnParser(t *testing.T) {
 // does not, a role scoped to one organization does not however high its rank,
 // and nobody WRITES through the floor.
 func TestTheOwnerTierFloorAdmitsReadsFromItsRungAndNoWrite(t *testing.T) {
+	authtest.RolesDecide(t)
 	const concept = "v1:rowauthzfixture:ownerfloor"
 	decl := &langparser.RowAuthzDecl{Tier: langparser.RowAuthzOwned, Owner: "ownerUserId", ClusterOwnerBypass: true, RankFloor: "developer"}
 	before := memorynodes.All()

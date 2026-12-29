@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 	"github.com/stretchr/testify/assert"
@@ -130,6 +131,7 @@ func (*readThatFails) AfterQuery(context.Context, *bun.QueryEvent) {}
 // key that it is kept under. So an answer that was made while one of these reads failed is kept
 // as the answer of somebody who may see less, and the next request gets a whole one.
 func TestAnAnswerMadeWhileAReadFailedIsNotWhatTheNextRequestGets(t *testing.T) {
+	authtest.RolesDecide(t)
 	mountLeading(t)
 	byApp := ruleKind(`@rowAuthz(owner="ownerUserId")`)
 	RegisterOrganizationOwned(byApp, "app:first")

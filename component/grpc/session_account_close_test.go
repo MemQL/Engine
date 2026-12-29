@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/events"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 )
@@ -70,7 +71,7 @@ func serviceOverAccounts(t *testing.T, src sessionAccountSource, bus *events.Bus
 	svc.sessionAccountSource = src
 	svc.eventBus = bus
 	svc.identityResolver = auth.NewIdentityResolver(myAccessUserLookup(func(context.Context, string) (any, error) {
-		return []map[string]any{{"role": "writer", "displayName": "Account stream"}}, nil
+		return []map[string]any{{"role": "writer", "active": true, "displayName": "Account stream"}}, nil
 	}), s.logger)
 	return svc
 }
@@ -118,6 +119,7 @@ func awaitStreamEnd(t *testing.T, done <-chan error, within time.Duration) (erro
 }
 
 func TestAnAnnouncementClosesTheSessionsStreams(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{
 		"sess-x": {Account: "a", SetBy: auth.SessionAccountChosen},
 		"sess-y": {Account: "a", SetBy: auth.SessionAccountChosen},
@@ -207,6 +209,7 @@ func TestAClosingStreamCarriesOutAnEndingAndNothingElse(t *testing.T) {
 // A backstop discovered while dispatching an inbox message takes the same
 // finalization path as a selected verdict: drain first, then attach the reason.
 func TestABackstopCloseDrainsAndSetsTheTrailerOnTheRealStream(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{
 		"sess-backstop": {Account: "a", SetBy: auth.SessionAccountChosen},
 	}}
@@ -271,6 +274,7 @@ func boundStream(t *testing.T, src *fakeSessionAccounts, sid string) *streamSess
 }
 
 func TestABusyStreamCatchesAMissedAnnouncement(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{"sess-b": {Account: "a", SetBy: auth.SessionAccountChosen}}}
 	s := boundStream(t, src, "sess-b")
 	reads := len(src.calls())
@@ -359,6 +363,7 @@ func TestAnIdleStreamReadsNothing(t *testing.T) {
 }
 
 func TestARotationToAnotherSessionMovesTheStreamInTheRegistry(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	_, _, issueSession, v := newRotateAuthFixtureWithSessions(t)
 	src := &fakeSessionAccounts{answers: map[string]auth.SessionAccount{
 		"sess-a": {Account: "a", SetBy: auth.SessionAccountChosen},

@@ -114,6 +114,7 @@ func startPublicWriteTest(t *testing.T, role string) (context.Context, *App, *lo
 // On the API node's log, the reference names exactly one line, and that line
 // says why.
 func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) {
+	rolesDecide(t)
 	ctx, api, apiLog, queries, user := startPublicWriteTest(t, "reader")
 
 	// The reader may read: the stream is theirs, and the refusal below is
@@ -172,6 +173,7 @@ func TestARefusedWriteThroughStartedNodesIsAnsweredWithAReference(t *testing.T) 
 }
 
 func TestATypedGuardRefusalThroughStartedNodes(t *testing.T) {
+	rolesDecide(t)
 	const (
 		domain    = "guardtest"
 		concept   = "v1:guardtest:record"
