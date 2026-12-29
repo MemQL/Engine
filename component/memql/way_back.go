@@ -23,8 +23,11 @@ package memql
 //     since the Manager asked ends it (ownerWasHere). A window that nobody looks at only delays:
 //     its session ends some day, and the next time counts from its own start.
 //   - A day counts from a letter that went out, for a week at most. So the days between the time
-//     that a letter was due and the time that it went out don't count.
-//   - The letters go on until the Manager has finished, and no longer count towards anything.
+//     that a letter was due and the time that it went out don't count, and neither do those of a
+//     letter that came back, also when that is heard later (IdentityLetterBounced).
+//   - One letter goes at the moment that all have counted, and the others go on each week. The
+//     Manager has two weeks to finish. Then it is over, and the next time counts from nothing.
+//   - The former Owner is written to once the instance is the Manager's.
 //   - While the Owner's recovery key waits, or opened less than a day ago, nobody finishes: they
 //     are on their way back.
 //
@@ -60,7 +63,9 @@ const WayBackInstance = "instance"
 
 const (
 	takeOverDays   = 30
-	takeOverLetter = 7 * 24 * time.Hour // from one letter to the next, and what one counts for
+	takeOverNeeds  = takeOverDays * 24 * time.Hour
+	takeOverLetter = 7 * 24 * time.Hour  // from one letter to the next, and what one counts for
+	takeOverWaits  = 14 * 24 * time.Hour // for the Manager, once it is ready
 )
 
 const (
@@ -84,7 +89,8 @@ type WayBackAct struct {
 // WayBack is a way back as the Owner and its Manager see it. LetterAt is empty until the Owner
 // was written to. LetterOwed says that a letter is due and has not gone out, and that nothing
 // goes on before it does. The link goes out at LinkAt, or went then when LinkSent says so. Of
-// the instance Days have counted of the Needed ones, and Ready says that it can be taken.
+// the instance Days have counted of the Needed ones, and Ready says that it can be taken, until
+// ReadyUntil.
 type WayBack struct {
 	Kind       string `json:"kind"`
 	AskedAt    string `json:"askedAt"`
@@ -96,6 +102,7 @@ type WayBack struct {
 	Days       int    `json:"days,omitempty"`
 	Needed     int    `json:"needed,omitempty"`
 	Ready      bool   `json:"ready,omitempty"`
+	ReadyUntil string `json:"readyUntil,omitempty"`
 }
 
 var (
@@ -139,20 +146,35 @@ type wayBack struct {
 	Manager    string    `bun:"manager_user_id"`
 	AskedAt    time.Time `bun:"asked_at"`
 	LetterAt   time.Time `bun:"letter_at"`
-	Counted    int64     `bun:"counted"` // seconds, until the last letter
 	LinkID     string    `bun:"link_id"`
 	LinkAt     time.Time `bun:"link_at"`
 	LinkEndsAt time.Time `bun:"link_ends_at"`
+
+	sent []time.Time // the letters of 'instance' that went out and did not come back
 }
 
 // openWaysBack are those that nobody has closed.
 func openWaysBack(ctx context.Context, db bun.IDB) (ways []wayBack, err error) {
-	err = db.NewRaw(`SELECT id, kind, owner_user_id, manager_user_id, asked_at, letter_at, counted, link_id, link_at, link_ends_at
+	err = db.NewRaw(`SELECT id, kind, owner_user_id, manager_user_id, asked_at, letter_at, link_id, link_at, link_ends_at
 		FROM identity_way_back WHERE ended_at IS NULL ORDER BY kind`).Scan(ctx, &ways)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
+	for i := range ways {
+		if err == nil && ways[i].Kind == WayBackInstance {
+			err = ways[i].readSent(ctx, db)
+		}
+	}
 	return ways, err
+}
+
+func (way *wayBack) readSent(ctx context.Context, db bun.IDB) error {
+	way.sent = nil
+	err := db.NewRaw(`SELECT settled_at FROM identity_letter WHERE about = ? AND kind = ? AND settled = 'sent' ORDER BY settled_at`, way.ID, LetterTakeOver).Scan(ctx, &way.sent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
 }
 
 // over is why a way that is open is over all the same, "" while it stands. s is the instance as
@@ -165,6 +187,9 @@ func (way wayBack) over(ctx context.Context, db bun.IDB, s *accountAccessState, 
 		return "manager-gone", nil
 	case !way.LinkAt.IsZero() && !now.Before(way.LinkEndsAt):
 		return "link-ran-out", nil
+	}
+	if _, ready := way.counted(now); !ready.IsZero() && !now.Before(ready.Add(takeOverWaits)) {
+		return "not-taken", nil
 	}
 	away, err := db.NewSelect().Model((*memorynodes.MemoryNode)(nil)).Where("concept = ?", conceptIdentityUser).
 		Where("id IN (?)", bun.In([]string{way.Manager, conceptIdentityUser + ":" + way.Manager})).
@@ -215,13 +240,34 @@ func ownerWasHere(ctx context.Context, db bun.IDB, kind, owner string) (last tim
 	return last, how, nil
 }
 
-// countedBy is how much has counted by then: from each letter that went out, for a week at most.
-func (way wayBack) countedBy(now time.Time) time.Duration {
-	counted := time.Duration(way.Counted) * time.Second
-	if way.LetterAt.IsZero() {
-		return counted
+// counted is how much has counted by then, from each letter that went out until the next one and
+// for a week at most, and since when that is enough, zero while it is not.
+func (way wayBack) counted(now time.Time) (counted time.Duration, ready time.Time) {
+	for i, at := range way.sent {
+		until := now
+		if i+1 < len(way.sent) && way.sent[i+1].Before(until) {
+			until = way.sent[i+1]
+		}
+		days := min(max(until.Sub(at), 0), takeOverLetter)
+		if left := takeOverNeeds - counted; ready.IsZero() && days >= left {
+			ready = at.Add(left)
+		}
+		counted += days
 	}
-	return counted + min(max(now.Sub(way.LetterAt), 0), takeOverLetter)
+	return counted, ready
+}
+
+// nextLetter is when the letter after the last one is due: a week later, or at the moment that
+// all days have counted, if that comes first.
+func (way wayBack) nextLetter() time.Time {
+	if len(way.sent) == 0 {
+		return way.AskedAt
+	}
+	last := way.sent[len(way.sent)-1]
+	if counted, _ := way.counted(last); counted < takeOverNeeds {
+		return last.Add(min(takeOverNeeds-counted, takeOverLetter))
+	}
+	return last.Add(takeOverLetter)
 }
 
 // shown is a way as the two see it.
@@ -234,9 +280,12 @@ func (way wayBack) shown(now time.Time) WayBack {
 	}
 	out := WayBack{Kind: way.Kind, AskedAt: at(way.AskedAt), LetterAt: at(way.LetterAt), LetterOwed: way.LetterAt.IsZero()}
 	if way.Kind == WayBackInstance {
-		out.LetterOwed = way.LetterAt.IsZero() || !now.Before(way.LetterAt.Add(takeOverLetter))
-		counted := way.countedBy(now)
-		out.Days, out.Needed, out.Ready = min(int(counted/(24*time.Hour)), takeOverDays), takeOverDays, counted >= takeOverDays*24*time.Hour
+		counted, ready := way.counted(now)
+		out.Days, out.Needed, out.Ready = min(int(counted/(24*time.Hour)), takeOverDays), takeOverDays, !ready.IsZero()
+		if out.Ready {
+			out.ReadyUntil = at(ready.Add(takeOverWaits))
+		}
+		out.LetterOwed = !out.Ready && !now.Before(way.nextLetter())
 		return out
 	}
 	if out.LinkSent = !way.LinkAt.IsZero(); out.LinkSent {
@@ -520,6 +569,17 @@ func (e *MemQLEngine) TakeOver(ctx context.Context, act WayBackAct) error {
 		if err := w.forgetHandover(ctx); err != nil {
 			return err
 		}
+		former, addressed, err := noticeRecipient(ctx, w.tx, way.Owner)
+		if err != nil {
+			return err
+		}
+		if addressed {
+			// At this address, whatever becomes of it: from now on others can change it.
+			if _, err := w.tx.ExecContext(ctx, `INSERT INTO identity_letter (id, kind, about, round, recipient_user_id, due_at, address) VALUES (?, ?, ?, 'taken', ?, ?, ?)`,
+				id.NewShortId(), LetterTakenOver, way.ID, way.Owner, act.Now, former.Email); err != nil {
+				return err
+			}
+		}
 		written, err := e.changeOwners(ctx, w.tx, w.s, w.actor, ownersChange{action: "take_over", former: way.Owner,
 			instance: w.actor, organization: w.actor, named: w.s.namedOwner(), now: act.Now})
 		w.written = append(w.written, written...)
@@ -646,12 +706,13 @@ func (w *accountAccessWriter) recordWayBack(ctx context.Context, way wayBack, ac
 	})
 }
 
-// The letters of a way back: the one that tells the Owner, the one with the link, and the one
-// that says each week that the Manager asked for the instance.
+// The letters of a way back: the one that tells the Owner, the one with the link, the one that
+// says each week that the Manager asked for the instance, and the one that says it is theirs now.
 const (
 	LetterWayBack     = "way-back"
 	LetterWayBackLink = "way-back-link"
 	LetterTakeOver    = "take-over"
+	LetterTakenOver   = "taken-over"
 )
 
 // readWayBack asks whether the way that a letter is about still stands.
@@ -661,8 +722,10 @@ func (letter *IdentityLetter) readWayBack(ctx context.Context, db bun.IDB, now t
 		return false, err
 	}
 	way, stands, err := letter.row.wayBack(ctx, db, s, now)
-	if left := takeOverDays*24*time.Hour - way.countedBy(now); left > 0 {
-		letter.DaysLeft = int((left + 24*time.Hour - 1) / (24 * time.Hour))
+	if counted, ready := way.counted(now); !ready.IsZero() {
+		letter.OpensAt = ready.Add(takeOverWaits)
+	} else {
+		letter.DaysLeft = int((takeOverNeeds - counted + 24*time.Hour - 1) / (24 * time.Hour))
 	}
 	return stands, err
 }
@@ -713,11 +776,11 @@ func (e *MemQLEngine) wayBackLetterIsOut(ctx context.Context, tx bun.Tx, letter 
 		}
 		return w.written, w.recordWayBack(ctx, way, "way_back_link_sent", WayBackAct{Now: now}, map[string]any{})
 	}
-	if letter.Kind == LetterTakeOver {
-		if _, err := tx.ExecContext(ctx, `UPDATE identity_way_back SET letter_at = ?, counted = ? WHERE id = ?`, now.UTC(), int64(way.countedBy(now)/time.Second), way.ID); err != nil {
+	if letter.Kind == LetterTakeOver { // it is among way.sent by now
+		if _, err := tx.ExecContext(ctx, `UPDATE identity_way_back SET letter_at = ? WHERE id = ?`, now.UTC(), way.ID); err != nil {
 			return nil, err
 		}
-		if err := writeIdentityLetter(ctx, tx, LetterTakeOver, way.ID, storedTime(now), way.Owner, now.Add(takeOverLetter)); err != nil {
+		if err := writeIdentityLetter(ctx, tx, LetterTakeOver, way.ID, storedTime(now), way.Owner, way.nextLetter()); err != nil {
 			return nil, err
 		}
 		return w.written, w.recordWayBack(ctx, way, "way_back_letter_sent", WayBackAct{Now: now}, map[string]any{"days": way.shown(now).Days})
@@ -729,6 +792,42 @@ func (e *MemQLEngine) wayBackLetterIsOut(ctx context.Context, tx bun.Tx, letter 
 		return nil, err
 	}
 	return w.written, w.recordWayBack(ctx, way, "way_back_letter_sent", WayBackAct{Now: now}, map[string]any{})
+}
+
+// wayBackLetterBounced takes back what a letter of a way back had counted for. The caller has
+// marked it, and holds the lock of all authority. sent is when it went out.
+func (e *MemQLEngine) wayBackLetterBounced(ctx context.Context, tx bun.Tx, letter identityLetterRow, sent, now time.Time) ([]memorynodes.Node, error) {
+	s, err := loadAccountAccess(ctx, tx, "self")
+	if err != nil {
+		return nil, err
+	}
+	way, stands, err := letter.wayBack(ctx, tx, s, now)
+	if err != nil || !stands {
+		return nil, err
+	}
+	ctx, w := e.newAccountAccessWriter(ctx, tx, s, "", accountAuthorityMutation{}, "wayBackLetterBounced")
+	if letter.Kind == LetterWayBackLink || !way.LinkAt.IsZero() {
+		return w.written, w.endWayBack(ctx, way, "letter-came-back", WayBackAct{Now: now})
+	}
+	// A day after the one that came back, so that nobody is sent one after the other.
+	due := sent.Add(wayBackWait)
+	var last any
+	if n := len(way.sent); n > 0 {
+		last = way.sent[n-1].UTC()
+		if sent.Before(way.sent[n-1]) {
+			due = way.nextLetter()
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE identity_way_back SET letter_at = ? WHERE id = ?`, last, way.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = 'over' WHERE about = ? AND kind = ? AND settled_at IS NULL`, now.UTC(), way.ID, LetterWayBackLink); err != nil {
+		return nil, err
+	}
+	if err := owedAgain(ctx, tx, letter, now, due); err != nil {
+		return nil, err
+	}
+	return w.written, w.recordWayBack(ctx, way, "way_back_letter_came_back", WayBackAct{Now: now}, map[string]any{"days": way.shown(now).Days})
 }
 
 // NewLink is a link for a passkey as a sign-in node made it: the engine gets its hash alone.

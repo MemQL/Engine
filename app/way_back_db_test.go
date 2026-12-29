@@ -255,11 +255,13 @@ func TestTheManagerTakesAnInstanceWithoutItsOwner(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, status)
 	require.Contains(t, string(body), "way_back_too_early")
 
-	_, err := m.nodes[0].BunDB().ExecContext(ctx, `UPDATE identity_way_back SET counted = 30 * 24 * 3600`)
+	_, err := m.nodes[0].BunDB().ExecContext(ctx, `INSERT INTO identity_letter (id, kind, about, round, recipient_user_id, due_at, settled_at, settled)
+		SELECT 'week-' || n, 'take-over', w.id, 'week-' || n, w.owner_user_id, now(), now() - make_interval(days => 7 * n), 'sent' FROM identity_way_back w, generate_series(1, 5) n`)
 	require.NoError(t, err)
 	status, body = m.touches(t, m.signIn[1], manager, m.manager, theManager, finish)
 	require.Equal(t, http.StatusOK, status, string(body))
 	require.JSONEq(t, `{"waysBack": [], "taken": true}`, string(body))
+	require.Contains(t, nextLetter(t, "Somebody else owns the instance now").text, "hand the instance back to you")
 	var owner string
 	require.NoError(t, m.nodes[0].BunDB().QueryRowContext(ctx, `SELECT id FROM (SELECT DISTINCT ON (id) id, payload FROM "MemoryNodes" WHERE concept = 'v1:identity:user' ORDER BY id, "createdAt" DESC) n
 		WHERE payload->>'role' = 'owner'`).Scan(&owner))

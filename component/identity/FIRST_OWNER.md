@@ -334,13 +334,15 @@ installed the instance.
 Where places decide, the Manager can ask for the instance with a passkey:
 `POST /auth/way-back` with `{"action": "start", "kind": "instance"}`. The first call
 answers a challenge, and the same call with it and the credential does it. The Owner
-gets a letter at once and one each week, until the Manager has taken the instance.
+gets a letter at once and one each week, one more at the moment that it is ready, and one
+once the instance is the Manager's, at the address that they had then.
 
 Each letter that went out counts for the days until the next one, seven at most. So the
 days between the time that a letter was due and the time that it went out don't count.
 `read` answers `days` of `needed`, and `letterOwed` while nothing counts. Once thirty
 have counted it says `ready`, and the Manager becomes the Owner with
-`{"action": "finish", "kind": "instance"}` and one more passkey. That is the change that
+`{"action": "finish", "kind": "instance"}` and one more passkey, within two weeks
+(`readyUntil`). After that it is over, and whoever asks again begins at nothing. That is the change that
 a handover by hand makes ([One Owner](#one-owner)): the former Owner stays as a member
 with nothing ticked, their recovery key ends, and client accounts go along. The new Owner
 sees what the instance sells from then on. What people keep to themselves stays theirs.
@@ -353,6 +355,13 @@ An Owner who works in an open window ends it too: a session of theirs in a brows
 renewed since the Manager asked. So a window that nobody looks at delays it until that
 session is over. The session of an agent provider or of a program doesn't count. For a link
 an open window ends nothing: they can be signed in and have no passkey left.
+
+A letter that came back counts for nothing, also when that is heard later: the days are
+taken back, and the next letter goes a day after it at the earliest. A way to a link whose
+link is out is over then. The day of a recovery key begins anew in the same way, so an Owner
+whose mailbox is gone for good needs whoever installed the instance. The program that sends
+the letters says so by the id of the letter (`IdentityLetterID`, `IdentityLetterBounced` in
+`component/memql/identity_letters.go`).
 
 Where no letter goes out this never completes. Then the recovery key remains, and whoever
 installed the instance.

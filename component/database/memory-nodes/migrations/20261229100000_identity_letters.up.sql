@@ -10,7 +10,10 @@
 --   tries, tried_at    how often a node took it, and when it last did. The more often, the
 --                      later it is taken again.
 --   settled_at         when it was settled, NULL while it is owed.
---   settled            how: 'sent', or 'over' when nothing waits for it any more.
+--   settled            how: 'sent', 'over' when nothing waits for it any more, or 'bounced' when
+--                      it came back. That says something of a letter that was sent before.
+--   address            where it goes when that is not the reader's address of the day, and '' for
+--                      any other and once it is settled.
 --
 -- No row holds a link that signs somebody in.
 CREATE TABLE identity_letter (
@@ -23,6 +26,7 @@ CREATE TABLE identity_letter (
  tries integer NOT NULL DEFAULT 0,
  tried_at timestamptz,
  settled_at timestamptz,
- settled text
+ settled text,
+ address text NOT NULL DEFAULT ''
 );
 CREATE INDEX identity_letter_owed ON identity_letter (due_at) WHERE settled_at IS NULL;

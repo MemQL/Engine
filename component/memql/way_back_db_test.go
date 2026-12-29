@@ -345,7 +345,9 @@ func TestAnInstanceWithoutItsOwnerGoesToItsManager(t *testing.T) {
 	page, err := e.Ownership(ctx, OwnershipRequest{Actor: "manager", Action: "settings"})
 	require.NoError(t, err)
 	require.False(t, page.Managed, "whom the former Owner had in mind is forgotten")
-	require.Empty(t, lettersOf(t, e, day(60)))
+	letters := lettersOf(t, e, day(60))
+	require.Len(t, letters, 1)
+	require.Equal(t, LetterTakenOver, letters[0].Kind)
 }
 
 // DAYS WITHOUT A LETTER THAT WENT OUT DON'T COUNT, so whoever keeps letters from the Owner gains

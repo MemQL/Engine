@@ -101,6 +101,7 @@ func (s *Server) wayBackRequest(w http.ResponseWriter, r *http.Request) {
 		if err = s.Store.TakeOver(r.Context(), act); err == nil {
 			taken = true
 			s.ownerClaimed(r.Context()) // they get a recovery key as every Owner does
+			go s.SendLetters(context.WithoutCancel(r.Context()))
 		}
 	case "start":
 		if _, err = s.Store.StartWayBack(r.Context(), act); err == nil {
@@ -197,7 +198,7 @@ func (s *Server) sendsWaysBack() bool { return s.RecoveryLetters != nil && s.Cfg
 // sendWayBack sends a letter of a way back. The link is made here, for this letter alone, and
 // only its hash is stored. Nothing that is returned or logged has the link.
 func (s *Server) sendWayBack(ctx context.Context, letter memqlengine.IdentityLetter) error {
-	said := magiclink.RecoveryLetter{To: letter.To, About: letter.Kind, DaysLeft: letter.DaysLeft}
+	said := magiclink.RecoveryLetter{To: letter.To, About: letter.Kind, DaysLeft: letter.DaysLeft, OpensAt: letter.OpensAt}
 	if letter.Kind == memqlengine.LetterWayBackLink {
 		if !s.sendsWaysBack() {
 			return errors.New("there is no page for the link")

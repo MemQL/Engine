@@ -44,7 +44,7 @@ func (s *Store) SendLetter(ctx context.Context, now func() time.Time, send func(
 	for _, letter := range letters {
 		// Within the minute after which another node may take it.
 		sending, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err := send(sending, letter)
+		err := send(memqlengine.ContextWithIdentityLetter(sending, letter), letter)
 		cancel()
 		if err == nil {
 			err = engine.SettleIdentityLetter(context.WithoutCancel(ctx), letter, now())

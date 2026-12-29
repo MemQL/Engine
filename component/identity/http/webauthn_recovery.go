@@ -162,7 +162,7 @@ func (s *Server) sendLetter(ctx context.Context, letter memqlengine.IdentityLett
 	if letter.Kind != memqlengine.LetterRecoveryKey {
 		return s.sendWayBack(ctx, letter)
 	}
-	said := magiclink.RecoveryLetter{To: letter.To, Own: letter.Own, Owns: letter.Owns, OpensAt: letter.OpensAt}
+	said := magiclink.RecoveryLetter{To: letter.To, Own: letter.Own, Owns: letter.Owns, OpensAt: letter.OpensAt, Opened: letter.Opened}
 	if said.OpensAt.IsZero() {
 		// The day begins when the sender has this letter, so not before now. The letter says
 		// no seconds, and what it says is never later than the key opens.

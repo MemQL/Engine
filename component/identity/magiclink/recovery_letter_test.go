@@ -58,14 +58,22 @@ The audit log says who it is. Ask them now whether it was them. If it was not, t
 		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "way-back"}))
 		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "way-back-link", Link: "https://os.example.test/identity/enroll#code=c", OpensAt: opens}))
 		for _, left := range []int{12, 1, 0} {
-			require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "take-over", DaysLeft: left}))
+			require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "take-over", DaysLeft: left, OpensAt: opens}))
 		}
-		for i, says := range []string{"in 12 days.", "in one day.", "now, whenever they confirm it."} {
+		for i, says := range []string{"in 12 days.", "in one day.", "now, whenever they confirm it, until 6 May 2026, 07:08 UTC."} {
 			require.Equal(t, "The Manager asked to become the Owner", got[2+i].subject)
 			require.Contains(t, got[2+i].text, says)
 			require.Contains(t, got[2+i].text, "sign in once, even if MemQL is open in a window")
 			key, manager := strings.Index(got[2+i].text, "use your recovery key at https://identity.example.test/recover"), strings.Index(got[2+i].text, "ask the Manager")
 			require.True(t, 0 < key && key < manager, "the recovery key comes first")
+		}
+		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "taken-over"}))
+		require.Equal(t, "Somebody else owns the instance now", got[5].subject)
+		for i, late := range []RecoveryLetter{{Own: true}, {Owns: "instance"}} {
+			late.To, late.OpensAt, late.Opened = "owner@example.test", opens, true
+			require.NoError(t, send(ctx, late))
+			require.Contains(t, got[6+i].text, "Since 6 May 2026, 07:08 UTC it ")
+			require.NotContains(t, got[6+i].text, "before")
 		}
 		got = got[:2]
 		require.Equal(t, []letter{

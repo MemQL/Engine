@@ -12,7 +12,8 @@ package memql
 //   - Asked for: askedAt and opensAt are set. Asking again changes neither.
 //   - Where places decide and the instance sends email, the day begins with the letter to the
 //     person: letterOwedAt is set instead, and opensAt once the sender accepted it
-//     (recoveryLetterIsOut). Whoever keeps letters from going out gets no day by it.
+//     (recoveryLetterIsOut). Whoever keeps letters from going out gets no day by it. When that
+//     letter comes back the day is taken back, and begins with the next one.
 //   - Called off, by any sign-in of the person: both are cleared, and calledOffAt says when.
 //     The key itself stays good, and somebody can ask with it again.
 //   - Begun anew, when the person was suspended meanwhile: they could not call it off.
@@ -394,7 +395,7 @@ func (e *MemQLEngine) AskToUseRecoveryKey(ctx context.Context, in RecoveryKeyUse
 }
 
 // readRecovery is what a letter about a recovery key says, and whether that request still waits.
-func (letter *IdentityLetter) readRecovery(ctx context.Context, db bun.IDB) (stands bool, err error) {
+func (letter *IdentityLetter) readRecovery(ctx context.Context, db bun.IDB, now time.Time) (stands bool, err error) {
 	row, _, err := authorityRow(ctx, db, conceptIdentityIdentity, letter.row.About)
 	if err != nil {
 		return false, err
@@ -406,6 +407,7 @@ func (letter *IdentityLetter) readRecovery(ctx context.Context, db bun.IDB) (sta
 	if letter.OpensAt, err = key.time("opensAt"); err != nil {
 		return false, err
 	}
+	letter.Opened = !letter.OpensAt.IsZero() && !now.Before(letter.OpensAt)
 	letter.Own = key.person == letter.row.Recipient
 	theirs, _, err := authorityRow(ctx, db, conceptIdentityUser, key.person)
 	if err != nil {
@@ -451,6 +453,43 @@ func (e *MemQLEngine) recoveryLetterIsOut(ctx context.Context, tx bun.Tx, letter
 		return nil, err
 	}
 	return w.written, w.recordRecovery(ctx, key, "recovery_key_day_began", now, "", "", map[string]any{"opensAt": opens})
+}
+
+// recoveryLetterBounced takes back the day of a key that a letter began, if that letter came back.
+// The day begins anew with the next one. The caller has marked the letter and holds the row of its
+// reader and all authority. sent is when it went out.
+func (e *MemQLEngine) recoveryLetterBounced(ctx context.Context, tx bun.Tx, letter identityLetterRow, theirs memorynodes.MemoryNode, sent, now time.Time) ([]memorynodes.Node, error) {
+	if !auth.PlacesDecide() {
+		return nil, nil // no day begins with a letter
+	}
+	if err := lockRowVersions(ctx, tx, conceptIdentityIdentity, letter.About); err != nil {
+		return nil, err
+	}
+	row, _, err := authorityRow(ctx, tx, conceptIdentityIdentity, letter.About)
+	if err != nil {
+		return nil, err
+	}
+	key := recoveryKeyOf(row, theirs)
+	if key.person != letter.Recipient || !key.asksFor(letter.Round) {
+		return nil, nil
+	}
+	opens, err := key.time("opensAt")
+	if err != nil {
+		return nil, err
+	}
+	// The database keeps less of a second than the row of the key does.
+	if !key.letterOwed() && opens.Sub(sent.Add(recoveryWait)).Abs() > time.Millisecond {
+		return nil, nil // it began with the request
+	}
+	if err := owedAgain(ctx, tx, letter, now, sent.Add(recoveryWait)); err != nil || key.letterOwed() {
+		return nil, err
+	}
+	key.holds["opensAt"], key.holds["letterOwedAt"] = "", storedTime(now)
+	ctx, w := e.newAccountAccessWriter(ctx, tx, &accountAccessState{users: map[string]memorynodes.MemoryNode{key.person: theirs}}, "", accountAuthorityMutation{}, "recoveryLetterBounced")
+	if err := w.appendRow(ctx, conceptIdentityIdentity, key.id, key.row); err != nil {
+		return nil, err
+	}
+	return w.written, w.recordRecovery(ctx, key, "recovery_key_letter_came_back", now, "", "", map[string]any{})
 }
 
 // storedTime is a time as a row holds it.

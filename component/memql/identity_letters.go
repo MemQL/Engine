@@ -6,7 +6,8 @@ package memql
 // no such request without its letter, whatever becomes of the node. A sign-in node that sends
 // email takes it (ClaimIdentityLetters), sends it, and says so (SettleIdentityLetter). What
 // waits for the letter goes on in the transaction that says so: "out" means that the sender
-// accepted it. Whether it arrived nobody here knows.
+// accepted it. Whether it arrived nobody here knows, unless the program hears that it came back
+// and says so (IdentityLetterBounced). Then it does not count, whatever went on since.
 //
 // ONE NODE TAKES A LETTER at a time. The claim and its stamp are one statement, as for the
 // notices of the accounts (account_notices.go). One that did not go is taken again after a
@@ -37,18 +38,20 @@ const LetterRecoveryKey = "recovery-key"
 
 // identityLetterKinds are the letters that this release can write. A node leaves any other to
 // one that knows it.
-var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink, LetterTakeOver}
+var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink, LetterTakeOver, LetterTakenOver}
 
 // IdentityLetter is a letter that a node has taken, with what it says.
 type IdentityLetter struct {
 	ID, Kind, To string
 
 	// Of a recovery key: whether it is the reader's own, what its person owns, and when it
-	// opens. Zero while the day begins with this letter. A letter of a way back (way_back.go)
-	// has none of these. DaysLeft are the days until the instance can go to the Manager.
+	// opens. Zero while the day begins with this letter. Opened says that it does by now. A
+	// letter of a way back (way_back.go) has none of these. DaysLeft are the days until the
+	// instance can go to the Manager, and once it can OpensAt is until when.
 	Own     bool
 	Owns    string
 	OpensAt time.Time
+	Opened  bool
 
 	DaysLeft int
 
@@ -61,6 +64,21 @@ type identityLetterRow struct {
 	About     string `bun:"about"`
 	Round     string `bun:"round"`
 	Recipient string `bun:"recipient_user_id"`
+	Address   string `bun:"address"`
+}
+
+type identityLetterKey struct{}
+
+// IdentityLetterID is the id of the letter that is being sent, for whoever sends it, and "" for
+// any other. A program that hears later that it came back says so by this id.
+func IdentityLetterID(ctx context.Context) string {
+	letter, _ := ctx.Value(identityLetterKey{}).(string)
+	return letter
+}
+
+// ContextWithIdentityLetter is the context in which a letter is sent.
+func ContextWithIdentityLetter(ctx context.Context, letter IdentityLetter) context.Context {
+	return context.WithValue(ctx, identityLetterKey{}, letter.ID)
 }
 
 // writeIdentityLetter owes somebody a letter. The caller's transaction holds what it is about.
@@ -79,7 +97,7 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	}
 	kinds := identityLetterKinds
 	if !auth.PlacesDecide() {
-		kinds = []string{LetterRecoveryKey} // the others stay owed for when places decide again
+		kinds = []string{LetterRecoveryKey, LetterTakenOver} // the others stay owed for when places decide again
 	}
 	var rows []identityLetterRow
 	err := db.NewRaw(`UPDATE identity_letter SET tries = tries + 1, tried_at = ?0
@@ -87,7 +105,7 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 			              WHERE settled_at IS NULL AND kind IN (?1) AND due_at <= ?0
 			                AND (tried_at IS NULL OR tried_at <= ?0::timestamptz - make_interval(mins => least(tries, 30)))
 			              ORDER BY due_at, id LIMIT ?2 FOR UPDATE SKIP LOCKED)
-			RETURNING id, kind, about, round, recipient_user_id`, now.UTC(), bun.In(kinds), limit).Scan(ctx, &rows)
+			RETURNING id, kind, about, round, recipient_user_id, address`, now.UTC(), bun.In(kinds), limit).Scan(ctx, &rows)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("identity letters: claim: %w", err)
 	}
@@ -114,9 +132,12 @@ func (e *MemQLEngine) readIdentityLetter(ctx context.Context, db bun.IDB, row id
 	letter = IdentityLetter{ID: row.ID, Kind: row.Kind, row: row}
 	switch row.Kind {
 	case LetterRecoveryKey:
-		stands, err = letter.readRecovery(ctx, db)
+		stands, err = letter.readRecovery(ctx, db, now)
 	case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 		stands, err = letter.readWayBack(ctx, db, now)
+	case LetterTakenOver:
+		letter.To = row.Address
+		return letter, true, nil
 	}
 	if err != nil || !stands {
 		return letter, false, err
@@ -145,6 +166,8 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 			written, err = e.recoveryLetterIsOut(ctx, tx, letter.row, now)
 		case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 			written, err = e.wayBackLetterIsOut(ctx, tx, letter.row, now)
+		case LetterTakenOver:
+			_, err = settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
 		}
 		return err
 	})
@@ -156,10 +179,78 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 
 // settleIdentityLetter closes the row of a letter, and says whether it was open.
 func settleIdentityLetter(ctx context.Context, db bun.IDB, letter, how string, now time.Time) (bool, error) {
-	done, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = ? WHERE id = ? AND settled_at IS NULL`, now.UTC(), how, letter)
+	done, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = ?, address = '' WHERE id = ? AND settled_at IS NULL`, now.UTC(), how, letter)
 	if err != nil {
 		return false, err
 	}
 	closed, err := done.RowsAffected()
 	return closed > 0, err
+}
+
+// IdentityLetterBounced says that a letter came back, by its own id (IdentityLetterID). What had
+// counted from it is taken back, and another one is owed a day after it at the earliest. It
+// answers false for a letter that is none of these, came back already, or was over. It is for the
+// program that sends the letters, on whichever node it hears of it: no call from outside gets here.
+func (e *MemQLEngine) IdentityLetterBounced(ctx context.Context, letterID string, now time.Time) (bool, error) {
+	db := e.database()
+	if db == nil {
+		return false, errors.New("identity letters: this node has no database")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var letter identityLetterRow
+	err := db.NewRaw(`SELECT id, kind, about, round, recipient_user_id FROM identity_letter WHERE id = ?`, letterID).Scan(ctx, &letter)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var written []memorynodes.Node
+	counts := false
+	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		theirs, err := holdPerson(ctx, tx, letter.Recipient) // and the lock of all authority
+		if err != nil {
+			return err
+		}
+		var sent time.Time
+		err = tx.QueryRowContext(ctx, `UPDATE identity_letter SET settled = 'bounced', settled_at = coalesce(settled_at, ?), address = ''
+			WHERE id = ? AND (settled IS NULL OR settled = 'sent') RETURNING settled_at`, now.UTC(), letter.ID).Scan(&sent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		counts = true
+		switch letter.Kind {
+		case LetterRecoveryKey:
+			written, err = e.recoveryLetterBounced(ctx, tx, letter, theirs, sent, now)
+		case LetterWayBack, LetterWayBackLink, LetterTakeOver:
+			written, err = e.wayBackLetterBounced(ctx, tx, letter, sent, now)
+		}
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	e.announceAccountAccessWrites(ctx, letter.Recipient, written)
+	return counts, nil
+}
+
+// owedAgain has a letter like that one be due by then: the one that is owed already, or another.
+func owedAgain(ctx context.Context, tx bun.Tx, letter identityLetterRow, now, due time.Time) error {
+	done, err := tx.ExecContext(ctx, `UPDATE identity_letter SET due_at = least(due_at, ?) WHERE about = ? AND kind = ? AND recipient_user_id = ? AND settled_at IS NULL`,
+		due.UTC(), letter.About, letter.Kind, letter.Recipient)
+	if err != nil {
+		return err
+	}
+	if owed, err := done.RowsAffected(); err != nil || owed > 0 {
+		return err
+	}
+	round := letter.Round
+	if letter.Kind != LetterRecoveryKey { // of a key it says which request it is about
+		round = storedTime(now)
+	}
+	return writeIdentityLetter(ctx, tx, letter.Kind, letter.About, round, letter.Recipient, due)
 }

@@ -6,8 +6,8 @@
 --   manager_user_id  the Manager who started it. Both by bare id.
 --   asked_at         when it was started. A sign-in of the Owner after that ends it.
 --   letter_at        when the sender accepted the last letter that tells the Owner, NULL until
---                    one did.
---   counted          the seconds that counted until then, of 'instance'.
+--                    one did. One that came back is none. What has counted of 'instance' is
+--                    read from its letters (identity_letter).
 --   link_id          the link that was made last (v1:identity:enrolmentToken, which has its
 --                    hash alone), link_at when it went out, and link_ends_at when it is over.
 --   ended_at, ended  when it was over, and how. NULL while it is open.
@@ -21,7 +21,6 @@ CREATE TABLE identity_way_back (
  manager_user_id text NOT NULL,
  asked_at timestamptz NOT NULL,
  letter_at timestamptz,
- counted bigint NOT NULL DEFAULT 0,
  link_id text NOT NULL DEFAULT '',
  link_at timestamptz,
  link_ends_at timestamptz,
