@@ -163,7 +163,7 @@ func (s *Server) finishApproval(w http.ResponseWriter, r *http.Request, store *w
 	if r, by.userId, ok = s.personOfTouch(w, r, store, asserted); !ok {
 		return
 	}
-	refused = s.stillActive(r.Context(), by.userId)
+	refused = s.stillOnTheTeam(r.Context(), by.userId)
 	if refused == nil && asked.OfAnAssistant() && memqlengine.BareShortId(asked.UserId) != memqlengine.BareShortId(by.userId) {
 		// Neither the answer nor the log says whose it is.
 		refused = &connectRefusal{status: http.StatusForbidden, code: "request_of_another",

@@ -3,6 +3,7 @@ package memql
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -141,6 +142,27 @@ func AskForAPlace(ctx context.Context) error {
 		return unreadRefusal(ctx, CodeAccessUnavailable, "whether you are on the team", err)
 	}
 	if place == auth.PlaceNone {
+		return ErrNoPlace
+	}
+	return nil
+}
+
+// PersonHasAPlace is ErrNoPlace for somebody who is not on the team, where places decide. It is
+// asked where a way in is made for them, or something is approved with a passkey of theirs. A
+// place that could not be read is another error, to try again.
+func PersonHasAPlace(ctx context.Context, person string) error {
+	if !auth.PlacesDecide() {
+		return nil
+	}
+	var standing auth.Standing
+	err := errors.New("this node cannot read who is on the team")
+	if source := auth.InstalledStandingSource(); source != nil {
+		standing, err = source.StandingOf(ctx, BareShortId(person))
+	}
+	if err != nil {
+		return unreadRefusal(ctx, CodeAccessUnavailable, "whether they are on the team", err)
+	}
+	if standing.Place == auth.PlaceNone {
 		return ErrNoPlace
 	}
 	return nil

@@ -22,6 +22,10 @@ import (
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
+// teamIsRead is whether one of the test's nodes says who is on the team (placesDecideOn).
+// Everybody is, otherwise.
+var teamIsRead bool
+
 // placesDecideOn turns the setting on for the test, with one of its nodes to read who
 // somebody is.
 func placesDecideOn(t *testing.T, node *Server) *memqlengine.MemQLEngine {
@@ -29,7 +33,9 @@ func placesDecideOn(t *testing.T, node *Server) *memqlengine.MemQLEngine {
 	engine := node.Store.Engine.(*memqlengine.MemQLEngine)
 	grants, members, standings := auth.InstalledGrantSource(), auth.InstalledMembershipSource(), auth.InstalledStandingSource()
 	engine.InstallGrantResolution()
+	teamIsRead = true
 	t.Cleanup(func() {
+		teamIsRead = false
 		auth.SetGrantSource(grants)
 		auth.SetMembershipSource(members)
 		auth.SetStandingSource(standings)
@@ -187,4 +193,36 @@ func TestATokenHoldsWhatItsPersonHoldsNow(t *testing.T) {
 		_, err = resolver.LoadFromClaims(context.Background(), claims.ClaimsMap)
 		require.Error(t, err, "%s of somebody who is suspended", kind)
 	}
+}
+
+// WHOEVER HAS NO PLACE APPROVES NOTHING, for a machine or for an assistant, and connects none.
+func TestWhoeverHasNoPlaceApprovesNothing(t *testing.T) {
+	c := newAtApprovals(t)
+	if c == nil {
+		return
+	}
+	placesDecideOn(t, c.nodes[0])
+	c.atConnections.is(`{"role": "viewer", "place": "member"}`)
+	c.accounts = []identity.AccountChoice{acme, bolt}
+	connects := WebAuthnLoginBeginRequest{ClientId: helperClient.ClientId, RedirectURI: helperClient.RedirectURIs[0], State: "s1",
+		CodeChallenge: passkeyLoginChallenge, CodeChallengeMethod: "S256", Resource: instanceDoor}
+	c.ask = connects
+	ticket := c.ticket(c.connect())
+	assistants, _ := c.asked(nil)
+	devices, _ := c.asked(ofADevice)
+	begun := c.beginsFor(devices)
+
+	c.atConnections.is(`{"place": "elsewhere"}`) // no place at all
+	c.notApproved(c.touch(begun), http.StatusForbidden, "no_place", "no_place")
+	for _, plain := range []string{assistants, devices} {
+		c.notApproved(c.approves(plain), http.StatusForbidden, "no_place", "no_place")
+		require.Equal(t, identity.ApprovalWaiting, c.is(plain).State)
+	}
+	c.refused(c.approve(ticket, acme.ID), http.StatusForbidden, "no_place", "no_place")
+	c.ask = connects
+	c.refused(c.connect(), http.StatusForbidden, "no_place", "no_place")
+	require.Empty(t, codesOf(t, c.db, c.person))
+
+	c.atConnections.is(`{"place": "member"}`)
+	c.approved(c.approves(devices))
 }

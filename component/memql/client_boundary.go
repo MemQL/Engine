@@ -1340,6 +1340,8 @@ func (e *MemQLEngine) RecordedAccountOfRow(ctx context.Context, concept, id stri
 // (contentRowAllowed), their own-row arm included, as on a read of theirs. A
 // person the boundary does not judge may read it.
 //
+// Where places decide, whoever has no place is shown a row of no kind.
+//
 // ASKED ABOUT SOMEBODY WHO IS NOT THE CALLER, it resolves under a memo of its
 // own and inherits nothing from the request. The request's memo holds the
 // caller's answers, which are no answer about the asked person, and what this
@@ -1358,7 +1360,7 @@ func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id 
 	// A kind that says who reads it is asked about whichever account the row names.
 	_, says := readersSaid(concept)
 	client := accountContentConcept(concept) && recordsClientAccount(concept, payload)
-	if !client && !(says && auth.PlacesDecide()) {
+	if !client && !auth.PlacesDecide() {
 		return true, nil
 	}
 	person := BareShortId(strings.TrimSpace(userID))
@@ -1367,6 +1369,14 @@ func (e *MemQLEngine) PersonMayReadRow(ctx context.Context, userID, concept, id 
 	}
 	if e == nil {
 		return false, errors.New("client boundary: there is no engine to ask")
+	}
+	if !client && !says {
+		// Of a kind that says nothing, everybody on the team is shown a row.
+		standing, err := e.StandingOf(ctx, person)
+		if err != nil {
+			return false, fmt.Errorf("client boundary: reading whether %s is on the team: %w", person, err)
+		}
+		return standing.Place != auth.PlaceNone, nil
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

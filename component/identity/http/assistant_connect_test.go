@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/devicecode"
 	"github.com/MemQL/Engine/component/identity/magiclink"
@@ -149,6 +151,9 @@ type connecting struct {
 
 func newConnecting(t *testing.T, accounts ...identity.AccountChoice) *connecting {
 	t.Helper()
+	if !teamIsRead {
+		authtest.EverybodyStandsAt(t, auth.PlaceMember)
+	}
 	c := &connecting{
 		t: t, rows: &connectRows{}, audit: &recordingAudit{}, log: &logLines{},
 		passkey: newHTTPSoftwareAuthenticator(t), person: passkeyTestUserId, accounts: accounts, clock: time.Now().UTC(),

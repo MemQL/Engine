@@ -310,6 +310,7 @@ func TestARefreshAtTheLimitKeepsItsSessionAndItsSlot(t *testing.T) {
 // the client takes a slot like any other, so at the limit the device is
 // refused too, after its person approved it.
 func TestTheDeviceGrantIsRefusedAtTheLimit(t *testing.T) {
+	authtest.EverybodyStandsAt(t, auth.PlaceMember)
 	f := newLimitFixture(t, 1)
 	if f == nil {
 		return

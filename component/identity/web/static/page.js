@@ -13,6 +13,7 @@ export const failures = {
 	assertion_rejected: "This passkey is not accepted here.",
 	challenge_expired: "That took too long. Please try again.",
 	challenge_not_found: "That took too long. Please try again.",
+	no_place: "You have no place in this organization, so you cannot do this here.",
 	person_inactive: "You no longer have access here.",
 	rate_limited: "There were too many attempts. Please try again later.",
 };

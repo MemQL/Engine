@@ -35,10 +35,16 @@ func (a at) StandingOf(context.Context, string) (auth.Standing, error) {
 // EverybodyIs lets places decide, with everybody at one place.
 func EverybodyIs(t testing.TB, place auth.Place) {
 	t.Helper()
+	EverybodyStandsAt(t, place)
+	t.Cleanup(auth.SetPlacesDecide(true))
+}
+
+// EverybodyStandsAt answers one place for everybody who is asked about. What decides stays.
+func EverybodyStandsAt(t testing.TB, place auth.Place) {
+	t.Helper()
 	before := auth.InstalledStandingSource()
 	auth.SetStandingSource(at(place))
 	t.Cleanup(func() { auth.SetStandingSource(before) })
-	t.Cleanup(auth.SetPlacesDecide(true))
 }
 
 // FromBefore stores somebody whom an instance has had since before places decided: they have no

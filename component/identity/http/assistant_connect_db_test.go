@@ -167,6 +167,7 @@ func TestTheFirstOwnersPasskeyConnectsNoAssistant(t *testing.T) {
 // nothing yet: an assistant gets what any client gets, and so does the page of
 // their connections.
 func TestAnUnfinishedClaimConnectsNoAssistant(t *testing.T) {
+	authtest.EverybodyStandsAt(t, auth.PlaceMember)
 	s, _, e := bootstrapServers(t, "docker-local")
 	s.Cfg.AssistantDoorURL, s.Cfg.RegisteredClients = instanceDoor, []identity.RegisteredClient{helperClient}
 	s.Accounts = func(context.Context, string) ([]identity.AccountChoice, error) {

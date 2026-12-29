@@ -13,6 +13,7 @@ import (
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
 	langparser "github.com/MemQL/Engine/component/language/parser"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -169,6 +170,9 @@ func (s *Store) TouchPoll(ctx context.Context, id string, at time.Time, interval
 // somebody else; callers must run this under the signed-in user's actor
 // context.
 func (s *Store) Approve(ctx context.Context, id string) error {
+	if err := memqlengine.AskForAPlace(ctx); err != nil {
+		return err
+	}
 	return s.transition(ctx, "approveDeviceCode", id)
 }
 

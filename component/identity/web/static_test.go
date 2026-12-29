@@ -101,6 +101,7 @@ func TestWhoeverIsRefusedReadsWhichItWas(t *testing.T) {
 	for name, says := range map[string]map[string]string{
 		"connect.js": {
 			"person_inactive": "You no longer have access here.",
+			"no_place":        "You have no place in this organization, so you cannot do this here.",
 			"no_account":      "You are not in any account here.",
 			"not_in_account":  "You are not in this account.",
 		},
@@ -125,6 +126,7 @@ func TestWhoeverIsRefusedReadsWhichItWas(t *testing.T) {
 		},
 		"approve.js": {
 			"person_inactive":    "You no longer have access here.",
+			"no_place":           "You have no place in this organization, so you cannot do this here.",
 			"request_of_another": "This request is not yours to approve. Nothing was changed.",
 			"address_not_shown":  "You cannot approve this yet, because you came in by the link of an invitation. Sign in once by email or through the directory, and add a passkey. Then try again here.",
 			"number_missing":     "Type the six digits that your device shows.",
