@@ -210,7 +210,7 @@ func (s *Server) sendsWaysBack() bool { return s.RecoveryLetters != nil && s.Cfg
 // sendWayBack sends a letter of a way back. The link is made here, for this letter alone, and
 // only its hash is stored. Nothing that is returned or logged has the link.
 func (s *Server) sendWayBack(ctx context.Context, letter memqlengine.IdentityLetter) error {
-	said := magiclink.RecoveryLetter{To: letter.To, About: letter.Kind, DaysLeft: letter.DaysLeft, OpensAt: letter.OpensAt}
+	said := magiclink.RecoveryLetter{To: letter.To, About: letter.Kind, DaysLeft: letter.DaysLeft, Name: letter.Name, OpensAt: letter.OpensAt}
 	if letter.Kind == memqlengine.LetterWayBackLink {
 		if !s.sendsWaysBack() {
 			return errors.New("there is no page for the link")

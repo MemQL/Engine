@@ -155,8 +155,10 @@ func (w *accountAccessWriter) storeManagerOffer(ctx context.Context, state owner
 
 // stands reports whether an offer can be taken: its day is not over, and who made it is the
 // Owner still.
-func (i ownerInvitation) stands(team *wholeTeam) bool {
-	return i.Scope == managerOfferRow && time.Now().Before(i.Expires) && team.person(i.Issuer).Standing.Place == auth.PlaceOwner
+func (i ownerInvitation) stands(team *wholeTeam) bool { return i.standsAs(team, managerOfferRow) }
+
+func (i ownerInvitation) standsAs(team *wholeTeam, scope string) bool {
+	return i.Scope == scope && time.Now().Before(i.Expires) && team.person(i.Issuer).Standing.Place == auth.PlaceOwner
 }
 
 // ManagerNow answers the Owner.
@@ -400,6 +402,7 @@ func (e *MemQLEngine) BecomeManager(caller context.Context, act ManagerAct) erro
 			w.endRolesAndTicks(ctx, is.Person, team.rows[w.actor], auth.PlaceManager),
 			w.endWaysInOthersMade(ctx, w.actor, person, managerWaysInReason, time.Now().UTC()),
 			w.storeManagerOffer(ctx, state),
+			writeIdentityLetter(ctx, w.tx, LetterManagerNamed, w.actor, storedTime(time.Now()), from, time.Now().UTC()),
 			w.record(ctx, managerNamed, "user", w.actor, map[string]any{"userId": w.actor, "namedBy": from, "new": is.New}),
 			w.markAccess(ctx),
 		); err != nil {
@@ -444,22 +447,47 @@ func (t *wholeTeam) judgeStepDown(asker string, remove bool) (person TickedPerso
 }
 
 // CheckStepDown is who the Manager is, and who goes with their place, to become a member or with
-// remove to go themselves. Nothing is written.
-func (e *MemQLEngine) CheckStepDown(ctx context.Context, asker string, remove bool) (Removal, error) {
+// remove to go themselves. With the revision of that, it says as well whether what the Owner
+// chose would do. Nothing is written.
+func (e *MemQLEngine) CheckStepDown(ctx context.Context, act ManagerAct) (Removal, error) {
 	var revision string
+	var chosen *RoleRefusal
 	is, err := e.checkRemoval(ctx, func(team *wholeTeam) (person TickedPerson, no *RoleRefusal) {
-		person, revision, no = team.judgeStepDown(asker, remove)
+		if person, revision, no = team.judgeStepDown(act.Actor, act.Remove); no == nil && act.Revision != "" {
+			is := team.removalOf(person)
+			_, chosen = team.judgeAfterwards(&is, act)
+		}
 		return person, no
 	})
+	if err != nil {
+		return is, err
+	}
 	is.Revision = digestOfJSON("steps-down", is.Revision, revision)
-	return is, err
+	switch {
+	case act.Revision != "" && act.Revision != is.Revision:
+		return Removal{}, refusedToLookAgain()
+	case chosen != nil:
+		return Removal{}, chosen
+	}
+	return is, nil
+}
+
+// judgeAfterwards is the roles that the Manager has afterwards, and puts into is whom the Owner
+// keeps. Or it is why that would not do.
+func (t *wholeTeam) judgeAfterwards(is *Removal, act ManagerAct) (roles []TeamRole, no *RoleRefusal) {
+	if !act.Remove {
+		if roles, no = t.judgeInvited(t.person(act.Actor), act.Roles); no != nil {
+			return nil, no
+		}
+	}
+	return roles, is.keeps(act.Keep)
 }
 
 // StepDown makes the Manager a member with the roles that the Owner names, or takes them off the
 // team.
 func (e *MemQLEngine) StepDown(caller context.Context, act ManagerAct) error {
 	// What the apps say is read before the lock is taken, as for a removal.
-	seen, err := e.CheckStepDown(caller, act.Actor, act.Remove)
+	seen, err := e.CheckStepDown(caller, act)
 	if err != nil {
 		return err
 	}
@@ -473,13 +501,7 @@ func (e *MemQLEngine) StepDown(caller context.Context, act ManagerAct) error {
 		if digestOfJSON("steps-down", is.Revision, revision) != act.Revision {
 			return refusedToLookAgain(), nil
 		}
-		var roles []TeamRole
-		if !act.Remove {
-			roles, no = team.judgeInvited(team.person(w.actor), act.Roles)
-		}
-		if no == nil {
-			no = is.keeps(act.Keep)
-		}
+		roles, no := team.judgeAfterwards(&is, act)
 		if no != nil {
 			return no, nil
 		}
@@ -513,11 +535,14 @@ func (e *MemQLEngine) StepDown(caller context.Context, act ManagerAct) error {
 	})
 }
 
-// makeMember has somebody of the team be a member with these roles and nothing else.
+// makeMember has the Manager be a member with these roles and nothing else.
 func (w *accountAccessWriter) makeMember(ctx context.Context, team *wholeTeam, person TickedPerson, roles []TeamRole) error {
 	row := accountRowPayload(w.s.users[person.ID])
 	row["place"], row["leavesAt"] = string(auth.PlaceMember), ""
 	if err := w.appendRow(ctx, conceptIdentityUser, person.ID, row); err != nil {
+		return err
+	}
+	if _, err := w.endInvitationsOf(ctx, person.ID); err != nil {
 		return err
 	}
 	by := team.person(w.actor).Place

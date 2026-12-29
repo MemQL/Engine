@@ -15,7 +15,8 @@ import (
 
 // person_removal.go -- how somebody is taken off the team.
 //
-// The Owner takes off a Manager or a member, and a Manager a member. Everything by which they
+// The Owner takes off a member, and so does a Manager. A Manager is taken off by the Owner with
+// a passkey (StepDown in manager.go), and by leaving. Everything by which they
 // are the person ends in that moment and for good: sign-ins, connections, tokens, badges, the
 // invitations they sent, their roles, their ticks and their place. A suspension only sleeps;
 // this does not, so nothing of it works again for whoever is brought back (person_return.go).
@@ -255,6 +256,8 @@ func (t *wholeTeam) refusedRemoval(by, person TickedPerson) *RoleRefusal {
 		}
 	case person.Place == auth.PlaceManager && place != auth.PlaceOwner:
 		return roleRefused("removal_manager", "Only the Owner removes a Manager.")
+	case person.Place == auth.PlaceManager:
+		return roleRefused("removal_by_passkey", "A Manager is removed where the Owner names one, with a passkey.") // StepDown
 	}
 	return nil
 }
@@ -349,14 +352,8 @@ func (w *accountAccessWriter) takeOffTheTeam(ctx context.Context, team *wholeTea
 	if err := errors.Join(w.end(ctx, conceptRbacTick, had.ticks, w.actor), w.end(ctx, conceptPersonsRole, had.roles, w.actor)); err != nil {
 		return err
 	}
-	open := openInvitationsOf(valuesOf(w.s.invitations), person)
-	is.Invitations = len(open)
-	for _, row := range open {
-		p := accountRowPayload(row)
-		p["active"], p["status"], p["respondedAt"] = false, "dismissed", now
-		if err := w.appendRow(ctx, conceptIdentityInvitation, row.ID, p); err != nil {
-			return err
-		}
+	if is.Invitations, err = w.endInvitationsOf(ctx, person); err != nil {
+		return err
 	}
 	// One that hands the organization on, from them or to them.
 	if _, err := w.cancelOwnerInvitations(ctx, func(sent ownerInvitation) bool { return sent.Issuer == person || BareShortId(sent.Subject) == person }); err != nil {
@@ -391,6 +388,19 @@ func (w *accountAccessWriter) takeOffTheTeam(ctx context.Context, team *wholeTea
 		"signInKeys": is.Keys, "sessions": is.Sessions, "connections": is.Connections, "invitations": is.Invitations,
 		"broughtIn": brought, "kept": namesOf(is.Kept), "actorPlace": string(team.person(w.actor).Place),
 	})
+}
+
+// endInvitationsOf ends the open invitations that somebody sent, and answers how many.
+func (w *accountAccessWriter) endInvitationsOf(ctx context.Context, person string) (int, error) {
+	open := openInvitationsOf(valuesOf(w.s.invitations), person)
+	for _, row := range open {
+		p := accountRowPayload(row)
+		p["active"], p["status"], p["respondedAt"] = false, "dismissed", time.Now().UTC().Format(time.RFC3339Nano)
+		if err := w.appendRow(ctx, conceptIdentityInvitation, row.ID, p); err != nil {
+			return 0, err
+		}
+	}
+	return len(open), nil
 }
 
 // leaveTheOrganization ends every membership of the organization that somebody has. Those of a

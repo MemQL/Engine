@@ -112,11 +112,13 @@ page, with an `action`:
   the removal of the passkey that the Owner touched, or another Owner. When the letter
   cannot be sent there is no invitation (`invitation_not_sent`).
 - `accept` with the `key` of the link and no sign-in. Somebody new says their `name` and
-  makes a passkey. They are the Manager from the first moment.
+  makes a passkey. They are the Manager from the first moment, and a letter tells the Owner.
 - `end`, by the Owner: the Manager is a member with the `roles` that it names, one at
   least, or is taken off the team with `remove`. `keep` lists whom of the people that they
   brought in the Owner keeps, and the others go at once. Without `keep` they have seven days.
 - `read` tells the Owner who it is.
+
+`rbac.personRemove` takes no Manager off the team (`removal_by_passkey`): that is `end`.
 
 `invite`, `accept` and `end` take three calls: what it comes to with a `revision`, the same
 with that revision for a challenge, and the same with the passkey's answer. The passkey is
@@ -124,7 +126,8 @@ good for exactly what was shown and chosen, and `roles_look_again` says that it 
 
 Whoever becomes the Manager loses their roles and every permission of their own, the money
 too, and signs in anew. So does a Manager who becomes a member. What others made to sign in
-as somebody ends when they become the Manager. The Owner may open the money to either anew. A Manager can
+as somebody ends when they become the Manager. The invitations that a Manager
+sent end with their place. The Owner may open the money to either anew. A Manager can
 leave at any time, as everybody can (`POST /auth/leave`). The log has `manager_invited`,
 `manager_invitation_ended`, `manager_named` and `manager_stopped`.
 

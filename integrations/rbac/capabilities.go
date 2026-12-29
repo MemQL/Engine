@@ -276,7 +276,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "personRemove",
-			Description: "Take a person off the team. All their access ends at once and for good.",
+			Description: "Take a member off the team. All their access ends at once and for good. A Manager is removed with the Owner's passkey, at /auth/manager.",
 			Handler:     i.handlePersonRemove,
 			ArgsSchema: map[string]string{
 				"userId":   "string (required) - the person's id, in either spelling",

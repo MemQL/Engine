@@ -54,7 +54,7 @@ func accepts(e *MemQLEngine, key, passkey string) error {
 
 // stops has the Owner end the Manager's place, as they saw it.
 func stops(e *MemQLEngine, keep []string, roles ...string) error {
-	is, err := e.CheckStepDown(context.Background(), "primary-owner", false)
+	is, err := e.CheckStepDown(context.Background(), ManagerAct{Actor: "primary-owner"})
 	if err != nil {
 		return err
 	}
@@ -114,6 +114,11 @@ func TestSomebodyOfTheTeamIsNamedManager(t *testing.T) {
 	require.Zero(t, removed)
 	require.Len(t, logged(t, e, managerInvited), 1)
 	require.Len(t, logged(t, e, managerNamed), 1)
+	letters := lettersOf(t, e, time.Now())
+	require.Len(t, letters, 1, "the Owner hears who accepted")
+	require.Equal(t, []string{LetterManagerNamed, "primary-owner@example.test", stringFromAny(row["displayName"])}, []string{letters[0].Kind, letters[0].To, letters[0].Name})
+	require.NoError(t, e.SettleIdentityLetter(ctx, letters[0], time.Now()))
+	require.Empty(t, lettersOf(t, e, time.Now().Add(time.Hour)))
 	require.Len(t, logged(t, e, personRolesChanged), 1)
 	require.Len(t, logged(t, e, personPermissionsChanged), 1)
 	refusedWith(t, "manager_offer_over", accepts(e, "key", "members"), "it works once")
@@ -340,7 +345,8 @@ func TestAManagerStepsDown(t *testing.T) {
 	seedPasskey(t, e, "stranger", "strangers")
 	newMember(t, e, "helper", "stranger", reads)
 	setTick(t, e, "stranger", "first/publish", true)
-	is, err := e.CheckStepDown(ctx, "primary-owner", false)
+	seedInvitationBy(t, e, "sent", "stranger", "pending", reads)
+	is, err := e.CheckStepDown(ctx, ManagerAct{Actor: "primary-owner"})
 	require.NoError(t, err)
 	require.Equal(t, []any{"stranger", 2}, []any{is.ID, len(is.BroughtIn)})
 	act := ManagerAct{Actor: "primary-owner", Passkey: "owners", Roles: []string{reads}, Revision: is.Revision}
@@ -379,6 +385,7 @@ func TestAManagerStepsDown(t *testing.T) {
 	_, leaving, err := e.PeopleOffTheTeam(ctx)
 	require.NoError(t, err)
 	require.Len(t, leaving, 2)
+	require.Equal(t, "dismissed", storedVersionOf(t, e, conceptIdentityInvitation, "sent")["status"], "what they sent lets nobody in")
 	require.Len(t, logged(t, e, managerStopped), 1)
 	require.Empty(t, managersOf(t, e))
 	refusedWith(t, "manager_none", stops(e, nil, reads))
@@ -398,7 +405,7 @@ func TestTheOwnerSaysWhoStaysWhenAManagerStops(t *testing.T) {
 	refusedWith(t, "manager_there", offers(e, "helper@example.test", "key"))
 
 	// But the Owner can take them off the team, and then somebody else can be it.
-	is, err := e.CheckStepDown(context.Background(), "primary-owner", true)
+	is, err := e.CheckStepDown(context.Background(), ManagerAct{Actor: "primary-owner", Remove: true})
 	require.NoError(t, err)
 	require.NoError(t, e.StepDown(context.Background(), ManagerAct{Actor: "primary-owner", Passkey: "owners", Remove: true, Revision: is.Revision}))
 	require.NotEmpty(t, storedUserPayload(t, e, "stranger")["removedAt"])

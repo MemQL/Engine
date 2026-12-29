@@ -36,12 +36,15 @@ import (
 // LetterRecoveryKey says that somebody came with a recovery key, and that it waits.
 const LetterRecoveryKey = "recovery-key"
 
-// takenOverLasts is for how long the letter to a former Owner is tried.
-const takenOverLasts = 14 * 24 * time.Hour
+// LetterManagerNamed tells the Owner who accepted to be the Manager.
+const LetterManagerNamed = "manager-named"
+
+// tellingLasts is for how long a letter is tried that only tells something.
+const tellingLasts = 14 * 24 * time.Hour
 
 // identityLetterKinds are the letters that this release can write. A node leaves any other to
 // one that knows it.
-var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink, LetterTakeOver, LetterTakenOver}
+var identityLetterKinds = []string{LetterRecoveryKey, LetterWayBack, LetterWayBackLink, LetterTakeOver, LetterTakenOver, LetterManagerNamed}
 
 // IdentityLetter is a letter that a node has taken, with what it says.
 type IdentityLetter struct {
@@ -57,6 +60,7 @@ type IdentityLetter struct {
 	Opened  bool
 
 	DaysLeft int
+	Name     string // of the new Manager
 
 	row identityLetterRow
 }
@@ -98,9 +102,9 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	if db == nil {
 		return nil, errors.New("identity letters: this node has no database")
 	}
-	// Nothing waits for this one, and it keeps an address: it is not tried for ever.
-	if _, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?0, settled = 'over', address = '' WHERE settled_at IS NULL AND kind = ?1 AND due_at <= ?2`,
-		now.UTC(), LetterTakenOver, now.Add(-takenOverLasts).UTC()); err != nil {
+	// Nothing waits for these, and one of them keeps an address: they are not tried for ever.
+	if _, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?0, settled = 'over', address = '' WHERE settled_at IS NULL AND kind IN (?1) AND due_at <= ?2`,
+		now.UTC(), bun.In([]string{LetterTakenOver, LetterManagerNamed}), now.Add(-tellingLasts).UTC()); err != nil {
 		return nil, fmt.Errorf("identity letters: end: %w", err)
 	}
 	kinds := identityLetterKinds
@@ -146,6 +150,11 @@ func (e *MemQLEngine) readIdentityLetter(ctx context.Context, db bun.IDB, row id
 	case LetterTakenOver:
 		letter.To = row.Address
 		return letter, true, nil
+	case LetterManagerNamed:
+		var manager memorynodes.MemoryNode
+		manager, _, err = authorityRow(ctx, db, conceptIdentityUser, row.About)
+		is := accountRowPayload(manager)
+		letter.Name, stands = strings.Join(strings.Fields(stringFromAny(is["displayName"])), " "), is["place"] == string(auth.PlaceManager)
 	}
 	if err != nil || !stands {
 		return letter, false, err
@@ -174,7 +183,7 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 			written, err = e.recoveryLetterIsOut(ctx, tx, letter.row, now)
 		case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 			written, err = e.wayBackLetterIsOut(ctx, tx, letter.row, now)
-		case LetterTakenOver:
+		case LetterTakenOver, LetterManagerNamed:
 			_, err = settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
 		}
 		return err

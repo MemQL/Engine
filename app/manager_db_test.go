@@ -68,6 +68,9 @@ func managerKey(t *testing.T, to string) string {
 	t.Helper()
 	select {
 	case letter := <-mailedLetters:
+		if letter.subject == "Your invitation was accepted" { // of the one before, to the Owner
+			return managerKey(t, to)
+		}
 		require.Equal(t, []string{to, "You are invited to be the Manager"}, []string{letter.to, letter.subject})
 		_, key, _ := strings.Cut(letter.text, nodesShellOrigin+"/identity/setup#manager=")
 		return strings.Fields(key)[0]
@@ -114,6 +117,10 @@ func TestTheOwnerNamesAManager(t *testing.T) {
 	}
 	status, said = confirms(t, a, owner, m.manager, theManager, ends, nil)
 	require.Equal(t, []any{http.StatusForbidden, "passkey_refused"}, []any{status, said.ErrorCode}, "the passkey of another")
+	// A role that is not there is refused before anybody touches a passkey.
+	_, said = managerOnNode(t, a, owner, map[string]any{"action": "end"})
+	status, said = managerOnNode(t, a, owner, map[string]any{"action": "end", "roles": []string{"none-such"}, "revision": said.Revision})
+	require.Equal(t, []any{http.StatusForbidden, "role_unknown", ""}, []any{status, said.ErrorCode, said.Challenge})
 	status, said = confirms(t, a, owner, m.owner, m.handle, ends, nil)
 	require.Equal(t, []any{http.StatusOK, true}, []any{status, said.Done}, said.ErrorCode)
 

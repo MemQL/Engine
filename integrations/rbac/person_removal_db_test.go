@@ -11,7 +11,6 @@ import (
 
 	componentAuth "github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
-	"github.com/MemQL/Engine/component/memql"
 )
 
 // newOrganization is a newRoleWorld with the row of the organization that everybody is in.
@@ -67,34 +66,23 @@ func TestAPageRemovesSomebodyAndBringsThemBack(t *testing.T) {
 	require.Empty(t, w.asks(w.owner, "peopleRemoved", nil)["people"])
 }
 
-// Whom a Manager brought in: an empty list keeps nobody, and none at all decides nothing.
+// A page removes no Manager. It says who goes with one who is gone, unless the Owner keeps them.
 func TestAPageSaysWhoStaysAfterAManager(t *testing.T) {
 	w := newOrganization(t)
 	w.has(w.member, post)
 	w.has(w.other, post)
 	for _, person := range []string{w.member, w.other} {
-		w.change(person, `{place: "member", broughtInBy: "`+w.second+`"}`)
+		w.change(person, `{place: "member", broughtInBy: "`+w.second+`", leavesAt: "`+time.Now().Add(time.Hour).UTC().Format(time.RFC3339)+`"}`)
 	}
-	args := func(more map[string]any) map[string]any {
-		more["userId"] = w.second
-		more["revision"] = w.asks(w.owner, "personRemoveCheck", map[string]any{"userId": w.second})["revision"]
-		return more
-	}
-	require.Equal(t, "removal_keep_invalid", w.asks(w.owner, "personRemove", args(map[string]any{"keep": []any{1}}))["code"])
-	done := w.asks(w.owner, "personRemove", args(map[string]any{}))
-	require.Len(t, done["broughtIn"], 2)
+	removes := map[string]any{"userId": w.second, "revision": "any", "keep": []any{1}}
+	require.Equal(t, "removal_keep_invalid", w.asks(w.owner, "personRemove", removes)["code"])
+	delete(removes, "keep")
+	require.Equal(t, "removal_by_passkey", w.asks(w.owner, "personRemove", removes)["code"])
+	require.Equal(t, "removal_by_passkey", w.asks(w.owner, "personRemoveCheck", map[string]any{"userId": w.second})["code"])
 	leaving := w.asks(w.manager, "peopleRemoved", nil)["leaving"].([]any)
 	require.Len(t, leaving, 2)
 	require.NotEmpty(t, leaving[0].(map[string]any)["leavesAt"])
 	require.Equal(t, "keep_not_yours", w.asks(w.manager, "peopleKeep", map[string]any{"userIds": []string{w.member}})["code"])
 	require.Equal(t, true, w.asks(w.owner, "peopleKeep", map[string]any{"userIds": []string{w.member}})["ok"])
 	require.Len(t, w.asks(w.manager, "peopleRemoved", nil)["leaving"], 1)
-
-	// Another Manager, and nobody stays.
-	w.change(w.member, `{broughtInBy: "`+w.manager+`"}`)
-	check := w.asks(w.owner, "personRemoveCheck", map[string]any{"userId": w.manager})
-	w.asks(w.owner, "personRemove", map[string]any{"userId": w.manager, "keep": []string{}, "revision": check["revision"]})
-	is, err := w.eng.PersonsTicks(t.Context(), w.member)
-	require.NoError(t, err)
-	require.Equal(t, memql.TickedPerson{ID: w.member, Name: is.Name, Known: true, BroughtIn: w.manager}, is)
 }

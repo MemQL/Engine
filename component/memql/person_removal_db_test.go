@@ -25,6 +25,7 @@ func teamToLeave(t *testing.T) (e, other *MemQLEngine, reads, publishes string) 
 	changePerson(t, e, "stranger", `{place: "manager"}`)
 	joins(t, e, "member", "stranger", reads)
 	setTick(t, e, "member", "first/publish", true)
+	seedPasskey(t, e, "primary-owner", "owners")
 	return e, other, reads, publishes
 }
 
@@ -42,8 +43,19 @@ func newMember(t *testing.T, e *MemQLEngine, person, by, role string) {
 	joins(t, e, person, by, role)
 }
 
-// removes takes somebody off with what the check said.
+// removes takes somebody off with what the check said, the Manager with the Owner's passkey.
 func removes(e *MemQLEngine, by, person string, keep []string) (Removal, error) {
+	if team, err := e.readTeam(context.Background()); err != nil {
+		return Removal{}, err
+	} else if manager, there := team.theManager(); there && manager.ID == person && by == "primary-owner" {
+		act := ManagerAct{Actor: by, Passkey: "owners", Remove: true, Keep: keep}
+		is, err := e.CheckStepDown(context.Background(), act)
+		if err != nil {
+			return is, err
+		}
+		act.Revision = is.Revision
+		return is, e.StepDown(context.Background(), act)
+	}
 	is, err := e.CheckRemoval(context.Background(), by, person)
 	if err != nil {
 		return is, err
@@ -160,6 +172,7 @@ func TestWhoRemovesWhom(t *testing.T) {
 		{"primary-owner", "primary-owner", "removal_own"},
 		{"stranger", "primary-owner", "removal_owner"},
 		{"stranger", "second-manager", "removal_manager"},
+		{"primary-owner", "second-manager", "removal_by_passkey"},
 		{"stranger", "nobody", "removal_unknown_person"},
 		{"primary-owner", "client-owner", "removal_not_on_team"},
 		{"stranger", "taken-out", "removal_not_on_team"},
@@ -170,38 +183,28 @@ func TestWhoRemovesWhom(t *testing.T) {
 		refusedWith(t, no.code, err, no.by+" removes "+no.person)
 	}
 	require.Equal(t, versions, allRowVersions(t, e), "nothing is stored")
-	for _, person := range []string{"second-manager", "taken-out"} {
-		_, err := removes(e, "primary-owner", person, nil)
-		require.NoError(t, err, person)
-		require.NotEmpty(t, storedUserPayload(t, e, person)["removedAt"], person)
-	}
+	_, err := removes(e, "primary-owner", "taken-out", nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, storedUserPayload(t, e, "taken-out")["removedAt"])
 }
 
 // What somebody confirms is what they saw.
 func TestARemovalIsOfWhatWasSeen(t *testing.T) {
-	e, _, reads, publishes := teamToLeave(t)
+	e, _, _, publishes := teamToLeave(t)
 	ctx := context.Background()
 	things, unread := map[string][]GoesOn{}, error(nil)
 	RegisterGoesOn("first", func(context.Context, []string) (map[string][]GoesOn, error) { return things, unread })
 	t.Cleanup(func() { UnregisterGoesOn("first") })
-	newMember(t, e, "helper", "primary-owner", reads)
 	for name, changes := range map[string]func(){
 		"another role":                func() { giveRole(t, e, "member", publishes, true) },
 		"another permission":          func() { setTick(t, e, "member", "first/publish", false) },
 		"something more that goes on": func() { things = map[string][]GoesOn{"member": {{Kind: "website", ID: "w"}}} },
-		"somebody whom the Manager brought in": func() {
-			changePerson(t, e, "helper", `{broughtInBy: "stranger"}`)
-		},
 	} {
-		person := "member"
-		if name == "somebody whom the Manager brought in" {
-			person = "stranger"
-		}
-		is, err := e.CheckRemoval(ctx, "primary-owner", person)
+		is, err := e.CheckRemoval(ctx, "primary-owner", "member")
 		require.NoError(t, err)
 		changes()
 		versions := allRowVersions(t, e)
-		_, err = e.RemovePerson(ctx, "primary-owner", RemovalRequest{Person: person, Revision: is.Revision})
+		_, err = e.RemovePerson(ctx, "primary-owner", RemovalRequest{Person: "member", Revision: is.Revision})
 		refusedWith(t, "roles_look_again", err, name)
 		require.Equal(t, versions, allRowVersions(t, e), name)
 	}
@@ -222,7 +225,7 @@ func TestWhomAManagerBroughtIn(t *testing.T) {
 	e, _, reads, _ := teamToLeave(t)
 	newMember(t, e, "helper", "stranger", reads)
 	newMember(t, e, "of-the-owner", "primary-owner", reads)
-	is, err := e.CheckRemoval(context.Background(), "primary-owner", "stranger")
+	is, err := e.CheckStepDown(context.Background(), ManagerAct{Actor: "primary-owner", Remove: true})
 	require.NoError(t, err)
 	names := func(people []LeavingPerson) (out []string) {
 		for _, one := range people {
@@ -467,6 +470,7 @@ func TestASignInAtTheMomentOfARemoval(t *testing.T) {
 func TestAnInvitationAcceptedAtTheMomentOfARemoval(t *testing.T) {
 	e, other, reads, _ := teamToLeave(t)
 	ctx := context.Background()
+	changePerson(t, e, "stranger", `{place: "member"}`)
 	for i := range 6 {
 		manager, invited := fmt.Sprintf("manager-%d", i), fmt.Sprintf("invited-%d", i)
 		seedPrincipal(t, e, manager, "viewer")

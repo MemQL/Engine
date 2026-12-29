@@ -23,8 +23,10 @@ type RecoveryLetter struct {
 	// started a way back for them, and "way-back-link" has the Link, which is good until OpensAt.
 	// "take-over" says that the Manager asked for the instance, and how many days are left, or
 	// with none that they can take it until OpensAt. "taken-over" says that it is theirs.
-	// "manager" invites the reader to be the Manager, by the Link, until OpensAt.
+	// "manager" invites the reader to be the Manager, by the Link, until OpensAt, and
+	// "manager-named" tells the Owner the Name of whoever accepted.
 	About, Link string
+	Name        string
 	DaysLeft    int
 }
 
@@ -101,8 +103,13 @@ You are still on the team, as a member with no further permissions, and sign in 
 
 If this is a mistake, ask the new Owner to hand the instance back to you, or talk to whoever installed it.
 `, at)
+	case "manager-named":
+		return "Your invitation was accepted", fmt.Sprintf(`%[2]s accepted your invitation and is the Manager of %[1]s now.
+
+If you did not expect this, have them stop on the page where you invited them, and look which passkeys you have at %[1]s/passkeys.
+`, at, in.Name)
 	case "manager":
-		return "You are invited to be the Manager", fmt.Sprintf(`The Owner of %[1]s invites you to be its Manager. The Manager looks after the people and the apps, and helps the Owner back in who cannot sign in any more.
+		return "You are invited to be the Manager", fmt.Sprintf(`The Owner of %[1]s invites you to be its Manager. The Manager looks after the people and the apps, and can help the Owner back in if they can't sign in.
 
 Look at it here, and accept with a passkey, until %[2]s. It works once. Never forward this link.
 

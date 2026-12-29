@@ -46,7 +46,7 @@ type namesManagers interface {
 	EndManagerOffer(ctx context.Context, act memqlengine.ManagerAct) error
 	CheckBecomingManager(ctx context.Context, digest string) (memqlengine.ManagerOffer, error)
 	BecomeManager(ctx context.Context, act memqlengine.ManagerAct) error
-	CheckStepDown(ctx context.Context, asker string, remove bool) (memqlengine.Removal, error)
+	CheckStepDown(ctx context.Context, act memqlengine.ManagerAct) (memqlengine.Removal, error)
 	StepDown(ctx context.Context, act memqlengine.ManagerAct) error
 }
 
@@ -215,7 +215,7 @@ func (out *managerAnswer) saysWhatEnds(is memqlengine.ManagerOffer) {
 }
 
 func (s *Server) endsManager(ctx context.Context, r *http.Request, engine namesManagers, in managerInput, act memqlengine.ManagerAct) (out managerAnswer, err error) {
-	is, err := engine.CheckStepDown(ctx, act.Actor, act.Remove)
+	is, err := engine.CheckStepDown(ctx, act)
 	if err != nil {
 		return out, err
 	}

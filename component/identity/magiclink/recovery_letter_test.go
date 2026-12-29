@@ -75,6 +75,9 @@ The audit log says who it is. Ask them now whether it was them. If it was not, t
 			require.Contains(t, got[6+i].text, "Since 6 May 2026, 07:08 UTC it ")
 			require.NotContains(t, got[6+i].text, "before")
 		}
+		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "manager-named", Name: "Ada"}))
+		require.Equal(t, "Your invitation was accepted", got[len(got)-1].subject)
+		require.Contains(t, got[len(got)-1].text, "Ada accepted your invitation and is the Manager of https://identity.example.test now.")
 		got = got[:2]
 		require.Equal(t, []letter{
 			{"signin@example.test", "owner@example.test", "You are being helped back in",
@@ -93,7 +96,7 @@ If you can sign in without it, do so at https://identity.example.test/passkeys o
 		got = got[:0]
 		require.NoError(t, send(ctx, RecoveryLetter{To: "next@example.test", About: "manager", Link: "https://os.example.test/identity/setup#manager=k", OpensAt: opens}))
 		require.Equal(t, []letter{{"signin@example.test", "next@example.test", "You are invited to be the Manager",
-			`The Owner of https://identity.example.test invites you to be its Manager. The Manager looks after the people and the apps, and helps the Owner back in who cannot sign in any more.
+			`The Owner of https://identity.example.test invites you to be its Manager. The Manager looks after the people and the apps, and can help the Owner back in if they can't sign in.
 
 Look at it here, and accept with a passkey, until 6 May 2026, 07:08 UTC. It works once. Never forward this link.
 
