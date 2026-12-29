@@ -331,6 +331,7 @@ var answeredByPlace = calledByPlace{
 		"identity.cancelUserDeletion", "identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck",
 		"identity.revokeUserSession", "identity.setUserDisplayName",
 		"rbac.effectiveAccessForSubject", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
+		"rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{inPerson, []string{"accounts.accountSwitch", "accounts.myAccounts"}},
 }
@@ -347,6 +348,58 @@ var leftByPlace = map[string][]string{
 	"identity.setUserDisplayName":      {personKind},
 	"identity.transferRowOwnership":    {attachmentKind, "v1:identity:account"},
 	"rbac.personPermissionsSet":        {"v1:rbac:tick"},
+	"rbac.personRolesSet":              {personsRoleKind},
+	"rbac.roleDelete":                  {teamRoleKind, personsRoleKind},
+	"rbac.roleReset":                   {teamRoleKind},
+	"rbac.roleSave":                    {teamRoleKind},
+}
+
+// aShippedRole is a role that comes with the program, which somebody has changed.
+const aShippedRole = "held"
+
+// someRoles is a role that everybody else has beside that one, and answers its id.
+func (r *recordRules) someRoles(t *testing.T) string {
+	t.Helper()
+	auth.RegisterTeamRole(aShippedRole, "Held", "settings/automations")
+	t.Cleanup(func() { auth.UnregisterTeamRole(aShippedRole) })
+	r.add(t, teamRoleKind, aShippedRoleID, map[string]any{"name": "Changed", "permissions": []any{"settings/automations"}, "active": true})
+	made := r.add(t, teamRoleKind, "", map[string]any{"name": "Made here", "permissions": []any{"settings/automations"}, "active": true}).id
+	for _, p := range r.others {
+		for _, role := range []string{aShippedRoleID, memqlengine.BareShortId(made)} {
+			person := memqlengine.BareShortId(p.user)
+			r.add(t, personsRoleKind, auth.PersonsRoleRowID(person, role), map[string]any{"userId": person, "setId": role, "active": true})
+		}
+	}
+	return made
+}
+
+const aShippedRoleID = "shipped-" + aShippedRole
+
+// confirms puts the revision into a call about roles that somebody gets who looks first.
+func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
+	t.Helper()
+	word := func(name string) string {
+		text, _ := args[name].(string)
+		return memqlengine.BareShortId(text)
+	}
+	if call == "rbac.personRolesSet" {
+		_, revision, err := r.app.engine.PersonsRoles(t.Context(), word("userId"))
+		require.NoError(t, err)
+		args["revision"] = revision
+	}
+	does := map[string]string{"rbac.roleSave": memqlengine.RoleSaved, "rbac.roleReset": memqlengine.RoleReset, "rbac.roleDelete": memqlengine.RoleDeleted}[call]
+	if does == "" {
+		return
+	}
+	change := memqlengine.RoleChange{Does: does, Role: word("roleId"), Replacement: word("replacementRoleId"), Name: word("name")}
+	if list, _ := args["permissions"].([]any); does == memqlengine.RoleSaved {
+		for _, permission := range list {
+			change.Permissions = append(change.Permissions, fmt.Sprint(permission))
+		}
+	}
+	if outcome, err := r.app.engine.CheckRoles(t.Context(), r.owner.user, change); err == nil {
+		args["revision"] = outcome.Revision
+	}
 }
 
 func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
@@ -354,7 +407,7 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 	r.emailsInvitations(t)
 	client := r.aClientsAccount(t, r.owner.user)
 	theirs, ours := r.aGroup(t, client), r.aGroup(t, primaryAccount)
-	outside := r.someone(t, "viewer")
+	outside, role := r.someone(t, "viewer"), r.someRoles(t)
 	r.places(t, client, outside.user, auth.AccountMember, theirs)
 	for _, p := range append(slices.Clone(r.others), r.owner, outside) {
 		group, account := ours, primaryAccount
@@ -362,7 +415,7 @@ func TestACallAnswersWhomTheTableNamesWherePlacesDecide(t *testing.T) {
 			group, account = theirs, client
 		}
 		r.subjects = append(r.subjects, &aSubject{rulePerson: p, rows: map[string]string{
-			clientAccount: clientAccount + ":" + account, groupKind: group.id,
+			clientAccount: clientAccount + ":" + account, groupKind: group.id, teamRoleKind: role,
 			invitationKind: r.add(t, invitationKind, "", map[string]any{"active": true, "kind": "user", "status": "pending", "inviteeRole": "viewer",
 				"accountRole": "member", "accountId": account, "groupIds": []any{group.id}}).id,
 		}})
@@ -454,7 +507,7 @@ func (r *recordRules) notLeftByPlace(p *rulePerson, call string, one change) str
 	// A Manager decides about members, and about no Owner and no other Manager.
 	whom := one.id
 	switch one.kind {
-	case sessionKind, "v1:rbac:tick":
+	case sessionKind, "v1:rbac:tick", personsRoleKind:
 		whom, _ = one.is["userId"].(string)
 	case "session_account", "account_last_used":
 		if r.behind(fmt.Sprint(one.is["user_id"])) != p.user {

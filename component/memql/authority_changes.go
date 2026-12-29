@@ -92,8 +92,12 @@ var authorityOperations = map[string]bool{
 	"integration.rbac.grantRevoke":                     true,
 	"integration.rbac.grantSet":                        true,
 	"integration.rbac.personPermissionsSet":            true,
+	"integration.rbac.personRolesSet":                  true,
 	"integration.rbac.roleCreate":                      true,
 	"integration.rbac.roleDeactivate":                  true,
+	"integration.rbac.roleDelete":                      true,
+	"integration.rbac.roleReset":                       true,
+	"integration.rbac.roleSave":                        true,
 	"integration.rbac.roleUpdate":                      true,
 }
 

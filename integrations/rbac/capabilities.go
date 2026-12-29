@@ -189,6 +189,63 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			},
 		},
 		{
+			Name:        "rolesList",
+			Description: "Every role of the team with who has it, for the Owner and Managers.",
+			Handler:     i.handleRolesList,
+		},
+		{
+			Name:        "roleCheck",
+			Description: "What saving, resetting or deleting a role would do: who gains or loses what, which role is the same, and the revision to do it with.",
+			Handler:     i.handleRoleCheck,
+			ArgsSchema: map[string]string{
+				"change":            "string (required) - save | reset | delete",
+				"roleId":            "string - the role; absent, a new one is saved",
+				"name":              "string - for save",
+				"permissions":       "array - for save, as campaigns/send",
+				"replacementRoleId": "string - for delete, the role for whoever has only this one",
+			},
+		},
+		{
+			Name:        "roleSave",
+			Description: "Make a role or change its name and permissions, for the Owner or a Manager in a session of their own.",
+			Handler:     i.handleRoleSave,
+			ArgsSchema: map[string]string{
+				"roleId":      "string - the role; absent, a new one is made",
+				"name":        "string (required) - what people call it",
+				"permissions": "array (required) - every permission it gives, as campaigns/send",
+				"revision":    "string - from roleCheck; a new role does without it",
+			},
+		},
+		{
+			Name:        "roleReset",
+			Description: "Put a role that comes with the program back to its original.",
+			Handler:     i.handleRoleReset,
+			ArgsSchema: map[string]string{
+				"roleId":   "string (required) - the role",
+				"revision": "string (required) - from roleCheck",
+			},
+		},
+		{
+			Name:        "roleDelete",
+			Description: "Delete a role that was made here, with a replacement for whoever has only this one.",
+			Handler:     i.handleRoleDelete,
+			ArgsSchema: map[string]string{
+				"roleId":            "string (required) - the role",
+				"replacementRoleId": "string - the role for whoever has only this one",
+				"revision":          "string (required) - from roleCheck",
+			},
+		},
+		{
+			Name:        "personRolesSet",
+			Description: "Make a member's roles these and no others. A person has at least one.",
+			Handler:     i.handlePersonRolesSet,
+			ArgsSchema: map[string]string{
+				"userId":   "string (required) - the person's id, in either spelling",
+				"roleIds":  "array (required) - every role they are to have",
+				"revision": "string (required) - rolesRevision from personPermissions",
+			},
+		},
+		{
 			Name:        "canCreatePrincipal",
 			Description: "The create != edit split: may an actor at actorRank create a principal at newRank? Returns {allowed: bool}.",
 			Handler:     i.handleCanCreatePrincipal,

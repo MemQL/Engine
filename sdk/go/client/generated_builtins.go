@@ -719,7 +719,7 @@ func PermissionsOfferedBuild(args PermissionsOfferedArgs) string {
 	return b.String()
 }
 
-// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. The outer mayChange and message say the same of the person as a whole.
+// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, roles: [{roleId, name}], rolesRevision, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. rolesRevision goes with personRolesSet. The outer mayChange and message say the same of the person as a whole.
 type PersonPermissionsArgs struct {
 	// The v1:identity:user to answer for, in either spelling.
 	UserId string
@@ -740,7 +740,7 @@ func PersonPermissionsBuild(args PersonPermissionsArgs) string {
 	return b.String()
 }
 
-// PersonPermissionsSet -- Make a person's permissions these and no others. The caller is the Owner or a Manager in a session of their own: a badge, a personal access token and an assistant's connection are refused with person_session_required. The Owner gives and takes away every permission for the team, and of a Manager's the money alone: a Manager has the rest by their place, and a list for them that names more is refused with permission_not_given. A Manager gives a member and takes away what is not money, also if they have the money themselves, and a money permission that the member has from the Owner stays, whether it is in the list or not. The whole save is refused, with ok false, a code and a message for the person, when somebody would change their own permissions or the Owner's, or a Manager another Manager's (permissions_own, permissions_not_a_member), when the person is suspended, shut out or unknown (permissions_person_suspended, permissions_person_closed, permissions_unknown_person), when a permission is not one that is given (permission_unknown, permission_not_given) or not the caller's to give (permission_owner_only), and when one is there without the one it needs (permission_needs). `about` then names the permissions. The people and the permissions are read under the lock of all authority. Only what differs is written, with one audit entry, person_permissions_changed; a save that changes nothing leaves none. The person's next request goes by it. Returns {ok, code, message, about}, and with ok true the answer of personPermissions as well.
+// PersonPermissionsSet -- Make a person's permissions these and no others. The caller is the Owner or a Manager in a session of their own: a badge, a personal access token and an assistant's connection are refused with person_session_required. The Owner gives and takes away every permission for the team, and of a Manager's the money alone: a Manager has the rest by their place, and a list for them that names more is refused with permission_not_given. A Manager gives a member and takes away what is not money, also if they have the money themselves, and a money permission that the member has from the Owner stays, whether it is in the list or not. The whole save is refused, with ok false, a code and a message for the person, when somebody would change their own permissions or the Owner's, or a Manager another Manager's (permissions_own, permissions_not_a_member), when the person is suspended, shut out or unknown (permissions_person_suspended, permissions_person_closed, permissions_unknown_person), when a permission is not one that is given (permission_unknown, permission_not_given) or not the caller's to give (permission_owner_only), and when one is there without the one it needs (permission_needs). `about` then names the permissions. The people and the permissions are read under the lock of all authority. Only what differs is written, with one audit entry, person_permissions_changed; a save that changes nothing leaves none. The person's next request goes by it. Returns {ok, code, message, about}, and with ok true the answer of personPermissions as well, without rolesRevision.
 type PersonPermissionsSetArgs struct {
 	// The v1:identity:user whose permissions these are, in either spelling.
 	UserId string
@@ -768,6 +768,41 @@ func PersonPermissionsSetBuild(args PersonPermissionsSetArgs) string {
 	return b.String()
 }
 
+// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. Returns {ok, code, message, about, userId, roles, rolesRevision}, with the revision for the next change.
+type PersonRolesSetArgs struct {
+	// The v1:identity:user whose roles these are, in either spelling.
+	UserId string
+	// Every role the person is to have. At least one.
+	RoleIds []string
+	// rolesRevision from personPermissions.
+	Revision string
+}
+
+// PersonRolesSet calls the engine builtin personRolesSet.
+func (qc *QueryClient) PersonRolesSet(ctx context.Context, args PersonRolesSetArgs) (*Result, error) {
+	call := PersonRolesSetBuild(args)
+	return qc.executeNamed(ctx, "personRolesSet", call)
+}
+
+func PersonRolesSetBuild(args PersonRolesSetArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin personRolesSet(")
+	b.WriteString("userId: ")
+	b.WriteString(quoteMemQL(args.UserId))
+	if b.Len() > 23 {
+		b.WriteString(", ")
+	}
+	b.WriteString("roleIds: ")
+	b.WriteString(renderMemQLValue(args.RoleIds))
+	if b.Len() > 23 {
+		b.WriteString(", ")
+	}
+	b.WriteString("revision: ")
+	b.WriteString(quoteMemQL(args.Revision))
+	b.WriteString(")")
+	return b.String()
+}
+
 // RevokeUserSession -- End one sign-in session of a person, for an operator holding `update` on `principal`: an owner, a developer or an admin. It is the ending beside sessionsForSubjectAdmin, which lists a person's sessions to the same operators. The person is signed out there and signs in again to go on.
 // The handler rechecks the gate on every invocation, and refuses a person the caller's role may not act on: an owner may act on everybody, the others on whoever ranks below them. Whether the person is active makes no difference. A person ends a session of their own over the stream instead (RevokeCurrentSession, RevokeSession, RevokeAllSessions), which asks for no role.
 // Each refusal has a typed code, and the caller is told it.
@@ -787,6 +822,64 @@ func RevokeUserSessionBuild(args RevokeUserSessionArgs) string {
 	b.WriteString("builtin revokeUserSession(")
 	b.WriteString("sessionId: ")
 	b.WriteString(quoteMemQL(args.SessionId))
+	b.WriteString(")")
+	return b.String()
+}
+
+// RoleCheck -- What a change of a role would do, without doing it. Returns {ok, code, message, about, role, sameAs, people: [{userId, name, gains, loses}], onlyThisRole: [{userId, name}], invitations, needsReplacement, revision}. role is the role as it would be, with what its permissions need, or the one to be deleted. sameAs are the roles with exactly the same permissions, which message names; that stops nobody. people is who gains or loses something that they hold, counting their other roles. For a deletion, onlyThisRole is who has no other role, and needsReplacement whether another one has to be chosen for them or for an open invitation; ask again with it. invitations is how many open ones bring the role. revision goes with the save. A change that would be refused answers ok false as the save does.
+type RoleCheckArgs struct {
+	// What is to be done: roleSave, roleReset or roleDelete.
+	// Enum: save | reset | delete
+	Change string
+	// The role it is about. Absent: a new role is saved.
+	RoleId string
+	// For save, as roleSave takes it.
+	Name string
+	// For save, as roleSave takes them.
+	Permissions []string
+	// For delete, as roleDelete takes it.
+	ReplacementRoleId string
+}
+
+// RoleCheck calls the engine builtin roleCheck.
+func (qc *QueryClient) RoleCheck(ctx context.Context, args RoleCheckArgs) (*Result, error) {
+	call := RoleCheckBuild(args)
+	return qc.executeNamed(ctx, "roleCheck", call)
+}
+
+func RoleCheckBuild(args RoleCheckArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin roleCheck(")
+	b.WriteString("change: ")
+	b.WriteString(quoteMemQL(args.Change))
+	if args.RoleId != "" {
+		if b.Len() > 18 {
+			b.WriteString(", ")
+		}
+		b.WriteString("roleId: ")
+		b.WriteString(quoteMemQL(args.RoleId))
+	}
+	if args.Name != "" {
+		if b.Len() > 18 {
+			b.WriteString(", ")
+		}
+		b.WriteString("name: ")
+		b.WriteString(quoteMemQL(args.Name))
+	}
+	if args.Permissions != nil {
+		if b.Len() > 18 {
+			b.WriteString(", ")
+		}
+		b.WriteString("permissions: ")
+		b.WriteString(renderMemQLValue(args.Permissions))
+	}
+	if args.ReplacementRoleId != "" {
+		if b.Len() > 18 {
+			b.WriteString(", ")
+		}
+		b.WriteString("replacementRoleId: ")
+		b.WriteString(quoteMemQL(args.ReplacementRoleId))
+	}
 	b.WriteString(")")
 	return b.String()
 }
@@ -872,6 +965,117 @@ func RoleDeactivateBuild(args RoleDeactivateArgs) string {
 	return b.String()
 }
 
+// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped). Returns what roleCheck returns, without the revision.
+type RoleDeleteArgs struct {
+	// The role to delete.
+	RoleId string
+	// The role for whoever has only this one.
+	ReplacementRoleId string
+	// From roleCheck with the same arguments.
+	Revision string
+}
+
+// RoleDelete calls the engine builtin roleDelete.
+func (qc *QueryClient) RoleDelete(ctx context.Context, args RoleDeleteArgs) (*Result, error) {
+	call := RoleDeleteBuild(args)
+	return qc.executeNamed(ctx, "roleDelete", call)
+}
+
+func RoleDeleteBuild(args RoleDeleteArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin roleDelete(")
+	b.WriteString("roleId: ")
+	b.WriteString(quoteMemQL(args.RoleId))
+	if args.ReplacementRoleId != "" {
+		if b.Len() > 19 {
+			b.WriteString(", ")
+		}
+		b.WriteString("replacementRoleId: ")
+		b.WriteString(quoteMemQL(args.ReplacementRoleId))
+	}
+	if b.Len() > 19 {
+		b.WriteString(", ")
+	}
+	b.WriteString("revision: ")
+	b.WriteString(quoteMemQL(args.Revision))
+	b.WriteString(")")
+	return b.String()
+}
+
+// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), and where another role has the original name by now (role_name_taken). Returns what roleCheck returns, without the revision.
+type RoleResetArgs struct {
+	// The role to put back.
+	RoleId string
+	// From roleCheck with the same arguments.
+	Revision string
+}
+
+// RoleReset calls the engine builtin roleReset.
+func (qc *QueryClient) RoleReset(ctx context.Context, args RoleResetArgs) (*Result, error) {
+	call := RoleResetBuild(args)
+	return qc.executeNamed(ctx, "roleReset", call)
+}
+
+func RoleResetBuild(args RoleResetArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin roleReset(")
+	b.WriteString("roleId: ")
+	b.WriteString(quoteMemQL(args.RoleId))
+	if b.Len() > 18 {
+		b.WriteString(", ")
+	}
+	b.WriteString("revision: ")
+	b.WriteString(quoteMemQL(args.Revision))
+	b.WriteString(")")
+	return b.String()
+}
+
+// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), and a role that is not there (role_unknown). What the role has and no app declares stays. Exactly the permissions of another role are saved, and sameAs and message name it. Returns what roleCheck returns, without the revision.
+type RoleSaveArgs struct {
+	// The role to change. Absent: a new one is made.
+	RoleId string
+	// What people call it.
+	Name string
+	// Every permission that it is to give, as `campaigns/send`. At least one.
+	Permissions []string
+	// From roleCheck with the same arguments. A new role does without it.
+	Revision string
+}
+
+// RoleSave calls the engine builtin roleSave.
+func (qc *QueryClient) RoleSave(ctx context.Context, args RoleSaveArgs) (*Result, error) {
+	call := RoleSaveBuild(args)
+	return qc.executeNamed(ctx, "roleSave", call)
+}
+
+func RoleSaveBuild(args RoleSaveArgs) string {
+	var b strings.Builder
+	b.WriteString("builtin roleSave(")
+	if args.RoleId != "" {
+		b.WriteString("roleId: ")
+		b.WriteString(quoteMemQL(args.RoleId))
+	}
+	if b.Len() > 17 {
+		b.WriteString(", ")
+	}
+	b.WriteString("name: ")
+	b.WriteString(quoteMemQL(args.Name))
+	if b.Len() > 17 {
+		b.WriteString(", ")
+	}
+	b.WriteString("permissions: ")
+	b.WriteString(renderMemQLValue(args.Permissions))
+	if args.Revision != "" {
+		if b.Len() > 17 {
+			b.WriteString(", ")
+		}
+		b.WriteString("revision: ")
+		b.WriteString(quoteMemQL(args.Revision))
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
 // RoleUpdate -- Edit a custom role: its name, description, rank, scope or grants. Guards: the caller holds `update` on `role`; the role is not predefined (role_predefined_immutable) and, as it stands, ranks strictly below the caller (role_rank_not_below_caller), because what a role is, the people on it are; the rank and grant rules of roleCreate; and a RANK CHANGE additionally requires the caller to outrank every current holder (role_held_above_caller), because re-ranking a role re-ranks the people on it. Writes a new role version; grants removed from the list are written active:false rather than deleted, so the history of what a role could do survives. Returns {ok, slug, code}.
 type RoleUpdateArgs struct {
 	// The role to edit. Not editable itself: a slug is an identity, and renaming one silently re-points every user row carrying it.
@@ -937,4 +1141,19 @@ func RoleUpdateBuild(args RoleUpdateArgs) string {
 	}
 	b.WriteString(")")
 	return b.String()
+}
+
+// RolesList -- Every role that there is, for the Owner and Managers: {ok, mayChange, message, roles: [{roleId, name, shipped, edited, permissions: [{permission, app, says, gives}], people: [{userId, name, suspended}], sameAs: [{roleId, name}]}]}, by name. A shipped role comes with the program: it can be changed, which is edited, and put back, and never deleted. A permission with gives false gives nothing: its app is not there, or does not leave it to a role any more. sameAs are the roles with exactly the same permissions. A member learns the names of their own roles from myPermissions.
+type RolesListArgs struct {
+}
+
+// RolesList calls the engine builtin rolesList.
+func (qc *QueryClient) RolesList(ctx context.Context, args RolesListArgs) (*Result, error) {
+	call := RolesListBuild(args)
+	return qc.executeNamed(ctx, "rolesList", call)
+}
+
+func RolesListBuild(args RolesListArgs) string {
+	_ = args
+	return "builtin rolesList()"
 }

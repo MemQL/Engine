@@ -3,7 +3,6 @@ package memql
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -70,49 +69,26 @@ func (e *MemQLEngine) personsTicks(ctx context.Context, userID string) (TickedPe
 //
 // Only what differs is written, with one entry in the log. A save that changes nothing leaves
 // neither. saver is somebody in their own session, which the caller has asked.
-func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, decide func(saver, person TickedPerson) ([]string, error)) (TickedPerson, error) {
-	unavailable := func(what string, err error) error {
-		if caller.Err() != nil {
-			return err
-		}
-		return &BuiltinRefusal{Status: 14 /* Unavailable */, Code: CodeAccessUnavailable, Sentence: what + " just now; try again: " + err.Error()}
-	}
-	db := e.database()
-	if db == nil {
-		return TickedPerson{}, unavailable("this could not be saved", errNoDatabaseForCatalog)
-	}
-	ctx, cancel := context.WithTimeout(caller, 15*time.Second)
-	defer cancel()
-	var after TickedPerson
-	var written []memorynodes.Node
-	var refused error
-	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
-			return err
-		}
-		ctx = contextWithAuthorityTx(ctx, tx)
+func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, decide func(saver, person TickedPerson) ([]string, error)) (after TickedPerson, err error) {
+	err = e.saveUnderAuthority(caller, saver, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
 		by, bysRows, err := e.personsTicks(ctx, saver)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		person, theirs, err := e.personsTicks(ctx, userID)
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		want, err := decide(by, person)
-		if err != nil {
-			refused = err
-			return err
+		want, refused := decide(by, person)
+		if refused != nil {
+			return nil, refused, nil
 		}
-		want = slices.Compact(slices.Sorted(slices.Values(want)))
-		missingFrom := func(list, from []string) []string {
-			return slices.DeleteFunc(slices.Clone(list), func(tick string) bool { return slices.Contains(from, tick) })
-		}
+		want = auth.SortedPermissions(want)
 		had := person.Ticks
 		given, taken := missingFrom(want, had), missingFrom(had, want)
 		if len(given)+len(taken) == 0 {
 			after = person
-			return nil
+			return nil, nil, nil
 		}
 
 		s := &accountAccessState{users: map[string]memorynodes.MemoryNode{by.ID: bysRows.user, person.ID: theirs.user}}
@@ -121,39 +97,31 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 			if err := w.appendRow(ctx, conceptRbacTick, auth.TickRowID(person.ID, permission), map[string]any{
 				"userId": person.ID, "permission": permission, "givenBy": by.ID, "active": true,
 			}); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 		ends := slices.DeleteFunc(theirs.ticks, func(row memorynodes.MemoryNode) bool {
-			p := accountRowPayload(row)
-			return p["active"] != true || !slices.Contains(taken, stringFromAny(p["permission"]))
+			return !slices.Contains(taken, stringFromAny(accountRowPayload(row)["permission"]))
 		})
-		if _, err := w.changeRows(ctx, conceptRbacTick, ends, func(p map[string]any) {
-			p["active"], p["givenBy"] = false, by.ID
-		}); err != nil {
-			return err
+		if err := w.end(ctx, conceptRbacTick, ends, by.ID); err != nil {
+			return nil, nil, err
 		}
 		if err := w.record(ctx, personPermissionsChanged, "user", person.ID, map[string]any{
 			"userId": person.ID, "given": append([]string{}, given...), "taken": append([]string{}, taken...), "actorPlace": string(by.Place),
 		}); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if after, _, err = e.personsTicks(ctx, person.ID); err != nil {
-			return err
+			return nil, nil, err
 		}
 		if !slices.Equal(after.Ticks, want) {
-			return errors.New("what is stored is not what was to be saved")
+			return nil, nil, errNotWhatWasToBeSaved
 		}
-		written = w.written
-		return nil
+		return w.written, nil, nil
 	})
-	switch {
-	case refused != nil:
-		return TickedPerson{}, refused
-	case err != nil:
-		return TickedPerson{}, unavailable("this could not be saved", err)
+	if err != nil {
+		return TickedPerson{}, err
 	}
-	e.announceAccountAccessWrites(caller, saver, written)
 	return after, nil
 }
 

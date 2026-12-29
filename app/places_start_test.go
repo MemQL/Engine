@@ -122,6 +122,7 @@ func TestPeopleFromBeforeAreAnsweredByTheirPlace(t *testing.T) {
 		{"builtin teamPeople()", nil},
 		{"builtin myPermissions()", nil},
 		{"builtin permissionsOffered()", inCharge},
+		{"builtin rolesList()", inCharge},
 		{fmt.Sprintf("builtin personPermissions(userId: %q)", users["reader"]), inCharge},
 		{fmt.Sprintf("builtin personPermissionsSet(userId: %q, permissions: [])", users["reader"]), inCharge},
 		{"query recentAuthActivity()", inCharge},

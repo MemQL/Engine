@@ -49,6 +49,7 @@ const (
 // nothing.
 type tickKeeper interface {
 	PersonsTicks(ctx context.Context, userID string) (memql.TickedPerson, error)
+	PersonsRoles(ctx context.Context, userID string) (person memql.TickedPerson, revision string, err error)
 	ChangeTicks(ctx context.Context, saver, userID string, decide func(saver, person memql.TickedPerson) ([]string, error)) (memql.TickedPerson, error)
 }
 
@@ -238,18 +239,20 @@ func (i *Integration) handlePersonPermissionsSet(ctx context.Context, args map[s
 }
 
 func (i *Integration) handlePersonPermissions(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	asker, person, blocked, err := i.askedAbout(ctx, stringArg(args, "userId"))
+	asker, person, revision, blocked, err := i.askedAbout(ctx, stringArg(args, "userId"))
 	if err != nil {
 		return refusedOr(err)
 	}
 	if !person.Known {
 		return tickNodes(refusedTicks(refuseAbout(asker, person))), nil
 	}
-	return tickNodes(personsAnswer(asker, person, blocked)), nil
+	answer := personsAnswer(asker, person, blocked)
+	answer["rolesRevision"] = revision
+	return tickNodes(answer), nil
 }
 
 func (i *Integration) handlePermissionsOffered(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	asker, person, blocked, err := i.askedAbout(ctx, stringArg(args, "userId"))
+	asker, person, _, blocked, err := i.askedAbout(ctx, stringArg(args, "userId"))
 	if err != nil {
 		return refusedOr(err)
 	}
@@ -257,31 +260,32 @@ func (i *Integration) handlePermissionsOffered(ctx context.Context, args map[str
 }
 
 // askedAbout reads whoever asks and the person they ask about, who is a member in general
-// where nobody is named. blocked is why the caller could not save anything for that person.
+// where nobody is named. revision goes with a change of that one's roles.
+// blocked is why the caller could not save anything for that person.
 // An answer is for whoever the gate let in, the Owner or a Manager: their badge is let in
 // nowhere here.
-func (i *Integration) askedAbout(ctx context.Context, userID string) (asker, person memql.TickedPerson, blocked *tickRefusal, err error) {
+func (i *Integration) askedAbout(ctx context.Context, userID string) (asker, person memql.TickedPerson, revision string, blocked *tickRefusal, err error) {
 	keeper, err := i.ticks(ctx)
 	if err != nil {
-		return asker, person, nil, err
+		return asker, person, revision, nil, err
 	}
 	subject, _ := componentAuth.SubjectFromContext(ctx)
 	if asker, err = keeper.PersonsTicks(ctx, subject.UserId); err != nil {
-		return asker, person, nil, err
+		return asker, person, revision, nil, err
 	}
 	if strings.TrimSpace(userID) == "" {
 		person = memql.TickedPerson{Known: true, Place: componentAuth.PlaceMember, Standing: componentAuth.Standing{Place: componentAuth.PlaceMember}}
-	} else if person, err = keeper.PersonsTicks(ctx, userID); err != nil {
-		return asker, person, nil, err
+	} else if person, revision, err = keeper.PersonsRoles(ctx, userID); err != nil {
+		return asker, person, revision, nil, err
 	}
 	blocked = refuseAbout(asker, person)
 	if blocked != nil && blocked.code == codeTicksNotYours {
-		return asker, person, nil, blocked
+		return asker, person, revision, nil, blocked
 	}
 	if _, session := componentAuth.RequirePersonSession(ctx); session != nil && blocked == nil {
 		blocked = &tickRefusal{code: componentAuth.PersonSessionRequired, message: "Sign in as yourself to change what somebody may do."}
 	}
-	return asker, person, blocked, nil
+	return asker, person, revision, blocked, nil
 }
 
 // namesIn is the list of names that an argument is, and false where it is no list of them.
@@ -325,6 +329,7 @@ var forInWords = map[componentAuth.PermissionFor]string{
 func personsAnswer(asker, person memql.TickedPerson, blocked *tickRefusal) map[string]any {
 	answer := offerAnswer(asker, person.Place, &person, blocked)
 	answer["userId"], answer["place"], answer["suspended"] = person.ID, person.Place, person.Suspended
+	answer["roles"] = rolesInWords(person.Roles)
 	return answer
 }
 

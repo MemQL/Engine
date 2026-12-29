@@ -176,7 +176,7 @@ builtin effectiveAccessForSubject {
 // declares it, in `says`. `permission` is its name for a client to send back, as
 // `campaigns/send`. What cannot be read fails with access_unavailable: ask again.
 
-@description("Make a person's permissions these and no others. The caller is the Owner or a Manager in a session of their own: a badge, a personal access token and an assistant's connection are refused with person_session_required. The Owner gives and takes away every permission for the team, and of a Manager's the money alone: a Manager has the rest by their place, and a list for them that names more is refused with permission_not_given. A Manager gives a member and takes away what is not money, also if they have the money themselves, and a money permission that the member has from the Owner stays, whether it is in the list or not. The whole save is refused, with ok false, a code and a message for the person, when somebody would change their own permissions or the Owner's, or a Manager another Manager's (permissions_own, permissions_not_a_member), when the person is suspended, shut out or unknown (permissions_person_suspended, permissions_person_closed, permissions_unknown_person), when a permission is not one that is given (permission_unknown, permission_not_given) or not the caller's to give (permission_owner_only), and when one is there without the one it needs (permission_needs). `about` then names the permissions. The people and the permissions are read under the lock of all authority. Only what differs is written, with one audit entry, person_permissions_changed; a save that changes nothing leaves none. The person's next request goes by it. Returns {ok, code, message, about}, and with ok true the answer of personPermissions as well.")
+@description("Make a person's permissions these and no others. The caller is the Owner or a Manager in a session of their own: a badge, a personal access token and an assistant's connection are refused with person_session_required. The Owner gives and takes away every permission for the team, and of a Manager's the money alone: a Manager has the rest by their place, and a list for them that names more is refused with permission_not_given. A Manager gives a member and takes away what is not money, also if they have the money themselves, and a money permission that the member has from the Owner stays, whether it is in the list or not. The whole save is refused, with ok false, a code and a message for the person, when somebody would change their own permissions or the Owner's, or a Manager another Manager's (permissions_own, permissions_not_a_member), when the person is suspended, shut out or unknown (permissions_person_suspended, permissions_person_closed, permissions_unknown_person), when a permission is not one that is given (permission_unknown, permission_not_given) or not the caller's to give (permission_owner_only), and when one is there without the one it needs (permission_needs). `about` then names the permissions. The people and the permissions are read under the lock of all authority. Only what differs is written, with one audit entry, person_permissions_changed; a save that changes nothing leaves none. The person's next request goes by it. Returns {ok, code, message, about}, and with ok true the answer of personPermissions as well, without rolesRevision.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.personPermissionsSet")
@@ -186,7 +186,7 @@ builtin personPermissionsSet {
   permissions  []string!  @description("Every permission the person is to have, as `campaigns/send`. An empty list takes all of them away that are the caller's to take.")
 }
 
-@description("One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. The outer mayChange and message say the same of the person as a whole.")
+@description("One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, roles: [{roleId, name}], rolesRevision, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. rolesRevision goes with personRolesSet. The outer mayChange and message say the same of the person as a whole.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.personPermissions")
@@ -208,3 +208,74 @@ builtin permissionsOffered {
 @sdk
 @executor("myPermissions")
 builtin myPermissions { }
+
+// THE ROLES OF THE TEAM, where places decide. A role is a name for a set of permissions. A
+// member has at least one and holds what any of theirs gives; the Owner and Managers have none.
+// Every save is made by the Owner or a Manager in a session of their own, and is refused with ok
+// false, a code, a message for the person and `about`, the permissions it is about. Whoever
+// confirms a save has seen what it does: they send the revision of that, and get
+// roles_look_again when something has changed since.
+
+@description("Every role that there is, for the Owner and Managers: {ok, mayChange, message, roles: [{roleId, name, shipped, edited, permissions: [{permission, app, says, gives}], people: [{userId, name, suspended}], sameAs: [{roleId, name}]}]}, by name. A shipped role comes with the program: it can be changed, which is edited, and put back, and never deleted. A permission with gives false gives nothing: its app is not there, or does not leave it to a role any more. sameAs are the roles with exactly the same permissions. A member learns the names of their own roles from myPermissions.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.rolesList")
+@requiresCapability("read", "principal")
+builtin rolesList { }
+
+@description("What a change of a role would do, without doing it. Returns {ok, code, message, about, role, sameAs, people: [{userId, name, gains, loses}], onlyThisRole: [{userId, name}], invitations, needsReplacement, revision}. role is the role as it would be, with what its permissions need, or the one to be deleted. sameAs are the roles with exactly the same permissions, which message names; that stops nobody. people is who gains or loses something that they hold, counting their other roles. For a deletion, onlyThisRole is who has no other role, and needsReplacement whether another one has to be chosen for them or for an open invitation; ask again with it. invitations is how many open ones bring the role. revision goes with the save. A change that would be refused answers ok false as the save does.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.roleCheck")
+@requiresCapability("read", "principal")
+builtin roleCheck {
+  change             enum("save", "reset", "delete")!  @description("What is to be done: roleSave, roleReset or roleDelete.")
+  roleId             string    @description("The role it is about. Absent: a new role is saved.")
+  name               string    @description("For save, as roleSave takes it.")
+  permissions        []string  @description("For save, as roleSave takes them.")
+  replacementRoleId  string    @description("For delete, as roleDelete takes it.")
+}
+
+@description("Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), and a role that is not there (role_unknown). What the role has and no app declares stays. Exactly the permissions of another role are saved, and sameAs and message name it. Returns what roleCheck returns, without the revision.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.roleSave")
+@requiresCapability("update", "principal")
+builtin roleSave {
+  roleId       string     @description("The role to change. Absent: a new one is made.")
+  name         string!    @description("What people call it.")
+  permissions  []string!  @description("Every permission that it is to give, as `campaigns/send`. At least one.")
+  revision     string     @description("From roleCheck with the same arguments. A new role does without it.")
+}
+
+@description("Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), and where another role has the original name by now (role_name_taken). Returns what roleCheck returns, without the revision.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.roleReset")
+@requiresCapability("update", "principal")
+builtin roleReset {
+  roleId    string!  @description("The role to put back.")
+  revision  string!  @description("From roleCheck with the same arguments.")
+}
+
+@description("Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped). Returns what roleCheck returns, without the revision.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.roleDelete")
+@requiresCapability("update", "principal")
+builtin roleDelete {
+  roleId             string!  @description("The role to delete.")
+  replacementRoleId  string   @description("The role for whoever has only this one.")
+  revision           string!  @description("From roleCheck with the same arguments.")
+}
+
+@description("Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. Returns {ok, code, message, about, userId, roles, rolesRevision}, with the revision for the next change.")
+@sdk
+@args(profile="object")
+@executor("integration.rbac.personRolesSet")
+@requiresCapability("update", "principal")
+builtin personRolesSet {
+  userId    string!    @description("The v1:identity:user whose roles these are, in either spelling.")
+  roleIds   []string!  @description("Every role the person is to have. At least one.")
+  revision  string!    @description("rolesRevision from personPermissions.")
+}
