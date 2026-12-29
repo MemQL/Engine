@@ -134,7 +134,7 @@ func TestAnAssistantAsksForItsPerson(t *testing.T) {
 // Whoever else asks for it learns nothing, and does not use it up.
 func TestAnApprovalIsForWhoAskedAndForWhatWasApproved(t *testing.T) {
 	n := newAskingNode(t)
-	other := n.person(t, "admin")
+	other := n.person(t, "writer")
 	n.connect(t, "s2", n.user)
 	n.connect(t, "s3", other)
 	own := n.token(t, nil)

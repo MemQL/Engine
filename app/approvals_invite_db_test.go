@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
@@ -100,9 +101,13 @@ func (h *helper) asksInviter(t *testing.T, ask inviterIsAsked) inviterSays {
 // The assistant is told that the invitation is made and where the link is. The link is on
 // the page where the person touched their passkey, in that browser, once, and nowhere else:
 // in no answer of the door, no row, no line of the trail and no line of a node's log. The
-// invitation is one like any other, and is called off through the assistant too.
+// invitation is one like any other, and is called off through the assistant too. Where places
+// decide an assistant invites nobody.
 func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aPersonInvitesThroughTheirAssistant)
+}
+
+func aPersonInvitesThroughTheirAssistant(t *testing.T) {
 	t.Setenv(secret.EnvMasterKey, strings.Repeat("ab", 32))
 	serveInvitingDesk(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
@@ -121,9 +126,16 @@ func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(owner.Close)
+	theirs, grants := "admin", "'v1:rbac:grant'"
+	if auth.PlacesDecide() {
+		theirs = "viewer" // and a manager below
+	}
 	passkey, handle := bringIn(t, ctx, owner, instance.signInHTTP, client.CreateUserArgs{
-		UserId: "grace", DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: "admin",
+		UserId: "grace", DisplayName: "Grace", PrimaryEmail: "grace@example.test", Role: theirs,
 	})
+	if auth.PlacesDecide() {
+		isAManager(t, instance.api, personKind+":grace")
+	}
 	// A sign-in node of the same instance that sends email, as a hosted one does.
 	t.Setenv("MEMQL_DEPLOY_PROVIDER", "kubernetes")
 	t.Setenv("MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS", nodesShellOrigin)
@@ -178,6 +190,17 @@ func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
 		return assistant.asksInviter(t, inviterIsAsked{Run: "personInviteCheck", Args: args})
 	}
 	graces := map[string]any{"email": "Grace@example.test", "role": "member", "accountId": "self"}
+	if auth.PlacesDecide() {
+		// An assistant invites nobody there, whatever its person approved.
+		asked := assistant.asksInviter(t, inviterIsAsked{Says: `Invite kit@example.test to "Example Organization" as a member.`}).Asked
+		approves(asked)
+		require.Equal(t, auth.PersonSessionRequired, checks(kit).Refused)
+		require.Equal(t, auth.PersonSessionRequired, invites("", kit).Refused)
+		require.Equal(t, auth.PersonSessionRequired, invites(asked.ID, kit).Refused)
+		require.Empty(t, pending())
+		require.Empty(t, mailedInvitations)
+		return
+	}
 	require.Equal(t, []map[string]any{{"ok": true}}, checks(kit).Rows)
 	require.Equal(t, "address_in_use", checks(graces).Refused)
 	require.Equal(t, "role_not_by_link", checks(map[string]any{"email": "kit@example.test", "role": "admin", "accountId": "self"}).Refused)
@@ -196,7 +219,7 @@ func TestAPersonInvitesThroughTheirAssistant(t *testing.T) {
 	// WHILE NOBODY CAN READ WHAT THEY MAY DO the assistant is told to try again: the question,
 	// the invitation and the calling off. Their touch is not used up, nothing is made and the
 	// trail has no refusal of theirs. The same request invites once it can be read.
-	grants, before := "'v1:rbac:grant'", trail()
+	before := trail()
 	const tryAgain = "session_check_unavailable"
 	unread.Store(&grants)
 	require.Equal(t, tryAgain, checks(kit).Refused)

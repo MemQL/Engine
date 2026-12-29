@@ -150,7 +150,10 @@ func TestNodeMaintenance_NonAdminRejected(t *testing.T) {
 // service until it is started again. So the role is read once more, and a
 // row that cannot be read drains nothing.
 func TestNodeMaintenance_AsksForTheRoleOfTheMoment(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, nodeMaintenance_AsksForTheRoleOfTheMoment)
+}
+
+func nodeMaintenance_AsksForTheRoleOfTheMoment(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		now   any // what the person's row says by then: a role, nobody, or an error
@@ -161,7 +164,7 @@ func TestNodeMaintenance_AsksForTheRoleOfTheMoment(t *testing.T) {
 	}{
 		{name: "an owner still", now: "owner", drain: true},
 		{name: "an admin by now", now: "admin", drain: true},
-		{name: "a reader by now", now: "reader", code: "permission_denied", level: "INFO", says: "role is \\\"reader\\\""},
+		{name: "a reader by now", now: "reader", code: "permission_denied", level: "INFO", says: fmt.Sprintf(`role is \"%s\"`, actsAs("reader"))},
 		{name: "nobody who is active", code: "permission_denied", level: "INFO", says: "account not active"},
 		{name: "a row that cannot be read", now: errors.New("statement timeout"), code: "lookup_failed", level: "ERROR", says: "statement timeout"},
 	} {

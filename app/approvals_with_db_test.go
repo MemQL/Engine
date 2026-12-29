@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/memql"
 )
@@ -44,10 +45,12 @@ func newApprovingNode(t *testing.T, also ...func(*Wiring)) *approvingNode {
 // of has the assistant be the one of a new person of this role, on a session of theirs.
 func (n *approvingNode) of(t *testing.T, role, session string) {
 	t.Helper()
-	n.notesNode.user = n.notesNode.person(t, role)
-	n.give(t, n.notesNode.user, "a1")
+	n.notesNode.user = n.notesPerson(t, role)
+	n.give(t, n.notesNode.user, home())
 	n.notesNode.connect(t, session, n.notesNode.user)
-	n.own = n.notesNode.token(t, func(in *identity.AssistantIssueInput) { in.SessionId, in.Account, in.AccountName = session, "a1", "a1" })
+	n.own = n.notesNode.token(t, func(in *identity.AssistantIssueInput) {
+		in.SessionId, in.Account, in.AccountName = session, home(), home()
+	})
 }
 
 // at has the app do something with a request that came in at the door.
@@ -83,7 +86,10 @@ func (n *approvingNode) runsWith(t *testing.T, r *http.Request) string {
 // sees which one it is, and so does one that it calls. Before, for something else, for
 // another connection's request and for another app there is none.
 func TestAnApprovedChangeRunsWithItsApproval(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, anApprovedChangeRunsWithItsApproval)
+}
+
+func anApprovedChangeRunsWithItsApproval(t *testing.T) {
 	n := newApprovingNode(t)
 	asked := n.approved(t)
 	row := memql.BareShortId(n.row(t, asked.ID).ID)
@@ -135,14 +141,19 @@ func TestAnApprovedChangeRunsWithItsApproval(t *testing.T) {
 	// not.
 	n.at(t, n.own, func(r *http.Request) { require.Equal(t, row, n.runsWith(t, n.approvals.With(r, asked.ID))) })
 	n.notesNode.connect(t, "s2", n.notesNode.user)
-	other := n.notesNode.token(t, func(in *identity.AssistantIssueInput) { in.SessionId, in.Account, in.AccountName = "s2", "a1", "a1" })
+	other := n.notesNode.token(t, func(in *identity.AssistantIssueInput) {
+		in.SessionId, in.Account, in.AccountName = "s2", home(), home()
+	})
 	n.at(t, other, func(r *http.Request) { require.Empty(t, n.runsWith(t, n.approvals.With(r, asked.ID))) })
 }
 
 // A change that starts right after an approval was taken in its request's last second runs
 // with it. The approval is used up by then, and the person was told that it is done.
 func TestAnApprovalOfTheLastSecondStillCounts(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, anApprovalOfTheLastSecondStillCounts)
+}
+
+func anApprovalOfTheLastSecondStillCounts(t *testing.T) {
 	n := newApprovingNode(t)
 	asked := n.approved(t)
 	_, err := n.askingNode.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload = jsonb_set(payload, '{expiresAt}', to_jsonb(?::text)) WHERE concept = 'v1:identity:approvalRequest' AND payload->>'requestHash' = ?`,
@@ -192,15 +203,22 @@ func TestAnApprovalIsNotKeptForGood(t *testing.T) {
 // Where it cannot be read once the approval is taken, the change does not run, and runs with the
 // same approval later.
 func TestAnApprovalWaitsWhileNobodyCanReadWhatItsPersonMayDo(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, anApprovalWaitsWhileNobodyCanReadWhatItsPersonMayDo)
+}
+
+func anApprovalWaitsWhileNobodyCanReadWhatItsPersonMayDo(t *testing.T) {
 	unread := &unreadable{}
 	n := newApprovingNode(t, func(w *Wiring) { w.app.BunDB().AddQueryHook(unread) })
-	for role, reads := range map[string][]string{
+	rights, whose := "'v1:rbac:grant'", map[string][]string{
 		// Their list says more of whom they may manage, so more is read for it.
 		"developer": {"'v1:rbac:grant'", "'v1:identity:groupMembership'", "'v1:identity:invitation'", "'v1:identity:group'"},
 		"user":      {"'v1:rbac:grant'", "'v1:identity:groupMembership'"},
 		"viewer":    {"'v1:rbac:grant'", "'v1:identity:groupMembership'"},
-	} {
+	}
+	if auth.PlacesDecide() {
+		rights, whose = "'v1:rbac:tick'", map[string][]string{"user": {"'v1:rbac:tick'"}, "viewer": {"'v1:rbac:tick'"}}
+	}
+	for role, reads := range whose {
 		n.of(t, role, "of-the-"+role)
 		asked := n.approved(t)
 		row := memql.BareShortId(n.row(t, asked.ID).ID)
@@ -220,8 +238,8 @@ func TestAnApprovalWaitsWhileNobodyCanReadWhatItsPersonMayDo(t *testing.T) {
 			state, err := n.approvals.Take(r, asked.ID, aDigest)
 			require.NoError(t, err, role)
 			require.Equal(t, ApprovalApproved, state, role)
-			marked, grants := n.approvals.With(r, asked.ID), "'v1:rbac:grant'"
-			unread.Store(&grants)
+			marked := n.approvals.With(r, asked.ID)
+			unread.Store(&rights)
 			_, err = n.calls.Run(marked, "whoAsks", nil, "")
 			unread.Store(nil)
 			var refused *QueryRefusal

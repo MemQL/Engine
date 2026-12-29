@@ -25,7 +25,10 @@ import (
 // have now, on the connection they hold and with the subscriptions they took on it.
 // They are told of the rows that role reads, and no more of what is no row.
 func TestOnlyWhoeverIsAnAdministratorNowIsToldOfTheNode(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, onlyWhoeverIsAnAdministratorNowIsToldOfTheNode)
+}
+
+func onlyWhoeverIsAnAdministratorNowIsToldOfTheNode(t *testing.T) {
 	n := startRuleNode(t)
 	was := n.someone(t, "admin")
 	const signedIn = events.TopicSessionOpened
@@ -35,7 +38,7 @@ func TestOnlyWhoeverIsAnAdministratorNowIsToldOfTheNode(t *testing.T) {
 		until(t, func() string { return heard.misses(signedIn, before.user) })
 	}
 
-	n.change(t, was.user, map[string]any{"role": "viewer"})
+	n.change(t, was.user, map[string]any{"role": "viewer", "place": "member"})
 	rotated := was.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RotateAuth{
 		RotateAuth: &memqlv1.RotateAuthMsg{AccessToken: n.refresh(t, n.cluster, was.signedIn)},
 	}}).GetRotateAuthResult()
@@ -67,7 +70,10 @@ func TestOnlyWhoeverIsAnAdministratorNowIsToldOfTheNode(t *testing.T) {
 // kinds go to every node. A statement over the kind is refused here for everybody, and
 // being told of a change is one more way of reading.
 func TestNobodyIsToldOfAKindTheNodeDoesNotKnow(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, nobodyIsToldOfAKindTheNodeDoesNotKnow)
+}
+
+func nobodyIsToldOfAKindTheNodeDoesNotKnow(t *testing.T) {
 	n := startRuleNode(t)
 	const later = "v1:cluster:laterrecord"
 	for _, p := range n.everyone() {
@@ -84,7 +90,10 @@ func TestNobodyIsToldOfAKindTheNodeDoesNotKnow(t *testing.T) {
 // among them. The node's log says where it came by, once each time it is published,
 // however many listen.
 func TestNobodyIsToldOfAChangeThatDoesNotNameItsKind(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, nobodyIsToldOfAChangeThatDoesNotNameItsKind)
+}
+
+func nobodyIsToldOfAChangeThatDoesNotNameItsKind(t *testing.T) {
 	n := startRuleNode(t)
 	said := &keptLines{}
 	logger.SetSink(said)
@@ -150,7 +159,10 @@ func (n *ruleNode) tellsNobody(t *testing.T, event events.Event) {
 // A MISSED PRECONDITION OF AN AUTOMATION is no row, and says which row the automation
 // was to run for. What that row holds is told by its own change, to those who read it.
 func TestAMissedPreconditionTellsWhichRowItWas(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aMissedPreconditionTellsWhichRowItWas)
+}
+
+func aMissedPreconditionTellsWhichRowItWas(t *testing.T) {
 	line := dslfs.Manifest{Language: langparser.LanguageVersion, Edition: langparser.Edition}.Render()
 	memqldsl.RegisterTree("reminders", fstest.MapFS{"memql.toml": {Data: []byte(line)}, "automations.memql": {Data: []byte(`
 /// Greets somebody whose name has changed, while the desk is open.

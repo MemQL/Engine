@@ -134,16 +134,20 @@ func (n *ruleNode) isIn(t *testing.T, whom *rulePerson) bool {
 
 // WHOEVER IS SUSPENDED LETS NOBODY IN, OVER A STREAM THAT WAS OPEN BEFORE EITHER.
 //
-// A developer and an admin are suspended while they are connected. Over one stream they
+// A developer and an admin, or where places decide a manager, are suspended while they are
+// connected. Over one stream they
 // ask to be let in themselves, and over another to have somebody else let in. Nothing is
 // done, and the stream ends. The owner lets them in again, and then they let in whoever
 // they stand above.
 func TestASuspendedAdministratorLetsNobodyIn(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aSuspendedAdministratorLetsNobodyIn)
+}
+
+func aSuspendedAdministratorLetsNobodyIn(t *testing.T) {
 	n := startRuleNode(t)
 	them := n.someone(t, "writer")
 	n.suspend(t, them, true)
-	for _, by := range []*rulePerson{n.developer, n.admin} {
+	for _, by := range n.administrators()[1:] {
 		another := *by
 		another.opensAStream(t)
 		n.suspend(t, by, true)
@@ -168,12 +172,15 @@ func TestASuspendedAdministratorLetsNobodyIn(t *testing.T) {
 // before that would be carried out in the night after they are let in, so they are not let
 // in while it is pending. Then the sign-in that they had works as before.
 func TestSomebodyIsLetInOnceTheirDeletionIsCalledOff(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, somebodyIsLetInOnceTheirDeletionIsCalledOff)
+}
+
+func somebodyIsLetInOnceTheirDeletionIsCalledOff(t *testing.T) {
 	n := startRuleNode(t)
 	them := n.someone(t, "writer")
 	n.change(t, them.user, map[string]any{"deletionScheduledAt": time.Now().UTC().Format(time.RFC3339)})
 	n.suspend(t, them, true)
-	for _, by := range []*rulePerson{n.owner, n.developer, n.admin} {
+	for _, by := range n.administrators() {
 		assert.Contains(t, by.letsIn(t, them), "the deletion of this account is pending and would be carried out, so call it off first", "the %s", by.role)
 		assert.False(t, n.isIn(t, them), "the %s", by.role)
 	}

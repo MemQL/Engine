@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -303,8 +304,9 @@ func TestWhatActsForAPersonAsksForNoDeletion(t *testing.T) {
 
 // An assistant asks for nobody's deletion and calls none off, whatever its
 // person may ask for themselves. It is told that it may not.
-func TestAnAssistantAsksForNoDeletion(t *testing.T) {
-	rolesDecide(t)
+func TestAnAssistantAsksForNoDeletion(t *testing.T) { bothWays(t, anAssistantAsksForNoDeletion) }
+
+func anAssistantAsksForNoDeletion(t *testing.T) {
 	n := connected(t, "reader")
 	own := n.signIn(t, n.cluster, n.user).first
 	pending := func() string {
@@ -318,8 +320,8 @@ func TestAnAssistantAsksForNoDeletion(t *testing.T) {
 	require.NotEmpty(t, since)
 
 	// It works for them in an account that has come to be theirs since.
-	n.give(t, n.user, "a1")
-	its := n.inAccount(t, "a1")
+	n.give(t, n.user, home())
+	its := n.inAccount(t, home())
 	for _, call := range []string{`mutation scheduleMyAccountDeletion()`, `mutation cancelMyScheduledDeletion()`} {
 		refusal := n.refused(t, its, call)
 		assert.Equal(t, memqlengine.CodeCapabilityNotHeld, refusal.Code, call)
@@ -387,7 +389,10 @@ func TestARequestThatCannotBeCheckedIsNoRefusal(t *testing.T) {
 // They are told when they ask, over either route, and not by a deletion that
 // never comes. A request from before they owned it is theirs to call off.
 func TestTheOwnerIsToldThatTheirAccountStays(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, theOwnerIsToldThatTheirAccountStays)
+}
+
+func theOwnerIsToldThatTheirAccountStays(t *testing.T) {
 	n := startRuleNode(t)
 	for _, ask := range []func(*testing.T, string) ruleAnswer{n.owner.overTheStream, n.owner.overHTTP} {
 		for _, earlier := range []string{"", time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)} {
@@ -450,7 +455,10 @@ func TestTheOwnerOfAClientAccountIsToldToHandItOn(t *testing.T) {
 // The mutations that name a person are the server's own steps. Whoever calls one
 // is refused, whomever they name, and nobody's row changes, their own included.
 func TestNobodyAsksForSomebodyElsesDeletion(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, nobodyAsksForSomebodyElsesDeletion)
+}
+
+func nobodyAsksForSomebodyElsesDeletion(t *testing.T) {
 	n := startRuleNode(t)
 	waiting := n.someone(t, "writer")
 	require.Empty(t, waiting.overHTTP(t, `mutation scheduleMyAccountDeletion()`).refused)
@@ -460,9 +468,9 @@ func TestNobodyAsksForSomebodyElsesDeletion(t *testing.T) {
 		for _, whom := range []*rulePerson{p, waiting} {
 			for _, name := range []string{"scheduleAccountDeletion", "cancelScheduledDeletion", "bumpUserDataExport"} {
 				for _, got := range p.everyRoute(t, `mutation `+name+`(userId: `+langparser.QuoteString(whom.user)+`)`) {
-					// Whoever only reads writes nothing of somebody else's, and is told so first.
+					// X
 					want := `is server-only and cannot be called by a client`
-					if onlyReads(p) {
+					if onlyReads(p) && !auth.PlacesDecide() {
 						want = notTheirsToWrite
 					}
 					assert.Contains(t, got.refused, want, "%s, as the %s: %s", got.route, p.role, name)
@@ -478,7 +486,10 @@ func TestNobodyAsksForSomebodyElsesDeletion(t *testing.T) {
 // nobody's. Whoever is refused is told so with a code, and the entry names the
 // person as they are.
 func TestAdministratorsCallOffADeletionThatIsPending(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, administratorsCallOffADeletionThatIsPending)
+}
+
+func administratorsCallOffADeletionThatIsPending(t *testing.T) {
 	n := startRuleNode(t)
 	type somebody struct{ user, role, state string }
 	var people []somebody
@@ -487,8 +498,11 @@ func TestAdministratorsCallOffADeletionThatIsPending(t *testing.T) {
 		// A cluster has one active owner, so this other one signs in no more
 		// from the start, like the rest of the suspended.
 		user := n.person(t, "reader")
-		n.change(t, user, map[string]any{"role": p.role, "active": false,
-			"suspendedAt": time.Now().UTC().Format(time.RFC3339), "suspendedReason": "left"})
+		as := map[string]any{"role": p.role, "active": false, "suspendedAt": time.Now().UTC().Format(time.RFC3339), "suspendedReason": "left"}
+		if auth.PlacesDecide() && p == n.admin {
+			as["place"] = "manager"
+		}
+		n.change(t, user, as)
 		people = append(people, somebody{user, p.role, "suspended"})
 	}
 	entries := func() (list []map[string]any) {
@@ -505,10 +519,13 @@ func TestAdministratorsCallOffADeletionThatIsPending(t *testing.T) {
 		return list
 	}
 	for _, p := range append(n.everyone(), n.someone(t, "user")) {
-		administers := p == n.owner || p == n.developer || p == n.admin
+		administers := slices.Contains(n.administrators(), p)
 		for _, of := range people {
 			may := p == n.owner || p == n.developer && of.role != "owner" && (of.role != "developer" || of.user == p.user) ||
 				p == n.admin && (of.role == "writer" || of.role == "reader" || of.user == p.user)
+			if auth.PlacesDecide() {
+				may = p == n.owner || p == n.admin && (of.role != "owner" && of.role != "admin" || of.user == p.user)
+			}
 			for _, ask := range []func(*testing.T, string) ruleAnswer{p.overTheStream, p.overHTTP} {
 				when := time.Now().UTC().Add(-29 * 24 * time.Hour).Format(time.RFC3339)
 				n.asks(t, of.user, when)
@@ -555,8 +572,9 @@ func TestAdministratorsCallOffADeletionThatIsPending(t *testing.T) {
 // A pending deletion is called off once. Of several who call it off at the same
 // moment one does, and the others are told that there is none pending, or that
 // the person changed since they were read.
-func TestADeletionIsCalledOffOnce(t *testing.T) {
-	rolesDecide(t)
+func TestADeletionIsCalledOffOnce(t *testing.T) { bothWays(t, aDeletionIsCalledOffOnce) }
+
+func aDeletionIsCalledOffOnce(t *testing.T) {
 	n := startRuleNode(t)
 	person := n.person(t, "writer")
 	statement := `builtin cancelUserDeletion(userId: ` + langparser.QuoteString(person) + `)`
@@ -565,10 +583,8 @@ func TestADeletionIsCalledOffOnce(t *testing.T) {
 		answers := make([]ruleAnswer, 0, 8)
 		var mu sync.Mutex
 		var asked sync.WaitGroup
-		for _, ask := range []func(*testing.T, string) ruleAnswer{
-			n.owner.overTheStream, n.owner.overHTTP, n.developer.overTheStream, n.developer.overHTTP,
-			n.admin.overTheStream, n.admin.overHTTP,
-		} {
+		asks := overBoth(n.administrators())
+		for _, ask := range asks {
 			asked.Go(func() {
 				got := ask(t, statement)
 				mu.Lock()
@@ -586,7 +602,7 @@ func TestADeletionIsCalledOffOnce(t *testing.T) {
 			assert.Contains(t, got.text, "FailedPrecondition", got.refused)
 			assert.Regexp(t, "no_deletion_pending|user_version_changed", got.text)
 		}
-		assert.Len(t, answers, 6)
+		assert.Len(t, answers, len(asks))
 		assert.Equal(t, 1, done, "how many called it off")
 	}
 }

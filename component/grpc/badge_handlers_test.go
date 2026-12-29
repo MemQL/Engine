@@ -59,7 +59,10 @@ func (e peopleEngine) Execute(ctx context.Context, q string) (*memqlengine.Execu
 // it had to read first, or the row itself. The code is all a client gets beside
 // the reference.
 func TestABadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, aBadgeReplySaysWhatTheNodeCouldNotDo)
+}
+
+func aBadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
 	type reply interface {
 		GetSuccess() bool
 		GetErrorCode() string
@@ -72,6 +75,9 @@ func TestABadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
 	}
 	registerForAnother := func(s *streamSession, out *captureStream) (reply, error) {
 		s.access.Role = auth.RoleAdmin
+		if auth.PlacesDecide() {
+			s.access.Role = auth.RoleManager
+		}
 		err := s.handleCreateBadge(&memqlv1.MemqlClientMessage{}, &memqlv1.CreateBadgeMsg{BadgeId: "3", Label: "floor badge 3", OwnerUserId: "ada"})
 		return out.lastSent().GetCreateBadgeResult(), err
 	}

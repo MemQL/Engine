@@ -134,6 +134,7 @@ query note notesOfAll {
 	"mutations.memql": `use doornotes.concepts.{ note }
 
 /// Write a note.
+@requiresCapability("execute", "app:doornotes/write")
 @actor
 mutation note writeNote {
   args {
@@ -150,6 +151,7 @@ mutation note writeNote {
 }
 
 /// Give a note another title.
+@requiresCapability("execute", "app:doornotes/write")
 mutation note retitleNote {
   args {
     noteId  string!
@@ -164,6 +166,7 @@ mutation note retitleNote {
 	"logic.memql": `use doornotes.mutations.{ writeNote }
 
 /// Write a note, and return it.
+@requiresCapability("execute", "app:doornotes/write")
 logic keepNote {
   args {
     noteId  string!
@@ -184,6 +187,7 @@ builtin whoAsks { }
 builtin notesHere { }
 
 /// Have the app write a note.
+@requiresCapability("execute", "app:doornotes/write")
 @executor("integration.doornotes.jotDown")
 @description("Have the app write a note.")
 builtin jotDown {
@@ -231,6 +235,7 @@ builtin mutationsHeard { }
 builtin personsOwn { }
 
 /// Do what the test says.
+@requiresCapability("execute", "app:doornotes/write")
 @executor("integration.doornotes.acts")
 @description("Do what the test says.")
 builtin acts { }
@@ -239,6 +244,12 @@ builtin acts { }
 @executor("integration.doornotes.refuses")
 @description("What is always refused, in a code of its own.")
 builtin refuses { }
+
+/// What the owner alone may do.
+@requiresCapability("create", "role")
+@executor("integration.doornotes.hears")
+@description("What the owner alone may do.")
+builtin ownersOnly { }
 
 /// What always fails.
 @executor("integration.doornotes.breaks")
@@ -250,6 +261,24 @@ builtin breaks { }
 @description("What ends when its caller has gone.")
 builtin waits { }
 `,
+}
+
+// noteWriters gives every older role the app's one right.
+func noteWriters() string {
+	seeds := "use rbac.concepts.{ capability }\n"
+	for _, role := range []string{"owner", "developer", "admin", "user", "viewer"} {
+		seeds += fmt.Sprintf("@description(\"%s: the notes.\")\nseed capability doornotes-%s { roleSlug: %q  verb: \"execute\"  resourceType: \"app:doornotes/write\"  predefined: true }\n", role, role, role)
+	}
+	return seeds
+}
+
+// home is the account that an assistant works in: one that its person owns or, where places
+// decide, the organization's, which is the only one there is.
+func home() string {
+	if auth.PlacesDecide() {
+		return primaryAccount
+	}
+	return "a1"
 }
 
 // noteOperations are what the app runs behind its door. One is named the longer
@@ -411,7 +440,11 @@ func startNotesNode(t *testing.T, also ...func(*Wiring)) *notesNode {
 	for name, text := range noteTree {
 		tree[name] = &fstest.MapFile{Data: []byte(text)}
 	}
+	tree["seeds.memql"] = &fstest.MapFile{Data: []byte(noteWriters())}
 	memqldsl.RegisterTree(noteApp, tree)
+	auth.RegisterPermissions(noteApp, auth.Own, auth.Permission{ID: "write", Says: "Write notes", For: auth.ForTeam, Money: auth.NotMoney,
+		Opens: []auth.VerbResource{{Verb: auth.VerbExecute, Resource: "app:doornotes/write"}}})
+	t.Cleanup(func() { auth.UnregisterPermissions(noteApp) })
 	t.Cleanup(func() { memqldsl.UnregisterTree(noteApp) })
 	notesOn.Store(true)
 	t.Cleanup(func() { notesOn.Store(false) })
@@ -461,12 +494,44 @@ func startNotesNode(t *testing.T, also ...func(*Wiring)) *notesNode {
 	return n
 }
 
+// works is what whoever has this role acts as.
+func works(role string) string {
+	if !auth.PlacesDecide() {
+		return role
+	}
+	if role == "reader" || role == "viewer" {
+		return "member"
+	}
+	return "manager"
+}
+
+// notesPerson is a person of this role. Where places decide, whoever writes notes is a manager,
+// and whoever only reads a member.
+func (n *notesNode) notesPerson(t *testing.T, role string) string {
+	t.Helper()
+	user := n.person(t, role)
+	if works(role) == "manager" && role != "admin" { // an admin is one already
+		isAManager(t, n.app, user)
+	}
+	return user
+}
+
+// isAViewer takes the rights to change something from a person.
+func (n *notesNode) isAViewer(t *testing.T, user string) {
+	t.Helper()
+	less := map[string]any{"role": "viewer"}
+	if auth.PlacesDecide() {
+		less = map[string]any{"place": "member"}
+	}
+	n.change(t, user, less)
+}
+
 // connected is a node with a person of this role who owns the accounts, works
 // in the first of them by default, and has an assistant.
 func connected(t *testing.T, role string, accounts ...string) *notesNode {
 	t.Helper()
 	n := startNotesNode(t)
-	n.user = n.person(t, role)
+	n.user = n.notesPerson(t, role)
 	for _, account := range accounts {
 		n.give(t, n.user, account)
 	}
@@ -478,9 +543,13 @@ func connected(t *testing.T, role string, accounts ...string) *notesNode {
 	return n
 }
 
-// give makes a person the owner of an account, in place of whoever was.
+// give makes a person the owner of an account, in place of whoever was. The organization is
+// everybody's who has a place.
 func (n *notesNode) give(t *testing.T, person, account string) {
 	t.Helper()
+	if account == primaryAccount {
+		return
+	}
 	const concept = "v1:accounts:account"
 	payload, err := json.Marshal(map[string]any{
 		"ownerUserId": memql.BareShortId(person), "name": account, "status": "active", "domainStatus": "unverified",
@@ -491,6 +560,17 @@ func (n *notesNode) give(t *testing.T, person, account string) {
 	_, err = n.db.NewInsert().Model(&row).Exec(n.ctx)
 	require.NoError(t, err)
 	n.app.engine.InvalidateCacheForConcept(concept)
+}
+
+// token is one of the assistant's, in the account that it works in.
+func (n *notesNode) token(t *testing.T, change func(*identity.AssistantIssueInput)) string {
+	t.Helper()
+	return n.doorNode.token(t, func(in *identity.AssistantIssueInput) {
+		in.Account = home()
+		if change != nil {
+			change(in)
+		}
+	})
 }
 
 // inAccount is a token of the connection "s1" for an account.

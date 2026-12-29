@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
@@ -67,9 +68,12 @@ func (p *rulePerson) isCutOff(t *testing.T, about string) {
 // and over the same stream they ask for one more. They are told what happened, nothing is
 // stored, and the stream ends.
 func TestWhoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, whoeverIsOutChangesNothingAboutWhoMayDoWhat)
+}
+
+func whoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 	n := startRuleNode(t)
-	for what, statement := range map[string]func(string) string{
+	statements := map[string]func(string) string{
 		"a person": func(name string) string {
 			return rendered("mutation", "createUser", map[string]any{"userId": name, "displayName": name, "primaryEmail": name + "@example.test", "role": "viewer"})
 		},
@@ -80,7 +84,22 @@ func TestWhoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 			return fmt.Sprintf(`paginate(%s || concept=="v1:identity:group", 5)`, rendered("builtin", "grantSet", map[string]any{
 				"subjectKind": "user", "subjectId": memqlengine.BareShortId(n.person(t, "reader")), "verb": "read", "resourceType": "data", "effect": "deny"}))
 		},
-	} {
+	}
+	if auth.PlacesDecide() {
+		delete(statements, "a group")
+		delete(statements, "a grant, in a page")
+		t.Cleanup(func() { auth.UnregisterPermissions("counter") })
+		auth.RegisterPermissions("counter", auth.Own, auth.Permission{ID: "sell", Says: "Sell", For: auth.ForTeam, Money: auth.NotMoney,
+			Opens: []auth.VerbResource{{Verb: auth.VerbExecute, Resource: "app:counter/sell"}}})
+		statements["what somebody may do"] = func(string) string {
+			return rendered("builtin", "personPermissionsSet", map[string]any{"userId": memqlengine.BareShortId(n.person(t, "reader")), "permissions": []string{"counter/sell"}})
+		}
+		statements["a name, in a page"] = func(name string) string {
+			return fmt.Sprintf(`paginate(%s || concept=="v1:identity:group", 5)`, rendered("builtin", "setUserDisplayName", map[string]any{
+				"userId": memqlengine.BareShortId(n.person(t, "reader")), "displayName": name}))
+		}
+	}
+	for what, statement := range statements {
 		for _, out := range []struct {
 			how        string
 			code, says string
@@ -92,7 +111,7 @@ func TestWhoeverIsOutChangesNothingAboutWhoMayDoWhat(t *testing.T) {
 			about := fmt.Sprintf("%s, by an administrator who is %s", what, out.how)
 			by := n.someone(t, "admin")
 			stored := func() (versions int64) {
-				for _, kind := range []string{personKind, "v1:identity:group", "v1:rbac:grant"} {
+				for _, kind := range []string{personKind, "v1:identity:group", "v1:rbac:grant", "v1:rbac:tick"} {
 					versions += n.versionsOf(t, kind)
 				}
 				return versions

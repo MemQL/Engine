@@ -37,15 +37,16 @@ import (
 
 // THE ANSWERS OF POST /memql/query ARE THE ONES IT GAVE BEFORE a door's calls
 // went down the same stream: every header and every byte, recorded then.
-func TestQueryStillAnswersAsBefore(t *testing.T) {
-	rolesDecide(t)
+func TestQueryStillAnswersAsBefore(t *testing.T) { bothWays(t, queryStillAnswersAsBefore) }
+
+func queryStillAnswersAsBefore(t *testing.T) {
 	n := startNotesNode(t)
-	n.user = n.person(t, "writer")
+	n.user = n.notesPerson(t, "writer")
 	token, app := n.signIn(t, n.cluster, n.user).first, n.plugin(t)
 	person, err := n.store.LookupUserById(n.ctx, n.user)
 	require.NoError(t, err)
 	for _, title := range []string{"one", "three", "two"} {
-		n.note(t, "a1", title)
+		n.note(t, home(), title)
 	}
 
 	// What differs from one run to the next, by the name it has below.
@@ -78,6 +79,10 @@ func TestQueryStillAnswersAsBefore(t *testing.T) {
 			return queryBody(t, "builtin acts()", "")
 		}
 	}
+	in := "" // they own no account
+	if auth.PlacesDecide() {
+		in = home()
+	}
 	cursor := ""
 	for _, c := range []struct {
 		name string
@@ -86,15 +91,15 @@ func TestQueryStillAnswersAsBefore(t *testing.T) {
 		says string
 	}{
 		{"a page of rows", func() string { return queryBody(t, "query notesAll()", "") }, http.StatusOK,
-			`{"result":{"data":[{"accountId":"a1","id":"n-one","title":"one"},{"accountId":"a1","id":"n-three","title":"three"}],"meta":{"cursor":"CURSOR","hasMore":true}}}`},
+			`{"result":{"data":[{"accountId":"` + home() + `","id":"n-one","title":"one"},{"accountId":"` + home() + `","id":"n-three","title":"three"}],"meta":{"cursor":"CURSOR","hasMore":true}}}`},
 		{"the next page", func() string { return queryBody(t, "query notesAll()", cursor) }, http.StatusOK,
-			`{"result":{"data":[{"accountId":"a1","id":"n-two","title":"two"}]}}`},
+			`{"result":{"data":[{"accountId":"` + home() + `","id":"n-two","title":"two"}]}}`},
 		{"a cursor that is none", func() string { return queryBody(t, "query notesAll()", "nonsense") }, http.StatusOK, failed("Internal", "")},
 		{"the cursor of another order", func() string { return queryBody(t, "query notesBackwards()", cursor) }, http.StatusOK, failed("Internal", "")},
 		{"no rows", func() string { return queryBody(t, `query notesOf(account: "a9")`, "") }, http.StatusOK, `{"result":{}}`},
 		{"a builtin", func() string { return queryBody(t, "builtin whoAsks()", "") }, http.StatusOK,
 			`{"result":{"data":[{"whoAsks":{"concept":"integration:doornotes","createdAt":"WHEN","createdBy":"","id":"whoAsks","payload":` +
-				`{"account":"","accountIsKnown":true,"accountSetBy":"default","assistant":{"Account":"","Label":"","SessionID":"","UserID":""},"isAssistant":false,"role":"writer","user":"PERSON"},` +
+				`{"account":"` + in + `","accountIsKnown":true,"accountSetBy":"default","assistant":{"Account":"","Label":"","SessionID":"","UserID":""},"isAssistant":false,"role":"` + works("writer") + `","user":"PERSON"},` +
 				`"provenance":null,"schema":null,"type":"object"}}]}}`},
 		{"a write", func() string { return queryBody(t, `mutation writeNote(noteId: "n-four", title: "four")`, "") }, http.StatusOK,
 			`{"result":{"bundle":{"nodes":[{"concept":"v1:doornotes:note","createdAt":"WHEN","createdBy":"EMAIL","id":"n-four","payload":{"accountId":"self","ownerUserId":"PERSON","title":"four"},` +
@@ -102,11 +107,11 @@ func TestQueryStillAnswersAsBefore(t *testing.T) {
 				`"properties":{"accountId":{"type":"string"},"ownerUserId":{"type":"string"},"title":{"type":"string"}},"type":"object"},"type":"object"}],"rootIds":["n-four"]}}}`},
 		{"a function there is not", func() string { return queryBody(t, "query nothingOfTheKind()", "") }, http.StatusOK, failed("Internal", "")},
 		{"an argument left out", func() string { return queryBody(t, "builtin help()", "") }, http.StatusOK, failed("InvalidArgument", `"code":"INVALID_ARGUMENT",`)},
-		{"what the role does not hold", func() string { return queryBody(t, "builtin languageStatus()", "") }, http.StatusOK, failed("PermissionDenied", `"code":"capability_not_held",`)},
+		{"what the role does not hold", func() string { return queryBody(t, "builtin ownersOnly()", "") }, http.StatusOK, failed("PermissionDenied", `"code":"capability_not_held",`)},
 		{"a handler that fails", func() string { return queryBody(t, "builtin breaks()", "") }, http.StatusOK, failed("Internal", "")},
 		{"one whose own call names no function", inside("query nothingOfTheKind()"), http.StatusOK, failed("Internal", "")},
 		{"one whose own call leaves an argument out", inside("builtin help()"), http.StatusOK, failed("InvalidArgument", `"code":"INVALID_ARGUMENT",`)},
-		{"one whose own call the role does not hold", inside("builtin languageStatus()"), http.StatusOK, failed("PermissionDenied", `"code":"capability_not_held",`)},
+		{"one whose own call the role does not hold", inside("builtin ownersOnly()"), http.StatusOK, failed("PermissionDenied", `"code":"capability_not_held",`)},
 		{"one that fails in the words of a refusal", func() string {
 			app.acts = func(context.Context) error { return errors.New(readsLikeARefusal) }
 			return queryBody(t, "builtin acts()", "")
@@ -137,11 +142,12 @@ const readsLikeARefusal = "the archive requires an argument it was not started w
 
 // WHAT A CALL AT THE DOOR ANSWERS IS WHAT THE PERSON IS ANSWERED when they ask
 // it themselves, page by page: neither a row more nor one less.
-func TestADoorCallRunsAsThePerson(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+func TestADoorCallRunsAsThePerson(t *testing.T) { bothWays(t, aDoorCallRunsAsThePerson) }
+
+func aDoorCallRunsAsThePerson(t *testing.T) {
+	n := connected(t, "writer", home())
 	for _, title := range []string{"one", "three", "two"} {
-		n.note(t, "a1", title)
+		n.note(t, home(), title)
 	}
 	for owner, text := range map[string]string{n.user: "mine", n.person(t, "writer"): "somebody else's"} {
 		n.asTheApp(t, fmt.Sprintf(`insert("v1:doornotes:diary", id="d-%s", payload={"ownerUserId":%q,"text":%q})`, memql.BareShortId(owner), owner, text))
@@ -155,8 +161,8 @@ func TestADoorCallRunsAsThePerson(t *testing.T) {
 		call      string // the same, as the person writes it
 		pages     [][]map[string]any
 	}{
-		{"notesAll", nil, "query notesAll()", [][]map[string]any{{noteRow("a1", "one"), noteRow("a1", "three")}, {noteRow("a1", "two")}}},
-		{"notesOf", map[string]any{"account": "a1"}, `query notesOf(account: "a1")`, [][]map[string]any{{noteRow("a1", "one"), noteRow("a1", "three"), noteRow("a1", "two")}}},
+		{"notesAll", nil, "query notesAll()", [][]map[string]any{{noteRow(home(), "one"), noteRow(home(), "three")}, {noteRow(home(), "two")}}},
+		{"notesOf", map[string]any{"account": home()}, fmt.Sprintf("query notesOf(account: %q)", home()), [][]map[string]any{{noteRow(home(), "one"), noteRow(home(), "three"), noteRow(home(), "two")}}},
 		{"notesOf", map[string]any{"account": "a9"}, `query notesOf(account: "a9")`, [][]map[string]any{nil}},
 		{"diaryAll", map[string]any{}, "query diaryAll()", [][]map[string]any{{{"id": "d-" + memql.BareShortId(n.user), "text": "mine"}}}},
 		// This row holds nothing but what looks like a node, as a builtin's answer does.
@@ -262,9 +268,12 @@ func TestEveryDoorCallIsBoundToTheConnectionsAccountOrRefused(t *testing.T) {
 // who is calling. A call that writes by itself is judged by its person's role
 // alone, and they may make it: at the door it is refused, however it is spelled.
 func TestACallThatWritesByItselfIsRefusedAtTheDoor(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
-	n.note(t, "a1", "there")
+	bothWays(t, aCallThatWritesByItselfIsRefusedAtTheDoor)
+}
+
+func aCallThatWritesByItselfIsRefusedAtTheDoor(t *testing.T) {
+	n := connected(t, "writer", home())
+	n.note(t, home(), "there")
 	own, assistant := n.signIn(t, n.cluster, n.user).first, n.token(t, nil)
 	titled := func(call, title string) string { return strings.ReplaceAll(call, "TITLE", fmt.Sprintf("%q", title)) }
 
@@ -282,8 +291,15 @@ func TestACallThatWritesByItselfIsRefusedAtTheDoor(t *testing.T) {
 		"a logic with another word": `builtin keepNote(noteId: "n-10", title: TITLE)`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			n.ask(t, own, titled(call, name), "")
-			require.Contains(t, n.titles(t), name, "the person's own call")
+			if auth.PlacesDecide() && strings.HasPrefix(call, "insert(") {
+				// Outside of every action the owner alone writes.
+				_, _, body := n.post(t, "/memql/query", own, queryBody(t, titled(call, name), ""))
+				require.Contains(t, body, codes.PermissionDenied.String())
+				require.NotContains(t, n.titles(t), name)
+			} else {
+				n.ask(t, own, titled(call, name), "")
+				require.Contains(t, n.titles(t), name, "the person's own call")
+			}
 
 			its := name + ", the assistant's"
 			refusal := n.refused(t, assistant, titled(call, its))
@@ -308,8 +324,11 @@ func TestACallThatWritesByItselfIsRefusedAtTheDoor(t *testing.T) {
 // WHAT A BUILTIN'S HANDLER WRITES FOR AN ASSISTANT IS WRITTEN, as it is for the
 // person: by the same mutation they may call themselves, and in their name.
 func TestABuiltinWritesForAnAssistantAsForThePerson(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+	bothWays(t, aBuiltinWritesForAnAssistantAsForThePerson)
+}
+
+func aBuiltinWritesForAnAssistantAsForThePerson(t *testing.T) {
+	n := connected(t, "writer", home())
 	stored := func(title string) (row struct{ CreatedBy, Account string }) {
 		t.Helper()
 		require.NoError(t, n.db.NewRaw(`SELECT "createdBy", payload->>'accountId' FROM "MemoryNodes" WHERE id = ?`, "v1:doornotes:note:n-"+title).
@@ -323,21 +342,22 @@ func TestABuiltinWritesForAnAssistantAsForThePerson(t *testing.T) {
 	require.Equal(t, []map[string]any{{"forAnAssistant": true}}, got.Rows)
 	theirs := stored("theirs")
 	require.NotEmpty(t, theirs.CreatedBy)
-	require.Equal(t, "a1", memql.BareShortId(theirs.Account))
+	require.Equal(t, home(), memql.BareShortId(theirs.Account))
 	require.Equal(t, theirs, stored("its"))
 }
 
 // A CHANGE OF THE PERSON'S ROLE SHOWS AT THE NEXT CALL. It also ends the
 // tokens handed out before it, so the assistant has to refresh first.
-func TestAssistantCallSeesARoleChange(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "admin", "a1")
+func TestAssistantCallSeesARoleChange(t *testing.T) { bothWays(t, assistantCallSeesARoleChange) }
+
+func assistantCallSeesARoleChange(t *testing.T) {
+	n := connected(t, "admin", home())
 	const needsAdmin = "builtin languageStatus()"
 	before := n.token(t, nil)
 	_, err := n.run(t, before, needsAdmin, "")
 	require.NoError(t, err)
 
-	n.change(t, n.user, map[string]any{"role": "viewer"})
+	n.isAViewer(t, n.user)
 	code, header, body := n.post(t, "/mcp", before, "")
 	require.Equal(t, http.StatusUnauthorized, code, body)
 	require.Equal(t, examplePointer, header.Get("WWW-Authenticate"))
@@ -349,7 +369,24 @@ func TestAssistantCallSeesARoleChange(t *testing.T) {
 	// It is the role that was refused: the account is still theirs.
 	got, err := n.operate(t, now, "whoAsks", nil, "")
 	require.NoError(t, err)
-	require.Equal(t, "viewer", got.Rows[0]["role"])
+	require.Equal(t, works("viewer"), got.Rows[0]["role"])
+}
+
+// Where places decide a connection works in the organization's account. In one for a client's
+// account, their own included, no call is run and nothing is written.
+func TestAConnectionForAClientsAccountDoesNothingWherePlacesDecide(t *testing.T) {
+	n := connected(t, "writer", "a2")
+	app := n.plugin(t)
+	_, err := n.operate(t, n.inAccount(t, primaryAccount), "whoAsks", nil, "")
+	require.NoError(t, err)
+	ran, written := app.asked.Load(), n.titles(t)
+	for _, account := range []string{"a2", "a9"} {
+		for _, call := range []string{"builtin whoAsks()", `builtin jotDown(noteId: "n-four", title: "four")`} {
+			require.Equal(t, memql.CodeCapabilityNotHeld, n.refused(t, n.inAccount(t, account), call).Code, "%s in %s", call, account)
+		}
+	}
+	require.Equal(t, ran, app.asked.Load(), "a refused call was run")
+	require.Equal(t, written, n.titles(t), "a refused call wrote")
 }
 
 // A PERSON WHO LEFT THE CONNECTION'S ACCOUNT has no call run for them there,
@@ -381,16 +418,32 @@ func TestAssistantCallRefusedAfterLeavingTheAccount(t *testing.T) {
 // unless that one asked before it changed anything. Somebody suspended is in no account
 // either, which every call asks for.
 func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "admin", "a1")
-	app, made := n.plugin(t), 0
+	bothWays(t, whoeverIsOutChangesNothingThroughTheirAssistant)
+}
+
+func whoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
+	n := connected(t, "admin", home())
 	type told struct {
 		code   string
 		status int
 		logged string
 	}
+	// The change is a role that they make or, where places decide, somebody's name.
+	operation, instance, them := "roleCreate", "mutation createRole", ""
+	changes := func(name string, rank int) map[string]any {
+		return map[string]any{"slug": name, "name": name, "rank": rank, "grants": []any{map[string]any{"verb": "read", "resource": "data"}}}
+	}
+	isStored := `concept = 'v1:rbac:role' AND payload->>'slug' = ?`
+	another, superseded := map[string]any{"role": "developer"}, told{"token_revoked", http.StatusUnauthorized, "token revoked"}
+	still := superseded // a developer may do the same, and a member not
+	if auth.PlacesDecide() {
+		operation, instance, them = "setUserDisplayName", "mutation updateUser", memql.BareShortId(n.person(t, "viewer"))
+		changes = func(name string, _ int) map[string]any { return map[string]any{"userId": them, "displayName": name} }
+		isStored = `concept = 'v1:identity:user' AND payload->>'displayName' = ?`
+		another, still = map[string]any{"place": "member"}, told{memql.CodeCapabilityNotHeld, http.StatusForbidden, "setUserDisplayName"}
+	}
+	app, made := n.plugin(t), 0
 	revoked := told{"session_revoked", http.StatusUnauthorized, "session revoked"}
-	superseded := told{"token_revoked", http.StatusUnauthorized, "token revoked"}
 	for how, out := range map[string]struct {
 		happens func(t *testing.T, person, connection string)
 		// What the app is told where the call's stream opens after that, and where it
@@ -402,7 +455,7 @@ func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 			told{"account_not_active", http.StatusUnauthorized, "account not active"},
 			told{memql.CodeCapabilityNotHeld, http.StatusForbidden, "not in the account this connection was made for"}},
 		"a connection that ended":  {func(t *testing.T, _, connection string) { n.revoke(t, connection) }, revoked, revoked},
-		"somebody of another role": {func(t *testing.T, person, _ string) { n.change(t, person, map[string]any{"role": "developer"}) }, superseded, superseded},
+		"somebody of another role": {func(t *testing.T, person, _ string) { n.change(t, person, another) }, superseded, still},
 	} {
 		inside := told{"Internal", http.StatusInternalServerError, out.opens.logged}
 		// runs has a builtin of the app's make this call, once happens was called.
@@ -428,23 +481,26 @@ func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 		}{
 			"before the call": {func(_ *testing.T, r *http.Request, role map[string]any, happens func()) error {
 				happens()
-				_, err := n.engines.Run(r, "roleCreate", role, "")
+				_, err := n.engines.Run(r, operation, role, "")
 				return err
 			}, out.opens},
 			"once the call's stream is open": {func(t *testing.T, r *http.Request, role map[string]any, happens func()) error {
 				n.onceOpen(t, happens)
-				_, err := n.engines.Run(r, "roleCreate", role, "")
+				_, err := n.engines.Run(r, operation, role, "")
 				return err
 			}, out.open},
 			"where a builtin asks first": {func(_ *testing.T, r *http.Request, role map[string]any, happens func()) error {
-				return runs(r, "builtin roleCreate", role, func(ctx context.Context) (context.Context, error) { return ctx, auth.CredentialStands(ctx) }, happens)
+				return runs(r, "builtin "+operation, role, func(ctx context.Context) (context.Context, error) { return ctx, auth.CredentialStands(ctx) }, happens)
 			}, out.opens},
 			"while a builtin is at work": {func(_ *testing.T, r *http.Request, role map[string]any, happens func()) error {
-				return runs(r, "builtin roleCreate", role, func(ctx context.Context) (context.Context, error) { return ctx, nil }, happens)
+				return runs(r, "builtin "+operation, role, func(ctx context.Context) (context.Context, error) { return ctx, nil }, happens)
 			}, inside},
 			"while one writes for the instance": {func(_ *testing.T, r *http.Request, role map[string]any, happens func()) error {
 				delete(role, "grants")
-				return runs(r, "mutation createRole", role, func(ctx context.Context) (context.Context, error) {
+				if them != "" {
+					role = map[string]any{"userId": them, "payload": map[string]any{"displayName": role["displayName"]}}
+				}
+				return runs(r, instance, role, func(ctx context.Context) (context.Context, error) {
 					return memql.ContextAsInstance(auth.ContextWithInternalOrigin(ctx), "system:app:"+noteApp)
 				}, happens)
 			}, inside},
@@ -458,17 +514,17 @@ func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 					in.SessionId, in.Account, in.AccountName = connection, primaryAccount, "Primary"
 				})
 				_, err := n.atTheDoor(t, assistant, func(r *http.Request) (QueryResult, error) {
-					return QueryResult{}, c.makes(t, r, map[string]any{"slug": slug, "name": slug, "rank": 50 + made, "grants": []any{map[string]any{"verb": "read", "resource": "data"}}},
+					return QueryResult{}, c.makes(t, r, changes(slug, 50+made),
 						func() { out.happens(t, n.user, connection) })
 				})
 				var stored int
-				require.NoError(t, n.db.NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE concept = 'v1:rbac:role' AND payload->>'slug' = ?`, slug).Scan(n.ctx, &stored))
+				require.NoError(t, n.db.NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE `+isStored, slug).Scan(n.ctx, &stored))
 				if out.opens == (told{}) {
 					require.NoError(t, err)
 					require.Equal(t, 1, stored)
 					return
 				}
-				require.Zero(t, stored, "the role was made")
+				require.Zero(t, stored, "the change was made")
 				n.requireAnswer(t, err, c.told.code, c.told.status, c.told.logged)
 			})
 		}
@@ -477,18 +533,23 @@ func TestWhoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 
 // A BUILTIN KNOWS IT ANSWERS AN ASSISTANT, whose, and in which account, and one
 // that insists on the person themselves refuses it.
-func TestAHandlerSeesTheAssistant(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1", "a2")
-	got, err := n.operate(t, n.inAccount(t, "a2"), "whoAsks", nil, "")
+func TestAHandlerSeesTheAssistant(t *testing.T) { bothWays(t, aHandlerSeesTheAssistant) }
+
+func aHandlerSeesTheAssistant(t *testing.T) {
+	second := home()
+	if !auth.PlacesDecide() {
+		second = "a2"
+	}
+	n := connected(t, "writer", slices.Compact([]string{home(), second})...)
+	got, err := n.operate(t, n.inAccount(t, second), "whoAsks", nil, "")
 	require.NoError(t, err)
 	user := memql.BareShortId(n.user)
 	require.Equal(t, []map[string]any{{
-		"user": user, "role": "writer", "accountIsKnown": true, "account": "a2", "accountSetBy": auth.SessionAccountConnection,
-		"isAssistant": true, "assistant": map[string]any{"UserID": user, "SessionID": "s1", "Label": "helper", "Account": "a2"},
+		"user": user, "role": works("writer"), "accountIsKnown": true, "account": second, "accountSetBy": auth.SessionAccountConnection,
+		"isAssistant": true, "assistant": map[string]any{"UserID": user, "SessionID": "s1", "Label": "helper", "Account": second},
 	}}, got.Rows)
 
-	_, err = n.operate(t, n.inAccount(t, "a2"), "personsOwn", nil, "")
+	_, err = n.operate(t, n.inAccount(t, second), "personsOwn", nil, "")
 	n.requireAnswer(t, err, auth.PersonSessionRequired, http.StatusForbidden, "in their own session")
 	own := n.signIn(t, n.cluster, n.user).first
 	require.Contains(t, n.ask(t, own, "builtin personsOwn()", "").Rows[0], "personsOwn", "the person themselves")
@@ -498,8 +559,11 @@ func TestAHandlerSeesTheAssistant(t *testing.T) {
 // builtin is at work is none, whatever a call of its own was refused for: each
 // of these has written a note by then.
 func TestWhatGoesWrongInsideABuiltinIsNoRefusal(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+	bothWays(t, whatGoesWrongInsideABuiltinIsNoRefusal)
+}
+
+func whatGoesWrongInsideABuiltinIsNoRefusal(t *testing.T) {
+	n := connected(t, "writer", home())
 	app, assistant, notes := n.plugin(t), n.token(t, nil), 0
 	// fails has the handler write a note, make a call and return what came of
 	// it. It is what the handler itself was told.
@@ -528,7 +592,7 @@ func TestWhatGoesWrongInsideABuiltinIsNoRefusal(t *testing.T) {
 	}{
 		"its call names no function":     {"query missing()", "missing", is(memql.ErrFunctionNotFound)},
 		"its call lacks an argument":     {"builtin help()", "help()", is(memql.ErrInvalidArgument)},
-		"its call is not the person's":   {"builtin languageStatus()", "languageStatus", is(memql.ErrCapabilityNotHeld)},
+		"its call is not the person's":   {"builtin ownersOnly()", "ownersOnly", is(memql.ErrCapabilityNotHeld)},
 		"its call is the person's alone": {"builtin personsOwn()", "in their own session", auth.IsPersonSessionRequired},
 		"its call is refused in a code":  {"builtin refuses()", noSuchNote.Sentence, is(noSuchNote)},
 	} {
@@ -562,9 +626,10 @@ func TestWhatGoesWrongInsideABuiltinIsNoRefusal(t *testing.T) {
 
 // A HANDLER THAT REFUSES SAYS SO ITSELF, with an error of the Engine's. The app
 // is told which refusal it is, and nothing failed on the node.
-func TestAHandlersOwnRefusalIsOne(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+func TestAHandlersOwnRefusalIsOne(t *testing.T) { bothWays(t, aHandlersOwnRefusalIsOne) }
+
+func aHandlersOwnRefusalIsOne(t *testing.T) {
+	n := connected(t, "writer", home())
 	app, assistant := n.plugin(t), n.token(t, nil)
 	says := func(err error) func(context.Context) error {
 		return func(context.Context) error { return err }
@@ -601,13 +666,13 @@ func TestAHandlersOwnRefusalIsOne(t *testing.T) {
 			return refusal
 		}, "note_not_found", http.StatusNotFound, "there is no such note"},
 		"what its own call refused": {func(ctx context.Context) error {
-			_, err := app.engine.Execute(ctx, "builtin languageStatus()")
+			_, err := app.engine.Execute(ctx, "builtin ownersOnly()")
 			return fmt.Errorf("%w: %v", memql.ErrInvalidArgument, err)
-		}, "INVALID_ARGUMENT", http.StatusBadRequest, "languageStatus"},
+		}, "INVALID_ARGUMENT", http.StatusBadRequest, "ownersOnly"},
 		"beside what its own call did": {func(ctx context.Context) error {
-			_, err := app.engine.Execute(ctx, "builtin languageStatus()")
+			_, err := app.engine.Execute(ctx, "builtin ownersOnly()")
 			return errors.Join(memql.ErrInvalidArgument, err)
-		}, "INVALID_ARGUMENT", http.StatusBadRequest, "languageStatus"},
+		}, "INVALID_ARGUMENT", http.StatusBadRequest, "ownersOnly"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			app.acts = c.refuses
@@ -621,9 +686,10 @@ func TestAHandlersOwnRefusalIsOne(t *testing.T) {
 // These of the Engine's own go by the person's role and do not ask who is
 // calling: an admin's assistant has them run once an app has named them, and
 // not before.
-func TestADoorRunsOnlyWhatItNamed(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "admin", "a1")
+func TestADoorRunsOnlyWhatItNamed(t *testing.T) { bothWays(t, aDoorRunsOnlyWhatItNamed) }
+
+func aDoorRunsOnlyWhatItNamed(t *testing.T) {
+	n := connected(t, "admin", home())
 	other := memql.BareShortId(n.person(t, "viewer"))
 	assistant, own, engines := n.token(t, nil), n.calls, n.engines
 	for operation, c := range map[string]struct {
@@ -637,6 +703,9 @@ func TestADoorRunsOnlyWhatItNamed(t *testing.T) {
 		"setUserDisplayName": {map[string]any{"userId": other, "displayName": "Renamed"},
 			`concept = 'v1:identity:user' AND payload->>'displayName' = 'Renamed'`},
 	} {
+		if auth.PlacesDecide() && operation != "setUserDisplayName" {
+			continue // no role is made there, and no grant given
+		}
 		written := func() (rows int) {
 			t.Helper()
 			require.NoError(t, n.db.NewRaw(`SELECT count(*) FROM "MemoryNodes" WHERE `+c.leaves).Scan(n.ctx, &rows))
@@ -837,7 +906,7 @@ query note NAME {
 			asTheApp, err := memql.ContextAsInstance(n.ctx, "system:app:"+noteApp)
 			require.NoError(t, err)
 			for _, name := range names {
-				n.note(t, "a1", name)
+				n.note(t, home(), name)
 			}
 			for spelled, refused := range started {
 				arrives := true
@@ -868,7 +937,7 @@ query note NAME {
 // WHAT AN APP GETS WRONG IS TOLD TO THE APP: which operation and which argument,
 // and never a value, which may be a person's. Nothing is sent.
 func TestRunSendsNothingForAMistakeOfTheApps(t *testing.T) {
-	n := connected(t, "writer", "a1")
+	n := connected(t, "writer", home())
 	assistant, asked := n.token(t, nil), n.sendsToNobody(t)
 	const value = "what the person wrote"
 	itself := map[string]any{}
@@ -889,7 +958,7 @@ func TestRunSendsNothingForAMistakeOfTheApps(t *testing.T) {
 		"its name the shorter way":             {"notesHere", nil, []string{"notesHere"}},
 		"no name":                              {"", nil, []string{""}},
 		"an argument a builtin does not take":  {"jotDown", map[string]any{"noteId": "n-1", "title": value, "colour": value}, []string{"jotDown", "colour"}},
-		"one a query does not take":            {"notesOf", map[string]any{"account": "a1", "title": value}, []string{"notesOf", "title"}},
+		"one a query does not take":            {"notesOf", map[string]any{"account": home(), "title": value}, []string{"notesOf", "title"}},
 		"one for a builtin that takes none":    {"whoAsks", map[string]any{"title": value}, []string{"whoAsks", "title"}},
 		"one for a query that takes none":      {"notesAll", map[string]any{"title": value}, []string{"notesAll", "title"}},
 		"an argument's name in other letters":  {"jotDown", map[string]any{"noteId": "n-1", "Title": value}, []string{"jotDown", "Title"}},
@@ -930,7 +999,7 @@ func TestRunSendsNothingForAMistakeOfTheApps(t *testing.T) {
 		call      string
 	}{
 		{"jotDown", map[string]any{"title": value, "noteId": "n-1"}, `builtin jotDown(noteId: "n-1", title: "what the person wrote")`},
-		{"notesOf", map[string]any{"account": "a1"}, `query notesOf(account: "a1")`},
+		{"notesOf", map[string]any{"account": home()}, fmt.Sprintf("query notesOf(account: %q)", home())},
 	} {
 		call, err := n.calls.callOf(c.operation, c.args)
 		require.NoError(t, err)
@@ -950,9 +1019,10 @@ func (notUTF8) MarshalJSON() ([]byte, error) { return []byte("\"\xff\""), nil }
 // A VALUE ARRIVES IN THE HANDLER AS IT WAS GIVEN, whatever it holds. Nothing in
 // it ends the call, begins another, or is worked out: not a quote, a bracket, a
 // line break or a zero byte, and not what reads like a part of the language.
-func TestAValueArrivesAsItWasGiven(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+func TestAValueArrivesAsItWasGiven(t *testing.T) { bothWays(t, aValueArrivesAsItWasGiven) }
+
+func aValueArrivesAsItWasGiven(t *testing.T) {
+	n := connected(t, "writer", home())
 	assistant, app := n.token(t, nil), n.plugin(t)
 	arrives := func(args map[string]any) {
 		t.Helper()
@@ -1009,7 +1079,7 @@ func TestAValueArrivesAsItWasGiven(t *testing.T) {
 // took from it. For any other nothing is sent, and for one that carries a
 // credential again neither, whosever it is.
 func TestRunNeedsADoorRequest(t *testing.T) {
-	n := connected(t, "writer", "a1")
+	n := connected(t, "writer", home())
 	own, assistant := n.signIn(t, n.cluster, n.user).first, n.token(t, nil)
 	n.connect(t, "s2", n.user)
 	another := n.token(t, func(in *identity.AssistantIssueInput) { in.SessionId = "s2" })
@@ -1105,8 +1175,11 @@ func TestRunNeedsADoorRequest(t *testing.T) {
 // WHAT WENT WRONG IS IN THE NODE'S LOG, under the reference the app is given.
 // The app is told which kind of failure it was, and nothing else.
 func TestAFailureIsARefusalWithItsReference(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+	bothWays(t, aFailureIsARefusalWithItsReference)
+}
+
+func aFailureIsARefusalWithItsReference(t *testing.T) {
+	n := connected(t, "writer", home())
 	n.plugin(t).acts = func(context.Context) error { return errors.New(readsLikeARefusal) }
 	assistant := n.token(t, nil)
 	for _, c := range []struct {
@@ -1122,7 +1195,7 @@ func TestAFailureIsARefusalWithItsReference(t *testing.T) {
 		{"half a call", "query notesAll(", "INVALID_ARGUMENT", http.StatusBadRequest, "parse error"},
 		// A builtin judges what it is given itself.
 		{"an argument a builtin lacks", "builtin help()", "INVALID_ARGUMENT", http.StatusBadRequest, "help"},
-		{"what the role does not hold", "builtin languageStatus()", memql.CodeCapabilityNotHeld, http.StatusForbidden, "languageStatus"},
+		{"what the role does not hold", "builtin ownersOnly()", memql.CodeCapabilityNotHeld, http.StatusForbidden, "ownersOnly"},
 		{"a handler that fails", "builtin breaks()", "Internal", http.StatusInternalServerError, breaksWith},
 		{"one that fails in the words of a refusal", "builtin acts()", "Internal", http.StatusInternalServerError, readsLikeARefusal},
 		{"one there is not in this program", "builtin doneElsewhere()", "Internal", http.StatusInternalServerError, "integration.elsewhere.does"},
@@ -1134,7 +1207,7 @@ func TestAFailureIsARefusalWithItsReference(t *testing.T) {
 	_, err := n.operate(t, assistant, "notesOf", map[string]any{"account": 7}, "")
 	n.requireAnswer(t, err, "INVALID_ARGUMENT", http.StatusBadRequest, "expected string, got number")
 	for _, title := range []string{"one", "three", "two"} {
-		n.note(t, "a1", title)
+		n.note(t, home(), title)
 	}
 	page, err := n.operate(t, assistant, "notesAll", nil, "")
 	require.NoError(t, err)
@@ -1168,11 +1241,12 @@ func (n *notesNode) requireAnswer(t *testing.T, err error, code string, status i
 
 // A CALL ENDS WITH THE REQUEST IT IS RUN FOR, and leaves no stream open,
 // whatever came of it.
-func TestACallEndsWithItsRequest(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+func TestACallEndsWithItsRequest(t *testing.T) { bothWays(t, aCallEndsWithItsRequest) }
+
+func aCallEndsWithItsRequest(t *testing.T) {
+	n := connected(t, "writer", home())
 	for _, title := range []string{"one", "three", "two"} {
-		n.note(t, "a1", title)
+		n.note(t, home(), title)
 	}
 	assistant, app := n.token(t, nil), n.plugin(t)
 	open := server.ActiveStreams()
@@ -1246,8 +1320,11 @@ func TestACallEndsWithItsRequest(t *testing.T) {
 // given, nor on the context its builtins are, however either is printed, and
 // not in an answer, in an error or on the node's log.
 func TestTheAppNeverSeesTheAssistantsToken(t *testing.T) {
-	rolesDecide(t)
-	n := connected(t, "writer", "a1")
+	bothWays(t, theAppNeverSeesTheAssistantsToken)
+}
+
+func theAppNeverSeesTheAssistantsToken(t *testing.T) {
+	n := connected(t, "writer", home())
 	app, assistant := n.plugin(t), n.token(t, nil)
 	var seen []string
 	sees := func(things ...any) {

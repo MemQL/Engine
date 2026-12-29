@@ -101,8 +101,11 @@ func (h *handedOver) becameOwner(t *testing.T, what, user, with string, res admi
 }
 
 func TestAHandoverComesBetweenTheQuestionAndTheStoringOfAWayIn(t *testing.T) {
-	authtest.RolesDecide(t)
-	for _, role := range []string{"organization", "instance"} {
+	authtest.BothWays(t, aHandoverComesBetweenTheQuestionAndTheStoringOfAWayIn)
+}
+
+func aHandoverComesBetweenTheQuestionAndTheStoringOfAWayIn(t *testing.T) {
+	for _, role := range ownerRoles() {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
 			for what, person := range map[string]string{aLink: "a-viewer", aBadge: "another-viewer", aKey: "a-user"} {
@@ -122,14 +125,21 @@ func TestAHandoverComesBetweenTheQuestionAndTheStoringOfAWayIn(t *testing.T) {
 // A recovery key is claimed once it is stored, and the one from before it is ended. A handover
 // that comes in between ends the new one, and leaves the person the one that they made.
 func TestAHandoverLeavesAnOwnRecoveryKeyThatIsBeingReplaced(t *testing.T) {
-	authtest.RolesDecide(t)
-	for _, role := range []string{"organization", "instance"} {
+	authtest.BothWays(t, aHandoverLeavesAnOwnRecoveryKeyThatIsBeingReplaced)
+}
+
+func aHandoverLeavesAnOwnRecoveryKeyThatIsBeingReplaced(t *testing.T) {
+	for _, role := range ownerRoles() {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
 			for person, statement := range map[string]string{"a-admin": "mutation claimRecoveryKey(", "another-admin": "mutation deactivateRecoveryKey("} {
 				own := h.makes(t, aKey, person, "admin", person)
 				h.invite(t, role, owner, person)
-				with, res := h.asksWhile(t, as("a-developer", "developer"), aKey, person, statement, func() { require.NoError(t, h.accept(person)) })
+				by := as("a-developer", "developer")
+				if auth.PlacesDecide() {
+					by = as(owner, "owner") // a Manager makes none for another
+				}
+				with, res := h.asksWhile(t, by, aKey, person, statement, func() { require.NoError(t, h.accept(person)) })
 				h.becameOwner(t, aKey, person, with, res)
 				assert.Empty(t, h.refused(t, aKey, own), "%s: their own key", person)
 				owner = person
@@ -141,8 +151,11 @@ func TestAHandoverLeavesAnOwnRecoveryKeyThatIsBeingReplaced(t *testing.T) {
 // Whoever may make one for an owner makes it at that moment too, and so does anybody for
 // somebody who takes nothing over. An Instance Owner who hands the instance on is none by then.
 func TestAHandoverKeepsNobodyFromAWayInWhoMayMakeIt(t *testing.T) {
-	authtest.RolesDecide(t)
-	for _, role := range []string{"organization", "instance"} {
+	authtest.BothWays(t, aHandoverKeepsNobodyFromAWayInWhoMayMakeIt)
+}
+
+func aHandoverKeepsNobodyFromAWayInWhoMayMakeIt(t *testing.T) {
+	for _, role := range ownerRoles() {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
 			asked := func(what, by string, ctx context.Context, person, takesOver string, mayMake bool) {
@@ -210,7 +223,10 @@ func (h *handedOver) waits(t *testing.T, one, two int) (waits bool) {
 const theLockOfAllAuthority = 1297173610 // component/memql, accountAuthorityLock
 
 func TestAWayInAndAHandoverAtTheSameMoment(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, aWayInAndAHandoverAtTheSameMoment)
+}
+
+func aWayInAndAHandoverAtTheSameMoment(t *testing.T) {
 	soon := func(t *testing.T, is func() bool, what string) {
 		t.Helper()
 		require.Eventually(t, is, 10*time.Second, 5*time.Millisecond, what)
@@ -219,7 +235,7 @@ func TestAWayInAndAHandoverAtTheSameMoment(t *testing.T) {
 		with string
 		res  adminops.Result
 	}
-	for _, role := range []string{"organization", "instance"} {
+	for _, role := range ownerRoles() {
 		t.Run(role, func(t *testing.T) {
 			h, owner := newHandedOver(t), "a-owner"
 			h.opened(t)
@@ -274,9 +290,12 @@ func TestAWayInAndAHandoverAtTheSameMoment(t *testing.T) {
 // Who the owners are could not be read when a way in was about to be stored. That says nothing
 // about anybody, so none is stored, and whoever asked tries again.
 func TestAWayInIsNotStoredWhenNobodyCanSayWhoTheOwnersAre(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, aWayInIsNotStoredWhenNobodyCanSayWhoTheOwnersAre)
+}
+
+func aWayInIsNotStoredWhenNobodyCanSayWhoTheOwnersAre(t *testing.T) {
 	h := newHandedOver(t)
-	h.handOn(t, "organization", "a-owner", "a-lead")
+	h.handOn(t, ownerRoles()[0], "a-owner", "a-lead")
 	for what := range storedAs {
 		number := "4711"
 		asks := func() (string, adminops.Result) {
@@ -312,11 +331,14 @@ func TestAWayInIsNotStoredWhenNobodyCanSayWhoTheOwnersAre(t *testing.T) {
 // Many of each at the same moment, and uses of what is there. They take locks of each other, and
 // nobody waits for good.
 func TestManyWaysInAndHandoversAtTheSameMomentAllEnd(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, manyWaysInAndHandoversAtTheSameMomentAllEnd)
+}
+
+func manyWaysInAndHandoversAtTheSameMomentAllEnd(t *testing.T) {
 	h := newHandedOver(t)
 	owns := map[string]string{"organization": "a-owner", "instance": "a-owner"}
 	for round := range 12 {
-		role := []string{"organization", "instance"}[round%2]
+		role := ownerRoles()[round%len(ownerRoles())]
 		owner, person := owns[role], []string{"a-viewer", "a-guide", "a-user", "a-lead"}[round%4]
 		inUse := h.makes(t, aBadge, "a-admin", "admin", person)
 		h.invite(t, role, owner, person)

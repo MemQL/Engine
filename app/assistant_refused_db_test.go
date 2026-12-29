@@ -41,15 +41,19 @@ import (
 // The token is good in every other way: the key is the one the node trusts,
 // and it names an active person on a live session of theirs. That person's own
 // token is the control.
-func TestAnAssistantTokenOpensNothing(t *testing.T) {
-	rolesDecide(t)
+func TestAnAssistantTokenOpensNothing(t *testing.T) { bothWays(t, anAssistantTokenOpensNothing) }
+
+func anAssistantTokenOpensNothing(t *testing.T) {
 	opensNothing(t, "an API node that is shown an assistant's token", (*identity.JWTIssuer).IssueAssistantAccessToken)
 }
 
 // NEITHER DOES A TOKEN OF A CLASS THAT THE NODE DOES NOT KNOW, one that a newer
 // sign-in node could sign for the same person and session.
 func TestATokenOfAClassNobodyDefinedOpensNothing(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aTokenOfAClassNobodyDefinedOpensNothing)
+}
+
+func aTokenOfAClassNobodyDefinedOpensNothing(t *testing.T) {
 	opensNothing(t, "an API node that is shown a token of a class it does not know",
 		func(issuer *identity.JWTIssuer, of identity.AssistantIssueInput, now time.Time) (string, time.Time, error) {
 			return issuer.IssueAccessToken(identity.IssueInput{
@@ -223,7 +227,7 @@ func opensNothing(t *testing.T, shown string, sign func(*identity.JWTIssuer, ide
 
 		stream, who, err := (&replica{standingNode: node, conn: conn}).dial(t, session.first)
 		require.NoError(t, err, "the person's own token must open the stream")
-		require.Equal(t, "admin", who.GetRole())
+		require.Equal(t, actingAs("admin"), who.GetRole())
 
 		require.NoError(t, stream.Send(&memqlv1.MemqlClientMessage{MessageId: "rotate", Payload: &memqlv1.MemqlClientMessage_RotateAuth{
 			RotateAuth: &memqlv1.RotateAuthMsg{AccessToken: token},

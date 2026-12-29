@@ -18,7 +18,10 @@ import (
 // is asked for from outside. Every answer has the one code, nothing is stored, and their stream
 // goes on. Once their address was shown they make each of them.
 func TestWhoeverCameByALinkIsToldWhyTheyMakeNothingLasting(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, whoeverCameByALinkIsToldWhyTheyMakeNothingLasting)
+}
+
+func whoeverCameByALinkIsToldWhyTheyMakeNothingLasting(t *testing.T) {
 	n := startRuleNode(t)
 	by := n.someone(t, "admin")
 	require.Empty(t, by.overTheStream(t, rendered("mutation", "identity.createAccount", map[string]any{"accountId": "a-customer", "name": "A customer"})).refused)

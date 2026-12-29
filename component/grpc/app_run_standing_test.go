@@ -69,8 +69,21 @@ func (r *streamRows) ExecuteShaped(context.Context, string) (any, error) {
 	if _, active := r.epochs[streamStandingUser]; !active || r.unreadable != nil {
 		return nil, r.unreadable
 	}
-	return map[string]any{"role": r.role}, nil
+	return aRowOf(r.role), nil
 }
+
+// aRowOf is the row of somebody active with a role. Where places decide an admin is a Manager,
+// and whoever is less is a member.
+func aRowOf(role string) map[string]any {
+	row := map[string]any{"role": role, "active": true}
+	if auth.PlacesDecide() && role == "admin" {
+		row["place"] = "manager"
+	}
+	return row
+}
+
+// actsAs is the role that somebody with this row acts with.
+func actsAs(role string) auth.Role { return auth.StoredRole(aRowOf(role)) }
 
 // whatTheirRowSays resolves a caller from one person's row. What is on it by then is a role,
 // an error, or nil where nobody active has it. A stream reads the row when it opens. Whoever
@@ -82,7 +95,7 @@ func whatTheirRowSays(t *testing.T, row *any) *auth.IdentityResolver {
 		assert.True(t, reads == 1 || memqlengine.FreshReadFromContext(ctx), "it may be an answer that this node kept")
 		switch now := (*row).(type) {
 		case string:
-			return map[string]any{"role": now}, nil
+			return aRowOf(now), nil
 		case error:
 			return nil, now
 		}
@@ -123,7 +136,10 @@ func TestAnAppsRunIsLetInWhileItsPersonIsActive(t *testing.T) {
 
 // ITS STREAM ENDS WHEN THEY MAY NOT, or not as it does. Nothing is sent on it here.
 func TestAnAppsRunEndsWithWhatItsPersonMayDo(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, anAppsRunEndsWithWhatItsPersonMayDo)
+}
+
+func anAppsRunEndsWithWhatItsPersonMayDo(t *testing.T) {
 	running := &serviceRef{}
 	d := newDoorServer(t, func(srv *Server) {
 		srv.serviceRef = running
@@ -145,7 +161,7 @@ func TestAnAppsRunEndsWithWhatItsPersonMayDo(t *testing.T) {
 			require.NoError(t, stream.Send(everyMessage()["my_access"]))
 			answer, err := stream.Recv()
 			require.NoError(t, err)
-			require.Equal(t, "admin", answer.GetMyAccessResult().GetRole(), "what it acts with")
+			require.EqualValues(t, actsAs("admin"), answer.GetMyAccessResult().GetRole(), "what it acts with")
 			before := d.rows.peopleRead()
 			require.Eventually(t, func() bool { return d.rows.peopleRead() >= before+3 }, generous, time.Millisecond, "nobody asks about them")
 			require.NoError(t, hello(stream), "it ended while they may act")
@@ -161,7 +177,10 @@ func TestAnAppsRunEndsWithWhatItsPersonMayDo(t *testing.T) {
 // WHAT IS ASKED ABOUT IT, and what is said of each answer. A row that cannot be read says
 // nothing about anybody.
 func TestAnAppsRunActsWithTheRoleItsPersonHas(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, anAppsRunActsWithTheRoleItsPersonHas)
+}
+
+func anAppsRunActsWithTheRoleItsPersonHas(t *testing.T) {
 	f := newStreamStandingFixture(t)
 	for _, tc := range []struct {
 		name        string
@@ -179,7 +198,7 @@ func TestAnAppsRunActsWithTheRoleItsPersonHas(t *testing.T) {
 			role := any("admin")
 			sess, sent := f.onAppRun(t, f.appRunToken(t), whatTheirRowSays(t, &role))
 			ac := sess.ensureAccess(sent.Context())
-			require.Equal(t, auth.RoleAdmin, ac.Role, "it acts as its person")
+			require.Equal(t, actsAs("admin"), ac.Role, "it acts as its person")
 			request := sess.bindCaller(sent.Context(), ac)
 			require.NoError(t, auth.CredentialStands(request))
 
@@ -228,7 +247,10 @@ func aPersonsRow(row any) *auth.IdentityResolver {
 // address on their row, and by their id where there is no address to read. A service account
 // has no person and goes by a name of its own.
 func TestWhatAnAppsRunStoresNamesItsPerson(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, whatAnAppsRunStoresNamesItsPerson)
+}
+
+func whatAnAppsRunStoresNamesItsPerson(t *testing.T) {
 	f := newStreamStandingFixture(t)
 	const address = "somebody@example.test"
 	bare := memqlengine.BareShortId(streamStandingUser)
@@ -237,10 +259,10 @@ func TestWhatAnAppsRunStoresNamesItsPerson(t *testing.T) {
 		row   any
 		wrote string
 	}{
-		"its person has an address":   {f.appRunToken(t), map[string]any{"role": "admin", "primaryEmail": address}, address},
-		"its person has none":         {f.appRunToken(t), map[string]any{"role": "admin"}, streamStandingUser},
+		"its person has an address":   {f.appRunToken(t), map[string]any{"role": "admin", "primaryEmail": address, "active": true}, address},
+		"its person has none":         {f.appRunToken(t), map[string]any{"role": "admin", "active": true}, streamStandingUser},
 		"their row could not be read": {f.appRunToken(t), errors.New("statement timeout"), streamStandingUser},
-		"named by the bare id":        {f.appRunTokenFor(t, bare), map[string]any{"role": "admin", "primaryEmail": address}, bare},
+		"named by the bare id":        {f.appRunTokenFor(t, bare), map[string]any{"role": "admin", "primaryEmail": address, "active": true}, bare},
 		"a service account":           {f.serviceAccountToken(t), nil, "service-account@memql.internal"},
 	} {
 		t.Run(name, func(t *testing.T) {

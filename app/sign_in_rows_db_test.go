@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/identity"
@@ -42,7 +43,10 @@ import (
 //   - a person ends their own sessions, and an administrator those of somebody
 //     they outrank.
 func TestSignInSessionsAndCodesAreTheServersOwn(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, signInSessionsAndCodesAreTheServersOwn)
+}
+
+func signInSessionsAndCodesAreTheServersOwn(t *testing.T) {
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -58,8 +62,10 @@ func TestSignInSessionsAndCodesAreTheServersOwn(t *testing.T) {
 						t.Errorf("%s, %s: %s was not refused", who.role, way.name, w.what)
 						continue
 					}
-					// A reader's write is refused before the engine sees it.
-					if why := n.log.linesWith(got.refusal); w.refusedAs != "" && who.role != "reader" &&
+					// A reader's write is refused before the engine sees it, and where places decide
+					// everybody's but the owner's, because it is no action of an app.
+					before := who.role == "reader" || auth.PlacesDecide() && who.role != "owner"
+					if why := n.log.linesWith(got.refusal); w.refusedAs != "" && !before &&
 						!slices.ContainsFunc(why, func(line string) bool { return strings.Contains(line, w.refusedAs) }) {
 						t.Errorf("%s, %s: %s was refused, but not as %q: %v", who.role, way.name, w.what, w.refusedAs, why)
 					}
@@ -375,7 +381,11 @@ func newSignInRowsNode(t *testing.T, ctx context.Context) *signInRowsNode {
 	t.Helper()
 	cluster, api, log := startAPINode(t, ctx, "an API node that is asked about sign-in sessions")
 	n := &signInRowsNode{cluster: cluster, log: log, api: api}
-	for _, role := range []string{"reader", "writer", "developer", "admin", "owner"} {
+	roles := []string{"reader", "writer", "developer", "admin", "owner"}
+	if auth.PlacesDecide() {
+		roles = []string{"writer", "admin", "owner"} // a member, a manager and the owner
+	}
+	for _, role := range roles {
 		n.people = append(n.people, asker{signedIn: n.api.signIn(t, cluster, n.api.person(t, role)), role: role})
 	}
 	n.ways = []wayToAsk{{"over the stream", n.askStream}, {"over HTTP", n.askHTTP}}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/node"
@@ -48,7 +49,10 @@ func (h *heardFromOthers) has(topic string) bool {
 // sign-in, link or credential. The sign-in node hears that an answer it keeps is out of
 // date and that a role changed, and of nothing else that happens on the API node.
 func TestTheSignInNodeIsLinkedWithTheAPINode(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, theSignInNodeIsLinkedWithTheAPINode)
+}
+
+func theSignInNodeIsLinkedWithTheAPINode(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	nodesGetTokens(t)
@@ -91,9 +95,20 @@ func TestTheSignInNodeIsLinkedWithTheAPINode(t *testing.T) {
 	_, err = queries.UpdateClientAccount(ctx, client.UpdateClientAccountArgs{AccountId: "self", Name: "Renamed Organization"})
 	require.NoError(t, err)
 	require.Eventually(t, func() bool { return name() == "Renamed Organization" }, 10*time.Second, 50*time.Millisecond, "the sign-in node answers with the name from before")
-	made, err := queries.RoleCreate(ctx, client.RoleCreateArgs{Slug: "linked", Name: "Linked", Rank: 150, Grants: []map[string]any{{"verb": "read", "resource": "data"}}})
-	require.NoError(t, err)
-	require.Len(t, made.Rows(), 1)
+	if auth.PlacesDecide() {
+		// Nobody makes a role there. The instance itself does.
+		for _, call := range []string{
+			rendered("mutation", "createRole", map[string]any{"slug": "linked", "name": "Linked", "rank": 150}),
+			rendered("mutation", "createCapability", map[string]any{"roleSlug": "linked", "verb": "read", "resourceType": "data"}),
+		} {
+			_, err = instance.api.engine.Execute(auth.ContextWithInternalOrigin(identity.ContextWithSystemActor(ctx)), call)
+			require.NoError(t, err, call)
+		}
+	} else {
+		made, err := queries.RoleCreate(ctx, client.RoleCreateArgs{Slug: "linked", Name: "Linked", Rank: 150, Grants: []map[string]any{{"verb": "read", "resource": "data"}}})
+		require.NoError(t, err)
+		require.Len(t, made.Rows(), 1)
+	}
 	for _, topic := range []string{"graph.node.created.v1:rbac:role", "graph.node.created.v1:rbac:capability"} {
 		require.Eventually(t, func() bool { return bySignIn.has(topic) }, 10*time.Second, 50*time.Millisecond, "the sign-in node did not hear %s", topic)
 	}

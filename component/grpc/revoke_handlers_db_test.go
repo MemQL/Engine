@@ -439,7 +439,10 @@ func tabOpenOrClosed(ctx context.Context, closed bool) context.Context {
 // before the change nor after it (revokeUserSession is for that). The stream ends when it is
 // done, so that the client goes on with a token of the new role where the session still stands.
 func TestAChangeOfRoleKeepsNobodySignedIn(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, aChangeOfRoleKeepsNobodySignedIn)
+}
+
+func aChangeOfRoleKeepsNobodySignedIn(t *testing.T) {
 	f := newRevokeFixture(t)
 	for _, tc := range []struct {
 		name        string
@@ -457,14 +460,18 @@ func TestAChangeOfRoleKeepsNobodySignedIn(t *testing.T) {
 		for _, closed := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, tab closed %v", tc.name, closed), func(t *testing.T) {
 				user, colleague := f.person(t), f.person(t)
-				f.change(t, user, map[string]any{"role": "admin"})
+				administrator, acts, nobody := map[string]any{"role": "admin"}, auth.RoleAdmin, map[string]any{"role": "writer"}
+				if auth.PlacesDecide() {
+					administrator, acts, nobody = map[string]any{"place": "manager"}, auth.RoleManager, map[string]any{"place": "member"}
+				}
+				f.change(t, user, administrator)
 				here, token := f.signIn(t, user)
 				other, _ := f.signIn(t, user)
 				theirs, _ := f.signIn(t, colleague)
 				sess, cs := f.streamOn(t, token)
-				require.Equal(t, auth.RoleAdmin, sess.ensureAccess(cs.ctx).Role, "the role that the stream acts with from now on")
+				require.Equal(t, acts, sess.ensureAccess(cs.ctx).Role, "the role that the stream acts with from now on")
 				if !tc.unchanged {
-					f.change(t, user, map[string]any{"role": "writer"})
+					f.change(t, user, nobody)
 				}
 				cs.ctx = tabOpenOrClosed(cs.ctx, closed)
 

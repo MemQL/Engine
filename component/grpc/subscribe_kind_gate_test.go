@@ -105,8 +105,11 @@ func TestNonGraphSubscriptionKindsAreRefusedBelowAdmin(t *testing.T) {
 
 // Owner and admin keep them -- the cockpit is an operator console.
 func TestNonGraphSubscriptionKindsAreAllowedForOwnerAndAdmin(t *testing.T) {
-	authtest.RolesDecide(t)
-	for _, role := range []auth.Role{auth.RoleOwner, auth.RoleAdmin} {
+	authtest.BothWays(t, nonGraphSubscriptionKindsAreAllowedForOwnerAndAdmin)
+}
+
+func nonGraphSubscriptionKindsAreAllowedForOwnerAndAdmin(t *testing.T) {
+	for _, role := range []auth.Role{auth.RoleOwner, actsAs("admin")} {
 		t.Run(string(role), func(t *testing.T) {
 			s, rec := subscribeAs(t, role, memqlv1.SubscriptionKind_SUBSCRIPTION_KIND_ALL)
 			status, _ := subscriptionOutcome(t, rec)
@@ -187,7 +190,10 @@ func TestNonGraphSubscriptionResolvesTheIdentityRatherThanReadingIt(t *testing.T
 // given another token, for the role its person has by then or for somebody else. What
 // it brings goes by the role the stream has now.
 func TestAnEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, anEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow)
+}
+
+func anEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
 	issue, v := newRotateAuthFixture(t)
 	happened := []events.Event{
 		{Topic: "telemetry.channel.fill", Kind: events.KindTelemetry, Payload: map[string]any{"channel": "engine", "depth": 3}},
@@ -201,7 +207,11 @@ func TestAnEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
 	} {
 		t.Run(kind.String(), func(t *testing.T) {
 			rec := newRecordingClientStream(context.Background())
-			s := newTestStreamSession(&service{logger: testLogger(), verifier: v}, rec)
+			svc, now := &service{logger: testLogger(), verifier: v}, ""
+			if auth.PlacesDecide() { // there their row says it, and not their token
+				svc.identityResolver = auth.NewIdentityResolver(auth.QueryRunnerFunc(func(context.Context, string) (any, error) { return aRowOf(now), nil }), nil)
+			}
+			s := newTestStreamSession(svc, rec)
 			told := func() int {
 				before := len(notificationsOf(t, rec))
 				for _, event := range happened {
@@ -210,8 +220,12 @@ func TestAnEventThatIsNoRowGoesToWhoeverIsAnAdministratorNow(t *testing.T) {
 				return len(notificationsOf(t, rec)) - before
 			}
 			becomes := func(role auth.Role) {
+				now = string(role)
 				require.NoError(t, s.handleRotateAuth(&memqlv1.MemqlClientMessage{MessageId: "rotate"},
 					&memqlv1.RotateAuthMsg{AccessToken: issue("v1:identity:user:ana", "ana@example.test", string(role))}))
+				if auth.PlacesDecide() {
+					role = actsAs(now)
+				}
 				require.Equal(t, role, s.currentAccess().Role)
 			}
 

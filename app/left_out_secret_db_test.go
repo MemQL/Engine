@@ -16,7 +16,10 @@ import (
 // it, with the value. It does not hold a value that a declaration of the kind calls a
 // secret, be it only a mounted folder's that is left out because the program's stands.
 func TestTheLogHoldsNoRefusedValueThatAnyDeclarationCallsASecret(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, theLogHoldsNoRefusedValueThatAnyDeclarationCallsASecret)
+}
+
+func theLogHoldsNoRefusedValueThatAnyDeclarationCallsASecret(t *testing.T) {
 	locker := func(fields string) string {
 		return "/// A locker in the hall.\n@rowAuthz(clusterOwner)\n@belongsTo(cluster)\nconcept locker {\n" + fields + "}\n"
 	}

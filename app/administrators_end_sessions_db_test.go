@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	langparser "github.com/MemQL/Engine/component/language/parser"
 )
 
@@ -14,7 +15,10 @@ import (
 // route, with the operation beside the list of a person's sessions. The session
 // row itself is identity's to write, whoever asks.
 func TestAdministratorsEndTheSessionsOfPeopleTheyOutrank(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, administratorsEndTheSessionsOfPeopleTheyOutrank)
+}
+
+func administratorsEndTheSessionsOfPeopleTheyOutrank(t *testing.T) {
 	n := startRuleNode(t)
 	// How a session ended, "" while it stands.
 	ended := func(sid string) string {
@@ -30,6 +34,9 @@ func TestAdministratorsEndTheSessionsOfPeopleTheyOutrank(t *testing.T) {
 			// The owner reaches everybody. A developer and an admin reach whom
 			// they outrank, and themselves.
 			may := p.role == "owner" || p.role == "developer" && of.role != "owner" || p.role == "admin" && (of.role == "reader" || p == of)
+			if auth.PlacesDecide() {
+				may = p == n.owner || p == n.admin && of != n.owner // a manager, and themselves
+			}
 			for _, ask := range []func(*testing.T, string) ruleAnswer{p.overTheStream, p.overHTTP} {
 				other := n.signIn(t, n.cluster, of.user)
 				id := langparser.QuoteString(other.sid)

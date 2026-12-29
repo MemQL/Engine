@@ -83,6 +83,9 @@ func newPlacedPeople(t *testing.T) *placedPeople {
 	// The catalog is the whole process's: what stood before is put back.
 	before := auth.InstalledCapabilityCatalog()
 	t.Cleanup(func() { auth.SetCapabilityCatalog(before) })
+	standing := auth.InstalledStandingSource()
+	auth.SetStandingSource(engine)
+	t.Cleanup(func() { auth.SetStandingSource(standing) })
 	require.NoError(t, engine.ReloadCapabilityCatalog(context.Background()))
 
 	for _, role := range p.roles {
@@ -166,9 +169,11 @@ func (p *placedPeople) changedRoles(t *testing.T) []map[string]any {
 // the highest role there is to give in it.
 func (p *placedPeople) place(t *testing.T, id, role string, active bool) {
 	t.Helper()
-	p.write(t, "v1:identity:user", id, map[string]any{
-		"displayName": id, "primaryEmail": id + "@example.test", "role": role, "active": active,
-	})
+	row := map[string]any{"displayName": id, "primaryEmail": id + "@example.test", "role": role, "active": active}
+	if auth.PlacesDecide() && placeOf(role) == auth.RoleManager {
+		row["place"] = "manager"
+	}
+	p.write(t, "v1:identity:user", id, row)
 	p.write(t, "v1:identity:groupMembership", "acct-self-"+id, map[string]any{
 		"groupId": "v1:identity:group:acct-self", "userId": "v1:identity:user:" + id, "accountId": "v1:accounts:account:self",
 		"origin": "added", "status": "active", "organizationRole": "developer",

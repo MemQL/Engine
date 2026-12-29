@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	langparser "github.com/MemQL/Engine/component/language/parser"
@@ -65,7 +66,10 @@ func (n *ruleNode) holds(t *testing.T, user string, more map[string]any) {
 // administers them changes the rest and suspends them. Every version keeps it, but for the
 // one that their erasure writes. A write that names it is refused.
 func TestAPersonIsChangedWhateverElseTheirRowHolds(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aPersonIsChangedWhateverElseTheirRowHolds)
+}
+
+func aPersonIsChangedWhateverElseTheirRowHolds(t *testing.T) {
 	peopleWithMore(t)
 	t.Setenv("MEMQL_IDENTITY_BASE_URL", "https://identity.example.test")
 	n := startRuleNode(t)
@@ -142,6 +146,9 @@ func TestAPersonIsChangedWhateverElseTheirRowHolds(t *testing.T) {
 						UpdateUserProfile: &memqlv1.UpdateUserProfileRequest{UserId: p.user, DisplayName: "Another Name"}}})
 				}, "displayName", "Another Name"},
 				{"the owner gives a lower role", func() string {
+					if auth.PlacesDecide() { // no role is given there
+						return server(p.user, `{role: "reader"}`)
+					}
 					return administers(&memqlv1.IdentityAdminMsg{Request: &memqlv1.IdentityAdminMsg_SetUserRole{
 						SetUserRole: &memqlv1.SetUserRoleRequest{UserId: p.user, Role: "reader"}}})
 				}, "role", "reader"},

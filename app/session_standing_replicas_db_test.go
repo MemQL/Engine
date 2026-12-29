@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/core/publicerror"
@@ -208,8 +209,23 @@ func refusedAs(err error, code string) bool {
 	return ok && info.GetReason() == code && publicerror.IsRef(info.GetMetadata()["error_id"])
 }
 
+// actingAs is the role that somebody made with this one acts with. Where places decide an
+// admin is a manager, and whoever is less is a member.
+func actingAs(role string) string {
+	switch {
+	case !auth.PlacesDecide() || role == "owner":
+		return role
+	case role == "admin":
+		return "manager"
+	}
+	return "member"
+}
+
 func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aChangeMadeThroughOneReplicaHoldsOnAnother)
+}
+
+func aChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 	cluster := newStandingCluster(t)
 	a := newReplica(t, cluster)
 	b := newReplica(t, cluster)
@@ -232,7 +248,7 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a live session did not open a stream on B: %v", err)
 		}
-		if who.GetRole() != "writer" {
+		if who.GetRole() != actingAs("writer") {
 			t.Fatalf("B resolved role %q, want writer", who.GetRole())
 		}
 		if got, reached := b.get("/memql/query", token, nil); got.Code != http.StatusOK || !reached {
@@ -306,11 +322,11 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if who.GetRole() != "admin" {
+		if who.GetRole() != actingAs("admin") {
 			t.Fatalf("B resolved role %q, want admin", who.GetRole())
 		}
 
-		a.change(t, user, map[string]any{"role": "reader"})
+		a.change(t, user, map[string]any{"role": "reader", "place": "member"})
 
 		// The stream B opened as an admin does not stay an admin's stream.
 		err = endsByItself(t, stream, patient)
@@ -324,7 +340,7 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 		if err != nil {
 			t.Fatalf("after a refresh the person could not reconnect to B: %v -- a role change must end stale tokens, not the session", err)
 		}
-		if who.GetRole() != "reader" {
+		if who.GetRole() != actingAs("reader") {
 			t.Errorf("after the change and a reconnect, B resolved role %q, want reader", who.GetRole())
 		}
 	})
@@ -378,7 +394,7 @@ func TestAChangeMadeThroughOneReplicaHoldsOnAnother(t *testing.T) {
 			t.Errorf("rotation onto a revoked session: ok=%v error=%q, want refused as session_revoked", result.GetOk(), result.GetError())
 		}
 		// The stream's OWN session is untouched, so it keeps running.
-		if who, err := whoAmI(stream); err != nil || who.GetRole() != "writer" {
+		if who, err := whoAmI(stream); err != nil || who.GetRole() != actingAs("writer") {
 			t.Errorf("a refused rotation ended a stream whose own session still stands: %v", err)
 		}
 

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/auth/authtest"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -113,8 +114,11 @@ func (h *handedOver) entries(t *testing.T, action string) []map[string]any {
 }
 
 func TestAHandoverEndsTheWaysInThatOthersMade(t *testing.T) {
-	authtest.RolesDecide(t)
-	for _, role := range []string{"organization", "instance"} {
+	authtest.BothWays(t, aHandoverEndsTheWaysInThatOthersMade)
+}
+
+func aHandoverEndsTheWaysInThatOthersMade(t *testing.T) {
+	for _, role := range ownerRoles() {
 		t.Run(role, func(t *testing.T) {
 			h := newHandedOver(t)
 			type made struct{ what, with string }
@@ -164,12 +168,15 @@ func TestAHandoverEndsTheWaysInThatOthersMade(t *testing.T) {
 // Each that a handover ends has an entry in the log, like one that the people page ends:
 // who had it, who made it, and that the handover ended it. It goes with the handover's.
 func TestTheLogNamesEachWayInThatAHandoverEnded(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, theLogNamesEachWayInThatAHandoverEnded)
+}
+
+func theLogNamesEachWayInThatAHandoverEnded(t *testing.T) {
 	h := newHandedOver(t)
 	h.makes(t, aLink, "a-developer", "developer", "a-viewer")
 	h.makes(t, aBadge, "a-admin", "admin", "a-viewer")
 	h.makes(t, aKey, "a-developer", "developer", "a-viewer")
-	h.handOn(t, "organization", "a-owner", "a-viewer")
+	h.handOn(t, ownerRoles()[0], "a-owner", "a-viewer")
 
 	handover := h.entries(t, "ownership_accept")
 	require.Len(t, handover, 1)
@@ -201,7 +208,10 @@ func TestTheLogNamesEachWayInThatAHandoverEnded(t *testing.T) {
 // The change of owner and the end of each way in are kept together or not at all: while
 // one of them cannot be recorded nobody becomes the owner, and everything works as before.
 func TestNobodyBecomesTheOwnerWhileAWayInStays(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, nobodyBecomesTheOwnerWhileAWayInStays)
+}
+
+func nobodyBecomesTheOwnerWhileAWayInStays(t *testing.T) {
 	h := newHandedOver(t)
 	ways := map[string]string{
 		aLink:  h.makes(t, aLink, "a-developer", "developer", "a-viewer"),
@@ -213,7 +223,17 @@ func TestNobodyBecomesTheOwnerWhileAWayInStays(t *testing.T) {
 		_, err := h.db.ExecContext(context.Background(), statement)
 		require.NoError(t, err)
 	}
-	h.invite(t, "organization", "a-owner", "a-viewer")
+	h.invite(t, ownerRoles()[0], "a-owner", "a-viewer")
+	owner := func() string {
+		t.Helper()
+		if !auth.PlacesDecide() {
+			return strings.TrimPrefix(h.stored(t, "v1:accounts:account:self", "ownerUserId"), "v1:identity:user:")
+		}
+		if h.stored(t, "v1:identity:user:a-viewer", "role") == "owner" {
+			return "a-viewer"
+		}
+		return "a-owner"
+	}
 	actions := []string{"enrolment_link_revoked", "badge_revoked", "recovery_key_revoked"}
 	for _, action := range actions {
 		database(`CREATE FUNCTION no_entry() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the log is full'; END $$`)
@@ -221,7 +241,7 @@ func TestNobodyBecomesTheOwnerWhileAWayInStays(t *testing.T) {
 		require.ErrorContains(t, h.accept("a-viewer"), "the log is full", action)
 		database(`DROP FUNCTION no_entry() CASCADE`)
 
-		require.Equal(t, "v1:identity:user:a-owner", h.stored(t, "v1:accounts:account:self", "ownerUserId"), action)
+		require.Equal(t, "a-owner", owner(), action)
 		for what, with := range ways {
 			require.Empty(t, h.refused(t, what, with), "%s: %s", action, what)
 		}
@@ -230,7 +250,7 @@ func TestNobodyBecomesTheOwnerWhileAWayInStays(t *testing.T) {
 		}
 	}
 	require.NoError(t, h.accept("a-viewer"), "the invitation is still good")
-	require.Equal(t, "v1:identity:user:a-viewer", h.stored(t, "v1:accounts:account:self", "ownerUserId"))
+	require.Equal(t, "a-viewer", owner())
 	for what, with := range ways {
 		require.Equal(t, howRefused[what], h.refused(t, what, with), what)
 	}

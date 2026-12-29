@@ -40,7 +40,10 @@ import (
 // Skips (via openWireTestDB -> dbtest.Unreachable) when no Postgres is
 // reachable; CI's db-tests lane sets MEMQL_REQUIRE_DB=1.
 func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, secretRowsOverTheStreamFollowTheClusterOwnerTier)
+}
+
+func secretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 	db := openWireTestDB(t)
 	t.Setenv(secret.EnvMasterKey, strings.Repeat("b7", 32))
 	if _, err := memqlengine.LoadUnifiedConcepts(nil); err != nil {
@@ -128,17 +131,25 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 		return n > 0
 	}
 
-	for _, tc := range []struct {
+	type who struct {
 		role        auth.Role
 		refusedBy   string // what a write's refusal names; "" when the write lands
 		readsTheRow bool
-	}{
+	}
+	everybody := []who{
 		{auth.RoleReader, "data plane", false},
 		{auth.RoleWriter, "row-authz", false},
 		{auth.RoleDeveloper, "row-authz", false},
 		{auth.RoleOwner, "", true},
-	} {
+	}
+	if auth.PlacesDecide() {
+		everybody = []who{{auth.RoleMember, "data plane", false}, {auth.RoleManager, "data plane", false}, {auth.RoleOwner, "", true}}
+	}
+	for _, tc := range everybody {
 		t.Run(string(tc.role), func(t *testing.T) {
+			if auth.PlacesDecide() {
+				authtest.EverybodyIs(t, auth.Place(tc.role))
+			}
 			s, cs, log := newSession(tc.role)
 
 			driveGateQuery(t, s, "read", readSeed)
@@ -161,7 +172,7 @@ func TestSecretRowsOverTheStreamFollowTheClusterOwnerTier(t *testing.T) {
 				id := "secret-wire-" + kind + "-" + string(tc.role) + "-" + suffix
 				driveGateQuery(t, s, kind, query)
 				nodes, _, refusal := outcome(cs, log, kind)
-				if tc.refusedBy == "" {
+				if tc.readsTheRow {
 					require.Empty(t, refusal, "a cluster owner's %s write was refused", kind)
 					require.Equal(t, 1, nodes)
 					require.True(t, stored(id), "a cluster owner's %s write did not land", kind)

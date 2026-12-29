@@ -189,16 +189,25 @@ func expiryOf(t *testing.T, token string) time.Time {
 }
 
 func TestNoEventGoesOutOnceTheBadgeOfAStreamHasEnded(t *testing.T) {
-	authtest.RolesDecide(t)
+	authtest.BothWays(t, noEventGoesOutOnceTheBadgeOfAStreamHasEnded)
+}
+
+func noEventGoesOutOnceTheBadgeOfAStreamHasEnded(t *testing.T) {
 	p := newPlacedPeople(t)
 	own, badge, v := newRotateAuthFixtureWithBadge(t)
 	const terminal, person = "v1:identity:user:a-viewer", "v1:identity:user:a-admin"
 	l := newListener(t, p, v, own(terminal, "a-viewer@example.test", "viewer"))
 	l.goesOnWith(t, badge(person, "admin", time.Hour))
-	l.listens(t)
+	if auth.PlacesDecide() {
+		l.listensToRows(t) // with a badge nobody is a Manager there
+	} else {
+		l.listens(t)
+	}
 	file, visit := l.happens(person)
 	l.isTold(t, file)
-	l.isTold(t, visit)
+	if !auth.PlacesDecide() {
+		l.isTold(t, visit)
+	}
 
 	// They hold the badge to the terminal once more, and walk away.
 	last := badge(person, "admin", time.Second)

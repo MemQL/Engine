@@ -47,8 +47,31 @@ var waysToLetSomebodyIn = map[string]wayIn{
 	}},
 }
 
+// ownerRoles is what an owner hands on. Where places decide the instance has one Owner, and
+// what they own goes at once.
+func ownerRoles() []string {
+	if auth.PlacesDecide() {
+		return []string{"instance"}
+	}
+	return []string{"organization", "instance"}
+}
+
+// placeOf is the place of somebody of a role: whoever looks after the instance is a Manager.
+func placeOf(role string) auth.Role {
+	switch role {
+	case "owner":
+		return auth.RoleOwner
+	case "admin", "developer":
+		return auth.RoleManager
+	}
+	return auth.RoleMember
+}
+
 // as is somebody of the role on the instance, signed in to the people page.
 func as(person, role string) context.Context {
+	if auth.PlacesDecide() {
+		role = string(placeOf(role))
+	}
 	return auth.ContextWithToken(auth.ContextWithAccess(context.Background(), &auth.AccessContext{
 		UserId: "v1:identity:user:" + person, PrimaryEmail: person + "@example.test", Role: auth.Role(role),
 	}), &auth.TokenInfo{Subject: "v1:identity:user:" + person})

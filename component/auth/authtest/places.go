@@ -14,6 +14,17 @@ func RolesDecide(t testing.TB) {
 	t.Cleanup(auth.SetPlacesDecide(false))
 }
 
+// BothWays runs a test where places decide and where roles do. It is for one that says the
+// same of both.
+func BothWays(t *testing.T, test func(*testing.T)) {
+	t.Helper()
+	t.Run("where places decide", test)
+	t.Run("where roles decide", func(t *testing.T) {
+		RolesDecide(t)
+		test(t)
+	})
+}
+
 // at is a place that everybody has.
 type at auth.Place
 

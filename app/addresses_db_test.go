@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 	"github.com/MemQL/Engine/component/identity/magiclink"
@@ -72,6 +73,14 @@ func (n *ruleNode) byLetter(t *testing.T, door string, letters letterBox, writte
 	}
 }
 
+// overBoth is each of these people over the stream and over HTTP.
+func overBoth(people []*rulePerson) (asks []func(*testing.T, string) ruleAnswer) {
+	for _, p := range people {
+		asks = append(asks, p.overTheStream, p.overHTTP)
+	}
+	return asks
+}
+
 // secret is the one of somebody's secrets that has this name.
 func (n *ruleNode) secret(t *testing.T, name string, whose *rulePerson, invites string) aSecret {
 	t.Helper()
@@ -99,7 +108,10 @@ func (n *ruleNode) somebodyWith(t *testing.T, id, address string) *rulePerson {
 // the first to let them in. Each of them signs in with a letter where nobody may register, and
 // with the directory, which writes the address with its capitals.
 func TestAnAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, anAddressSignsItsPersonInHoweverItIsWritten)
+}
+
+func anAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
 	n := startRuleNode(t)
 	server, door := n.signInRoutes(t)
 	server.Cfg.RegistrationMode = identity.RegistrationModeInviteOnly
@@ -119,7 +131,7 @@ func TestAnAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
 	}
 	for name, comesIn := range map[string]func(t *testing.T, id, address string) string{
 		"added by an admin over the stream": byHand(n.admin.overTheStream),
-		"added by a developer over HTTP":    byHand(n.developer.overHTTP),
+		"added by another over HTTP":        byHand(n.administrators()[1].overHTTP),
 		"invited": func(t *testing.T, id, address string) string {
 			sent := n.secret(t, "an invitation", n.owner, strings.ToLower(address)) // as it is kept when it is issued
 			sent.makes(t, id)
@@ -151,7 +163,10 @@ func TestAnAddressSignsItsPersonInHoweverItIsWritten(t *testing.T) {
 // not while they are suspended either. An administrator's link signs in whoever neither of them
 // finds.
 func TestSomebodyWithCapitalsInTheirAddressIsFoundWithThem(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, somebodyWithCapitalsInTheirAddressIsFoundWithThem)
+}
+
+func somebodyWithCapitalsInTheirAddressIsFoundWithThem(t *testing.T) {
 	n := startRuleNode(t)
 	server, door := n.signInRoutes(t)
 	letters := n.mailsLetters(server)
@@ -205,7 +220,10 @@ func TestSomebodyWithCapitalsInTheirAddressIsFoundWithThem(t *testing.T) {
 // nobody has is free, as is one whose person was deleted, and whoever adds the same person twice
 // is told so the second time.
 func TestNobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, nobodyIsAddedForAnAddressThatSomebodyHas)
+}
+
+func nobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
 	n := startRuleNode(t)
 	server, door := n.signInRoutes(t)
 	letters := n.mailsLetters(server)
@@ -251,7 +269,7 @@ func TestNobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
 			assert.Equal(t, one.code, told, "what the server is told before it makes somebody itself")
 
 			code := one.code
-			for j, over := range []func(*testing.T, string) ruleAnswer{n.admin.overTheStream, n.admin.overHTTP, n.developer.overTheStream, n.developer.overHTTP} {
+			for j, over := range overBoth(n.administrators()[1:]) {
 				people, id := n.stored(t, personKind), fmt.Sprintf("added-%d-%d", i, j)
 				got := over(t, add(id, one.address, "reader"))
 				if code == "" {
@@ -273,6 +291,9 @@ func TestNobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
 		p         *rulePerson
 		role, why string
 	}{{n.writer, "reader", "requires the create on principal capability"}, {n.admin, "admin", "role_above_caller"}} {
+		if auth.PlacesDecide() && one.p == n.admin {
+			continue // whoever is added is a member, and no role is given
+		}
 		for _, got := range one.p.everyRoute(t, add("not-theirs-to-add", owners, one.role)) {
 			assert.Contains(t, got.refused, one.why, "%s, as the %s", got.route, one.p.role)
 			assert.NotContains(t, got.text+got.refused, inUse, "%s, as the %s", got.route, one.p.role)
@@ -284,7 +305,10 @@ func TestNobodyIsAddedForAnAddressThatSomebodyHas(t *testing.T) {
 // letter signs in whoever has it, so text that is no address is refused, and so are two of them.
 // Blanks around it are no part of it.
 func TestWhoeverIsAddedByHandHasOneAddressOrNone(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, whoeverIsAddedByHandHasOneAddressOrNone)
+}
+
+func whoeverIsAddedByHandHasOneAddressOrNone(t *testing.T) {
 	n := startRuleNode(t)
 	for i, one := range []struct {
 		written, kept string
