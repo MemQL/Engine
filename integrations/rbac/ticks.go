@@ -50,7 +50,8 @@ const (
 type tickKeeper interface {
 	PersonsTicks(ctx context.Context, userID string) (memql.TickedPerson, error)
 	PersonsRoles(ctx context.Context, userID string) (person memql.TickedPerson, revision string, err error)
-	ChangeTicks(ctx context.Context, saver, userID string, decide func(saver, person memql.TickedPerson) ([]string, error)) (memql.TickedPerson, error)
+	CheckTicks(ctx context.Context, asker, userID string, judges memql.JudgesTicks) (memql.GivenTicks, error)
+	ChangeTicks(ctx context.Context, saver, userID, revision string, judges memql.JudgesTicks) (memql.GivenTicks, error)
 }
 
 var _ tickKeeper = (*memql.MemQLEngine)(nil)
@@ -234,19 +235,85 @@ func (i *Integration) handlePersonPermissionsSet(ctx context.Context, args map[s
 	if err != nil {
 		return nil, err
 	}
-	asked, ok := namesIn(args["permissions"])
-	if !ok {
-		return tickNodes(refusedTicks(&tickRefusal{code: codeTicksInvalid, message: "Say which permissions this person is to have."})), nil
+	asked, refusal := permissionsAsked(args)
+	if refusal != nil {
+		return tickNodes(refusedTicks(refusal)), nil
 	}
 	var by memql.TickedPerson
-	after, err := keeper.ChangeTicks(ctx, saver, stringArg(args, "userId"), func(saver, person memql.TickedPerson) ([]string, error) {
+	is, err := keeper.ChangeTicks(ctx, saver, stringArg(args, "userId"), stringArg(args, "revision"), func(saver, person memql.TickedPerson, stale bool) ([]string, error) {
 		by = saver
-		return judgeTicks(saver, person, asked)
+		return judgeSave(saver, person, stale, asked)
 	})
 	if err != nil {
 		return refusedOr(err)
 	}
-	return tickNodes(personsAnswer(by, after, nil)), nil
+	answer := personsAnswer(by, is.Person, nil)
+	if err := tellsOf(ctx, keeper, answer, is.Person, is.Revision); err != nil {
+		return nil, err
+	}
+	effect := effectInWords(is.Effect, declaredPermissions())
+	answer["gains"], answer["loses"] = effect["gains"], effect["loses"]
+	return tickNodes(answer), nil
+}
+
+func (i *Integration) handlePersonPermissionsCheck(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	keeper, err := i.ticks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	asked, refusal := permissionsAsked(args)
+	if refusal != nil {
+		return tickNodes(refusedTicks(refusal)), nil
+	}
+	subject, _ := componentAuth.SubjectFromContext(ctx)
+	is, err := keeper.CheckTicks(ctx, subject.UserId, stringArg(args, "userId"), func(asker, person memql.TickedPerson, stale bool) ([]string, error) {
+		return judgeSave(asker, person, stale, asked)
+	})
+	if err != nil {
+		return refusedOr(err)
+	}
+	effect := effectInWords(is.Effect, declaredPermissions())
+	return tickNodes(map[string]any{
+		"ok": true, "code": "", "message": "", "about": []string{}, "userId": effect["userId"], "name": effect["name"],
+		"gains": effect["gains"], "loses": effect["loses"], "rolesRevision": is.Revision,
+	}), nil
+}
+
+func permissionsAsked(args map[string]any) ([]string, *tickRefusal) {
+	asked, ok := namesIn(args["permissions"])
+	if !ok {
+		return nil, &tickRefusal{code: codeTicksInvalid, message: "Say which permissions this person is to have."}
+	}
+	return asked, nil
+}
+
+// judgeSave is judgeTicks for somebody who looked at the person before. Whether the person is
+// theirs to change comes first, and then whether they still are as they were.
+func judgeSave(saver, person memql.TickedPerson, stale bool, asked []string) ([]string, error) {
+	if refusal := refuseAbout(saver, person); refusal != nil {
+		return nil, refusal
+	}
+	if stale {
+		return nil, memql.ErrTicksLookAgain()
+	}
+	return judgeTicks(saver, person, asked)
+}
+
+// tellsOf puts into the answer about a person who brought them in, by id and name and empty
+// where that is not known, and the revision that a change of their roles or permissions goes with.
+func tellsOf(ctx context.Context, keeper tickKeeper, answer map[string]any, person memql.TickedPerson, revision string) error {
+	by := memql.TickedPerson{}
+	if person.BroughtIn != "" {
+		var err error
+		if by, err = keeper.PersonsTicks(ctx, person.BroughtIn); err != nil {
+			return err
+		}
+	}
+	if !by.Known {
+		by = memql.TickedPerson{}
+	}
+	answer["broughtInBy"], answer["rolesRevision"] = map[string]any{"userId": by.ID, "name": by.Name}, revision
+	return nil
 }
 
 func (i *Integration) handlePersonPermissions(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -258,7 +325,13 @@ func (i *Integration) handlePersonPermissions(ctx context.Context, args map[stri
 		return tickNodes(refusedTicks(refuseAbout(asker, person))), nil
 	}
 	answer := personsAnswer(asker, person, blocked)
-	answer["rolesRevision"] = revision
+	keeper, err := i.ticks(ctx)
+	if err == nil {
+		err = tellsOf(ctx, keeper, answer, person, revision)
+	}
+	if err != nil {
+		return nil, err
+	}
 	return tickNodes(answer), nil
 }
 
@@ -323,6 +396,10 @@ func refusedOr(err error) ([]memorynodes.MemoryNode, error) {
 	var refusal *tickRefusal
 	if errors.As(err, &refusal) {
 		return tickNodes(refusedTicks(refusal)), nil
+	}
+	var again *memql.RoleRefusal
+	if errors.As(err, &again) {
+		return tickNodes(refusedTicks(&tickRefusal{code: again.Code, message: again.Message, about: again.About})), nil
 	}
 	return nil, err
 }

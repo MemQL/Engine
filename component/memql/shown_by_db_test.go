@@ -449,7 +449,7 @@ func TestTheMoneyOfAManagerCountsAtTheNextRequest(t *testing.T) {
 	stream := e.SubscriptionRankContext(auth.CarryOwnSession(context.Background(), signIn))
 	turns := func(ticks ...string) {
 		t.Helper()
-		_, err := e.ChangeTicks(s.cast["primary-owner"], "primary-owner", "manager", func(_, _ TickedPerson) ([]string, error) { return ticks, nil })
+		_, err := e.ChangeTicks(s.cast["primary-owner"], "primary-owner", "manager", "", func(_, _ TickedPerson, _ bool) ([]string, error) { return ticks, nil })
 		require.NoError(t, err)
 	}
 	reads := func(want ...string) {

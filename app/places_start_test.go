@@ -143,7 +143,8 @@ func TestPeopleFromBeforeAreAnsweredByTheirPlace(t *testing.T) {
 		{"builtin permissionsOffered()", inCharge},
 		{"builtin rolesList()", inCharge},
 		{fmt.Sprintf("builtin personPermissions(userId: %q)", users["reader"]), inCharge},
-		{fmt.Sprintf("builtin personPermissionsSet(userId: %q, permissions: [])", users["reader"]), inCharge},
+		{fmt.Sprintf("builtin personPermissionsCheck(userId: %q, permissions: [])", users["reader"]), inCharge},
+		{fmt.Sprintf("builtin personPermissionsSet(userId: %q, permissions: [], revision: %q)", users["reader"], owner.oneRow(t, fmt.Sprintf("builtin personPermissions(userId: %q)", users["reader"]))["rolesRevision"]), inCharge},
 		{"query recentAuthActivity()", inCharge},
 	} {
 		for _, p := range team {

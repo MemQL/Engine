@@ -396,7 +396,7 @@ func TestAChangedTickReachesWhatIsOpen(t *testing.T) {
 	}
 	save := func(ticks ...string) {
 		t.Helper()
-		_, err := e.ChangeTicks(signedInOn(t, e, "primary-owner"), "primary-owner", "bare", func(_, _ TickedPerson) ([]string, error) { return ticks, nil })
+		_, err := e.ChangeTicks(signedInOn(t, e, "primary-owner"), "primary-owner", "bare", "", func(_, _ TickedPerson, _ bool) ([]string, error) { return ticks, nil })
 		require.NoError(t, err)
 	}
 	assert.False(t, hears())

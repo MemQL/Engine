@@ -96,5 +96,5 @@ func TestAPageSaysWhoStaysAfterAManager(t *testing.T) {
 	w.asks(w.owner, "personRemove", map[string]any{"userId": w.manager, "keep": []string{}, "revision": check["revision"]})
 	is, err := w.eng.PersonsTicks(t.Context(), w.member)
 	require.NoError(t, err)
-	require.Equal(t, memql.TickedPerson{ID: w.member, Name: is.Name, Known: true}, is)
+	require.Equal(t, memql.TickedPerson{ID: w.member, Name: is.Name, Known: true, BroughtIn: w.manager}, is)
 }

@@ -730,8 +730,15 @@ func missingFrom(list, from []string) []string {
 // changedBy is what somebody gains and loses by having these roles instead of their own. Whoever
 // is suspended or shut out is judged as if they were not.
 func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permission) RoleEffect {
-	held := func(roles []TeamRole) []string {
-		standing := standingWith(p.Place, p.Ticks, roles)
+	after := p
+	after.Roles = roles
+	return p.changedInto(after, declared)
+}
+
+// changedInto is what somebody gains and loses when their ticks and roles become those of after.
+func (p TickedPerson) changedInto(after TickedPerson, declared map[string]auth.Permission) RoleEffect {
+	held := func(is TickedPerson) []string {
+		standing := standingWith(is.Place, is.Ticks, is.Roles)
 		var holds []string
 		for name, one := range declared {
 			if app, permission, _ := strings.Cut(name, "/"); one.For == auth.ForTeam && standing.HoldsPermission(app, permission) {
@@ -741,7 +748,7 @@ func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permi
 		slices.Sort(holds)
 		return holds
 	}
-	had, has := held(p.Roles), held(roles)
+	had, has := held(p), held(after)
 	effect := RoleEffect{ID: p.ID, Name: p.Name, Gains: missingFrom(has, had), Loses: missingFrom(had, has)}
 	effect.Ends = slices.DeleteFunc(slices.Clone(effect.Loses), func(name string) bool {
 		return declared[name].Money == auth.NotMoney || !slices.Contains(p.Ticks, name)

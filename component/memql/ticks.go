@@ -31,6 +31,7 @@ type TickedPerson struct {
 	ID        string        // bare
 	Name      string        // what people call them
 	Known     bool          // there is a row of them
+	BroughtIn string        // the bare id of whoever brought them in, "" where that is not known
 	Suspended bool          // for now
 	Place     auth.Place    // also while they are suspended
 	Ticks     []string      // what is ticked for them alone, beside their roles
@@ -66,37 +67,70 @@ func (e *MemQLEngine) personsTicks(ctx context.Context, userID string) (TickedPe
 	return e.readPerson(ctx, person)
 }
 
-// ChangeTicks makes what is ticked for somebody what decide says, in one transaction under
-// the lock of all authority, and answers how they stand after it. decide is given the saver
-// and the person as they are stored at that moment. If it answers with an error, that is the
-// answer and nothing is written.
+// GivenTicks is what ticking these permissions for somebody comes to.
+type GivenTicks struct {
+	Person   TickedPerson // as they are after it
+	Effect   RoleEffect   // what they hold then and did not, and the other way round
+	Revision string       // for the next change
+
+	want []string
+}
+
+// JudgesTicks is what is to be ticked for the person when the saver asks for it, or why not. A
+// person who has changed since the saver looked is stale. It is asked with both of them as they
+// are stored at that moment.
+type JudgesTicks func(saver, person TickedPerson, stale bool) ([]string, error)
+
+// ErrTicksLookAgain is the answer to a save by what is not so any more.
+func ErrTicksLookAgain() error { return refusedToLookAgain() }
+
+func (t *wholeTeam) judgeTicks(by, person TickedPerson, revision string, judges JudgesTicks) (GivenTicks, error) {
+	want, err := judges(by, person, revision != t.revisionOf(person))
+	if err != nil {
+		return GivenTicks{}, err
+	}
+	after := person
+	after.Ticks = auth.SortedPermissions(want)
+	after.Standing = standingWith(person.Standing.Place, after.Ticks, after.Roles)
+	return GivenTicks{Person: after, Effect: person.changedInto(after, declaredPermissions()), Revision: revision, want: after.Ticks}, nil
+}
+
+// CheckTicks is what ChangeTicks would come to now, with the revision to do it with. Nothing is
+// written.
+func (e *MemQLEngine) CheckTicks(ctx context.Context, asker, userID string, judges JudgesTicks) (GivenTicks, error) {
+	team, err := e.readTeam(ctx)
+	if err != nil {
+		return GivenTicks{}, unreadRefusal(ctx, CodeAccessUnavailable, "what this person may do", err)
+	}
+	person := team.person(userID)
+	return team.judgeTicks(team.person(asker), person, team.revisionOf(person), judges)
+}
+
+// ChangeTicks makes what is ticked for somebody what judges says, in one transaction under
+// the lock of all authority, and answers how they stand after it. If judges answers with an
+// error, that is the answer and nothing is written. revision is the one that PersonsRoles or
+// CheckTicks gave.
 //
 // Only what differs is written, with one entry in the log. A save that changes nothing leaves
 // neither. saver is somebody in their own session, which the caller has asked.
-func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, decide func(saver, person TickedPerson) ([]string, error)) (after TickedPerson, err error) {
+func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID, revision string, judges JudgesTicks) (done GivenTicks, err error) {
 	err = e.saveUnderAuthority(caller, saver, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
-		by, bysRows, err := e.personsTicks(ctx, saver)
+		team, err := e.readTeam(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		person, theirs, err := e.personsTicks(ctx, userID)
-		if err != nil {
-			return nil, nil, err
-		}
-		want, refused := decide(by, person)
+		by, person := team.person(saver), team.person(userID)
+		is, refused := team.judgeTicks(by, person, revision, judges)
 		if refused != nil {
 			return nil, refused, nil
 		}
-		want = auth.SortedPermissions(want)
-		had := person.Ticks
-		given, taken := missingFrom(want, had), missingFrom(had, want)
+		given, taken := missingFrom(is.want, person.Ticks), missingFrom(person.Ticks, is.want)
 		if len(given)+len(taken) == 0 {
-			after = person
+			done = is
 			return nil, nil, nil
 		}
 
-		s := &accountAccessState{users: map[string]memorynodes.MemoryNode{by.ID: bysRows.user, person.ID: theirs.user}}
-		ctx, w := e.newAccountAccessWriter(ctx, tx, s, by.ID, accountAuthorityMutation{}, "personPermissionsSet")
+		ctx, w := e.newAccountAccessWriter(ctx, tx, team.state(by.ID, person.ID), by.ID, accountAuthorityMutation{}, "personPermissionsSet")
 		for _, permission := range given {
 			if err := w.appendRow(ctx, conceptRbacTick, auth.TickRowID(person.ID, permission), map[string]any{
 				"userId": person.ID, "permission": permission, "givenBy": by.ID, "active": true,
@@ -104,7 +138,7 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 				return nil, nil, err
 			}
 		}
-		ends := slices.DeleteFunc(theirs.ticks, func(row memorynodes.MemoryNode) bool {
+		ends := slices.DeleteFunc(slices.Clone(team.rows[person.ID].ticks), func(row memorynodes.MemoryNode) bool {
 			return !slices.Contains(taken, stringFromAny(accountRowPayload(row)["permission"]))
 		})
 		if err := w.end(ctx, conceptRbacTick, ends, by.ID); err != nil {
@@ -115,18 +149,21 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID string, 
 		}); err != nil {
 			return nil, nil, err
 		}
-		if after, _, err = e.personsTicks(ctx, person.ID); err != nil {
+		if team, err = e.readTeam(ctx); err != nil {
 			return nil, nil, err
 		}
-		if !slices.Equal(after.Ticks, want) {
+		done = is
+		done.Person = team.person(person.ID)
+		done.Revision = team.revisionOf(done.Person)
+		if !slices.Equal(done.Person.Ticks, is.want) {
 			return nil, nil, errNotWhatWasToBeSaved
 		}
 		return w.written, nil, nil
 	})
 	if err != nil {
-		return TickedPerson{}, err
+		return GivenTicks{}, err
 	}
-	return after, nil
+	return done, nil
 }
 
 // ErrNoPlace is what somebody is told who is signed in and not on the team. A client shows them

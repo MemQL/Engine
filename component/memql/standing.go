@@ -110,6 +110,7 @@ func personIn(person string, rows []memorynodes.MemoryNode, roles map[string]Tea
 		case conceptIdentityUser:
 			of.user, is.Known = row, true
 			is.Name, _ = payload["displayName"].(string)
+			is.BroughtIn = BareShortId(stringFromAny(payload["broughtInBy"]))
 			is.Suspended = payload["suspendedAt"] != nil && payload["suspendedAt"] != ""
 			of.belongs = belongings(rows)[bareSpelling(row.ID)]
 			is.Place, place = auth.PlaceInAnyState(payload, of.belongs), auth.PlaceIn(payload, of.belongs)

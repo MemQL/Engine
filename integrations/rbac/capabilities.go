@@ -170,6 +170,16 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 			ArgsSchema: map[string]string{
 				"userId":      "string (required) - the person's id, in either spelling",
 				"permissions": "array (required) - every permission they are to have, as campaigns/send",
+				"revision":    "string (required) - rolesRevision from personPermissionsCheck or personPermissions",
+			},
+		},
+		{
+			Name:        "personPermissionsCheck",
+			Description: "What making a person's permissions these would do: what they gain and lose. It changes nothing.",
+			Handler:     i.handlePersonPermissionsCheck,
+			ArgsSchema: map[string]string{
+				"userId":      "string (required) - the person's id, in either spelling",
+				"permissions": "array (required) - every permission they would have, as campaigns/send",
 			},
 		},
 		{

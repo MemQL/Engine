@@ -104,7 +104,7 @@ var answersOnly = []aLine{
 	{nobody, "the people of the instance go by their role, and a client's account has a list of apps", updates("the instance's own account", "apps")},
 	{nobody, "the instance is handed on at the ownership page", updates("the instance's own account", "transfer")},
 	{nobody, "it is about places, and here a role says who may do what", []string{
-		"accounts.teamPeople", "rbac.myPermissions", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsSet",
+		"accounts.teamPeople", "rbac.myPermissions", "rbac.permissionsOffered", "rbac.personPermissions", "rbac.personPermissionsCheck", "rbac.personPermissionsSet",
 		"rbac.peopleKeep", "rbac.peopleRemoved", "rbac.personBringBack", "rbac.personRemove", "rbac.personRemoveCheck", "rbac.personRolesCheck", "rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{"owner", "it is about everybody's rows", []string{

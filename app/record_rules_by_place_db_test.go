@@ -331,7 +331,7 @@ var answeredByPlace = calledByPlace{
 		"accounts.accountAccess", "common.automationGraph", "common.languageStatus",
 		"identity.cancelUserDeletion", "identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck",
 		"identity.revokeUserSession", "identity.setUserDisplayName",
-		"rbac.effectiveAccessForSubject", "rbac.peopleRemoved", "rbac.permissionsOffered", "rbac.personBringBack", "rbac.personRemove", "rbac.personRemoveCheck", "rbac.personPermissions", "rbac.personPermissionsSet",
+		"rbac.effectiveAccessForSubject", "rbac.peopleRemoved", "rbac.permissionsOffered", "rbac.personBringBack", "rbac.personRemove", "rbac.personRemoveCheck", "rbac.personPermissions", "rbac.personPermissionsCheck", "rbac.personPermissionsSet",
 		"rbac.personRolesCheck", "rbac.personRolesSet", "rbac.roleCheck", "rbac.roleDelete", "rbac.roleReset", "rbac.roleSave", "rbac.rolesList",
 	}},
 	{inPerson, []string{"accounts.accountSwitch", "accounts.myAccounts"}},
@@ -404,7 +404,7 @@ func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
 		require.NoError(t, err)
 		args["userIds"] = []any{leaving[0].ID}
 	}
-	if call == "rbac.personRolesSet" {
+	if call == "rbac.personRolesSet" || call == "rbac.personPermissionsSet" {
 		_, revision, err := r.app.engine.PersonsRoles(t.Context(), word("userId"))
 		require.NoError(t, err)
 		args["revision"] = revision
