@@ -641,9 +641,13 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				out.Reminder = p.show(now)
 			}
 		}
-		out.Instance, out.Organization = tech == r.Actor, business == r.Actor
+		organization := business
+		if places && business != "" {
+			organization = tech // whoever the account still names has nothing by that
+		}
+		out.Instance, out.Organization = tech == r.Actor, organization == r.Actor
 		out.InstanceName = stringFromAny(accountRowPayload(s.users[tech])["displayName"])
-		out.OrganizationName = stringFromAny(accountRowPayload(s.users[business])["displayName"])
+		out.OrganizationName = stringFromAny(accountRowPayload(s.users[organization])["displayName"])
 		out.Choose, out.Managed, out.Deferred = business == "", state.Client != "", state.Deferred
 		if pending.Issuer == r.Actor {
 			out.Pending, out.Recipient = pending.Scope, pending.Email

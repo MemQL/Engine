@@ -18,6 +18,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/database/dbtest"
 )
 
@@ -30,8 +31,13 @@ import (
 // made for whoever takes the role over, so the program makes the Instance Owner another one
 // right after it. That is no part of the handover: when it fails, the role is theirs all the
 // same.
+//
+// Where places decide there is one owner, and the organization goes with the instance.
 func TestAHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
-	rolesDecide(t)
+	bothWays(t, aHandoverSaysWhatBecameOfItAndLeavesARecoveryKey)
+}
+
+func aHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
 	keepProcessState(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
@@ -193,7 +199,11 @@ func TestAHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
 
 	atFirst := recoveryKeys(first)
 	require.Len(t, atFirst, 1)
-	proof = offers(first, "organization", next)
+	scope := "organization"
+	if auth.PlacesDecide() {
+		scope = "instance"
+	}
+	proof = offers(first, scope, next)
 	fails := func(cause string) func() {
 		return func() {
 			t.Helper()
@@ -213,18 +223,25 @@ func TestAHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
 			notChanged(status, code, "the database is away")
 		})
 	}
-	require.True(t, owns(first).Organization, "the owner stays who they were")
+	require.True(t, owns(first).Instance && owns(first).Organization, "the owner stays who they were")
 
 	status, _ := accepts(next, proof)
 	require.Equal(t, http.StatusOK, status, "the invitation is still good")
 	require.True(t, owns(next).Organization)
-	require.Equal(t, atFirst, recoveryKeys(first), "whoever hands the organization on keeps theirs")
-	require.Empty(t, recoveryKeys(next), "the Organization Owner has none of the program's")
+	if scope == "instance" {
+		require.True(t, owns(next).Instance)
+		require.Empty(t, recoveryKeys(first), "whoever hands the instance on has none left")
+		require.Len(t, recoveryKeys(next), 1, "the new owner has one")
+		require.False(t, owns(first).Instance || owns(first).Organization)
+	} else {
+		require.Equal(t, atFirst, recoveryKeys(first), "whoever hands the organization on keeps theirs")
+		require.Empty(t, recoveryKeys(next), "the Organization Owner has none of the program's")
+	}
 	status, _ = reviews(proof)
 	require.Equal(t, http.StatusForbidden, status, "a used invitation is refused")
 
-	// The Instance Owner takes the organization back, which ends the key that they had.
-	status, _ = accepts(first, offers(next, "organization", first))
+	// The first one takes it back, which ends the key that they had.
+	status, _ = accepts(first, offers(next, scope, first))
 	require.Equal(t, http.StatusOK, status)
 	again := recoveryKeys(first)
 	require.Len(t, again, 1)
