@@ -289,7 +289,7 @@ func TestTheKeyOfAnAnswerSaysWhatTheRolesGive(t *testing.T) {
 	assert.Equal(t, nothing, key("member"), "the role was deleted")
 }
 
-// Whoever was the Owner is a member with no old role, as they have no old tick.
+// Whoever was the Owner has no old role, as they have no old tick.
 func TestAHandOverEndsTheOldRolesOfWhoeverWasTheOwner(t *testing.T) {
 	e, _ := ownerFixture(t, "")
 	firstApp(t)
@@ -299,13 +299,13 @@ func TestAHandOverEndsTheOldRolesOfWhoeverWasTheOwner(t *testing.T) {
 	handOn(t, e, "instance", "operator", "recipient")
 	standing, err := e.StandingOf(context.Background(), "operator")
 	require.NoError(t, err)
-	assert.Equal(t, auth.Standing{Place: auth.PlaceMember}, standing)
+	assert.Equal(t, auth.Standing{Place: auth.PlaceMember, Roles: []string{"Stays"}}, standing, "the role that the new Owner named")
 
 	rows, err := authorityRows(context.Background(), e.database(), conceptIdentityAuditEvent)
 	require.NoError(t, err)
 	var said []any
 	for _, row := range rows {
-		if entry := accountRowPayload(row); entry["action"] == "person_roles_changed" {
+		if entry := accountRowPayload(row); entry["action"] == "person_roles_changed" && len(entry["detail"].(map[string]any)["taken"].([]any)) > 0 {
 			said = append(said, entry["targetId"], entry["actorUserId"], entry["detail"])
 		}
 	}

@@ -590,8 +590,10 @@ func (e *MemQLEngine) TakeOver(ctx context.Context, act WayBackAct) error {
 				return err
 			}
 		}
+		// Whoever was only away keeps their standing: the Manager's place is free at this moment.
+		plan := &handOverPlan{is: HandOver{Former: TickedPerson{ID: way.Owner}}, says: HandOverAnswer{Former: AfterHandOver{Is: BecomesManager}}}
 		written, err := e.changeOwners(ctx, w.tx, w.s, w.actor, ownersChange{action: "take_over", former: way.Owner,
-			instance: w.actor, organization: w.actor, named: w.s.namedOwner(), now: act.Now})
+			instance: w.actor, organization: w.actor, named: w.s.namedOwner(), now: act.Now, plan: plan})
 		w.written = append(w.written, written...)
 		return err
 	})

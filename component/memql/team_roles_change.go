@@ -344,15 +344,8 @@ func (e *MemQLEngine) writeHolding(caller context.Context, people []string, save
 	var written []memorynodes.Node
 	var refused error
 	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) (err error) {
-		if len(people) > 0 {
-			rows := make([]string, len(people))
-			for i, person := range people {
-				rows[i] = conceptIdentityUser + ":" + person
-			}
-			slices.Sort(rows)
-			if err := lockVersionsOfRows(ctx, tx, rows); err != nil {
-				return err
-			}
+		if err := lockPeople(ctx, tx, people); err != nil {
+			return err
 		}
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
@@ -369,6 +362,19 @@ func (e *MemQLEngine) writeHolding(caller context.Context, people []string, save
 		return nil, unavailable(err)
 	}
 	return written, nil
+}
+
+// lockPeople holds the versions of these people's rows, which comes before the lock of all authority.
+func lockPeople(ctx context.Context, tx bun.Tx, people []string) error {
+	if len(people) == 0 {
+		return nil
+	}
+	rows := make([]string, len(people))
+	for i, person := range people {
+		rows[i] = conceptIdentityUser + ":" + person
+	}
+	slices.Sort(rows)
+	return lockVersionsOfRows(ctx, tx, rows)
 }
 
 // openInvitations is every invitation that can still be accepted, or sent once more, and

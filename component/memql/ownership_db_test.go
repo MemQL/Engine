@@ -44,7 +44,7 @@ func handOn(t *testing.T, e *MemQLEngine, scope, from, to string) {
 		{Actor: from, Action: "invite", Scope: scope, Email: email, Subject: to, Digest: "of-" + scope},
 		{Actor: to, Action: "accept", Digest: "of-" + scope},
 	} {
-		_, err := e.Ownership(context.Background(), step)
+		_, err := e.Ownership(context.Background(), answersToo(t, e, step))
 		require.NoError(t, err, "%s: %s", scope, step.Action)
 	}
 }

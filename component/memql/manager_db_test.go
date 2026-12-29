@@ -260,7 +260,7 @@ func TestWhatEndsTheOfferToBeManager(t *testing.T) {
 			seedPlaceIn(t, e, "stranger", "acct-self", "self", "active")
 			_, err := e.Ownership(ctx, OwnershipRequest{Actor: "primary-owner", Action: "invite", Scope: "instance", Email: "stranger@example.test", Subject: "stranger", Digest: "all"})
 			require.NoError(t, err)
-			_, err = e.Ownership(ctx, OwnershipRequest{Actor: "stranger", Action: "accept", Digest: "all"})
+			_, err = e.Ownership(ctx, answersToo(t, e, OwnershipRequest{Actor: "stranger", Action: "accept", Digest: "all"}))
 			require.NoError(t, err)
 		}},
 	} {

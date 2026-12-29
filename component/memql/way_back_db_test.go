@@ -289,13 +289,15 @@ func weekly(t *testing.T, e *MemQLEngine, now time.Time, days ...int) {
 }
 
 // AN INSTANCE WITHOUT ITS OWNER GOES TO ITS MANAGER, who asks with a passkey and takes it with
-// one once thirty days have counted. The former Owner is a member with nothing then, and their
-// recovery key and what they had begun ends. There is one Owner at every moment.
+// one once thirty days have counted. The former Owner is the Manager then, with nothing ticked, and
+// their recovery key and what they had begun ends. Everybody stays, and is the new Owner's. There is one Owner at every moment.
 func TestAnInstanceWithoutItsOwnerGoesToItsManager(t *testing.T) {
 	e, other, now := askedForIt(t)
 	ctx := context.Background()
 	seedRecoveryKey(t, e, "operator", "the-key", nil)
 	require.NoError(t, e.StartOwnership(ctx, "operator", "next@example.test"))
+	changePerson(t, e, "staff", `{broughtInBy: "operator"}`)
+	changePerson(t, e, "operator", `{leavesAt: "2020-01-01T00:00:00Z"}`)
 	day := func(n int) time.Time { return now.Add(time.Duration(n) * 24 * time.Hour) }
 	require.ErrorIs(t, e.TakeOver(ctx, asksFor(day(300))), ErrWayBackTooEarly, "no letter went out")
 	weekly(t, e, now, 0, 7, 14, 21, 28)
@@ -337,7 +339,8 @@ func TestAnInstanceWithoutItsOwnerGoesToItsManager(t *testing.T) {
 	require.Equal(t, []string{"manager"}, owners)
 	require.NotContains(t, shownRow(t, e, conceptIdentityUser, "manager"), "place")
 	former := shownRow(t, e, conceptIdentityUser, "operator")
-	require.Equal(t, []any{"viewer", true, "member"}, []any{former["role"], former["active"], former["place"]})
+	require.Equal(t, []any{"viewer", true, "manager", "", "manager"}, []any{former["role"], former["active"], former["place"], former["leavesAt"], former["broughtInBy"]})
+	require.Equal(t, "manager", shownRow(t, e, conceptIdentityUser, "staff")["broughtInBy"], "whom the former Owner brought in stays")
 	require.Equal(t, userRef("manager"), shownRow(t, e, conceptAccount, "self")["ownerUserId"])
 	require.Equal(t, false, shownRow(t, e, conceptIdentityIdentity, "the-key")["active"])
 	require.Len(t, entriesOf(t, e, "ownership_take_over"), 1)

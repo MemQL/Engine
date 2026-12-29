@@ -41,6 +41,55 @@ type ownershipInput struct {
 	Intent, Expected                             string
 	Action, Scope, Email, Proof, Challenge, Name string
 	Credential                                   json.RawMessage
+
+	// Where places decide (component/memql, handing_on.go).
+	Team            []string     // with "invite": whom the Owner ticks as their own team
+	Revision        string       // with "accept": of what "review" answered
+	Former, Manager becomesInput // with "accept": what becomes of them
+}
+
+type becomesInput struct {
+	Is          memql.Becomes
+	Roles, Keep []string
+}
+
+func (in *ownershipInput) answer() *memql.HandOverAnswer {
+	return &memql.HandOverAnswer{Revision: in.Revision, Former: memql.AfterHandOver(in.Former), Manager: memql.AfterHandOver(in.Manager)}
+}
+
+// handOverAnswer is what whoever accepts is asked about.
+type handOverAnswer struct {
+	Scope      string        `json:"scope"`
+	Create     bool          `json:"create"`
+	Former     *personNamed  `json:"former,omitempty"`
+	Manager    *personNamed  `json:"manager,omitempty"`   // where there is one, who is somebody else
+	Team       []personNamed `json:"team,omitempty"`      // whom the former Owner ticked as their own
+	BroughtIn  []personNamed `json:"broughtIn,omitempty"` // by the Manager
+	Roles      []roleNamed   `json:"roles,omitempty"`     // to choose from
+	DaysToKeep int           `json:"daysToKeep,omitempty"`
+	Revision   string        `json:"revision,omitempty"`
+}
+
+type roleNamed struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+func (out *handOverAnswer) asks(is memql.HandOver) {
+	named := func(people ...memql.TickedPerson) (names []personNamed) {
+		for _, one := range people {
+			names = append(names, personNamed{UserID: one.ID, Name: one.Name})
+		}
+		return names
+	}
+	out.Former = &named(is.Former)[0]
+	if is.Manager.ID != "" {
+		out.Manager, out.DaysToKeep = &named(is.Manager)[0], int(memql.StaysWithoutManager.Hours()/24)
+	}
+	out.Team, out.BroughtIn, out.Revision = named(is.Team...), named(is.BroughtIn...), is.Revision
+	for _, role := range is.Roles {
+		out.Roles = append(out.Roles, roleNamed{ID: role.ID, Name: role.Name})
+	}
 }
 
 func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +118,10 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	// failed answers what may be no refusal. When something could not be read or stored on the
 	// way, whose role it is has not changed. When that alone is not known, the answer says so.
 	failed := func(err error) {
+		var no *memql.RoleRefusal
 		switch {
+		case errors.As(err, &no):
+			s.writeCodedError(w, r, http.StatusForbidden, no.Code, no.Message)
 		case memql.OwnershipRefused(err):
 			deny()
 		case errors.Is(err, memql.ErrOwnershipUncertain):
@@ -166,8 +218,12 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		check := cmd
-		check.Action, check.Scope = "settings", scope
+		check.Action, check.Scope, check.Email, check.Team = "settings", scope, email, in.Team
 		v, err := o.Engine.Ownership(ctx, check)
+		if no := (*memql.RoleRefusal)(nil); errors.As(err, &no) {
+			failed(err)
+			return
+		}
 		if err != nil || v.Pending != "" || scope == "instance" && (!v.Instance || v.Choose) || scope == "organization" && !v.Choose && !v.Organization || v.Choose && v.Managed && v.Recipient != email {
 			deny()
 			return
@@ -210,22 +266,44 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Action == "review" {
-		writeJSON(w, 200, map[string]any{"scope": scope, "create": user == nil})
+		out := handOverAnswer{Scope: scope, Create: user == nil}
+		if auth.PlacesDecide() {
+			is, err := o.Engine.CheckHandOver(ctx, cmd.Digest, nil)
+			if err != nil {
+				failed(err)
+				return
+			}
+			out.asks(is)
+		}
+		writeJSON(w, 200, out)
 		return
 	}
-	parts := []string{cmd.Action, cmd.Actor, scope, email, cmd.Digest}
+	if accepting && auth.PlacesDecide() {
+		cmd.Answer = in.answer()
+		if _, err := o.Engine.CheckHandOver(ctx, cmd.Digest, cmd.Answer); err != nil {
+			failed(err)
+			return
+		}
+	}
+	// A passkey is good for all that was chosen, and no list says something else than an empty one.
+	chosen, err := json.Marshal([]any{in.Team, cmd.Answer})
+	if err != nil {
+		failed(err)
+		return
+	}
+	name := strings.TrimSpace(in.Name)
+	parts := []string{cmd.Action, cmd.Actor, scope, email, cmd.Digest, name, string(chosen)}
 	if cmd.Expected != "" {
 		parts = append(parts, cmd.Session, cmd.Intent, cmd.Expected)
 	}
 	binding := digest(strings.Join(parts, "\x00"))
 	if in.Challenge == "" {
 		if accepting && user == nil {
-			name := strings.TrimSpace(in.Name)
 			if name == "" || utf8.RuneCountInString(name) > 120 {
 				deny()
 				return
 			}
-			ch, err := ceremony.BeginRegistration(&webauthn.User{Id: target, Name: email, DisplayName: name})
+			ch, err := ceremony.BeginOwnershipRegistration(&webauthn.User{Id: target, Name: email, DisplayName: name}, binding)
 			if err != nil {
 				deny()
 				return
@@ -242,12 +320,11 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if accepting && user == nil {
-		name := strings.TrimSpace(in.Name)
 		if name == "" || utf8.RuneCountInString(name) > 120 {
 			deny()
 			return
 		}
-		cred, err := ceremony.FinishRegistration(in.Challenge, target, bytes.NewReader(in.Credential))
+		cred, err := ceremony.FinishOwnershipRegistration(in.Challenge, target, binding, bytes.NewReader(in.Credential))
 		if err != nil {
 			deny()
 			return
@@ -322,9 +399,12 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		target = memql.BareShortId(user.ID)
 	}
 	raw := newSecret()
-	cmd.Scope, cmd.Email, cmd.Subject, cmd.Digest = scope, email, target, digest(raw)
+	cmd.Scope, cmd.Email, cmd.Subject, cmd.Digest, cmd.Team = scope, email, target, digest(raw), in.Team
 	out, err := o.Engine.Ownership(ctx, cmd)
-	if err != nil {
+	if no := (*memql.RoleRefusal)(nil); errors.As(err, &no) {
+		failed(err)
+		return
+	} else if err != nil {
 		deny()
 		return
 	}

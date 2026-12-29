@@ -91,7 +91,7 @@ func TestTheInstanceIsHandedToSomebodyNew(t *testing.T) {
 		}
 		_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "new@example.test", Subject: "newcomer", Digest: "proof"})
 		require.NoError(t, err)
-		accept := OwnershipRequest{Actor: "newcomer", Action: "accept", Digest: "proof", Newcomer: &Arrival{UserID: "newcomer", DisplayName: "New", Email: "new@example.test"}}
+		accept := answersToo(t, e, OwnershipRequest{Actor: "newcomer", Action: "accept", Digest: "proof", Newcomer: &Arrival{UserID: "newcomer", DisplayName: "New", Email: "new@example.test"}})
 		nothing := func(r OwnershipRequest, why string) error {
 			t.Helper()
 			versions := allRowVersions(t, e)

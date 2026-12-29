@@ -116,6 +116,18 @@ func confirmOwnership(t *testing.T, address, token string, passkey *nodesPasskey
 // answerOwnership is confirmOwnership with whatever the node answers at last.
 func answerOwnership(t *testing.T, address, token string, passkey *nodesPasskey, handle string, request map[string]any) (string, int, []byte) {
 	t.Helper()
+	if request["action"] == "accept" && request["former"] == nil && auth.PlacesDecide() { // the former Owner is the Manager, and nobody else
+		_, seen := ownershipOnNode(t, address, "", map[string]any{"action": "review", "proof": request["proof"]})
+		var is struct {
+			Revision string
+			Manager  any
+		}
+		_ = json.Unmarshal(seen, &is) // a refusal is the acceptance's too
+		request["revision"], request["former"] = is.Revision, map[string]any{"is": "manager"}
+		if is.Manager != nil {
+			request["manager"] = map[string]any{"is": "gone"}
+		}
+	}
 	status, body := ownershipOnNode(t, address, token, request)
 	require.Equal(t, http.StatusOK, status, string(body))
 	var asked struct {

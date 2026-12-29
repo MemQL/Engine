@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -211,7 +212,7 @@ func (w *accountAccessWriter) placeOwner(ctx context.Context, user string) error
 }
 
 // takeOver has the new Owner own what else there is, and leaves the one before them a member with
-// no role and nothing ticked. named is whom the primary account named until now, the same person or another one.
+// no role and nothing ticked, until settlesTheOthers says what becomes of them. named is whom the primary account named until now, the same person or another one.
 // The owner of a client's account decides nothing where places decide. Where roles decide again
 // it does, and by then nobody from before may own one. detail gets the accounts that went over.
 func (w *accountAccessWriter) takeOver(ctx context.Context, owner, former, named string, detail map[string]any) error {
@@ -268,7 +269,8 @@ var errOwnership = errors.New("ownership unavailable or no longer authorized")
 // is stored then, and they can ask again, unless it is ErrOwnershipUncertain.
 func OwnershipRefused(err error) bool {
 	var refusal *BuiltinRefusal
-	return errors.Is(err, errOwnership) || errors.Is(err, ErrCapabilityNotHeld) || errors.As(err, &refusal) && refusal.Status != errMarkUnread.Status
+	var no *RoleRefusal
+	return errors.Is(err, errOwnership) || errors.As(err, &no) || errors.Is(err, ErrCapabilityNotHeld) || errors.As(err, &refusal) && refusal.Status != errMarkUnread.Status
 }
 
 // ErrOwnershipUncertain is a change whose commit gave an error, while nobody could read
@@ -318,6 +320,7 @@ type ownerInvitation struct {
 	Passkey                               string `json:",omitempty"` // that its issuer touched for it
 	Whole                                 bool   `json:"-"`          // it gives everything: the one Owner sent it
 	Expires                               time.Time
+	Team                                  []string `json:",omitempty"` // whom the one Owner ticked as their own
 }
 
 // scopeOfEverything is what the store says of an invitation to everything. A version that knows the
@@ -357,6 +360,10 @@ type OwnershipRequest struct {
 	Actor, Action, Scope, Email, Subject, Digest string
 	Passkey                                      string   // that the actor touched to invite or to accept
 	Newcomer                                     *Arrival // the actor, where the acceptance is their way in
+
+	// Where places decide (handing_on.go).
+	Team   []string        // whom the Owner who invites ticks as their own team
+	Answer *HandOverAnswer // what whoever accepts says becomes of the others
 }
 
 type OwnershipView struct {
@@ -453,10 +460,21 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 	if db == nil {
 		return out, errNoAccountDatabase
 	}
+	var seen HandOver // before the lock: whose rows are held (accountAuthorityLock)
+	if r.Action == "accept" && auth.PlacesDecide() {
+		var err error
+		if seen, err = e.CheckHandOver(ctx, r.Digest, nil); err != nil && !OwnershipRefused(err) {
+			return out, err
+		}
+	}
 	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockPeople(ctx, tx, seen.people()); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 			return err
 		}
+		ctx = contextWithAuthorityTx(ctx, tx)
 		s, err := loadAccountAccess(ctx, tx, "self")
 		if err != nil {
 			return err
@@ -562,6 +580,20 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				return errOwnership
 			}
 		}
+		var own []string
+		if len(r.Team) > 0 {
+			if !places || !ownInstance {
+				return errOwnership
+			}
+			team, err := e.readTeam(ctx)
+			if err != nil {
+				return err
+			}
+			var no *RoleRefusal
+			if own, no = team.ownTeam(r.Team, r.Email); no != nil {
+				return no
+			}
+		}
 		canChoose := ownInstance && business == ""
 		canClaim := canChoose && state.Client == "" && !open
 		canRemind := dual && !open && !places
@@ -638,6 +670,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			}
 		}
 		previousTech, previousBusiness := tech, business
+		var plan *handOverPlan
 		switch r.Action {
 		case "start":
 			if !start || !places && r.Email != "" && strings.EqualFold(r.Email, stringFromAny(person["primaryEmail"])) {
@@ -681,7 +714,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			if addressNotShown(accountRowPayload(s.users[BareShortId(r.Subject)])) {
 				return ErrAddressNotShown
 			}
-			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Passkey: BareShortId(r.Passkey), Whole: places, Expires: now.Add(24 * time.Hour)}
+			*pending = ownerInvitation{Scope: r.Scope, Issuer: r.Actor, Email: r.Email, Subject: r.Subject, Digest: r.Digest, Passkey: BareShortId(r.Passkey), Whole: places, Expires: now.Add(24 * time.Hour), Team: own}
 			state.LastSent = now
 		case "cancel", "deliveryFailure":
 			if !open || pending.Issuer != r.Actor || r.Action == "deliveryFailure" && !proof() {
@@ -701,6 +734,18 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				return ErrAddressNotShown
 			}
 			if places {
+				team, err := e.readTeam(ctx)
+				if err != nil {
+					return err
+				}
+				is := team.handsOver(state)
+				if is.Revision != seen.Revision {
+					return refusedToLookAgain()
+				}
+				var no *RoleRefusal
+				if plan, no = team.judgeHandOver(is, r.Answer); no != nil {
+					return no
+				}
 				tech, business, state.Client = r.Actor, r.Actor, ""
 			} else if pending.Scope == "instance" {
 				tech = r.Actor
@@ -712,7 +757,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return errOwnership
 		}
 		if previousTech != tech || previousBusiness != business {
-			change := ownersChange{action: r.Action, former: previousTech, instance: tech, organization: business, named: named, now: now, arrives: r.Newcomer != nil}
+			change := ownersChange{action: r.Action, former: previousTech, instance: tech, organization: business, named: named, now: now, arrives: r.Newcomer != nil, plan: plan}
 			if written, err = e.changeOwners(ctx, tx, s, r.Actor, change); err != nil {
 				return err
 			}
@@ -751,7 +796,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 				return err
 			}
 		}
-		if !start && previousTech == tech && previousBusiness == business && old == state {
+		if !start && previousTech == tech && previousBusiness == business && reflect.DeepEqual(old, state) {
 			return nil
 		}
 		stored := state.Revision
@@ -791,7 +836,8 @@ type ownersChange struct {
 	action                                string
 	former, named, instance, organization string
 	now                                   time.Time
-	arrives                               bool // it is the actor's way in, who is in s.users alone until now
+	arrives                               bool          // it is the actor's way in, who is in s.users alone until now
+	plan                                  *handOverPlan // what becomes of the others, or nil
 }
 
 // changeOwners writes such a change, whoever decided it: the two people's rows, the primary
@@ -799,6 +845,15 @@ type ownersChange struct {
 // does it. The caller holds the lock of all authority and has asked whether they may.
 func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAccessState, actor string, c ownersChange) ([]memorynodes.Node, error) {
 	places, person := auth.PlacesDecide(), accountRowPayload(s.users[actor])
+	ctx = contextWithAuthorityTx(ctx, tx)
+	var before TickedPerson // the new Owner, who has no use for a role and may be a member again one day
+	var rows personsRows
+	if places && c.former != c.instance && !c.arrives {
+		var err error
+		if before, rows, err = e.personsTicks(ctx, c.instance); err != nil {
+			return nil, err
+		}
+	}
 	ctx, w := e.newAccountAccessWriter(ctx, tx, s, actor, accountAuthorityMutation{primaryOwner: c.instance, ownership: true}, "ownership")
 	if c.arrives {
 		w.newcomer = actor
@@ -808,6 +863,9 @@ func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAcc
 			u := accountRowPayload(s.users[x.uid])
 			u["role"] = x.role
 			delete(u, "place") // the owner has none, and whoever was the owner is a member
+			if places {
+				u["leavesAt"] = ""
+			}
 			if err := w.appendRow(ctx, conceptIdentityUser, x.uid, u); err != nil {
 				return nil, err
 			}
@@ -854,6 +912,9 @@ func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAcc
 		if err := w.takeOver(ctx, c.instance, c.former, c.named, detail); err != nil {
 			return nil, err
 		}
+		if err := w.endRolesAndTicks(ctx, before, rows, auth.PlaceOwner); err != nil {
+			return nil, err
+		}
 	}
 	if c.action == "accept" || c.action == "take_over" {
 		if err := w.endWaysInOthersMade(ctx, w.actor, person, "ownership_accept", c.now); err != nil {
@@ -870,6 +931,11 @@ func (e *MemQLEngine) changeOwners(ctx context.Context, tx bun.Tx, s *accountAcc
 			if err := w.endWaysBackOf(ctx, c.former, "another-owner", WayBackAct{Actor: c.instance, Now: c.now}); err != nil {
 				return nil, err
 			}
+		}
+	}
+	if c.plan != nil {
+		if err := w.settlesTheOthers(ctx, c.instance, c.plan, detail); err != nil {
+			return nil, err
 		}
 	}
 	if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{

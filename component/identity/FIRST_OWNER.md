@@ -71,9 +71,29 @@ canceled or expired gives nothing.
 the first claim, names whom the page proposes. That is all it does: the Owner
 can invite another address, and the installer's own may be the one it names.
 
-Whoever hands the instance on becomes a member with nothing ticked, and their
-recovery keys end. What the store keeps for an instance where roles decide goes
-over in the same write: the primary account names the new Owner, and so does
+The Owner ticks who is their own team as they send the invitation. Whoever accepts
+says what becomes of the former Owner: the Manager, a member with at least one role,
+or gone. Where there is a Manager already they say the same of them, and one of the two is
+the Manager at most. Without these answers nothing is handed on. What each of them chose
+is in what their passkey signs. The team that was ticked is brought in by the
+former Owner from then on, if they are the Manager. Everybody else whom they
+brought in is the new Owner's and stays. So are the invitations that they sent, which
+end when they are gone.
+
+For that `POST /auth/ownership` takes `team` with `invite`, a list of people. `review`
+answers who the former Owner and the Manager are, the ticked `team`, whom the
+Manager `broughtIn`, the `roles` to choose from, and a `revision`. `accept`
+takes that `revision`, and `former` and `manager` with `is` (`manager`, `member`
+or `gone`), the `roles` of a member, and `keep` of a Manager who stops, as
+in [The Manager](#the-manager). It refuses with `handover_answer_missing`,
+`handover_manager_missing`, `manager_there`, and with `roles_look_again`
+when something of it has changed. `handover_own_team` refuses a list with somebody
+who is no member.
+
+The roles and permissions of the former Owner, the new one and a Manager who stops
+end, the money too, and the former Owner's recovery keys. What the store keeps for an
+instance where roles decide goes over in the same write: the primary account names the
+new Owner, and so does
 each client account that named the one before them or a second owner. An
 instance may have a second owner in its store. They are a member like everybody
 else, or a Manager, and the page says nothing of them.
@@ -377,8 +397,9 @@ days between the time that a letter was due and the time that it went out don't 
 have counted it says `ready`, and the Manager becomes the Owner with
 `{"action": "finish", "kind": "instance"}` and one more passkey, within two weeks
 (`readyUntil`). After that it is over, and whoever asks again begins at nothing. That is the change that
-a handover by hand makes ([One Owner](#one-owner)): the former Owner stays as a member
-with nothing ticked, their recovery key ends, and client accounts go along. The new Owner
+a handover by hand makes ([One Owner](#one-owner)): the former Owner is the
+Manager then, without the money, until the new Owner decides otherwise. Their recovery key
+ends, and client accounts go along. Whom they brought in stays, and is the new Owner's. The new Owner
 sees what the instance sells from then on. What people keep to themselves stays theirs.
 
 A sign-in of the Owner ends it, also on the last day, and so does either of the two with

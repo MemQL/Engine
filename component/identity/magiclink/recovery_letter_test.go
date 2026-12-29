@@ -69,6 +69,7 @@ The audit log says who it is. Ask them now whether it was them. If it was not, t
 		}
 		require.NoError(t, send(ctx, RecoveryLetter{To: "owner@example.test", About: "taken-over"}))
 		require.Equal(t, "Somebody else owns the instance now", got[5].subject)
+		require.Contains(t, got[5].text, "You are its Manager from now on, without the permissions for money")
 		for i, late := range []RecoveryLetter{{Own: true}, {Owns: "instance"}} {
 			late.To, late.OpensAt, late.Opened = "owner@example.test", opens, true
 			require.NoError(t, send(ctx, late))

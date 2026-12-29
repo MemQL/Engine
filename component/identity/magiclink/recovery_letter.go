@@ -99,7 +99,7 @@ If you cannot sign in, use your recovery key at %[1]s/recover. If you don't have
 	case "taken-over":
 		return "Somebody else owns the instance now", fmt.Sprintf(`The Manager of %[1]s asked to become its Owner in your place. You were written to each week, and nobody signed in as you. The instance is theirs now, and what belongs to it.
 
-You are still on the team, as a member with no further permissions, and sign in as before, at %[1]s/passkeys or where you always do. What you kept to yourself stays closed to everybody else. Your recovery key has ended.
+You are its Manager from now on, without the permissions for money, until the new Owner decides otherwise. Sign in as before, at %[1]s/passkeys or where you always do. What you kept to yourself stays closed to everybody else. Your recovery key has ended.
 
 If this is a mistake, ask the new Owner to hand the instance back to you, or talk to whoever installed it.
 `, at)

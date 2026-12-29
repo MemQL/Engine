@@ -116,7 +116,7 @@ func TestTheOneOwnerHandsEverythingOn(t *testing.T) {
 		sent, err := other.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "read"})
 		require.NoError(t, err)
 		require.Equal(t, []string{"instance", "recipient@example.test"}, []string{sent.Pending, sent.Recipient})
-		now, err := other.Ownership(ctx, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
+		now, err := other.Ownership(ctx, answersToo(t, e, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"}))
 		require.NoError(t, err)
 		require.True(t, now.Instance && now.Organization)
 		require.False(t, now.Choose || now.Managed)
@@ -134,7 +134,7 @@ func TestTheOneOwnerHandsEverythingOn(t *testing.T) {
 		former, err := e.PersonsTicks(ctx, "operator")
 		require.NoError(t, err)
 		require.Equal(t, auth.PlaceMember, former.Place)
-		require.Equal(t, auth.Standing{Place: auth.PlaceMember}, former.Standing)
+		require.Equal(t, auth.Standing{Place: auth.PlaceMember, Roles: []string{"Stays"}}, former.Standing)
 		require.Equal(t, "member", storedVersionOf(t, e, conceptIdentityUser, "operator")["place"])
 		for _, who := range []string{"operator", "staff", "second"} {
 			refusesOwnership(t, e, OwnershipRequest{Actor: who, Action: "home"})
@@ -273,7 +273,7 @@ func TestAnInvitationGivesWhatItSaid(t *testing.T) {
 			back := auth.SetPlacesDecide(!places)
 			refusesOwnership(t, e, accept)
 			back()
-			_, err = e.Ownership(context.Background(), accept)
+			_, err = e.Ownership(context.Background(), answersToo(t, e, accept))
 			require.NoError(t, err)
 		})
 	}
@@ -358,9 +358,10 @@ func TestTheInstanceIsTakenOverOnce(t *testing.T) {
 		_, err := e.Ownership(context.Background(), OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof"})
 		require.NoError(t, err)
 		answers := make(chan error, 2)
+		accept := answersToo(t, e, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
 		for _, on := range []*MemQLEngine{e, other} {
 			go func() {
-				_, err := on.Ownership(context.Background(), OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
+				_, err := on.Ownership(context.Background(), accept)
 				answers <- err
 			}()
 		}
@@ -385,7 +386,7 @@ func TestAHandoverThatFailsChangesNothing(t *testing.T) {
 		setTick(t, e, "operator", "first/see", true)
 		_, err := e.Ownership(ctx, OwnershipRequest{Actor: "operator", Action: "invite", Scope: "instance", Email: "recipient@example.test", Digest: "proof"})
 		require.NoError(t, err)
-		accept := OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"}
+		accept := answersToo(t, e, OwnershipRequest{Actor: "recipient", Action: "accept", Digest: "proof"})
 		database("CREATE FUNCTION fails() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''the store failed''; END'")
 		for _, at := range [][2]string{
 			{`"MemoryNodes"`, `NEW.concept = 'v1:identity:user' AND NEW.payload->>'role' = 'owner'`},

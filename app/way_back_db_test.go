@@ -35,6 +35,9 @@ func startManaged(t *testing.T, ctx context.Context) *managedNodes {
 	t.Helper()
 	m := &managedNodes{}
 	_, m.owner, m.handle = olderInstance(t, ctx)
+	opened := runNodeProgram(ctx, "owner-roles", "separate") // the page where an instance is handed on
+	require.Equal(t, 0, opened.code, opened.output)
+	ownerInvitations(t, true)
 	withoutClaimMailbox(t)
 	signInSender(t, "letterMailer")
 	for n := range m.signIn {
@@ -273,5 +276,5 @@ func TestTheManagerTakesAnInstanceWithoutItsOwner(t *testing.T) {
 	require.NoError(t, m.nodes[0].BunDB().QueryRowContext(ctx, `SELECT count(*) FROM (SELECT DISTINCT ON (id) payload FROM "MemoryNodes" WHERE concept = 'v1:identity:identity' ORDER BY id, "createdAt" DESC) n
 		WHERE payload->>'identityType' = 'recovery_key' AND payload->>'active' = 'true' AND payload->>'userId' LIKE '%the-manager'`).Scan(&keys))
 	require.Equal(t, 1, keys)
-	passkeySignIn(t, ctx, m.signIn[0], m.owner, m.handle, "former") // they are a member, and come in as one
+	passkeySignIn(t, ctx, m.signIn[0], m.owner, m.handle, "former") // they are the Manager, and come in as that
 }
