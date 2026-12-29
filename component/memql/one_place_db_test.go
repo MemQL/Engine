@@ -652,7 +652,8 @@ func TestALiveUpdateReadsNoPlaceForEachEvent(t *testing.T) {
 	}
 }
 
-// An invitation from before to another account, or to a group, is over.
+// An invitation from before to another account, or to a group, is over, and so is one that
+// says no role in the account it is for. One that does is good while its inviter may.
 func TestAnInvitationToAnotherAccountIsOver(t *testing.T) {
 	a := newLettersApp(t)
 	e := a.MemQLEngine
@@ -660,8 +661,9 @@ func TestAnInvitationToAnotherAccountIsOver(t *testing.T) {
 		over map[string]any
 		good bool
 	}{
-		"to-self":           {map[string]any{"accountId": "self", "accountRole": nil, "groupIds": []string{"acct-self"}}, true},
-		"to-nothing":        {map[string]any{"accountId": nil, "accountRole": nil, "groupIds": []string{}}, true},
+		"to-self":           {map[string]any{"accountId": "self", "accountRole": nil, "groupIds": []string{"acct-self"}}, false},
+		"to-nothing":        {map[string]any{"accountId": nil, "accountRole": nil, "groupIds": []string{}}, false},
+		"to-self-as-role":   {map[string]any{"accountId": "self", "groupIds": []string{"acct-self"}, "inviterId": userRef("primary-owner")}, true},
 		"to-client":         {map[string]any{"accountRole": nil}, false},
 		"to-clients-group":  {map[string]any{"accountId": nil, "accountRole": nil}, false},
 		"to-a-group":        {map[string]any{"accountId": "self", "accountRole": nil, "groupIds": []string{"acct-self", "team"}}, false},

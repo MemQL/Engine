@@ -93,7 +93,7 @@ func TestInvitationPageSaysWhatIsOffered(t *testing.T) {
 // overSays is what a person reads of a link that lets nobody in, whatever the reason is: when
 // they open it, and when they accept what it offered.
 const overSays = `<p class="ask">This link cannot be used.</p>
-<p>Whoever sent it to you can say more. If you have an account here already, sign in`
+<p>Ask whoever sent it to you for a new one. If you have an account here already, sign in`
 
 // ONE AND THE SAME ANSWER for every link that lets nobody in: byte for byte, so that it does
 // not say which it was. The page of a good link holds the same words, hidden, for when its

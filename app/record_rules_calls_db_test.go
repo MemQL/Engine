@@ -150,7 +150,7 @@ var notWithABadge = []aLine{
 			"accounts.accountlessPlace", "identity.cancelUserDeletion", "identity.configureSelfAccount", "identity.groupArchive",
 			"identity.groupArchiveForAccount", "identity.groupCreate", "identity.groupEnsureForAccount", "identity.groupEnsureOperatorMembership",
 			"identity.groupMemberAdd", "identity.groupMemberRemove", "identity.groupUpdate", "identity.revokeUserSession",
-			"identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck", "identity.setUserDisplayName", "identity.transferRowOwnership", "rbac.grantRevoke", "rbac.grantSet", "rbac.roleCreate",
+			"identity.personInvitationCallOff", "identity.personInvite", "identity.personInviteCheck", "identity.setUserDisplayName", "identity.transferRowOwnership", "rbac.grantRevoke", "rbac.grantSet", "rbac.personPermissionsSet", "rbac.roleCreate",
 			"rbac.roleDeactivate", "rbac.roleUpdate",
 		})},
 	{why: "it is about the session that somebody has signed in to", calls: []string{"accounts.accountSwitch", "accounts.myAccounts"}},

@@ -205,32 +205,70 @@ func TestNobodyElseInvitesAndNobodyIsInvitedAsMore(t *testing.T) {
 	assert.Equal(t, "pending", row.Status)
 }
 
-// An invitation from before that names more makes a member, or is over.
-func TestAnOlderInvitationMakesNobodyMore(t *testing.T) {
+// AN INVITATION FROM BEFORE THAT NAMES A TITLE IS OVER, and so is one that says nothing of the
+// place it is for: it lets nobody in, writes nothing, and says to ask for a new one. One of
+// somebody who may do no more than a member is good while whoever invited may, and makes a
+// member with nothing ticked. Where roles decide each is good as it was.
+func TestAnInvitationFromBeforeThatNamesATitleIsOver(t *testing.T) {
 	c := newPlacesTeam(t)
-	deps := c.opened(t, identity.Config{}).AcceptDeps
-	for i, role := range []string{"owner", "admin", "developer", "user", "viewer"} {
-		for _, by := range []string{"owner", "manager"} {
-			account := map[string]string{"user": "member"}[role]
-			if account == "" {
-				account = role
-			}
-			who, token := fmt.Sprintf("older-%d-%s", i, by), fmt.Sprintf("older-%d-%s-%s", i, by, c.stamp)
-			_, err := c.eng.Execute(auth.ContextWithInternalOrigin(c.system), fmt.Sprintf(
-				`mutation createUserInvitation(invitationId: %q, email: %q, tokenHash: %q, expiresAt: %q, inviterId: %q, inviterName: "I", role: %q, accountId: "self", accountRole: %q)`,
-				token, c.address(who), invitation.Hash(token), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), c.id(by), role, account))
-			require.NoError(t, err)
-			_, err = invitation.Accept(c.system, deps, token, "")
-			person, readErr := c.store.LookupUserByEmail(c.system, c.address(who))
-			require.NoError(t, readErr)
-			t.Logf("%s by the %s: %v", role, by, err)
-			if err != nil {
-				assert.Nil(t, person, "%s by the %s: refused, and somebody is there", role, by)
-				assert.Contains(t, "owner admin developer", role, "an invitation of a member is good")
-				continue
-			}
+	page := c.opened(t, identity.Config{})
+	type names struct{ role, place string }
+	n := 0
+	invited := func(by string, as names) (who, token string) {
+		t.Helper()
+		n++
+		who, token = fmt.Sprintf("older-%d", n), fmt.Sprintf("older-%d-%s", n, c.stamp)
+		place := ""
+		if as.place != "" {
+			place = fmt.Sprintf(`, accountRole: %q`, as.place)
+		}
+		_, err := c.eng.Execute(auth.ContextWithInternalOrigin(c.system), fmt.Sprintf(
+			`mutation createUserInvitation(invitationId: %q, email: %q, tokenHash: %q, expiresAt: %q, inviterId: %q, inviterName: "I", role: %q, accountId: "self"%s)`,
+			token, c.address(who), invitation.Hash(token), time.Now().Add(time.Hour).UTC().Format(time.RFC3339), c.id(by), as.role, place))
+		require.NoError(t, err)
+		return who, token
+	}
+	isOver := func(by string, as names) {
+		t.Helper()
+		who, token := invited(by, as)
+		said := fmt.Sprintf("%+v by the %s", as, by)
+		_, err := page.Read(c.system, token)
+		if as.place != "" {
+			_, err = invitation.Accept(c.system, page.AcceptDeps, token, "")
+			require.ErrorIs(t, err, identity.ErrInvitationLapsed, said)
+			require.ErrorContains(t, err, "ask for a new one", said)
+		}
+		_, err = page.Accept(c.system, token, "203.0.113.7")
+		require.Error(t, err, said)
+		person, err := c.store.LookupUserByEmail(c.system, c.address(who))
+		require.NoError(t, err)
+		assert.Nil(t, person, said)
+		row, err := c.store.LookupInvitationById(c.system, token)
+		require.NoError(t, err)
+		assert.Equal(t, "pending", row.Status, said)
+	}
+	for _, by := range []string{"owner", "manager"} {
+		for _, as := range []names{{"owner", "owner"}, {"admin", "admin"}, {"developer", "developer"}, {"support-lead", "member"}, {"admin", "member"},
+			{"viewer", "developer"}, {"viewer", ""}, {"user", ""}, {"admin", ""}} {
+			isOver(by, as)
+		}
+		for _, as := range []names{{"user", "member"}, {"viewer", "viewer"}, {"writer", "member"}, {"", "member"}} {
+			who, token := invited(by, as)
+			_, err := invitation.Accept(c.system, page.AcceptDeps, token, "")
+			require.NoError(t, err, "%+v by the %s", as, by)
 			c.isAMemberWithNothing(t, who)
 		}
+	}
+	isOver("former", names{"user", "member"}) // who may invite nobody any more
+
+	t.Cleanup(auth.SetPlacesDecide(false))
+	for _, as := range []names{{"viewer", ""}, {"developer", "developer"}} {
+		who, token := invited("owner", as)
+		_, err := invitation.Accept(c.system, page.AcceptDeps, token, "")
+		require.NoError(t, err, "%+v, where roles decide", as)
+		person, err := c.store.LookupUserByEmail(c.system, c.address(who))
+		require.NoError(t, err)
+		assert.Equal(t, as.role, person.Role)
 	}
 }
 

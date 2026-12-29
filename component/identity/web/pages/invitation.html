@@ -1,7 +1,7 @@
 {{define "sign-in"}}<p id="sign-in" hidden>{{if .SignIn}}Sign in with it at <a href="{{.SignIn}}">{{.SignInHost}}</a>.{{else}}Sign in with it from now on. Whoever invited you can say where.{{end}}</p>{{end}}
 
 {{define "over"}}<p class="ask">This link cannot be used.</p>
-<p>Whoever sent it to you can say more. If you have an account here already, sign in{{if .SignIn}} at <a href="{{.SignIn}}">{{.SignInHost}}</a>{{if .ByEmail}}, with a passkey or by email{{end}}{{end}}.</p>{{end}}
+<p>Ask whoever sent it to you for a new one. If you have an account here already, sign in{{if .SignIn}} at <a href="{{.SignIn}}">{{.SignInHost}}</a>{{if .ByEmail}}, with a passkey or by email{{end}}{{end}}.</p>{{end}}
 
 {{define "invitation"}}<!doctype html>
 <html lang="en">

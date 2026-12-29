@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
+	"github.com/MemQL/Engine/component/memql"
 )
 
 // A node says once, as it starts, whether places decide, and does not start with a value of
@@ -45,8 +47,6 @@ func TestANodeStartsWithAValueOfTheSettingThatIsOne(t *testing.T) {
 // who claims it is its Owner, the only one.
 func TestAnEmptyInstanceStartsWherePlacesDecide(t *testing.T) {
 	keepProcessState(t)
-	standings := auth.InstalledStandingSource()
-	t.Cleanup(func() { auth.SetStandingSource(standings) })
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	mail := hostedInstance(t, "first start where places decide")
@@ -93,4 +93,70 @@ func TestAnEmptyInstanceStartsWherePlacesDecide(t *testing.T) {
 func isAManager(t *testing.T, a *App, user string) {
 	t.Helper()
 	testMutation(t, a.engine, standingWriter(), "identity.updateUser", map[string]any{"userId": user, "payload": map[string]any{"place": "manager"}})
+}
+
+// PEOPLE FROM BEFORE GO BY THEIR PLACE once places decide: their rows have a title and no
+// place, and they sign in as they did. The Owner is the Owner, somebody made a manager is one,
+// and everybody else is a member with nothing ticked, whatever their title was. The calls about
+// places and permissions answer each as their place says, over the stream and over HTTP.
+func TestPeopleFromBeforeAreAnsweredByTheirPlace(t *testing.T) {
+	n := startRuleNode(t)
+	before := auth.SetPlacesDecide(false)
+	users := map[string]string{}
+	for _, title := range []string{"owner", "developer", "admin", "writer", "reader", "manager"} {
+		users[title] = n.person(t, strings.Replace(title, "manager", "viewer", 1))
+	}
+	before()
+	isAManager(t, n.app, users["manager"])
+	var team []*rulePerson
+	for title, user := range users {
+		team = append(team, n.connect(t, title, user))
+	}
+	owner := team[slices.IndexFunc(team, func(p *rulePerson) bool { return p.role == "owner" })]
+	inCharge := []string{"owner", "manager"}
+
+	for _, call := range []struct {
+		statement string
+		whom      []string // nil: everybody
+	}{
+		{"builtin teamPeople()", nil},
+		{"builtin myPermissions()", nil},
+		{"builtin permissionsOffered()", inCharge},
+		{fmt.Sprintf("builtin personPermissions(userId: %q)", users["reader"]), inCharge},
+		{fmt.Sprintf("builtin personPermissionsSet(userId: %q, permissions: [])", users["reader"]), inCharge},
+		{"query recentAuthActivity()", inCharge},
+	} {
+		for _, p := range team {
+			for _, answer := range p.everyRoute(t, call.statement) {
+				said := fmt.Sprintf("%s, as the %s over %s: %s%s", call.statement, p.who(), answer.route, answer.text, answer.refused)
+				if call.whom == nil || slices.Contains(call.whom, p.who()) {
+					require.Empty(t, answer.refused, said)
+					require.NotContains(t, answer.text, `"ok":false`, said)
+				} else {
+					require.NotEmpty(t, answer.refused, said)
+				}
+			}
+		}
+	}
+	for _, p := range team {
+		place := "member"
+		if slices.Contains(inCharge, p.who()) {
+			place = p.who()
+		}
+		mine := p.oneRow(t, "builtin myPermissions()")
+		require.Equal(t, place, mine["place"], p.who())
+		if place == "member" {
+			require.Empty(t, mine["permissions"], p.who())
+		}
+	}
+	told := owner.overTheStream(t, "builtin teamPeople()").text
+	for title, user := range users {
+		require.Contains(t, told, memql.BareShortId(user), "the %s is on the team", title)
+	}
+
+	// A badge makes nobody more than a member, the Owner's own too.
+	terminal := n.someone(t, "reader")
+	terminal.takesABadge(t, owner)
+	require.Equal(t, "member", terminal.oneRow(t, "builtin myPermissions()")["place"])
+	require.NotEmpty(t, terminal.overTheStream(t, "query recentAuthActivity()").refused)
 }

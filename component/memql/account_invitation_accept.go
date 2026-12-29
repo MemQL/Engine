@@ -20,8 +20,8 @@ package memql
 //     places the person. It cannot fail the accept (the person's account and
 //     the spent invitation already exist); the seam logs its error.
 //
-// An invitation that names no account role is answered nil by both, and its
-// groups are placed by the groups placer as they always were.
+// Where roles decide an invitation that names no account role is answered nil by
+// both, and its groups are placed by the groups placer.
 //
 // # The engine decides, from its own rows
 //
@@ -46,6 +46,10 @@ package memql
 // instance. It stays pending too, and is good again when they are.
 // The redemption rule (issuerMayPlace) is asked once more when the person is
 // placed, for a change between the two.
+//
+// Where places decide an invitation is for a member. One from before that names a title, or
+// that does not say which place it is for, has lapsed, whoever sent it: a new one is asked
+// for (invitesAMember).
 //
 // An invitation that placed somebody whom the account has taken out since is over too: the
 // link of one goes on until its person can sign in (component/identity/invitation, page.go).
@@ -177,7 +181,7 @@ func (r ownerInvitationRefused) Error() string { return r.refusal.Error() }
 
 // AccountInvitationAcceptable answers, before anything is written, whether an
 // invitation may still be accepted for the account role it names: nil for one
-// that names none, ErrAccountInvitationLapsed for one that can no longer be
+// that names none, where roles decide, ErrAccountInvitationLapsed for one that can no longer be
 // accepted (the file header, Acceptable), and any other error for a read that
 // failed, which refuses too: the invitee can try again, while an accept made
 // on a guess cannot be taken back.
@@ -195,7 +199,7 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 	}
 	inv := accountRowPayload(row)
 	role := auth.AccountRole(stringFromAny(inv["accountRole"]))
-	if auth.PlacesDecide() && !InvitesToTheOrganization(stringFromAny(inv["accountId"]), accessStrings(inv["groupIds"])) {
+	if auth.PlacesDecide() && (!InvitesToTheOrganization(stringFromAny(inv["accountId"]), accessStrings(inv["groupIds"])) || !invitesAMember(inv)) {
 		return ErrAccountInvitationLapsed
 	}
 	if role == "" {
@@ -229,6 +233,13 @@ func (e *MemQLEngine) AccountInvitationAcceptable(ctx context.Context, invitatio
 		return ErrAccountInvitationLapsed
 	}
 	return nil
+}
+
+// invitesAMember reports whether an invitation is for a member, where places decide: it says
+// so of the place, and names no title for the person besides.
+func invitesAMember(inv map[string]any) bool {
+	place := auth.AccountRole(stringFromAny(inv["accountRole"]))
+	return (place == auth.AccountMember || place == auth.AccountViewer) && auth.ArrivesAsAMember(stringFromAny(inv["inviteeRole"]))
 }
 
 // AcceptAccountInvitation places the person userID an accepted invitation
