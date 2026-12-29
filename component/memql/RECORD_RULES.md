@@ -173,7 +173,9 @@ somebody with a badge.
 Somebody can sign in and have no place there: they were taken out of the organization, or
 belong to other accounts alone. They read their own row and the accounts they are in, may ask
 for their account to be deleted, and are answered `no_place` for everything else
-(`memql.OwnThings`). A subscription tells them of their own rows alone. A client shows them a page that says so.
+(`memql.OwnThings`). A subscription tells them of their own rows alone. They make no
+badge and no token of an account, and end those that they have. A client shows them a page that
+says so.
 
 ## 4. What to extend when you add something
 

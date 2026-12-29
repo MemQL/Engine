@@ -162,6 +162,20 @@ func (s *streamSession) handleCreateAccountToken(envelope *memqlv1.MemqlClientMe
 	auditor := s.auditTrail()
 	store := &accounttoken.Store{Engine: s.service.engine, Logger: s.service.logger}
 
+	// Whoever has no place still ends the tokens that they have (handleRevokeAccountToken).
+	switch err := memqlengine.AskForAPlace(ctx); {
+	case errors.Is(err, memqlengine.ErrNoPlace):
+		eventId := auditAccountToken(ctx, auditor, caller, "account_token_create_blocked",
+			accountId, "", label, identity.AuditOutcomeBlocked, memqlengine.ErrNoPlace.Code)
+		return send(&memqlv1.CreateAccountTokenResult{
+			ErrorCode:    memqlengine.ErrNoPlace.Code,
+			ErrorMessage: memqlengine.ErrNoPlace.Sentence,
+			AuditEventId: eventId,
+		})
+	case err != nil:
+		return send(&memqlv1.CreateAccountTokenResult{ErrorCode: "lookup_failed", ErrorMessage: err.Error()})
+	}
+
 	owns, err := store.OwnsAccount(ctx, accountId)
 	if err != nil {
 		return send(&memqlv1.CreateAccountTokenResult{

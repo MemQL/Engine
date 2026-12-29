@@ -24,6 +24,9 @@ func TestWhomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 }
 
 func whomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
+	if auth.PlacesDecide() {
+		authtest.EverybodyIs(t, auth.PlaceMember) // what they may do their role says, on the call
+	}
 	p := newPlacedPeople(t)
 	ctx := context.Background()
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }

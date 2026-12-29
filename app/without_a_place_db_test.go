@@ -12,6 +12,7 @@ import (
 
 	"github.com/MemQL/Engine/component/auth"
 	concept "github.com/MemQL/Engine/component/database/memory-nodes"
+	memqlv1 "github.com/MemQL/Engine/component/grpc/gen"
 	"github.com/MemQL/Engine/component/memql"
 )
 
@@ -72,4 +73,46 @@ func TestWhoeverHasNoPlaceKeepsTheirOwnThings(t *testing.T) {
 	for _, statement := range []string{"query currentUser()", "builtin teamPeople()"} {
 		require.Empty(t, n.owner.overTheStream(t, statement).refused, statement)
 	}
+}
+
+// WHOEVER HAS NO PLACE MAKES NO BADGE AND NO TOKEN OF AN ACCOUNT, and ends those that they have.
+// A badge from before opens nothing at a terminal, and their session is theirs to end.
+func TestWhoeverHasNoPlaceMakesNoNewWayIn(t *testing.T) {
+	n := startRuleNode(t)
+	badge := func(p *rulePerson, number string) *memqlv1.CreateBadgeResult {
+		return p.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateBadge{CreateBadge: &memqlv1.CreateBadgeMsg{BadgeId: number, Label: "a card"}}}).GetCreateBadgeResult()
+	}
+	token := func(p *rulePerson, account string) *memqlv1.CreateAccountTokenResult {
+		return p.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateAccountToken{CreateAccountToken: &memqlv1.CreateAccountTokenMsg{AccountId: account, Label: "a script"}}}).GetCreateAccountTokenResult()
+	}
+	was := n.someone(t, "reader")
+	require.Empty(t, was.overTheStream(t, rendered("mutation", "identity.createAccount", map[string]any{"accountId": "a-customer", "name": "A customer"})).refused)
+	card, script := badge(was, "07:01"), token(was, "a-customer")
+	require.True(t, card.GetSuccess(), card.GetErrorCode())
+	require.True(t, script.GetSuccess(), script.GetErrorCode())
+	n.belongs(t, was.user, "self", "removed")
+
+	stored := n.versionsOf(t, "v1:identity:identity")
+	since := n.connect(t, "reader", was.user)
+	for how, p := range map[string]*rulePerson{"on a stream from before": was, "on a new one": since} {
+		require.Equal(t, "no_place", badge(p, "07:02").GetErrorCode(), how)
+		require.Equal(t, "no_place", token(p, "a-customer").GetErrorCode(), how)
+		require.Equal(t, "no_place", token(p, "of-nobody").GetErrorCode(), how)
+	}
+	require.Equal(t, stored, n.versionsOf(t, "v1:identity:identity"), "what was stored")
+
+	terminal := n.someone(t, "reader")
+	terminal.takesABadge(t, was)
+	for _, statement := range []string{"query currentUser()", "builtin myPermissions()", "builtin teamPeople()"} {
+		for _, answer := range terminal.everyRoute(t, statement) {
+			require.NotEmpty(t, answer.refused, "with their badge, %s over %s: %s", statement, answer.route, answer.text)
+		}
+	}
+
+	ended := was.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeBadge{RevokeBadge: &memqlv1.RevokeBadgeMsg{IdentityId: card.GetIdentityId()}}}).GetRevokeBadgeResult()
+	require.True(t, ended.GetSuccess(), ended.GetErrorCode())
+	gone := was.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeAccountToken{RevokeAccountToken: &memqlv1.RevokeAccountTokenMsg{IdentityId: script.GetIdentityId()}}}).GetRevokeAccountTokenResult()
+	require.True(t, gone.GetSuccess(), gone.GetErrorCode())
+	out := since.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeCurrentSession{RevokeCurrentSession: &memqlv1.RevokeCurrentSessionMsg{}}}).GetRevokeCurrentSessionResult()
+	require.True(t, out.GetSuccess(), "%v", out)
 }

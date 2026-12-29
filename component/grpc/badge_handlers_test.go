@@ -63,6 +63,9 @@ func TestABadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
 }
 
 func aBadgeReplySaysWhatTheNodeCouldNotDo(t *testing.T) {
+	if auth.PlacesDecide() {
+		authtest.EverybodyIs(t, auth.PlaceMember) // what they may do their role says, on the call
+	}
 	type reply interface {
 		GetSuccess() bool
 		GetErrorCode() string

@@ -43,6 +43,9 @@ type handedOver struct {
 
 func newHandedOver(t *testing.T) *handedOver {
 	t.Helper()
+	if auth.PlacesDecide() {
+		authtest.EverybodyIs(t, auth.PlaceMember) // what they may do their role says, on the call
+	}
 	h := &handedOver{doors: newDoors(t)}
 	h.placedPeople.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	h.place(t, "another-owner", "owner", false) // the instance has one owner
