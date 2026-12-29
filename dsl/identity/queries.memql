@@ -1548,18 +1548,21 @@ query accessRequest pendingAccessRequestsForEmail {
 // person reads their own rows and a query that states who may call it answers
 // for itself.
 //
-// WHY THE ROLL-UP IS THE CLUSTER OWNER'S AND NOT AN ADMINISTRATOR'S. When and
-// where from everybody signs in is the operator's to look at, as the audit log
-// is (v1:identity:auditEvent, `clusterOwner`). So the two reads split:
-// recentAuthActivity is the operator roll-up (cluster owner, every user's rows)
-// and authActivityForSelf is the per-user read (anyone, their own rows). An
-// administrator who is not the owner uses the second one, and sees exactly what
-// it says.
+// WHOSE THE ROLL-UP IS. When and where from everybody signs in is for whoever
+// runs the instance. So the two reads split: recentAuthActivity is the operator
+// roll-up (every user's rows) and authActivityForSelf is the per-user read
+// (anyone, their own rows). Where places decide the roll-up is the owner's and a
+// manager's, and a manager's is without the owner's rows and does not say from
+// which address somebody came (component/memql/running_the_instance.go). Where
+// roles decide it asks for the owner's rank, and an administrator who is not the
+// owner uses the second one.
 
-/// Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: cluster
-/// owner only (see the block above). Optional sessionId narrows to one device's story;
+/// Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: the owner's
+/// and, where places decide, a manager's, without the owner's rows and without sourceIP (see the
+/// block above). Optional sessionId narrows to one device's story;
 /// optional actorUserId narrows to one person's.
-@requiresRank("owner")
+@requiresRank("admin")
+@requiresCapability("update", "construct")
 query authActivity recentAuthActivity {
   args {
     sessionId    string

@@ -44,6 +44,7 @@ func toldWhoMade(ctx context.Context, concept string) bool {
 
 // asTold is a row as this reader is told it.
 func asTold(ctx context.Context, node memorynodes.MemoryNode) memorynodes.MemoryNode {
+	node = withoutAddress(ctx, node)
 	if node.CreatedBy != "" && !toldWhoMade(ctx, node.Concept) {
 		node.CreatedBy = ""
 	}

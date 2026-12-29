@@ -103,7 +103,8 @@ func (e *MemQLEngine) DiscoverySession(ctx context.Context) (DiscoverySession, e
 //
 // Where a kind lets the cluster's owner alone write, the role decides every write
 // of it, a change as well as a new row. So a mutation over it is told to the owner
-// and to nobody else, whatever it asks for itself. In a client's account the call may
+// and to nobody else, whatever it asks for itself, unless that is a right to run the instance
+// which lends the kind (running_the_instance.go). In a client's account the call may
 // still refuse the owner (DISCOVERY.md).
 //
 // Where places decide, what writes is told to whoever a call of it is let in for
@@ -128,7 +129,7 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 	if !ok || !fn.Enabled || fn.ServerOnly || e.refuseBelowRequiredRank(ctx, fn, name) != nil || e.refuseBelowRequiredCapability(ctx, fn, name) != nil {
 		return nil, false
 	}
-	gate := fn.RequiresCapability
+	_, gate := fn.asks()
 	if fn.IsBuiltin() && !gate.complete() {
 		return nil, false
 	}
@@ -152,7 +153,11 @@ func (e *MemQLEngine) DiscoverableFunction(ctx context.Context, name string) (*F
 		return nil, false
 	}
 	if fn.MutationTemplate != nil && refuseClusterOwnerTierCreate(ctx, fn.MutationTemplate.Concept) != nil {
-		return nil, false
+		// Its right may lend the write (running_the_instance.go).
+		kind, err := e.Concepts().Get(fn.MutationTemplate.Concept)
+		if err != nil || !goesByPlace(ctx) || !changesTheInstance(gate) || !isOfTheInstance(kind) {
+			return nil, false
+		}
 	}
 	return fn, true
 }

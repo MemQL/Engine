@@ -517,7 +517,6 @@ func TestTheFloorAdminIsOwnerAndManager(t *testing.T) {
 	})
 	t.Logf("%d with admin, %d with owner", len(floors["admin"]), len(floors["owner"]))
 	assert.NotEmpty(t, floors["admin"])
-	assert.NotEmpty(t, floors["owner"])
 	passes := func(ctx context.Context, fn *Function) bool {
 		return a.refuseBelowRequiredRank(ctx, fn, fn.Name) == nil
 	}

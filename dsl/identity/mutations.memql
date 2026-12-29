@@ -1413,9 +1413,10 @@ mutation clusterSettings createClusterSettings {
 /// Flip the cluster-wide GLOBAL KILL SWITCH for authored automations. Partial-update of the
 /// singleton cluster-settings row (id='cluster'): sets authoredAutomationsEnabled true (resume) or
 /// false (halt). false halts EVERY authored automation across the whole cluster -- the governance
-/// hard stop, which is why the cluster owner alone turns it. The authored-automation scheduler
+/// hard stop, which the cluster owner turns, and a manager where places decide. Where roles decide it
+/// asks for the owner's rank (component/memql/running_the_instance.go). The authored-automation scheduler
 /// reads the flag through clusterSettingsCurrent on its global gate.
-@requiresRank("owner")
+@requiresCapability("update", "construct")
 mutation clusterSettings setAuthoredAutomationsEnabled {
   args {
     enabled  bool!

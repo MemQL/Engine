@@ -10,6 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
+
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 type pauseCacheReadKey struct{}
@@ -52,6 +55,7 @@ func (h *pauseCacheRead) AfterQuery(ctx context.Context, e *bun.QueryEvent) {
 // default: on a concept whose reads the result cache never holds, a late fill
 // could not hide the write and the final read would pass for nothing.
 func TestResultCacheInflightStorageReadCannotRestorePreWriteRows(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	// Private pool: the hook must never pause another test's queries.
 	eng, db, _ := readMergeTestEngine(t)
 	owner := clusterOwnerCtx("late-cache-owner-" + uniqueSuffix("u"))

@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/secret"
 )
 
@@ -24,6 +26,7 @@ import (
 // executor would accept a broken string and prove nothing.
 
 func TestResolvedNamesMatchTheirExactRowOrNothing(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	eng, _, _ := sharedReadMergeEngine(t)
 	if eng == nil {
 		return // skipped: no database

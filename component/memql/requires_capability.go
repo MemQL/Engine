@@ -94,7 +94,8 @@ func (e *MemQLEngine) refuseBelowRequiredCapability(ctx context.Context, fn *Fun
 	if fn == nil {
 		return nil
 	}
-	return e.refuseWithoutRight(ctx, fn.RequiresCapability, name, builtinKey(fn))
+	_, right := fn.asks()
+	return e.refuseWithoutRight(ctx, right, name, builtinKey(fn))
 }
 
 // refuseWithoutRight is the rule of both gates. name is how the call names the construct, and

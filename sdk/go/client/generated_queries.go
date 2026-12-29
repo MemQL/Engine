@@ -1377,7 +1377,7 @@ func RecentAuditEventsBuild(args RecentAuditEventsArgs) string {
 	return b.String()
 }
 
-// RecentAuthActivity -- Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: cluster owner only (see the block above). Optional sessionId narrows to one device's story; optional actorUserId narrows to one person's.
+// RecentAuthActivity -- Every user's recent authentication mechanics, newest first. THE OPERATOR ROLL-UP: the owner's and, where places decide, a manager's, without the owner's rows and without sourceIP (see the block above). Optional sessionId narrows to one device's story; optional actorUserId narrows to one person's.
 //
 // Bound concept: v1:identity:authActivity (machine-readable: BoundConcepts["recentAuthActivity"] in generated_concepts.go).
 type RecentAuthActivityArgs struct {

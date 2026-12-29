@@ -26,6 +26,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 )
 
 // freshReadConcept is the concept id the cached variable read depends on.
@@ -56,6 +59,7 @@ func waitForCachedRead(t *testing.T, eng *MemQLEngine, concept string, read func
 }
 
 func TestFreshReadSeesAnotherReplicasWriteThisNodesCacheHasNotHeardAbout(t *testing.T) {
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	here, _, _ := readMergeTestEngine(t)
 	there, _, _ := sharedReadMergeEngine(t)
 

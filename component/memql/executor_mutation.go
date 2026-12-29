@@ -895,8 +895,10 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 		// their role holds the verb, and the guard resolves that from the
 		// same function the read path uses.
 		ctx = contextWithAccountScopeMemo(ctx, e)
-		if err := guardRowAuthzWrite(ctx, conceptMeta.Name, id, priorPayload, existed, requirePrior); err != nil {
-			return nil, meta, err
+		if !existed || !lentForTheInstance(ctx, conceptMeta, mutation) {
+			if err := guardRowAuthzWrite(ctx, conceptMeta.Name, id, priorPayload, existed, requirePrior); err != nil {
+				return nil, meta, err
+			}
 		}
 		if existed {
 			// A ROW WITH NO ACCOUNT THE ASSIGNMENT JOB HAS JUDGED is changed only
@@ -976,7 +978,7 @@ func (e *MemQLEngine) executeWrite(ctx context.Context, mutation MutationNode, r
 	// Here rather than beside the write guard above because a create may
 	// carry no id at all, and that path never enters the prior-row block; at
 	// this point priorExisted is final for both.
-	if !meta.priorExisted {
+	if !meta.priorExisted && !lentForTheInstance(ctx, conceptMeta, mutation) {
 		if err := refuseClusterOwnerTierCreate(ctx, conceptMeta.Name); err != nil {
 			return nil, meta, err
 		}

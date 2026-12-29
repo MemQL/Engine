@@ -214,3 +214,32 @@ func TestVariableRowsOverTheStreamAreWrittenByTheClusterOwner(t *testing.T) {
 		})
 	}
 }
+
+// Where places decide the Owner and a Manager set a variable with the mutation, whose right
+// lends them the write, and a member does not. The raw text stays the Owner's.
+func TestAManagersStreamSetsAVariable(t *testing.T) {
+	h := newWireConfigHarness(t)
+	const variable = "v1:platform:globalVariable"
+	for place, role := range map[auth.Place]auth.Role{auth.PlaceOwner: auth.RoleOwner, auth.PlaceManager: auth.RoleManager, auth.PlaceMember: auth.RoleMember} {
+		t.Run(string(place), func(t *testing.T) {
+			authtest.EverybodyIs(t, place)
+			s, cs := h.session("v1:identity:user:variable-wire-"+string(place), role)
+			named, raw := "named-"+string(place)+"-"+h.suffix, "raw-"+string(place)+"-"+h.suffix
+			driveGateQuery(t, s, "named", fmt.Sprintf(`mutation setGlobalVariable(id: %q, name: "SHOWN", value: "x")`, named))
+			nodes, _, refusal := h.outcome(cs, "named")
+			if place == auth.PlaceMember {
+				require.Contains(t, refusal, "requires the update on construct capability")
+			} else {
+				require.Empty(t, refusal)
+				require.Equal(t, 1, nodes)
+			}
+			driveGateQuery(t, s, "raw", fmt.Sprintf(`insert(%q, id=%q, payload={"name":"SHOWN","value":"x"})`, variable, raw))
+			_, _, refusal = h.outcome(cs, "raw")
+			require.Equal(t, place == auth.PlaceOwner, refusal == "", refusal)
+			for id, may := range map[string]bool{named: place != auth.PlaceMember, raw: place == auth.PlaceOwner} {
+				versions, _ := h.stored(variable, id)
+				require.Equal(t, may, versions > 0, id)
+			}
+		})
+	}
+}

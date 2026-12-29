@@ -55,13 +55,17 @@ mutation globalSecret setGlobalSecret {
 // the operator credential's stream is one -- or server code that has
 // authorized its caller and stamps internal origin for the write. A settings
 // save for anyone else goes through a capability that derives the row's name
-// itself. @requiresRank says the same of the call, so that nobody is offered a
-// mutation the concept then refuses them. It carries no @serverOnly because
-// the operator CLI calls it by name over the wire.
+// itself. It carries no @serverOnly because the operator CLI calls it by name
+// over the wire.
+//
+// Where places decide, the right to change how the instance is built lends its
+// holder this write, so a manager makes it as well with this mutation. Where
+// roles decide, the mutation asks for the owner's rank
+// (component/memql/running_the_instance.go).
 
 /// Persist an instance-wide (global) plaintext variable row in v1:platform:globalVariable.
-/// Cluster owner, or server code stamped for the write.
-@requiresRank("owner")
+/// The owner and, where places decide, a manager, or server code stamped for the write.
+@requiresCapability("update", "construct")
 mutation globalVariable setGlobalVariable {
   args {
     id           string!
@@ -124,11 +128,12 @@ mutation partitionSecret setPartitionSecret {
 //
 // Who may write a row is the concept's to say, exactly as for setGlobalVariable
 // above: a cluster owner (an automation of the registered tree writes as the
-// deployment), or server code stamped for the write.
+// deployment), a manager with this mutation where places decide, or server code
+// stamped for the write.
 
 /// Persist a partition-scoped plaintext variable row in v1:platform:partitionVariable.
-/// Cluster owner, or server code stamped for the write.
-@requiresRank("owner")
+/// The owner and, where places decide, a manager, or server code stamped for the write.
+@requiresCapability("update", "construct")
 mutation partitionVariable setPartitionVariable {
   args {
     id           string!

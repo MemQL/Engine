@@ -128,9 +128,10 @@ concept auditEvent {
 /// WRITTEN BY THE SERVER ALONE. `actorUserId` says whose sign-ins a row tells of, which is why that
 /// person reads it. It does not make the record theirs to write.
 ///
-/// READ BY THAT PERSON, and of everybody by the cluster owner with recentAuthActivity. A row carries
-/// retiredTokenHash, which the refresh path looks a replay up by and no shape shows, so the owner's
-/// look at other people's rows is a query and not the row itself.
+/// READ BY THAT PERSON, and of everybody by the cluster owner with recentAuthActivity, and by a
+/// manager where places decide: without the owner's rows, and without sourceIP. A row carries
+/// retiredTokenHash, which the refresh path looks a replay up by and no shape shows, so a look at
+/// other people's rows is a query and not the row itself.
 @displayCard(primary="action", secondary="clientLabel", tertiary="actorEmail", status="outcome")
 @serverWritten
 @rowAuthz(owner="actorUserId", gatedQueries)
@@ -452,7 +453,7 @@ concept authSession {
 /// WRITTEN BY THE SERVER. The row says who may register, with which role, which clients a sign-in is
 /// sent to and which addresses count as the deployment's own. The identity service checks who
 /// changes one of these and to what. The one setting a client writes itself is the switch for
-/// authored automations, and the cluster owner alone may turn it.
+/// authored automations, which the cluster owner may turn, and a manager where places decide.
 ///
 /// READ THROUGH clusterSettingsCurrent, by the server and by whoever may change a setting. The row
 /// also keeps what the first-run wizard was told about the owner, down to a phone number and a birth

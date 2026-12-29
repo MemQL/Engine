@@ -54,7 +54,7 @@ func (e *MemQLEngine) refuseBelowRequiredRank(ctx context.Context, fn *Function,
 	if fn == nil {
 		return nil
 	}
-	required := strings.TrimSpace(fn.RequiresRank)
+	required, _ := fn.asks()
 	if required == "" {
 		return nil
 	}

@@ -901,6 +901,10 @@ func (e *MemQLEngine) executeWith(ctx context.Context, query string, fns *Functi
 	ctx = contextWithRowAuthzBinding(ctx, plan.BoundConcept)
 	if plan.RowAuthzGated {
 		ctx = contextWithGatedRead(ctx, plan.BoundConcept)
+		var err error
+		if plan.Root, err = e.withoutTheOwnersSignIns(ctx, plan.BoundConcept, plan.Root); err != nil {
+			return nil, err
+		}
 	}
 
 	// One rank resolution for this whole read.

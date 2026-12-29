@@ -661,10 +661,19 @@ func (r *recordRules) writes(p *rulePerson, c *concept.Concept, row *madeRow) bo
 	return false
 }
 
+// runsTheInstance are the constructs that are the owner's where roles decide, whatever right
+// their definitions ask for: that one says who else may where places do.
+var runsTheInstance = []string{
+	"identity.recentAuthActivity", "identity.setAuthoredAutomationsEnabled", "platform.setGlobalVariable", "platform.setPartitionVariable",
+}
+
 // mayCall says whether a construct answers this person at all.
 func (r *recordRules) mayCall(p *rulePerson, fn *memqlengine.Function) bool {
 	if fn.ServerOnly {
 		return false
+	}
+	if slices.Contains(runsTheInstance, callName(fn)) {
+		return r.rank(p, "owner")
 	}
 	if fn.RequiresRank != "" && !r.rank(p, fn.RequiresRank) {
 		return false

@@ -641,7 +641,7 @@ func ScheduleMyAccountDeletionBuild(args ScheduleMyAccountDeletionArgs) string {
 	return "mutation scheduleMyAccountDeletion()"
 }
 
-// SetAuthoredAutomationsEnabled -- Flip the cluster-wide GLOBAL KILL SWITCH for authored automations. Partial-update of the singleton cluster-settings row (id='cluster'): sets authoredAutomationsEnabled true (resume) or false (halt). false halts EVERY authored automation across the whole cluster -- the governance hard stop, which is why the cluster owner alone turns it. The authored-automation scheduler reads the flag through clusterSettingsCurrent on its global gate.
+// SetAuthoredAutomationsEnabled -- Flip the cluster-wide GLOBAL KILL SWITCH for authored automations. Partial-update of the singleton cluster-settings row (id='cluster'): sets authoredAutomationsEnabled true (resume) or false (halt). false halts EVERY authored automation across the whole cluster -- the governance hard stop, which the cluster owner turns, and a manager where places decide. Where roles decide it asks for the owner's rank (component/memql/running_the_instance.go). The authored-automation scheduler reads the flag through clusterSettingsCurrent on its global gate.
 //
 // Bound concept: v1:identity:clusterSettings (machine-readable: BoundConcepts["setAuthoredAutomationsEnabled"] in generated_concepts.go).
 type SetAuthoredAutomationsEnabledArgs struct {
@@ -736,7 +736,7 @@ func SetGlobalSecretBuild(args SetGlobalSecretArgs) string {
 	return b.String()
 }
 
-// SetGlobalVariable -- Persist an instance-wide (global) plaintext variable row in v1:platform:globalVariable. Cluster owner, or server code stamped for the write.
+// SetGlobalVariable -- Persist an instance-wide (global) plaintext variable row in v1:platform:globalVariable. The owner and, where places decide, a manager, or server code stamped for the write.
 //
 // Bound concept: v1:platform:globalVariable (machine-readable: BoundConcepts["setGlobalVariable"] in generated_concepts.go).
 type SetGlobalVariableArgs struct {
@@ -883,7 +883,7 @@ func SetPartitionSecretBuild(args SetPartitionSecretArgs) string {
 	return b.String()
 }
 
-// SetPartitionVariable -- Persist a partition-scoped plaintext variable row in v1:platform:partitionVariable. Cluster owner, or server code stamped for the write.
+// SetPartitionVariable -- Persist a partition-scoped plaintext variable row in v1:platform:partitionVariable. The owner and, where places decide, a manager, or server code stamped for the write.
 //
 // Bound concept: v1:platform:partitionVariable (machine-readable: BoundConcepts["setPartitionVariable"] in generated_concepts.go).
 type SetPartitionVariableArgs struct {

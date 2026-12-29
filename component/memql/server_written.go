@@ -30,7 +30,9 @@ import (
 // reader finds the whole list of writers above the concept:
 //
 //   - `clusterOwner`: the cluster owner, with a mutation or with none. The
-//     deployment's configuration variables are written that way.
+//     deployment's configuration variables are written that way. Where places
+//     decide, a construct that asks for a right to run the instance lends its
+//     caller the same (running_the_instance.go).
 //   - `through="a, b"`: the mutations of the concept's own domain a client may
 //     write the rows with. The mutation is recognised by its registry key, so
 //     one of the same name in another domain is not it, and neither is a bare
@@ -56,7 +58,7 @@ func refuseServerWrittenKind(ctx context.Context, c *memorynodes.Concept, mutati
 		return nil
 	}
 	if c.ClusterOwnerWritten {
-		if _, escaped := rowAuthzWriteEscape(ctx); escaped {
+		if _, escaped := rowAuthzWriteEscape(ctx); escaped || lentForTheInstance(ctx, c, mutation) {
 			return nil
 		}
 	}
@@ -270,7 +272,8 @@ func notAWriterOf(c *memorynodes.Concept, name string, fns *FunctionRegistry) st
 // unstatedWriterProblems checks the other side: every mutation over a
 // server-written concept that the concept does not name says that it is the
 // server's own. Where the declaration admits the cluster owner, one may ask for
-// the owner's rank instead.
+// the owner's rank instead, or for a right to run the instance where that lends
+// the kind.
 func unstatedWriterProblems(all []*memorynodes.Concept, fns *FunctionRegistry) []constructProblem {
 	written := map[string]*memorynodes.Concept{}
 	for _, c := range all {
@@ -287,7 +290,8 @@ func unstatedWriterProblems(all []*memorynodes.Concept, fns *FunctionRegistry) [
 			return true
 		}
 		c := written[fn.MutationTemplate.Concept]
-		if c == nil || writtenThrough(c, key) || c.ClusterOwnerWritten && strings.TrimSpace(fn.RequiresRank) == string(auth.RoleOwner) {
+		if c == nil || writtenThrough(c, key) ||
+			c.ClusterOwnerWritten && (strings.TrimSpace(fn.RequiresRank) == string(auth.RoleOwner) || isOfTheInstance(c) && changesTheInstance(fn.RequiresCapability)) {
 			return true
 		}
 		todo := "mark it @serverOnly"

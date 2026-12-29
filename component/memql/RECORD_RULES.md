@@ -98,6 +98,12 @@ builtin takes the first alone, a logic the first two. The lowest role counts as 
 nothing. A right that everybody holds, like `read` on `data`, counts, and shows the rows
 to everybody.
 
+Where places decide, a mutation, a logic or a builtin that asks for a right to change
+`construct` or `deployment` lends its caller the write of the engine's own kinds of the
+domains `platform` and `cluster` (but for `@serverWritten` ones that the owner does not
+write either), and of nothing else. That is how a manager looks after how the instance
+runs. A rank lends nothing.
+
 - A **query** about other people says one of them, and its kind says `gatedQueries`.
   Then it shows the rows it picks, unless its caller puts a `sort` or a `refine` around
   it. Any other shows its caller what the kind shows them, and its filter says whose

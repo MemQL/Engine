@@ -36,6 +36,7 @@ var memoMutations = func() map[string]string {
 	add("@requiresRank(\"owner\")\n", "memo", "addMemoAsOwner", "insert", text, "text", "id: args.memoId")
 	add("@requiresRank(\"viewer\")\n", "memo", "addMemoAsAnybody", "insert", text, "text", "id: args.memoId")
 	add("@requiresCapability(\"create\", \"principal\")\n", "memo", "addMemoAsManager", "insert", text, "text", "id: args.memoId")
+	add("@requiresCapability(\"update\", \"construct\")\n", "memo", "addMemoToRunTheInstance", "insert", text, "text", "id: args.memoId")
 	add("@serverOnly\n", "memo", "addMemoInternally", "insert", text, "text", "id: args.memoId")
 	add("@actor\n", "memo", "setMyMemo", "update", "text string!", "text", "id: actor.userId")
 	add("", "memo", "rewordMemo", "update", text, "text", "id: args.memoId")
@@ -181,6 +182,7 @@ func TestServerWrittenMutationsThatAreNotNamedAreTheServersAndSaySo(t *testing.T
 		{"the server's own", keptMemo + `@serverWritten`, "addMemoInternally", "", ""},
 		{"the cluster owner's", keptMemo + `@serverWritten(clusterOwner)`, "addMemoAsOwner", "", ""},
 		{"an administrator's beside the cluster owner", keptMemo + `@serverWritten(clusterOwner)`, "addMemoAsAdmin", "", `or give it @requiresRank("owner")`},
+		{"a right to run the instance, which lends no kind of an app's", keptMemo + `@serverWritten(clusterOwner)`, "addMemoToRunTheInstance", "", `or give it @requiresRank("owner")`},
 		{"one of another domain", keptMemo + `@serverWritten`, "", "addMemo", "the concept names mutations of its own domain alone"},
 		{"the server's own in another domain", keptMemo + `@serverWritten`, "", "addMemoInternally", ""},
 		{"a concept its people write", ownedMemo, "addMyMemo", "", ""},

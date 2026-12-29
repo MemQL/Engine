@@ -500,11 +500,12 @@ func (v *functionValidator) expandFunctionCall(call *FunctionCallExpression) (Ex
 	}
 	// Record the construct's actor-rank floor for the executing caller to
 	// clear. Recorded rather than checked -- see requiredRanks.
-	if v.requiredRanks != nil && strings.TrimSpace(fn.RequiresRank) != "" {
-		v.requiredRanks[key] = strings.TrimSpace(fn.RequiresRank)
+	rank, right := fn.asks()
+	if v.requiredRanks != nil && rank != "" {
+		v.requiredRanks[key] = rank
 	}
-	if v.requiredCapabilities != nil && fn.RequiresCapability.declared() {
-		v.requiredCapabilities[key] = fn.RequiresCapability
+	if v.requiredCapabilities != nil && right.declared() {
+		v.requiredCapabilities[key] = right
 		if builtin := builtinKey(fn); builtin != "" {
 			v.requiredBuiltins[key] = builtin
 		}

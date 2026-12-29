@@ -308,6 +308,7 @@ type admittedActionKey struct{}
 
 type admittedAction struct {
 	person, app string
+	instance    bool         // it is about how the instance is built and deployed (ForTheInstance)
 	over        *atomic.Bool // the action has ended (EndAdmittedAction)
 }
 
@@ -322,6 +323,8 @@ func ContextWithAdmittedAction(ctx context.Context, userID, verb, resource strin
 	var mark admittedAction
 	if app, _, ok := PermissionThatOpens(verb, resource); ok && verb != VerbRead {
 		mark = admittedAction{person: bareUserId(userID), app: app, over: new(atomic.Bool)}
+	} else if (resource == ResourceConstruct || resource == ResourceDeployment) && verb != VerbRead {
+		mark = admittedAction{person: bareUserId(userID), instance: true, over: new(atomic.Bool)}
 	}
 	return context.WithValue(ctx, admittedActionKey{}, mark)
 }
@@ -343,11 +346,24 @@ func withoutAdmittedAction(ctx context.Context) context.Context {
 // AdmittedAction is the app of the action that the person is in, by either spelling of
 // their id.
 func AdmittedAction(ctx context.Context, userID string) (app string, ok bool) {
+	mark := markOf(ctx, userID)
+	return mark.app, mark.app != ""
+}
+
+// ForTheInstance reports whether the person is in an action that asked for a right to how the
+// instance is built or deployed. It is in no app, and lends no right to write data: what it
+// lends is component/memql's to say, kind by kind (lentForTheInstance).
+func ForTheInstance(ctx context.Context, userID string) bool {
+	return markOf(ctx, userID).instance
+}
+
+// markOf is the action that the person is in, and the zero value outside of one.
+func markOf(ctx context.Context, userID string) admittedAction {
 	mark, _ := ctx.Value(admittedActionKey{}).(admittedAction)
 	if mark.person == "" || mark.person != bareUserId(userID) || mark.over.Load() {
-		return "", false
+		return admittedAction{}
 	}
-	return mark.app, true
+	return mark
 }
 
 // begunWithBadgeKey says on work that goes on with another actor than the call behind it

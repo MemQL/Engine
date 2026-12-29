@@ -46,7 +46,7 @@ var Reads = map[string]Read{
 	"identity.pendingAccessRequests":    {`@requiresRank("admin")`, everyRow, "identity.accessRequestFull"},
 	"identity.pendingEnrolmentLinks":    {admitsPeople, everyRow, "identity.enrolmentLinkSummary"},
 	"identity.pendingUserInvitations":   {admitsPeople, everyRow, "identity.invitationAdminSummary"},
-	"identity.recentAuthActivity":       {`@requiresRank("owner")`, everyRow, "identity.authActivityFull"},
+	"identity.recentAuthActivity":       {`@requiresCapability("update", "construct") @requiresRank("admin")`, everyRow, "identity.authActivityFull"},
 	"identity.registeredOAuthClients":   {makesPeople, everyRow, "identity.oauthClientFull"},
 	"identity.searchUsers":              {readsPeople, everyRow, "identity.userFull"},
 	"identity.sessionsForSubjectAdmin":  {managesPeople, asked{"subject": "subject"}, "identity.authSessionAdminSummary"},
