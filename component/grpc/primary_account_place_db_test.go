@@ -177,6 +177,23 @@ func (p *placedPeople) place(t *testing.T, id, role string, active bool) {
 	})
 }
 
+// oneManager leaves the instance a-admin alone as its Manager, as one that is handed on has it.
+// The others are members, and there is a role for whoever becomes one.
+func (p *placedPeople) oneManager(t *testing.T) {
+	t.Helper()
+	if !auth.PlacesDecide() {
+		return
+	}
+	p.write(t, "v1:rbac:permissionSet", "stays", map[string]any{"name": "Stays", "permissions": []string{}, "active": true})
+	for _, role := range p.roles {
+		for _, id := range []string{"a-" + role, "another-" + role} {
+			if placeOf(role) == auth.RoleManager && id != "a-admin" {
+				p.write(t, "v1:identity:user", id, map[string]any{"displayName": id, "primaryEmail": id + "@example.test", "role": role, "active": true, "place": "member"})
+			}
+		}
+	}
+}
+
 func TestWhatAnAccountDoesWithAPlaceThePeoplePageDoes(t *testing.T) {
 	authtest.RolesDecide(t)
 	p := newPlacedPeople(t)

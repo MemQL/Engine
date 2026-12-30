@@ -442,3 +442,29 @@ func TestAPasskeyOfSomebodyWhoIsNotActiveSaysWhy(t *testing.T) {
 		}
 	}
 }
+
+// While it cannot be read whether somebody was removed, whoever has their ended passkey is told
+// to try again. One read says so.
+func TestAnEndedPasskeySaysToTryAgainWhileItsPersonCannotBeRead(t *testing.T) {
+	defer auth.SetPlacesDecide(true)()
+	a := newHTTPSoftwareAuthenticator(t)
+	s, engine := newPasskeyLoginServer(t, loginPasskeyRow(a, passkeyTestUserId, 0, false))
+	audit := &recordingAudit{}
+	s.Audit = audit
+	engine.standingFailure, a.signCount = errors.New("statement timeout"), 1
+	refused := runPasskeyLogin(t, s, a, passkeyTestUserId, pkceBeginRequest())
+	require.Equal(t, http.StatusServiceUnavailable, refused.Code, refused.Body.String())
+	require.Equal(t, "lookup_failed", decodeLoginFinish(t, refused).ErrorCode)
+	require.NotEmpty(t, refused.Header().Get("Retry-After"))
+	require.Empty(t, engine.mutations)
+	reads := 0
+	for _, query := range engine.queries {
+		if strings.Contains(query, "userByIdIncludingInactive") {
+			reads++
+		}
+	}
+	require.Equal(t, 1, reads)
+	events := audit.snapshot()
+	last := events[len(events)-1]
+	require.Equal(t, []any{"passkey_login_denied", identity.AuditOutcomeFailure, "person_lookup_failed"}, []any{last.Action, last.Outcome, last.FailureReason})
+}

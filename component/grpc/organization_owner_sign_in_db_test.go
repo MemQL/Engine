@@ -85,9 +85,19 @@ func (p *placedPeople) invite(t *testing.T, role, from, to string) {
 	require.NoError(t, err, to)
 }
 
-// accept has them take it over.
+// accept has them take it over. Where places decide the former Owner is a member from then on, and
+// a Manager stays it (oneManager).
 func (p *placedPeople) accept(to string) error {
-	_, err := p.engine.Ownership(context.Background(), memqlengine.OwnershipRequest{Actor: to, Action: "accept", Digest: "for-" + to})
+	ctx, request := context.Background(), memqlengine.OwnershipRequest{Actor: to, Action: "accept", Digest: "for-" + to}
+	if auth.PlacesDecide() {
+		is, err := p.engine.CheckHandOver(ctx, request.Digest, nil)
+		if err != nil && !memqlengine.OwnershipRefused(err) {
+			return err
+		}
+		request.Answer = &memqlengine.HandOverAnswer{Revision: is.Revision,
+			Former: memqlengine.AfterHandOver{Is: memqlengine.BecomesMember, Roles: []string{"stays"}}, Manager: memqlengine.AfterHandOver{Is: memqlengine.BecomesManager}}
+	}
+	_, err := p.engine.Ownership(ctx, request)
 	return err
 }
 

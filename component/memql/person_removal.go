@@ -123,6 +123,11 @@ func (e *MemQLEngine) checkRemoval(ctx context.Context, judge func(*wholeTeam) (
 	if is.Settings, err = settingsHolding(ctx, db, addresses); err != nil {
 		return Removal{}, unread(err)
 	}
+	ofApps, err := settingsOfApps(ctx, e.database(), addresses)
+	if err != nil {
+		return Removal{}, unread(err)
+	}
+	is.Settings = append(is.Settings, ofApps...)
 	invitations, err := authorityRows(ctx, db, conceptIdentityInvitation)
 	if err != nil {
 		return Removal{}, unread(err)

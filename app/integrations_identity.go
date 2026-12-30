@@ -21,6 +21,7 @@ import (
 	"github.com/MemQL/Engine/component/identity/recoverykey"
 	"github.com/MemQL/Engine/component/identity/refresh"
 	"github.com/MemQL/Engine/component/identity/web"
+	"github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/integrations/groups"
 )
 
@@ -498,6 +499,11 @@ func (a *App) removesWhoeverIsDue(ctx context.Context) {
 func (a *App) erasesWhoeverIsDue(ctx context.Context, every time.Duration) {
 	next := time.NewTicker(every)
 	defer next.Stop()
+	if on, _ := memql.ErasingIsOn(); !on || !auth.PlacesDecide() {
+		// nothing is erased here
+	} else if err := a.engine.TablesWithoutAnswer(ctx); err != nil {
+		a.Logger.Warn("identity: nobody is erased while such a table has rows", "error", err, "component", identity.ComponentName)
+	}
 	for {
 		select {
 		case <-ctx.Done():

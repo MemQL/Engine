@@ -49,6 +49,7 @@ func newHandedOver(t *testing.T) *handedOver {
 	h := &handedOver{doors: newDoors(t)}
 	h.placedPeople.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	h.place(t, "another-owner", "owner", false) // the instance has one owner
+	h.oneManager(t)
 	require.NoError(t, h.engine.StartOwnership(context.Background(), "a-owner", ""))
 	if !auth.PlacesDecide() { // where they do, a-owner has everything already
 		_, err := h.engine.Ownership(context.Background(), memqlengine.OwnershipRequest{Actor: "a-owner", Action: "claim"})

@@ -144,6 +144,7 @@ func TestOnlyAPersonInTheirOwnSessionChangesAnotherOrMovesTheirRows(t *testing.T
 				"a connection": auth.ContextWithAssistantSession(auth.ContextWithClaims(signedIn, map[string]any{"sub": "caller", "class": "assistant"}),
 					auth.AssistantCaller{UserID: "caller", SessionID: "session", Account: "self", Approval: "an-approval"}),
 				"a token":    auth.ContextWithClaims(signedIn, map[string]any{"sub": "caller", "pat_id": "a-token"}),
+				"a badge":    auth.ContextWithClaims(signedIn, map[string]any{"sub": "caller", "class": auth.ForwardedClassBadge}),
 				"no session": appCtx(auth.RoleOwner, "caller"),
 			}
 			defer auth.SetPlacesDecide(true)()
@@ -152,8 +153,15 @@ func TestOnlyAPersonInTheirOwnSessionChangesAnotherOrMovesTheirRows(t *testing.T
 				require.True(t, refused, who)
 				require.Zero(t, statements, who)
 			}
-			refused, _ := asks(signedIn)
-			require.False(t, refused)
+			shim := map[string]any{"sub": auth.LocalDevSubject, "role": string(auth.RoleOwner)}
+			for who, ctx := range map[string]context.Context{
+				"a person":                signedIn,
+				"the operator credential": operatorCredentialCall(),
+				"sign-in is turned off":   auth.ContextWithAccess(auth.ContextWithClaims(context.Background(), shim), auth.FallbackFromClaims(shim)),
+			} {
+				refused, _ := asks(ctx)
+				require.False(t, refused, who)
+			}
 			defer auth.SetPlacesDecide(false)()
 			for who, ctx := range others {
 				refused, _ := asks(ctx)

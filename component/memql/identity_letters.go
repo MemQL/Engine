@@ -14,6 +14,11 @@ package memql
 // minute, then after two, and so on up to half an hour, for as long as something waits for it.
 // It may go twice, when it went and that could not be stored, and it never counts twice.
 //
+// THE LETTER WITH A LINK HAS ANOTHER ID AT EACH TRY, because each has a link of its own and ends
+// the one before. A mail service that has an id already sends nothing again under it, and the
+// reader would keep the link that is over. Of its tries only the last counts, also when one is
+// said to have come back.
+//
 // A LETTER IS ABOUT NOW. Whether anything still waits for it, and what it says, is read when it
 // is taken. One that nothing waits for any more is over and goes to nobody.
 
@@ -26,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
@@ -72,12 +78,22 @@ type identityLetterRow struct {
 	Round     string `bun:"round"`
 	Recipient string `bun:"recipient_user_id"`
 	Address   string `bun:"address"`
+	Tries     int    `bun:"tries"`
+}
+
+// sentAs is the id under which this try of the letter goes.
+func (letter identityLetterRow) sentAs() string {
+	if letter.Kind != LetterWayBackLink {
+		return letter.ID
+	}
+	return uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "%s %d", letter.ID, letter.Tries)).String()
 }
 
 type identityLetterKey struct{}
 
 // IdentityLetterID is the id of the letter that is being sent, for whoever sends it, and "" for
-// any other. A program that hears later that it came back says so by this id.
+// any other. It is a UUID, and one that is sent again keeps it, but for a letter with a link.
+// A program that hears later that it came back says so by this id.
 func IdentityLetterID(ctx context.Context) string {
 	letter, _ := ctx.Value(identityLetterKey{}).(string)
 	return letter
@@ -85,7 +101,7 @@ func IdentityLetterID(ctx context.Context) string {
 
 // ContextWithIdentityLetter is the context in which a letter is sent.
 func ContextWithIdentityLetter(ctx context.Context, letter IdentityLetter) context.Context {
-	return context.WithValue(ctx, identityLetterKey{}, letter.ID)
+	return context.WithValue(ctx, identityLetterKey{}, letter.row.sentAs())
 }
 
 // writeIdentityLetter owes somebody a letter. The caller's transaction holds what it is about.
@@ -117,7 +133,7 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 			              WHERE settled_at IS NULL AND kind IN (?1) AND due_at <= ?0
 			                AND (tried_at IS NULL OR tried_at <= ?0::timestamptz - make_interval(mins => least(tries, 30)))
 			              ORDER BY due_at, id LIMIT ?2 FOR UPDATE SKIP LOCKED)
-			RETURNING id, kind, about, round, recipient_user_id, address`, now.UTC(), bun.In(kinds), limit).Scan(ctx, &rows)
+			RETURNING id, kind, about, round, recipient_user_id, address, tries`, now.UTC(), bun.In(kinds), limit).Scan(ctx, &rows)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("identity letters: claim: %w", err)
 	}
@@ -127,7 +143,7 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	for _, row := range rows {
 		letter, stands, err := e.readIdentityLetter(ctx, db, row, now)
 		if err == nil && !stands {
-			_, err = settleIdentityLetter(ctx, db, row.ID, "over", now)
+			_, err = settleIdentityLetter(ctx, db, row, "over", now)
 		}
 		if err != nil {
 			unread = errors.Join(unread, fmt.Errorf("identity letters: %s %s: %w", row.Kind, row.ID, err))
@@ -184,7 +200,7 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 		case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 			written, err = e.wayBackLetterIsOut(ctx, tx, letter.row, now)
 		case LetterTakenOver, LetterManagerNamed:
-			_, err = settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
+			_, err = settleIdentityLetter(ctx, tx, letter.row, "sent", now)
 		}
 		return err
 	})
@@ -194,9 +210,11 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 	return err
 }
 
-// settleIdentityLetter closes the row of a letter, and says whether it was open.
-func settleIdentityLetter(ctx context.Context, db bun.IDB, letter, how string, now time.Time) (bool, error) {
-	done, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = ?, address = '' WHERE id = ? AND settled_at IS NULL`, now.UTC(), how, letter)
+// settleIdentityLetter closes the row of a letter, and says whether it was open. Of a letter with
+// a link a try that has another one after it closes nothing: its link is over.
+func settleIdentityLetter(ctx context.Context, db bun.IDB, letter identityLetterRow, how string, now time.Time) (bool, error) {
+	done, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = ?, address = ''
+		WHERE id = ? AND settled_at IS NULL AND (kind <> ? OR tries = ?)`, now.UTC(), how, letter.ID, LetterWayBackLink, letter.Tries)
 	if err != nil {
 		return false, err
 	}
@@ -215,24 +233,26 @@ func (e *MemQLEngine) IdentityLetterBounced(ctx context.Context, letterID string
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	var letter identityLetterRow
-	err := db.NewRaw(`SELECT id, kind, about, round, recipient_user_id FROM identity_letter WHERE id = ?`, letterID).Scan(ctx, &letter)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	// By its own id, or by that of the last try. The letters with a link are few.
+	var letters []identityLetterRow
+	if err := db.NewRaw(`SELECT id, kind, about, round, recipient_user_id, tries FROM identity_letter WHERE id = ? OR kind = ?`, letterID, LetterWayBackLink).Scan(ctx, &letters); err != nil {
 		return false, err
 	}
+	at := slices.IndexFunc(letters, func(letter identityLetterRow) bool { return letter.ID == letterID || letter.sentAs() == letterID })
+	if at < 0 {
+		return false, nil
+	}
+	letter := letters[at]
 	var written []memorynodes.Node
 	counts := false
-	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		theirs, err := holdPerson(ctx, tx, letter.Recipient) // and the lock of all authority
 		if err != nil {
 			return err
 		}
 		var sent time.Time
 		err = tx.QueryRowContext(ctx, `UPDATE identity_letter SET settled = 'bounced', settled_at = coalesce(settled_at, ?), address = ''
-			WHERE id = ? AND (settled IS NULL OR settled = 'sent') RETURNING settled_at`, now.UTC(), letter.ID).Scan(&sent)
+			WHERE id = ? AND (settled IS NULL OR settled = 'sent') AND (kind <> ? OR tries = ?) RETURNING settled_at`, now.UTC(), letter.ID, LetterWayBackLink, letter.Tries).Scan(&sent)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

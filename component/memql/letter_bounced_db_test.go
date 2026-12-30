@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/MemQL/Engine/component/auth/authtest"
@@ -106,6 +107,72 @@ func TestALetterOfALinkThatCameBack(t *testing.T) {
 			goesOut(t, e, LetterWayBack, now.Add(24*time.Hour))
 			require.Empty(t, lettersOf(t, e, now.Add(48*time.Hour-time.Second)))
 			goesOut(t, e, LetterWayBackLink, now.Add(48*time.Hour))
+		})
+	}
+}
+
+// EACH TRY OF A LETTER WITH A LINK GOES UNDER AN ID OF ITS OWN. A mail service that has an id
+// already sends nothing again under it. So when it took the first try and its answer was lost, the
+// next one still arrives, and the link in the last letter works. Any other letter keeps its id. A
+// try that came back counts while there is none after it, and so does the letter's own id.
+func TestTheLinkOfTheLastLetterWorksWhenAnAnswerWasLost(t *testing.T) {
+	for name, back := range map[string]func(letter, first, last string) (id string, counts bool){
+		"nothing came back":             nil,
+		"the first try came back":       func(_, first, _ string) (string, bool) { return first, false },
+		"the last try came back":        func(_, _, last string) (string, bool) { return last, true },
+		"a letter came back by its own": func(letter, _, _ string) (string, bool) { return letter, true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, other := managedInstance(t)
+			ctx, now := context.Background(), aMoment()
+			took := map[string]string{} // what the mail service has, by the id
+			inbox, ids := "", []string{}
+			tries := func(node *MemQLEngine, link string, at time.Time) IdentityLetter {
+				t.Helper()
+				letters := lettersOf(t, node, at)
+				require.Len(t, letters, 1)
+				if link != "" {
+					_, err := node.WayBackLinkFor(ctx, letters[0], NewLink{ID: link, Hash: "hash-" + link}, at)
+					require.NoError(t, err)
+				}
+				id := IdentityLetterID(ContextWithIdentityLetter(ctx, letters[0]))
+				require.NoError(t, uuid.Validate(id), "a mail service may ask for one")
+				ids = append(ids, id)
+				if _, has := took[id]; !has {
+					took[id], inbox = link, link
+				}
+				return letters[0]
+			}
+			_, err := e.StartWayBack(ctx, helps("manager", now))
+			require.NoError(t, err)
+			tries(e, "", now)
+			now = now.Add(time.Hour)
+			require.NoError(t, e.SettleIdentityLetter(ctx, tries(other, "", now), now))
+			require.Equal(t, ids[0], ids[1], "the letter without a link goes once")
+
+			now = now.Add(24 * time.Hour)
+			slow := tries(e, "first", now) // and nobody hears that it went
+			now = now.Add(time.Hour)
+			letter := tries(other, "last", now)
+			require.NoError(t, e.SettleIdentityLetter(ctx, slow, now))
+			require.Zero(t, settledAs(t, e, "sent")-1, "a try with another one after it settles nothing")
+			require.NoError(t, other.SettleIdentityLetter(ctx, letter, now))
+			require.Equal(t, "last", inbox)
+			use := WayBackAct{Now: now.Add(time.Hour)}
+			if back != nil {
+				id, counts := back(letter.ID, ids[2], ids[3])
+				told, err := e.IdentityLetterBounced(ctx, id, use.Now)
+				require.NoError(t, err)
+				require.Equal(t, counts, told)
+				if counts {
+					_, err = e.SpendWayBackLink(ctx, inbox, use)
+					require.ErrorIs(t, err, ErrWayBackOver)
+					return
+				}
+			}
+			ours, err := e.SpendWayBackLink(ctx, inbox, use)
+			require.NoError(t, err)
+			require.True(t, ours)
 		})
 	}
 }
