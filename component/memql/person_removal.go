@@ -131,8 +131,8 @@ func (e *MemQLEngine) checkRemoval(ctx context.Context, judge func(*wholeTeam) (
 	return is, nil
 }
 
-// RemovePerson takes somebody off the team, in one transaction. saver is somebody in their own
-// session, which the caller has asked. It answers a RoleRefusal where that is not done for a
+// RemovePerson takes somebody off the team, in one transaction. saver is who WhoChangesTheTeam
+// says. It answers a RoleRefusal where that is not done for a
 // reason that a person is told.
 func (e *MemQLEngine) RemovePerson(caller context.Context, saver string, request RemovalRequest) (Removal, error) {
 	return e.removePerson(caller, saver, request, false)
@@ -161,8 +161,9 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 		return person, team.refusedRemoval(team.person(saver), person)
 	}
 	seen, err := e.checkRemoval(caller, judge)
-	if err != nil {
-		return Removal{}, err
+	var early *RoleRefusal
+	if _, through := auth.AssistantSession(caller); err != nil && !(through && errors.As(err, &early)) {
+		return Removal{}, err // through a connection the approval is asked first, below
 	}
 	var done Removal
 	err = e.saveAbout(caller, saver, seen.people(), func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
@@ -171,8 +172,14 @@ func (e *MemQLEngine) removePerson(caller context.Context, saver string, request
 			return nil, nil, err
 		}
 		person, no := judge(team)
-		if no != nil {
+		ctx, refused, err = e.useApprovalFor(ctx, tx, saver, ApprovalOfRemoval(person.Name, person.ID))
+		switch {
+		case err != nil || refused != nil:
+			return nil, refused, err
+		case no != nil:
 			return nil, no, nil
+		case early != nil:
+			return nil, early, nil
 		}
 		is := team.removalOf(person)
 		is.goesOn(seen.things())
@@ -517,6 +524,15 @@ func (e *MemQLEngine) KeepPeople(caller context.Context, saver string, people []
 		team, err := e.readTeam(ctx)
 		if err != nil {
 			return nil, nil, err
+		}
+		says := []string{}
+		for _, one := range people {
+			person := team.person(one)
+			says = append(says, ApprovalOfKeeping(person.Name, person.ID)...)
+		}
+		ctx, refused, err = e.useApprovalFor(ctx, tx, saver, says)
+		if err != nil || refused != nil {
+			return nil, refused, err
 		}
 		by := team.person(saver)
 		if by.Standing.Place != auth.PlaceOwner {

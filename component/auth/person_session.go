@@ -75,9 +75,14 @@ var errPersonSessionRequired = errors.New(PersonSessionRequired)
 // IsPersonSessionRequired reports whether err is a RequirePersonSession refusal.
 func IsPersonSessionRequired(err error) bool { return errors.Is(err, errPersonSessionRequired) }
 
+// RefuseWithoutApproval is RequirePersonSession's refusal for a change that a person can also make
+// through a connection of theirs, with an approval, and that came without a good one.
+func RefuseWithoutApproval() error { return refusePersonSession(approvalRefusal) }
+
 // The reasons more than one path gives. A badge is a person signed in under a
 // role ceiling someone granted them, not a machine, and is told so.
 const (
+	approvalRefusal   = "through a connection this needs an approval of its person for exactly this change, which is used once"
 	badgeRefusal      = "a badge session acts under a ceiling granted to it, so sign in as yourself"
 	appSessionRefusal = "a program that runs for a person acts for them and does not decide who may do what"
 	continuedRefusal  = "work continued on a person's behalf is not that person's session"

@@ -37,10 +37,11 @@ func (i *Integration) team(ctx context.Context) (teamKeeper, error) {
 	return nil, accessUnread(ctx, "who is on the team", errors.New("this node keeps no team"))
 }
 
-// changesTheTeam is the team for a change, and who makes it in their own session.
+// changesTheTeam is the team for a change, and who makes it: in their own session, or through
+// a connection with an approval.
 func (i *Integration) changesTheTeam(ctx context.Context) (keeper teamKeeper, saver string, err error) {
 	if keeper, err = i.team(ctx); err == nil {
-		saver, err = componentAuth.RequirePersonSession(ctx)
+		saver, err = memql.WhoChangesTheTeam(ctx)
 	}
 	return keeper, saver, err
 }
@@ -55,7 +56,9 @@ func (i *Integration) handlePersonRemoveCheck(ctx context.Context, args map[stri
 	if err != nil {
 		return roleRefusedOr(err)
 	}
-	return roleNodes(removalInWords(is)), nil
+	answer := removalInWords(is)
+	answer["approval"] = memql.ApprovalOfRemoval(is.Name, is.ID)
+	return roleNodes(answer), nil
 }
 
 func (i *Integration) handlePersonRemove(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -114,10 +117,12 @@ func (i *Integration) handlePeopleRemoved(ctx context.Context, _ map[string]any,
 			"userId": one.ID, "name": one.Name, "address": one.Address, "place": string(one.Place), "left": one.Left, "ownerBringsBack": one.OwnerBringsBack,
 			"removedAt": dayInWords(one.RemovedAt), "removedBy": one.RemovedBy, "erasedAt": dayInWords(one.Erased), "beingErased": one.BeingErased, "overdue": one.Overdue,
 			"roles": rolesInWords(one.Roles), "permissions": permissionsInWords(one.Permissions, words), "revision": one.Revision,
+			"approval": memql.ApprovalOfReturn(one.Name, one.ID),
 		}
 	}
 	for i, one := range leaving {
-		going[i] = map[string]any{"userId": one.ID, "name": one.Name, "leavesAt": dayInWords(one.LeavesAt), "broughtInBy": one.BroughtBy}
+		going[i] = map[string]any{"userId": one.ID, "name": one.Name, "leavesAt": dayInWords(one.LeavesAt), "broughtInBy": one.BroughtBy,
+			"approval": memql.ApprovalOfKeeping(one.Name, one.ID)}
 	}
 	waits, err := keeper.ErasingWaits(ctx)
 	if err != nil {
@@ -131,7 +136,11 @@ func (i *Integration) handlePeopleRemoved(ctx context.Context, _ map[string]any,
 }
 
 func (i *Integration) handleErasingGoOn(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
-	keeper, saver, err := i.changesTheTeam(ctx)
+	keeper, err := i.team(ctx)
+	if err != nil {
+		return nil, err
+	}
+	saver, err := componentAuth.RequirePersonSession(ctx)
 	if err != nil {
 		return nil, err
 	}

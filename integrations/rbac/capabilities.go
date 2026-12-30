@@ -218,7 +218,7 @@ func (i *Integration) Capabilities() []memql.IntegrationCapability {
 		},
 		{
 			Name:        "roleSave",
-			Description: "Make a role or change its name and permissions, for the Owner or a Manager in a session of their own.",
+			Description: "Make a role or change its name and permissions, for the Owner or a Manager, in a session of their own or with an approval.",
 			Handler:     i.handleRoleSave,
 			ArgsSchema: map[string]string{
 				"roleId":      "string - the role; absent, a new one is made",

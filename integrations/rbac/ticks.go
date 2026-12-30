@@ -231,7 +231,7 @@ func (i *Integration) handlePersonPermissionsSet(ctx context.Context, args map[s
 	if err != nil {
 		return nil, err
 	}
-	saver, err := componentAuth.RequirePersonSession(ctx)
+	saver, err := memql.WhoChangesTheTeam(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -248,6 +248,7 @@ func (i *Integration) handlePersonPermissionsSet(ctx context.Context, args map[s
 		return refusedOr(err)
 	}
 	answer := personsAnswer(by, is.Person, nil)
+	answer["needsApproval"] = needsApproval(ctx)
 	if err := tellsOf(ctx, keeper, answer, is.Person, is.Revision); err != nil {
 		return nil, err
 	}
@@ -276,6 +277,7 @@ func (i *Integration) handlePersonPermissionsCheck(ctx context.Context, args map
 	return tickNodes(map[string]any{
 		"ok": true, "code": "", "message": "", "about": []string{}, "userId": effect["userId"], "name": effect["name"],
 		"gains": effect["gains"], "loses": effect["loses"], "rolesRevision": is.Revision,
+		"approval": memql.ApprovalOfTicks(is.Person.Name, is.Person.ID),
 	}), nil
 }
 
@@ -325,6 +327,7 @@ func (i *Integration) handlePersonPermissions(ctx context.Context, args map[stri
 		return tickNodes(refusedTicks(refuseAbout(asker, person))), nil
 	}
 	answer := personsAnswer(asker, person, blocked)
+	answer["needsApproval"] = needsApproval(ctx)
 	keeper, err := i.ticks(ctx)
 	if err == nil {
 		err = tellsOf(ctx, keeper, answer, person, revision)
@@ -340,7 +343,9 @@ func (i *Integration) handlePermissionsOffered(ctx context.Context, args map[str
 	if err != nil {
 		return refusedOr(err)
 	}
-	return tickNodes(offerAnswer(asker, person.Place, nil, blocked)), nil
+	answer := offerAnswer(asker, person.Place, nil, blocked)
+	answer["needsApproval"] = needsApproval(ctx)
+	return tickNodes(answer), nil
 }
 
 // askedAbout reads whoever asks and the person they ask about, who is a member in general
@@ -366,10 +371,17 @@ func (i *Integration) askedAbout(ctx context.Context, userID string) (asker, per
 	if blocked != nil && blocked.code == codeTicksNotYours {
 		return asker, person, revision, nil, blocked
 	}
-	if _, session := componentAuth.RequirePersonSession(ctx); session != nil && blocked == nil {
+	if _, session := componentAuth.RequirePersonSession(ctx); session != nil && blocked == nil && !needsApproval(ctx) {
 		blocked = &tickRefusal{code: componentAuth.PersonSessionRequired, message: "Sign in as yourself to change what somebody may do."}
 	}
 	return asker, person, revision, blocked, nil
+}
+
+// needsApproval is whether whoever asks comes through a connection, so that they change something
+// only with an approval of theirs.
+func needsApproval(ctx context.Context) bool {
+	_, through := memql.ConnectionForTheTeam(ctx)
+	return through
 }
 
 // namesIn is the list of names that an argument is, and false where it is no list of them.

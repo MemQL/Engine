@@ -235,6 +235,7 @@ func (w *accountAccessWriter) record(ctx context.Context, action, targetType, ta
 	} else if w.actor == "" {
 		detail["actor"] = "engine"
 	}
+	noteApproval(ctx, detail)
 	about := accountRowPayload(w.s.users[BareShortId(stringFromAny(detail["userId"]))])
 	if err := w.appendRow(ctx, conceptIdentityAuditEvent, id.NewShortId(), map[string]any{
 		"occurredAt": time.Now().UTC().Format(time.RFC3339Nano), "category": "admin", "action": action,

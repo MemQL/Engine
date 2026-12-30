@@ -57,7 +57,7 @@ func serveInvitingDesk(t *testing.T) {
 		if !atTheDoor {
 			return nil
 		}
-		calls, err := w.CallerQuery("personInvite", "personInviteCheck", "personInvitationCallOff", "accountAccess")
+		calls, err := w.CallerQuery("personInvite", "personInviteCheck", "personInvitationCallOff", "accountAccess", "roleCheck", "roleSave")
 		if err != nil {
 			return err
 		}
@@ -227,6 +227,20 @@ func aPersonInvitesThroughTheirAssistant(t *testing.T) {
 			}
 			return lines
 		}
+		// A change of the team goes the same way: with a touch for just that, once.
+		makes := func(approval, name string) inviterSays {
+			t.Helper()
+			return assistant.asksInviter(t, inviterIsAsked{Approval: approval, Run: "roleSave", Args: map[string]any{"name": name, "permissions": []any{"settings/automations"}}})
+		}
+		till := linesOf(assistant.asksInviter(t, inviterIsAsked{Run: "roleCheck", Args: map[string]any{"change": "save", "name": "Till", "permissions": []any{"settings/automations"}}}))
+		require.Equal(t, auth.PersonSessionRequired, makes("", "Till").Refused)
+		require.Equal(t, auth.PersonSessionRequired, makes(approved("Make another role.", []string{"Make the role “Bar”."}).ID, "Till").Refused)
+		touched := approved("Make a role.", till)
+		madeRole := makes(touched.ID, "Till")
+		require.Empty(t, madeRole.Refused)
+		require.Equal(t, true, madeRole.Rows[0]["ok"], "%v", madeRole.Rows)
+		require.Equal(t, auth.PersonSessionRequired, makes(touched.ID, "Till").Refused, "one approval made two")
+
 		desk, press := saves("", "Desk", "settings/automations"), saves("", "Press", "settings/automations")
 		with := func(roles ...any) map[string]any {
 			return map[string]any{"email": "kit@example.test", "accountId": "self", "roleIds": roles}

@@ -717,7 +717,7 @@ func MyPermissionsBuild(args MyPermissionsArgs) string {
 	return "builtin myPermissions()"
 }
 
-// PeopleKeep -- Keep people on the team whose Manager is gone, before the day on which they go. They are the Owner's then. For the Owner alone (keep_not_yours). Refused where somebody of them is not about to go (keep_not_leaving) or nobody is named (keep_nobody). The log gets person_kept. Returns {ok, code, message, about}.
+// PeopleKeep -- Keep people on the team whose Manager is gone, before the day on which they go. They are the Owner's then. For the Owner alone (keep_not_yours). Refused where somebody of them is not about to go (keep_not_leaving) or nobody is named (keep_nobody). Through a connection the approval names all of them and nobody else. The log gets person_kept. Returns {ok, code, message, about}.
 type PeopleKeepArgs struct {
 	// Who stays, each in either spelling.
 	UserIds []string
@@ -738,7 +738,7 @@ func PeopleKeepBuild(args PeopleKeepArgs) string {
 	return b.String()
 }
 
-// PeopleRemoved -- Who was taken off the team and can be brought back, for the Owner and Managers: {ok, people: [{userId, name, address, place, left, ownerBringsBack, removedAt, removedBy, erasedAt, roles: [{roleId, name}], beingErased, overdue, permissions: [{permission, app, says}], revision}], leaving: [{userId, name, leavesAt, broughtInBy}], erasing: {waits, since, why}}, the last removed first. place, roles and permissions are of then; roles are those that there still are. They give nothing: a page can put the roles in for personBringBack, and the permissions are given again one by one, money by the Owner alone. left says that they went by themselves. ownerBringsBack says that the Owner removed them, and then the Owner alone brings them back. erasedAt is the day on which their data is erased. It and removedAt are empty for whoever was taken out before the day was kept; nothing of theirs is erased. leaving are people whose Manager is gone, with the day on which they go unless the Owner keeps them (peopleKeep). beingErased says that erasing has begun, so nobody brings them back. overdue is why the data of somebody is still there hours after erasedAt, and empty for everybody else. erasing.waits says that nobody's data is erased for now, since when and why: the instance stood still or was restored from a backup, or a clock was wrong. The Owner lets it go on (erasingGoOn).
+// PeopleRemoved -- Who was taken off the team and can be brought back, for the Owner and Managers: {ok, people: [{userId, name, address, place, left, ownerBringsBack, removedAt, removedBy, erasedAt, roles: [{roleId, name}], beingErased, overdue, permissions: [{permission, app, says}], revision, approval: [line]}], leaving: [{userId, name, leavesAt, broughtInBy, approval: [line]}], erasing: {waits, since, why}}, the last removed first. place, roles and permissions are of then; roles are those that there still are. They give nothing: a page can put the roles in for personBringBack, and the permissions are given again one by one, money by the Owner alone. left says that they went by themselves. ownerBringsBack says that the Owner removed them, and then the Owner alone brings them back. erasedAt is the day on which their data is erased. It and removedAt are empty for whoever was taken out before the day was kept; nothing of theirs is erased. leaving are people whose Manager is gone, with the day on which they go unless the Owner keeps them (peopleKeep). beingErased says that erasing has begun, so nobody brings them back. overdue is why the data of somebody is still there hours after erasedAt, and empty for everybody else. erasing.waits says that nobody's data is erased for now, since when and why: the instance stood still or was restored from a backup, or a clock was wrong. The Owner lets it go on (erasingGoOn). approval is what an approval has to say through a connection, to bring the person back or to keep them.
 type PeopleRemovedArgs struct {
 }
 
@@ -753,7 +753,7 @@ func PeopleRemovedBuild(args PeopleRemovedArgs) string {
 	return "builtin peopleRemoved()"
 }
 
-// PermissionsOffered -- Every app and its permissions, for the Owner and Managers: {ok, mayChange, message, apps} as personPermissions has them, without ticked and held. `for` is team, everybody, ownerAndManager or owner; only the team's are given one by one. `mayGive` is whether the caller may give it, to the person named or to a member in general.
+// PermissionsOffered -- Every app and its permissions, for the Owner and Managers: {ok, mayChange, needsApproval, message, apps} as personPermissions has them, without ticked and held. `for` is team, everybody, ownerAndManager or owner; only the team's are given one by one. `mayGive` is whether the caller may give it, to the person named or to a member in general.
 type PermissionsOfferedArgs struct {
 	// The v1:identity:user that the caller wants to give one to, in either spelling. Absent: a member in general.
 	UserId string
@@ -811,7 +811,7 @@ func PersonBringBackBuild(args PersonBringBackArgs) string {
 	return b.String()
 }
 
-// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, broughtInBy: {userId, name}, roles: [{roleId, name}], unknownRoles, rolesRevision, mayChange, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. unknownRoles come with another version of the program and give nothing here. rolesRevision goes with personRolesSet and personPermissionsSet. broughtInBy is who let the person in, both empty where that is not known. The outer mayChange and message say the same of the person as a whole.
+// PersonPermissions -- One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, broughtInBy: {userId, name}, roles: [{roleId, name}], unknownRoles, rolesRevision, mayChange, needsApproval, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. unknownRoles come with another version of the program and give nothing here. rolesRevision goes with personRolesSet and personPermissionsSet. broughtInBy is who let the person in, both empty where that is not known. The outer mayChange and message say the same of the person as a whole. needsApproval is true through a connection, which changes something only with an approval of its person.
 type PersonPermissionsArgs struct {
 	// The v1:identity:user to answer for, in either spelling.
 	UserId string
@@ -832,7 +832,7 @@ func PersonPermissionsBuild(args PersonPermissionsArgs) string {
 	return b.String()
 }
 
-// PersonPermissionsCheck -- What personPermissionsSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, gains, loses, rolesRevision}: what the person holds then and does not now, and the other way round, each as {permission, app, says}. What a role of theirs gives as well is neither. A change that would be refused answers ok false as the save does.
+// PersonPermissionsCheck -- What personPermissionsSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, gains, loses, rolesRevision, approval: [line]}: what the person holds then and does not now, and the other way round, each as {permission, app, says}. What a role of theirs gives as well is neither. A change that would be refused answers ok false as the save does.
 type PersonPermissionsCheckArgs struct {
 	// The v1:identity:user whose permissions these would be, in either spelling.
 	UserId string
@@ -895,7 +895,7 @@ func PersonPermissionsSetBuild(args PersonPermissionsSetArgs) string {
 	return b.String()
 }
 
-// PersonRemove -- Take somebody off the team. In that moment their sign-ins, connections, tokens, badges and open invitations end for good, with their roles, permissions and place. They can be brought back for daysToBringBack days, and then their data is erased. The Owner removes anybody but themselves, and a Manager members (removal_not_yours, removal_own, removal_owner, removal_manager). Refused are somebody who is not here, was removed already or belongs to a client (removal_unknown_person, removal_done, removal_not_on_team). Whoever was taken out before the day of it was kept is removed once more by the Owner alone, and their days count from then. The log gets person_removed for everybody who goes, and person_kept for whoever stays. Returns what personRemoveCheck returns, without the revision.
+// PersonRemove -- Take somebody off the team. In that moment their sign-ins, connections, tokens, badges and open invitations end for good, with their roles, permissions and place. They can be brought back for daysToBringBack days, and then their data is erased. The Owner removes anybody but themselves, and a Manager members (removal_not_yours, removal_own, removal_owner, removal_manager). Refused are somebody who is not here, was removed already or belongs to a client (removal_unknown_person, removal_done, removal_not_on_team). Whoever was taken out before the day of it was kept is removed once more by the Owner alone, and their days count from then. The log gets person_removed for everybody who goes, and person_kept for whoever stays. Returns what personRemoveCheck returns, without the revision and the approval.
 type PersonRemoveArgs struct {
 	// The v1:identity:user who goes, in either spelling.
 	UserId string
@@ -932,7 +932,7 @@ func PersonRemoveBuild(args PersonRemoveArgs) string {
 	return b.String()
 }
 
-// PersonRemoveCheck -- What personRemove would come to, without doing it. Returns {ok, code, message, about, userId, name, place, suspended, roles: [{roleId, name}], permissions: [{permission, app, says}], signInKeys, sessions, connections, invitations, goesOn: [{app, kind, id, name, says}], broughtIn: [{userId, name, place, suspended, roles, permissions, goesOn}], settings: [{kind, id}], daysToKeep, daysToBringBack, revision}. The four numbers count what ends for good. goesOn is what works through this person and goes on without them, as their apps say it: look at it before you confirm. broughtIn is whom a Manager brought in. settings are those with an address of theirs in them: they stay as they are, also when the data is erased, for the Owner or a Manager to change. A removal that would be refused answers ok false as personRemove does.
+// PersonRemoveCheck -- What personRemove would come to, without doing it. Returns {ok, code, message, about, userId, name, place, suspended, roles: [{roleId, name}], permissions: [{permission, app, says}], signInKeys, sessions, connections, invitations, goesOn: [{app, kind, id, name, says}], broughtIn: [{userId, name, place, suspended, roles, permissions, goesOn}], settings: [{kind, id}], daysToKeep, daysToBringBack, revision, approval: [line]}. The four numbers count what ends for good. goesOn is what works through this person and goes on without them, as their apps say it: look at it before you confirm. broughtIn is whom a Manager brought in. settings are those with an address of theirs in them: they stay as they are, also when the data is erased, for the Owner or a Manager to change. A removal that would be refused answers ok false as personRemove does.
 type PersonRemoveCheckArgs struct {
 	// The v1:identity:user who would go, in either spelling.
 	UserId string
@@ -953,7 +953,7 @@ func PersonRemoveCheckBuild(args PersonRemoveCheckArgs) string {
 	return b.String()
 }
 
-// PersonRolesCheck -- What personRolesSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, roles: [{roleId, name}], kept, gains, loses, ends, rolesRevision}: what the person gains and loses by it, and in ends the money that was ticked for them and ends for good, because what it needs goes. A change that would be refused answers ok false as the save does.
+// PersonRolesCheck -- What personRolesSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, roles: [{roleId, name}], kept, gains, loses, ends, rolesRevision, approval: [line]}: what the person gains and loses by it, and in ends the money that was ticked for them and ends for good, because what it needs goes. A change that would be refused answers ok false as the save does.
 type PersonRolesCheckArgs struct {
 	// The v1:identity:user whose roles these would be, in either spelling.
 	UserId string
@@ -981,7 +981,7 @@ func PersonRolesCheckBuild(args PersonRolesCheckArgs) string {
 	return b.String()
 }
 
-// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), a Manager's change that turns money on or off for the person (role_moves_money), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. The log gets person_roles_changed with the roles given and taken and what was gained and lost. A role that comes with another version of the program stays too, and kept names it. Returns what personRolesCheck returns, with the revision for the next change.
+// PersonRolesSet -- Make a member's roles these and no others. Refused are an empty list, because a person has at least one role (roles_last), a role that is not there (role_unknown), one that gives what a Manager does not have (role_not_yours_to_give), a Manager's change that turns money on or off for the person (role_moves_money), the caller's own roles (roles_own), and somebody who is the Owner or a Manager, suspended, shut out or unknown (roles_not_a_member, roles_person_suspended, roles_person_closed, roles_unknown_person). What is ticked for the person alone stays. The log gets person_roles_changed with the roles given and taken and what was gained and lost. A role that comes with another version of the program stays too, and kept names it. Returns what personRolesCheck returns, with the revision for the next change and without the approval.
 type PersonRolesSetArgs struct {
 	// The v1:identity:user whose roles these are, in either spelling.
 	UserId string
@@ -1039,7 +1039,7 @@ func RevokeUserSessionBuild(args RevokeUserSessionArgs) string {
 	return b.String()
 }
 
-// RoleCheck -- What a change of a role would do, without doing it. Returns {ok, code, message, about, role, sameAs, stayed, people: [{userId, name, gains, loses, ends}], onlyThisRole: [{userId, name}], invitations, needsReplacement, revision}. role is the role as it would be, with what its permissions need, or the one to be deleted. sameAs are the roles with exactly the same permissions, which message names; that stops nobody. people is who gains or loses something that they hold, counting their other roles; ends is the money among it, which was ticked for them and ends for good, because what it needs goes. stayed is what no app here declares and the save did not name: name it in drop to take it out. For a deletion, onlyThisRole is who has no other role, and needsReplacement whether another one has to be chosen for them or for an open invitation; ask again with it. invitations is how many open ones bring the role. revision goes with the save. While the nodes of an instance run versions of the program with different roles, a save can ask to look again although nobody changed anything; it passes when all run the same. A change that would be refused answers ok false as the save does.
+// RoleCheck -- What a change of a role would do, without doing it. Returns {ok, code, message, about, role, sameAs, stayed, people: [{userId, name, gains, loses, ends}], onlyThisRole: [{userId, name}], invitations, needsReplacement, revision, approval: [line]}. approval is what an approval has to say through a connection. role is the role as it would be, with what its permissions need, or the one to be deleted. sameAs are the roles with exactly the same permissions, which message names; that stops nobody. people is who gains or loses something that they hold, counting their other roles; ends is the money among it, which was ticked for them and ends for good, because what it needs goes. stayed is what no app here declares and the save did not name: name it in drop to take it out. For a deletion, onlyThisRole is who has no other role, and needsReplacement whether another one has to be chosen for them or for an open invitation; ask again with it. invitations is how many open ones bring the role. revision goes with the save. While the nodes of an instance run versions of the program with different roles, a save can ask to look again although nobody changed anything; it passes when all run the same. A change that would be refused answers ok false as the save does.
 type RoleCheckArgs struct {
 	// What is to be done: roleSave, roleReset or roleDelete.
 	// Enum: save | reset | delete
@@ -1187,7 +1187,7 @@ func RoleDeactivateBuild(args RoleDeactivateArgs) string {
 	return b.String()
 }
 
-// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped), and a Manager's deletion does not turn money on or off for anybody (role_moves_money). The log gets team_role_deleted, and person_roles_changed for each person who had it. Returns what roleCheck returns, without the revision.
+// RoleDelete -- Delete a role. Everybody loses it. Whoever has no other one, and every open invitation that brings no other one, gets the replacement in the same step; without one the deletion is refused where somebody needs it (role_replacement_needed). A role that comes with the program is never deleted (role_shipped), and a Manager's deletion does not turn money on or off for anybody (role_moves_money). The log gets team_role_deleted, and person_roles_changed for each person who had it. Returns what roleCheck returns, without the revision and the approval.
 type RoleDeleteArgs struct {
 	// The role to delete.
 	RoleId string
@@ -1224,7 +1224,7 @@ func RoleDeleteBuild(args RoleDeleteArgs) string {
 	return b.String()
 }
 
-// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), while this version of the program does not have the original (role_original_away), for a Manager where it turns money on or off for somebody (role_moves_money), and where another role has the original name by now (role_name_taken). The log gets team_role_reset. Returns what roleCheck returns, without the revision.
+// RoleReset -- Put a role that comes with the program back to its original, name and permissions. From then on it follows the program again, also when a new version has another original. Refused for a role that was made here (role_not_shipped), while this version of the program does not have the original (role_original_away), for a Manager where it turns money on or off for somebody (role_moves_money), and where another role has the original name by now (role_name_taken). The log gets team_role_reset. Returns what roleCheck returns, without the revision and the approval.
 type RoleResetArgs struct {
 	// The role to put back.
 	RoleId string
@@ -1252,7 +1252,7 @@ func RoleResetBuild(args RoleResetArgs) string {
 	return b.String()
 }
 
-// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken) or that is Owner or Manager (role_name_place), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), a Manager's change that turns money on or off for somebody (role_moves_money, with people), and a role that is not there (role_unknown). What the role has and no app declares stays, unless drop names it, and stayed says so. Exactly the permissions of another role are saved, and sameAs and message name it. The log gets team_role_created or team_role_changed with who gained and lost what. Returns what roleCheck returns, without the revision.
+// RoleSave -- Make a role, or change its name and permissions, for everybody who has it: they go by it from their next request on. What a permission needs comes along. Refused are a name that is missing, too long or another role's, capitals and spaces aside (role_name_missing, role_name_long, role_name_letters, role_name_taken) or that is Owner or Manager (role_name_place), an empty list (role_empty), a permission that is money, whoever saves (role_money), that is not for members or unknown (permission_not_given, permission_unknown), that needs one that no role can give (permission_needs) or that a Manager does not have (role_not_yours_to_give), a Manager's change that turns money on or off for somebody (role_moves_money, with people), and a role that is not there (role_unknown). What the role has and no app declares stays, unless drop names it, and stayed says so. Exactly the permissions of another role are saved, and sameAs and message name it. The log gets team_role_created or team_role_changed with who gained and lost what. Returns what roleCheck returns, without the revision and the approval.
 type RoleSaveArgs struct {
 	// The role to change. Absent: a new one is made.
 	RoleId string
@@ -1374,7 +1374,7 @@ func RoleUpdateBuild(args RoleUpdateArgs) string {
 	return b.String()
 }
 
-// RolesList -- Every role that there is, for the Owner and Managers: {ok, mayChange, message, roles: [{roleId, name, shipped, edited, permissions: [{permission, app, says, gives}], people: [{userId, name, suspended}], sameAs: [{roleId, name}]}], withoutRole: [{userId, name, suspended}]}, by name. A shipped role comes with the program: it can be changed, which is edited, and put back, and never deleted. A permission with gives false gives nothing: its app is not there, or does not leave it to a role any more. sameAs are the roles with exactly the same permissions. withoutRole are the members who have no role that counts here, as after a role that came with an app went with it: give them one. A member learns the names of their own roles from myPermissions.
+// RolesList -- Every role that there is, for the Owner and Managers: {ok, mayChange, needsApproval, message, roles: [{roleId, name, shipped, edited, permissions: [{permission, app, says, gives}], people: [{userId, name, suspended}], sameAs: [{roleId, name}]}], withoutRole: [{userId, name, suspended}]}, by name. A shipped role comes with the program: it can be changed, which is edited, and put back, and never deleted. A permission with gives false gives nothing: its app is not there, or does not leave it to a role any more. sameAs are the roles with exactly the same permissions. withoutRole are the members who have no role that counts here, as after a role that came with an app went with it: give them one. A member learns the names of their own roles from myPermissions. needsApproval is as in personPermissions.
 type RolesListArgs struct {
 }
 

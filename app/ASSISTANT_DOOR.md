@@ -326,6 +326,19 @@ client's account only `personInvite` does, with `address_not_possible` and witho
 That refusal uses the approval up, so through your app one touch asks about one address.
 Do not guess at the reason in your own words.
 
+Where places decide, the operations about the team run the same way: `roleSave`,
+`roleReset`, `roleDelete`, `personRolesSet`, `personPermissionsSet`, `personRemove`,
+`peopleKeep` and `personBringBack`. Put the lines that `roleCheck`, `personRolesCheck`,
+`personPermissionsCheck` and `personRemoveCheck` answer as `approval` into `Details`, each
+unchanged, and for the last two those of `peopleRemoved`, which each person there has. A line says
+the operation and the person or role with its id. Without such an approval, given out to this
+connection in the organization's own account and not used yet, they refuse with
+`person_session_required`. It is used up in the transaction of the change, and stays unused when
+the change is refused. Which roles or permissions somebody gets is for your app's digest to hold,
+and the `revision` holds what the person saw. An approval gives no right: the operations refuse
+whom they refuse in their own session. `needsApproval` in `rolesList`, `personPermissions` and
+`permissionsOffered` is true through a connection.
+
 Somebody who came by the link of an invitation themselves invites nobody until they have
 shown their address. Both operations refuse them with `address_not_shown`, before an approval
 is used. So does every operation that changes somebody's access, but that they may leave a

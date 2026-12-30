@@ -112,7 +112,7 @@ func (e *MemQLEngine) CheckTicks(ctx context.Context, asker, userID string, judg
 // CheckTicks gave.
 //
 // Only what differs is written, with one entry in the log. A save that changes nothing leaves
-// neither. saver is somebody in their own session, which the caller has asked.
+// neither. saver is who WhoChangesTheTeam says.
 func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID, revision string, judges JudgesTicks) (done GivenTicks, err error) {
 	err = e.saveUnderAuthority(caller, saver, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
 		team, err := e.readTeam(ctx)
@@ -120,6 +120,10 @@ func (e *MemQLEngine) ChangeTicks(caller context.Context, saver, userID, revisio
 			return nil, nil, err
 		}
 		by, person := team.person(saver), team.person(userID)
+		ctx, refused, err = e.useApprovalFor(ctx, tx, saver, ApprovalOfTicks(person.Name, person.ID))
+		if err != nil || refused != nil {
+			return nil, refused, err
+		}
 		is, refused := team.judgeTicks(by, person, revision, judges)
 		if refused != nil {
 			return nil, refused, nil

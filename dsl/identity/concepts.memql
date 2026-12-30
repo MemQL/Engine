@@ -291,7 +291,7 @@ concept approvalRequest {
   approvedBy          string  @description("v1:identity:user.id of the person whose passkey approved it.")
   identityId          string  @description("v1:identity:identity.id of that passkey.")
   readerHash          string  @description("SHA-256 hex digest of the value that the browser of the touch got, with which it alone reads the link that the approved change leaves. Empty when a device asked.")
-  usedAt              datetime  @description("Set once, when a change that leaves a link used the approval. Non-nil = no other such change can use it.")
+  usedAt              datetime  @description("Set once, when a change that leaves a link or changes the team used the approval. Non-nil = no other such change can use it.")
   wrongNumbers        int  @description("How often the number was typed wrong. At five the request is over, and counts as declined.")
   expiresAt           datetime!  @description("Absolute expiration, ten minutes after the request was made. Past it nothing can be approved or taken, and three minutes later nothing can be used.")
 

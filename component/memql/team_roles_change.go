@@ -171,7 +171,7 @@ func (e *MemQLEngine) CheckRoles(ctx context.Context, asker string, change RoleC
 }
 
 // ChangeRoles saves, resets or deletes a role, in one transaction under the lock of all
-// authority. saver is somebody in their own session, which the caller has asked. It answers a
+// authority. saver is who WhoChangesTheTeam says. It answers a
 // RoleRefusal where the change is not made for a reason that a person is told.
 func (e *MemQLEngine) ChangeRoles(caller context.Context, saver string, change RoleChange) (RoleOutcome, error) {
 	if !auth.PlacesDecide() {
@@ -186,6 +186,10 @@ func (e *MemQLEngine) ChangeRoles(caller context.Context, saver string, change R
 		invitations, err := e.openInvitations(ctx)
 		if err != nil {
 			return nil, nil, err
+		}
+		ctx, refused, err = e.useApprovalFor(ctx, tx, saver, approvalOfRole(change.Does, team.roles[change.Role], change.Name))
+		if err != nil || refused != nil {
+			return nil, refused, err
 		}
 		by := team.person(saver)
 		judged, no := team.judge(by, change, invitations)
@@ -256,8 +260,8 @@ func (e *MemQLEngine) CheckRolesOf(ctx context.Context, asker, userID string, ro
 
 // GiveRoles makes a member's roles these and no others, in one transaction under the lock of
 // all authority. A role that this program does not know stays (TickedPerson.Unknown). revision
-// is the one that PersonsRoles gave. saver is somebody in their own session, which the caller
-// has asked. It answers a RoleRefusal where that is not done for a reason that a person is told.
+// is the one that PersonsRoles gave. saver is who WhoChangesTheTeam says. It answers a
+// RoleRefusal where that is not done for a reason that a person is told.
 func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, roles []string, revision string) (GivenRoles, error) {
 	if !auth.PlacesDecide() {
 		return GivenRoles{}, ErrNoPermissionsHere
@@ -269,6 +273,10 @@ func (e *MemQLEngine) GiveRoles(caller context.Context, saver, userID string, ro
 			return nil, nil, err
 		}
 		by, person := team.person(saver), team.person(userID)
+		ctx, refused, err = e.useApprovalFor(ctx, tx, saver, ApprovalOfRoles(person.Name, person.ID))
+		if err != nil || refused != nil {
+			return nil, refused, err
+		}
 		is, no := team.judgeRolesOf(by, person, roles, revision)
 		if no != nil {
 			return nil, no, nil

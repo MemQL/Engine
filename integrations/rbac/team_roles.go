@@ -61,7 +61,7 @@ func (i *Integration) handleRolesList(ctx context.Context, _ map[string]any, _ i
 		roles[i] = roleInWords(role.TeamRole, words)
 		roles[i]["people"], roles[i]["sameAs"] = peopleInWords(role.People), rolesInWords(role.Same)
 	}
-	answer := map[string]any{"ok": true, "code": "", "message": "", "about": []string{}, "mayChange": blocked == nil, "roles": roles, "withoutRole": peopleInWords(without)}
+	answer := map[string]any{"ok": true, "code": "", "message": "", "about": []string{}, "mayChange": blocked == nil, "needsApproval": needsApproval(ctx), "roles": roles, "withoutRole": peopleInWords(without)}
 	if blocked != nil {
 		answer["message"] = "Sign in as yourself to change roles."
 	}
@@ -85,7 +85,9 @@ func (i *Integration) handleRoleCheck(ctx context.Context, args map[string]any, 
 	if err != nil {
 		return roleRefusedOr(err)
 	}
-	return roleNodes(outcomeInWords(outcome)), nil
+	answer := outcomeInWords(outcome)
+	answer["approval"] = outcome.Approval(change.Does)
+	return roleNodes(answer), nil
 }
 
 func (i *Integration) handleRoleSave(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -105,13 +107,13 @@ func (i *Integration) handleRoleDelete(ctx context.Context, args map[string]any,
 	}, nil)
 }
 
-// changeRole makes a change in the caller's own session. unsaid is why the call is none.
+// changeRole makes a change of whoever memql.WhoChangesTheTeam lets. unsaid is why the call is none.
 func (i *Integration) changeRole(ctx context.Context, change memql.RoleChange, unsaid error) ([]memorynodes.MemoryNode, error) {
 	keeper, err := i.roles(ctx)
 	if err != nil {
 		return nil, err
 	}
-	saver, err := componentAuth.RequirePersonSession(ctx)
+	saver, err := memql.WhoChangesTheTeam(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +143,9 @@ func (i *Integration) handlePersonRolesCheck(ctx context.Context, args map[strin
 	if err != nil {
 		return roleRefusedOr(err)
 	}
-	return roleNodes(givenInWords(is)), nil
+	answer := givenInWords(is)
+	answer["approval"] = memql.ApprovalOfRoles(is.Person.Name, is.Person.ID)
+	return roleNodes(answer), nil
 }
 
 func (i *Integration) handlePersonRolesSet(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
@@ -149,7 +153,7 @@ func (i *Integration) handlePersonRolesSet(ctx context.Context, args map[string]
 	if err != nil {
 		return nil, err
 	}
-	saver, err := componentAuth.RequirePersonSession(ctx)
+	saver, err := memql.WhoChangesTheTeam(ctx)
 	if err != nil {
 		return nil, err
 	}

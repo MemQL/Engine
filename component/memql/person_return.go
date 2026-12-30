@@ -119,7 +119,7 @@ func (t *wholeTeam) removedPerson(person TickedPerson) RemovedPerson {
 }
 
 // BringBack lets somebody who was removed onto the team again, as a member with these roles, in
-// one transaction. saver is somebody in their own session, which the caller has asked. It
+// one transaction. saver is who WhoChangesTheTeam says. It
 // answers a RoleRefusal where that is not done for a reason that a person is told.
 func (e *MemQLEngine) BringBack(caller context.Context, saver, userID string, roles []string, revision string) (TickedPerson, error) {
 	if !auth.PlacesDecide() {
@@ -132,6 +132,10 @@ func (e *MemQLEngine) BringBack(caller context.Context, saver, userID string, ro
 			return nil, nil, err
 		}
 		by, person := team.person(saver), team.person(userID)
+		ctx, refused, err = e.useApprovalFor(ctx, tx, saver, ApprovalOfReturn(person.Name, person.ID))
+		if err != nil || refused != nil {
+			return nil, refused, err
+		}
 		if no := team.refusedReturn(by, person); no != nil {
 			return nil, no, nil
 		}

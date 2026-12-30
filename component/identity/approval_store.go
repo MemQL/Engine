@@ -36,7 +36,7 @@ const ApprovalRequestTTL = 10 * time.Minute
 // person can read that. An approval may be taken in the last second. The change starts
 // within a minute of that (app.Approvals.With) and takes less than one, and a minute is
 // left for the page to find the link and show it.
-const ApprovalServesAfter = 3 * time.Minute
+const ApprovalServesAfter = memqlengine.ApprovalServesAfter
 
 // ApprovalRequestKept is how long the row of a request is kept. Until then the
 // page can still say what became of it.
