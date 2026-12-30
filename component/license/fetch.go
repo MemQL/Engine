@@ -9,24 +9,33 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
 // fetchLimit is how long the licensor has for an answer.
 const fetchLimit = 10 * time.Second
 
+// NumberHeader has the number of the license that the instance goes by, if it has one. So a licensor
+// that was restored from a backup sees that an instance has a higher one than it knows.
+const NumberHeader = "Memql-License-Number"
+
 // ErrRefused is an answer of the licensor without a license.
 var ErrRefused = errors.New("the licensor answered without a license")
 
 // Fetch gets the text at the licensor. It is not read here (Read). It follows no redirect. No
 // error holds the address, which has the id of the instance in it. A nil transport is the usual one.
-func Fetch(ctx context.Context, transport http.RoundTripper, s Settings) (string, error) {
+// has is the number of the license that the instance goes by now, or 0.
+func Fetch(ctx context.Context, transport http.RoundTripper, s Settings, has int64) (string, error) {
 	ctx, done := context.WithTimeout(ctx, fetchLimit)
 	defer done()
 	address := s.Address()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil || request.URL.Scheme != "https" {
 		return "", errors.New("the licensor's address is none with https")
+	}
+	if has > 0 {
+		request.Header.Set(NumberHeader, strconv.FormatInt(has, 10))
 	}
 	client := http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)

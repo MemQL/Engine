@@ -47,5 +47,19 @@ func TestTheRolesOfAClosedAppAreJudgedAsIfItWasThere(t *testing.T) {
 	told := w.asks(w.owner, "personRolesCheck", map[string]any{"userId": w.member, "roleIds": []string{packer}})
 	assert.Equal(t, []string{see, stamp}, each(told["loses"], "permission"))
 	assert.Equal(t, []string{stamp}, each(told["ends"], "permission"))
+	// Each says that the instance does not have its app, or that it has, and the answer what that means.
+	for what, want := range map[string][]string{"gains": {"true"}, "loses": {"false", "false"}, "ends": {"false"}} {
+		assert.Equal(t, want, each(told[what], "here"), what)
+	}
+	assert.Equal(t, countsWithItsApp, told["message"])
+	assert.Equal(t, countsWithItsApp, w.asks(w.owner, "personPermissionsCheck", map[string]any{"userId": w.member, "permissions": []string{see}})["message"])
+	for _, call := range []string{"personPermissions", "permissionsOffered"} {
+		here := map[any]any{}
+		for _, app := range w.asks(w.owner, call, map[string]any{"userId": w.member})["apps"].([]any) {
+			here[app.(map[string]any)["app"]] = app.(map[string]any)["here"]
+		}
+		assert.Equal(t, []any{false, true}, []any{here["letters"], here["parcels"]}, call)
+	}
+	assert.Empty(t, w.asks(w.owner, "personRolesCheck", map[string]any{"userId": w.other, "roleIds": []string{packer}})["message"], "nothing changes")
 	w.makes(w.manager, "Sender", see, send) // a Manager has it, as soon as it is there
 }

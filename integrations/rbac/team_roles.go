@@ -170,7 +170,7 @@ func (i *Integration) handlePersonRolesSet(ctx context.Context, args map[string]
 
 func givenInWords(is memql.GivenRoles) map[string]any {
 	answer := effectInWords(is.Effect, declaredPermissions())
-	answer["ok"], answer["code"], answer["message"], answer["about"] = true, "", "", []string{}
+	answer["ok"], answer["code"], answer["message"], answer["about"] = true, "", hintOf(answer), []string{}
 	answer["roles"], answer["kept"] = rolesInWords(is.Person.Roles), append([]string{}, is.Person.Unknown...)
 	answer["rolesRevision"] = is.Revision
 	return answer
@@ -228,11 +228,13 @@ func roleInWords(role memql.TeamRole, words map[string]componentAuth.Permission)
 	return map[string]any{"roleId": role.ID, "name": role.Name, "shipped": role.Shipped, "edited": role.Edited, "permissions": permissions}
 }
 
+// permissionsInWords is these permissions, each with whether the instance has its app now.
 func permissionsInWords(names []string, words map[string]componentAuth.Permission) []map[string]any {
 	out := make([]map[string]any, len(names))
 	for i, name := range names {
 		app, _, _ := strings.Cut(name, "/")
-		out[i] = map[string]any{"permission": name, "app": app, "says": words[name].Says}
+		p, declared := words[name]
+		out[i] = map[string]any{"permission": name, "app": app, "says": p.Says, "here": declared && componentAuth.InstanceHas(app)}
 	}
 	return out
 }
@@ -266,6 +268,21 @@ func effectsInWords(people []memql.RoleEffect) []map[string]any {
 func effectInWords(one memql.RoleEffect, words map[string]componentAuth.Permission) map[string]any {
 	return map[string]any{"userId": one.ID, "name": one.Name, "gains": permissionsInWords(one.Gains, words),
 		"loses": permissionsInWords(one.Loses, words), "ends": permissionsInWords(one.Ends, words)}
+}
+
+// countsWithItsApp is what a check says beside a change of what waits for its app.
+const countsWithItsApp = "This instance does not have the app of some of these now. They count when it does."
+
+// hintOf is what an effect in words has to be read with, "" for nothing.
+func hintOf(effect map[string]any) string {
+	for _, what := range []string{"gains", "loses", "ends"} {
+		for _, one := range effect[what].([]map[string]any) {
+			if one["here"] == false {
+				return countsWithItsApp
+			}
+		}
+	}
+	return ""
 }
 
 func outcomeInWords(outcome memql.RoleOutcome) map[string]any {

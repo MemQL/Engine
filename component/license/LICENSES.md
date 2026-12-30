@@ -55,7 +55,9 @@ there. So all nodes agree, and the clock of a node does not matter.
 ## Where it comes from
 
 One API node, which holds a lease, fetches: from its start until it worked once, then every hour at a
-minute of the instance's own. It takes no redirect and waits 10 seconds. The text and how it
+minute of the instance's own. It takes no redirect and waits 10 seconds. It says the number
+of the license that the instance has (`Memql-License-Number`), so that a licensor restored from a backup
+sees a higher one than it knows. The text and how it
 went are in the one row of `v1:cluster:license`, which the server alone writes. Every node reads
 it when it changes and every 20 seconds, checks the signature itself, and keeps the highest
 number that it has read. So a licensor that is away changes nothing, and neither does a damaged
