@@ -279,4 +279,4 @@ those that hold an address of theirs. That can't be undone.
   program names the kind. Rows of kinds that are personal (`memql.RegisterPersonal`) go without
   an answer.
 - An app says with `memql.RegisterGoesOn` what goes on through somebody who is about to be
-  removed.
+  removed. Its function gets the database of the node that asks, and only reads there.

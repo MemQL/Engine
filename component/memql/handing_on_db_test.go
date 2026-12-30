@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -426,7 +427,7 @@ func TestWhoeverAcceptsSeesWhatGoesOn(t *testing.T) {
 	withManager(t, e, "boss", reads)
 	require.NoError(t, handsTo(e, "member"))
 	things, unread := map[string][]GoesOn{"cy": {{Kind: "website", ID: "w"}}}, error(nil)
-	RegisterGoesOn("first", func(_ context.Context, people []string) (map[string][]GoesOn, error) {
+	RegisterGoesOn("first", func(_ context.Context, _ *sql.DB, people []string) (map[string][]GoesOn, error) {
 		assert.ElementsMatch(t, []string{"primary-owner", "boss", "cy", "di"}, people)
 		return things, unread
 	})

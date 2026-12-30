@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -107,7 +108,7 @@ func TestWhoeverIsRemovedHasNothingAnyMore(t *testing.T) {
 				if suspended {
 					changePerson(t, e, "member", `{active: false, suspendedAt: "2026-12-01T10:00:00Z", suspendedReason: "a while"}`)
 				}
-				RegisterGoesOn("first", func(_ context.Context, people []string) (map[string][]GoesOn, error) {
+				RegisterGoesOn("first", func(_ context.Context, _ *sql.DB, people []string) (map[string][]GoesOn, error) {
 					assert.Equal(t, []string{"member"}, people)
 					return map[string][]GoesOn{"member": {{Kind: "website", ID: "w", Name: "Shop", Says: "It is built from code that is read as this person."}}}, nil
 				})
@@ -193,7 +194,13 @@ func TestARemovalIsOfWhatWasSeen(t *testing.T) {
 	e, _, _, publishes := teamToLeave(t)
 	ctx := context.Background()
 	things, unread := map[string][]GoesOn{}, error(nil)
-	RegisterGoesOn("first", func(context.Context, []string) (map[string][]GoesOn, error) { return things, unread })
+	RegisterGoesOn("first", func(ctx context.Context, db *sql.DB, people []string) (map[string][]GoesOn, error) {
+		// It reads in the database of the node that asks.
+		var there int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT count(DISTINCT id) FROM "MemoryNodes" WHERE id = $1`, conceptIdentityUser+":"+people[0]).Scan(&there))
+		require.Equal(t, 1, there)
+		return things, unread
+	})
 	t.Cleanup(func() { UnregisterGoesOn("first") })
 	for name, changes := range map[string]func(){
 		"another role":                func() { giveRole(t, e, "member", publishes, true) },

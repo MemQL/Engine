@@ -101,7 +101,7 @@ func (e *MemQLEngine) checkRemoval(ctx context.Context, judge func(*wholeTeam) (
 		return Removal{}, no
 	}
 	is := team.removalOf(person)
-	things, err := whatGoesOn(ctx, is.people())
+	things, err := e.whatGoesOn(ctx, is.people())
 	if err != nil {
 		return Removal{}, unread(err)
 	}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -94,7 +95,7 @@ func TestAnInstanceIsHandedOnWithItsTeam(t *testing.T) {
 		t.Fatal("no invitation came")
 	}
 
-	memql.RegisterGoesOn("one", func(context.Context, []string) (map[string][]memql.GoesOn, error) {
+	memql.RegisterGoesOn("one", func(context.Context, *sql.DB, []string) (map[string][]memql.GoesOn, error) {
 		return map[string][]memql.GoesOn{theManager: {{Kind: "website", ID: "w", Name: "Shop", Says: "It is read as this person."}}}, nil
 	})
 	t.Cleanup(func() { memql.UnregisterGoesOn("one") })

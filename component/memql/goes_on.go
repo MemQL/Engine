@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"sync"
@@ -26,8 +27,9 @@ type GoesOn struct {
 // ReadsWhatGoesOn answers, by the bare id of each of these people, what of an app goes on
 // through them. The context is of whoever asks. They need not be somebody who is shown the rows,
 // so the app reads them in the server's name, and names nothing that a Manager may not know.
-// What it cannot read is an error, and never a shorter list.
-type ReadsWhatGoesOn func(ctx context.Context, people []string) (map[string][]GoesOn, error)
+// What it cannot read is an error, and never a shorter list. db is the database of the node that
+// asks, for reading only: the function is registered once in a program, which can run several.
+type ReadsWhatGoesOn func(ctx context.Context, db *sql.DB, people []string) (map[string][]GoesOn, error)
 
 var (
 	goesOnMu sync.RWMutex
@@ -52,7 +54,7 @@ func UnregisterGoesOn(app string) {
 }
 
 // whatGoesOn asks every app about these people.
-func whatGoesOn(ctx context.Context, people []string) (map[string][]GoesOn, error) {
+func (e *MemQLEngine) whatGoesOn(ctx context.Context, people []string) (map[string][]GoesOn, error) {
 	goesOnMu.RLock()
 	reads := make(map[string]ReadsWhatGoesOn, len(goesOn))
 	for app, read := range goesOn {
@@ -60,8 +62,15 @@ func whatGoesOn(ctx context.Context, people []string) (map[string][]GoesOn, erro
 	}
 	goesOnMu.RUnlock()
 	all := map[string][]GoesOn{}
+	if len(reads) == 0 {
+		return all, nil
+	}
+	db := e.database()
+	if db == nil {
+		return nil, errNoDatabaseForCatalog
+	}
 	for app, read := range reads {
-		theirs, err := read(ctx, people)
+		theirs, err := read(ctx, db.DB, people)
 		if err != nil {
 			return nil, fmt.Errorf("what of %s goes on: %w", app, err)
 		}

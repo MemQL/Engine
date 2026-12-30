@@ -103,7 +103,7 @@ func (e *MemQLEngine) CheckHandOver(ctx context.Context, digest string, answer *
 		return HandOver{}, errOwnership
 	}
 	is := team.handsOver(state)
-	things, err := whatGoesOn(ctx, is.people())
+	things, err := e.whatGoesOn(ctx, is.people())
 	if err != nil {
 		return HandOver{}, unreadRefusal(ctx, CodeAccessUnavailable, "what goes on after these people", err)
 	}
