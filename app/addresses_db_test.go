@@ -91,8 +91,17 @@ func (n *ruleNode) secret(t *testing.T, name string, whose *rulePerson, invites 
 }
 
 // somebodyWith stores somebody with this address as it is written here, whoever else has it.
+// Where places decide nobody is there without a role, so the owner adds them with one and with an
+// address of their own, and the server changes that.
 func (n *ruleNode) somebodyWith(t *testing.T, id, address string) *rulePerson {
 	t.Helper()
+	if auth.PlacesDecide() {
+		added := n.owner.overTheStream(t, rendered("mutation", "createUser", n.withARole(t, map[string]any{
+			"userId": id, "displayName": "Somebody", "primaryEmail": id + "@added.test"})))
+		require.Empty(t, added.refused)
+		n.change(t, personKind+":"+id, map[string]any{"primaryEmail": address})
+		return &rulePerson{signedIn: signedIn{user: personKind + ":" + id}}
+	}
 	_, err := n.app.engine.Execute(standingWriter(), rendered("mutation", "createUserOnFirstLogin", map[string]any{
 		"userId": id, "displayName": "Somebody", "primaryEmail": address, "role": "viewer", "internal": false}))
 	require.NoError(t, err)
