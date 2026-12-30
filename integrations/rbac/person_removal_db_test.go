@@ -48,7 +48,7 @@ func TestAPageRemovesSomebodyAndBringsThemBack(t *testing.T) {
 	require.Equal(t, []any{map[string]any{"kind": "v1:platform:globalVariable", "id": "WRITE_TO"}}, check["settings"])
 	require.Equal(t, []any{true, w.member, "member", []any{map[string]any{"roleId": post, "name": "Post"}}, float64(7), float64(30), []any{}, []any{}},
 		[]any{check["ok"], check["userId"], check["place"], check["roles"], check["daysToKeep"], check["daysToBringBack"], check["goesOn"], check["broughtIn"]})
-	require.Equal(t, []any{map[string]any{"permission": stamp, "app": "letters", "says": "Buy stamps"}}, check["permissions"])
+	require.Equal(t, []any{map[string]any{"permission": stamp, "app": "letters", "says": "Buy stamps", "here": true}}, check["permissions"])
 
 	remove := with(user(w.member), "revision", check["revision"])
 	_, err = w.ask(w.as(w.manager, map[string]any{"class": "assistant"}), called("personRemove", remove))

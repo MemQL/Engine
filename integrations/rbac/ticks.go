@@ -276,7 +276,7 @@ func (i *Integration) handlePersonPermissionsCheck(ctx context.Context, args map
 	}
 	effect := effectInWords(is.Effect, declaredPermissions())
 	return tickNodes(map[string]any{
-		"ok": true, "code": "", "message": "", "about": []string{}, "userId": effect["userId"], "name": effect["name"],
+		"ok": true, "code": "", "message": hintOf(effect), "about": []string{}, "userId": effect["userId"], "name": effect["name"],
 		"gains": effect["gains"], "loses": effect["loses"], "rolesRevision": is.Revision,
 		"approval": memql.ApprovalOfTicks(is.Person.Name, is.Person.ID),
 	}), nil
@@ -435,7 +435,8 @@ func personsAnswer(asker, person memql.TickedPerson, blocked *tickRefusal) map[s
 }
 
 // offerAnswer is every app's permissions for somebody at the place to, and with a person what
-// that person has of them. Of a Manager only the money is ticked: the rest is held.
+// that person has of them. Of a Manager only the money is ticked: the rest is held. here is
+// whether the instance has the app now: without it a tick waits, and nobody holds anything of it.
 func offerAnswer(asker memql.TickedPerson, to componentAuth.Place, person *memql.TickedPerson, blocked *tickRefusal) map[string]any {
 	declared := declaredPermissions()
 	apps := []map[string]any{}
@@ -467,7 +468,7 @@ func offerAnswer(asker memql.TickedPerson, to componentAuth.Place, person *memql
 			}
 			permissions = append(permissions, one)
 		}
-		apps = append(apps, map[string]any{"app": app.App, "permissions": permissions})
+		apps = append(apps, map[string]any{"app": app.App, "here": componentAuth.InstanceHas(app.App), "permissions": permissions})
 	}
 	answer := map[string]any{"ok": true, "code": "", "message": "", "about": []string{}, "mayChange": blocked == nil, "apps": apps}
 	if blocked != nil {

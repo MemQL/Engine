@@ -187,7 +187,7 @@ builtin personPermissionsSet {
   revision     string!    @description("rolesRevision from personPermissionsCheck, or from personPermissions.")
 }
 
-@description("What personPermissionsSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, gains, loses, rolesRevision, approval: [line]}: what the person holds then and does not now, and the other way round, each as {permission, app, says}. What a role of theirs gives as well is neither. A change that would be refused answers ok false as the save does.")
+@description("What personPermissionsSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, gains, loses, rolesRevision, approval: [line]}: what the person holds then and does not now, and the other way round, each as {permission, app, says, here}. here is whether the instance has the app now: without it the permission counts when it does, and message says so. What a role of theirs gives as well is neither. A change that would be refused answers ok false as the save does.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.personPermissionsCheck")
@@ -197,7 +197,7 @@ builtin personPermissionsCheck {
   permissions  []string!  @description("Every permission the person would have, as `campaigns/send`.")
 }
 
-@description("One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, broughtInBy: {userId, name}, roles: [{roleId, name}], unknownRoles, rolesRevision, mayChange, needsApproval, message, apps: [{app, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. unknownRoles come with another version of the program and give nothing here. rolesRevision goes with personRolesSet and personPermissionsSet. broughtInBy is who let the person in, both empty where that is not known. The outer mayChange and message say the same of the person as a whole. needsApproval is true through a connection, which changes something only with an approval of its person.")
+@description("One person's place and permissions, for the Owner and Managers. Returns {ok, userId, place, suspended, broughtInBy: {userId, name}, roles: [{roleId, name}], unknownRoles, rolesRevision, mayChange, needsApproval, message, apps: [{app, here, permissions: [{permission, says, for, money, needs, needsSays, mayGive, ticked, held, message}]}]}. `here` is whether the instance has the app now: without it nobody holds anything of the app, and what is ticked waits. `ticked` is what is given to them and `held` what counts, `mayGive` whether the caller may change that one for this person, and `message` why not where the person ought to be told: a money permission that the Owner gave is shown to a Manager as ticked and not theirs to change. Of a Manager only the money is ticked, and the rest is held by their place. What a role gives is held and not ticked. unknownRoles come with another version of the program and give nothing here. rolesRevision goes with personRolesSet and personPermissionsSet. broughtInBy is who let the person in, both empty where that is not known. The outer mayChange and message say the same of the person as a whole. needsApproval is true through a connection, which changes something only with an approval of its person.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.personPermissions")
@@ -285,7 +285,7 @@ builtin roleDelete {
   revision           string!  @description("From roleCheck with the same arguments.")
 }
 
-@description("What personRolesSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, roles: [{roleId, name}], kept, gains, loses, ends, rolesRevision, approval: [line]}: what the person gains and loses by it, and in ends the money that was ticked for them and ends for good, because what it needs goes. A change that would be refused answers ok false as the save does.")
+@description("What personRolesSet would do for this person, without doing it. Returns {ok, code, message, about, userId, name, roles: [{roleId, name}], kept, gains, loses, ends, rolesRevision, approval: [line]}: what the person gains and loses by it, and in ends the money that was ticked for them and ends for good, because what it needs goes. Each is {permission, app, says, here} as in personPermissionsCheck. A change that would be refused answers ok false as the save does.")
 @sdk
 @args(profile="object")
 @executor("integration.rbac.personRolesCheck")
