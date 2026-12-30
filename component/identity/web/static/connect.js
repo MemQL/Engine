@@ -5,7 +5,7 @@
 // node. The node answers with the way back to the assistant. For a person in
 // more than one account it answers with the accounts first, and the page asks
 // which one. Whatever a name holds, it is written as text.
-import { addAndGoBack, button, choices, paragraph, show, spent, typed } from "./add.js";
+import { addAndGoBack, button, choices, ended, paragraph, show, typed } from "./add.js";
 import { accountName, failures, named, post, postHere, take, Told, touchPasskey } from "./page.js";
 
 const page = document.getElementById("connect");
@@ -112,11 +112,12 @@ function askForLetter() {
 // went out, and must not seem to.
 function awaitLetter(letter, codes, goBack) {
 	// The answer is awaited: it drops the letter's cookie, and must not drop that of the next
-	// letter. When it fails the letter ends by itself, within its ten minutes.
+	// letter. After five seconds it is given up. The letter then ends by itself, within its ten
+	// minutes.
 	const callOff = button("other", "Back", () =>
 		take(async () => {
 			try {
-				await postHere("/authorize/letter/cancel", { letter });
+				await postHere("/authorize/letter/cancel", { letter }, AbortSignal.timeout(5000));
 			} catch {
 				// Nothing is left to do about it here.
 			}
@@ -138,9 +139,7 @@ function awaitLetter(letter, codes, goBack) {
 				addAndGoBack(page, await postHere("/authorize/letter/redeem", { code: digits.value }));
 			},
 			(failure, code, answer) => {
-				if (code === "letter_spent") {
-					spent(page, answer);
-				} else {
+				if (!ended(page, code, answer)) {
 					entry.before(failure);
 				}
 			},

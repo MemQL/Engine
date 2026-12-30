@@ -76,8 +76,8 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 			`named(asked.assistant), " needs a passkey. `,
 			`postHere("/authorize/letter/request"`,
 			`postHere("/authorize/letter/redeem"`,
-			`await postHere("/authorize/letter/cancel", { letter })`,
-			`if (code === "letter_spent") {`,
+			`await postHere("/authorize/letter/cancel", { letter }, AbortSignal.timeout(5000))`,
+			"if (!ended(page, code, answer)) {",
 		},
 		"add.js": {
 			`named(assistant), " needs a passkey."`,
@@ -89,7 +89,13 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 			`enrolment_already_used: "This letter was used already. Go back and use your new passkey, or ask for a new letter.",`,
 			`persist_failed: "Your new passkey could not be stored. Go back, and ask for a new letter.",`,
 			`"This letter is used up."`,
+			`if (code === "letter_spent") {`,
+			`if (code === "person_inactive") {`,
+			"paragraph(\"ask\", failures.person_inactive)",
 			"ask for a new letter.",
+		},
+		"page.js": {
+			"signal,", // what gives a request up, so that its late answer changes no cookie
 		},
 		"letter.js": {
 			`history.replaceState(null, "", location.pathname);`,
@@ -97,7 +103,7 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 			`request_ended: ["This request has ended.", "Nothing was approved. `,
 			`"Generate code"`,
 			"This letter was asked for in another browser.",
-			`if (code === "letter_spent") {`,
+			"if (ended(page, code, answer)) {",
 		},
 	} {
 		for _, part := range parts {

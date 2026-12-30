@@ -47,15 +47,17 @@ export function post(path, body, authorization) {
 }
 
 // postHere is post for a letter, which works in the browser that asked for it. The cookie
-// that tells the node which one that is goes along. It signs nobody in.
-export function postHere(path, body) {
-	return send(path, body, undefined, "same-origin");
+// that tells the node which one that is goes along. It signs nobody in. signal gives the request
+// up, where a page does not wait for ever: an answer that comes later changes no cookie.
+export function postHere(path, body, signal) {
+	return send(path, body, undefined, "same-origin", signal);
 }
 
-async function send(path, body, authorization, credentials) {
+async function send(path, body, authorization, credentials, signal) {
 	const response = await fetch(path, {
 		method: "POST",
 		credentials,
+		signal,
 		headers: { "Content-Type": "application/json", ...(authorization && { Authorization: authorization }) },
 		body: JSON.stringify(body),
 	});

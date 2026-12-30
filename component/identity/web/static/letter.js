@@ -3,7 +3,7 @@
 // What opens the letter stands behind the # of the address, which no browser sends to the node.
 // It leaves the address at once and goes in the body of a request. In another browser than the
 // one that asked for the letter it opens nothing, and gives a code to type there.
-import { addAndGoBack, button, choices, paragraph, show, spent } from "./add.js";
+import { addAndGoBack, button, choices, ended, paragraph, show } from "./add.js";
 import { postHere, take } from "./page.js";
 
 const page = document.getElementById("letter");
@@ -19,7 +19,6 @@ const over = {
 	letter_over: ["This link cannot be used any more.", "Each one works once, within ten minutes. " + startAgain],
 	request_ended: ["This request has ended.", "Nothing was approved. " + startAgain],
 	letter_elsewhere_only: ["This letter was asked for in another browser.", "If you asked for it, open its link there. Nothing was approved."],
-	person_inactive: ["You no longer have access here.", ""],
 };
 
 // failed says what went wrong. again is there for what may go better at the next try.
@@ -37,9 +36,10 @@ function open() {
 	take(
 		async () => addAndGoBack(page, await postHere("/authorize/letter/complete", { token })),
 		(failure, code, answer) => {
-			if (code === "letter_spent") {
-				spent(page, answer);
-			} else if (code === "letter_elsewhere") {
+			if (ended(page, code, answer)) {
+				return;
+			}
+			if (code === "letter_elsewhere") {
 				offerCode();
 			} else {
 				failed(failure, code, open);

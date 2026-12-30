@@ -60,12 +60,21 @@ export function show(page, news, ...more) {
 	news.focus();
 }
 
-// spent is what somebody reads whose letter a failure used up: it cannot be tried again.
-export function spent(page, { errorId, returnTo }) {
-	show(page, paragraph("ask", "This letter is used up."),
-		paragraph("", "Something went wrong, and nothing was approved. Go back, and ask for a new letter."),
-		paragraph("reference", `Reference: ${errorId}`),
-		choices(backTo(returnTo)));
+// ended shows what somebody reads whose letter or code was good, and led to nothing. It cannot
+// be tried again. The answer is whether that is what happened.
+export function ended(page, code, answer) {
+	if (code === "letter_spent") {
+		show(page, paragraph("ask", "This letter is used up."),
+			paragraph("", "Something went wrong, and nothing was approved. Go back, and ask for a new letter."),
+			paragraph("reference", `Reference: ${answer.errorId}`),
+			choices(backTo(answer.returnTo)));
+		return true;
+	}
+	if (code === "person_inactive") {
+		show(page, paragraph("ask", failures.person_inactive));
+		return true;
+	}
+	return false;
 }
 
 function backTo(address) {

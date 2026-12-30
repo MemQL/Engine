@@ -122,8 +122,13 @@ func (v *Verifier) finishBrowserRequest(ctx context.Context, row *identity.Magic
 	if err := v.Store.ConsumeMagicLinkRequest(ctx, row.ID, ip); err != nil {
 		return nil, ErrInvalidToken
 	}
+	// The letter is used up from here on. A failure is not ErrInvalidToken: the caller has to
+	// tell it from a letter or code that is wrong, which may be tried again.
 	user, err := v.Store.LookupUserByEmail(ctx, row.Email)
-	if err != nil || !letterAllowed(row, user, origin, asked, nonce) {
+	if err != nil {
+		return nil, err
+	}
+	if !letterAllowed(row, user, origin, asked, nonce) {
 		return nil, ErrInvalidToken
 	}
 	if err := v.callOffRecovery(ctx, user, ip, ""); err != nil {

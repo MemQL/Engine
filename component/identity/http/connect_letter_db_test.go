@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -614,20 +615,27 @@ func TestBackEndsNoLetterOfAnotherPage(t *testing.T) {
 type breaking struct {
 	*memqlengine.MemQLEngine
 	at string
+
+	// used is there for a statement that fails only once the letter is used up.
+	used *atomic.Bool
 }
 
 func (f breaking) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
-	if strings.Contains(q, f.at) {
+	if strings.Contains(q, f.at) && (f.used == nil || f.used.Load()) {
 		return nil, errors.New("the database is away")
 	}
-	return f.MemQLEngine.Execute(ctx, q)
+	result, err := f.MemQLEngine.Execute(ctx, q)
+	if f.used != nil && err == nil && strings.Contains(q, "consumeMagicLinkRequest") {
+		f.used.Store(true)
+	}
+	return result, err
 }
 
 // A LETTER THAT IS USED UP BY A FAILURE SAYS SO. It works once, so whoever tries it again would
 // read that it is over. They get the way back instead, to ask for a new one, and so does whoever
 // typed the code.
 func TestALetterThatAFailureUsedUpSaysSo(t *testing.T) {
-	for _, at := range []string{"createEnrolmentToken", "signInIdentitiesForUser"} {
+	for _, at := range []string{"userByEmail", "createEnrolmentToken", "signInIdentitiesForUser"} {
 		for _, step := range []string{"complete", "redeem"} {
 			t.Run(at+", "+step, func(t *testing.T) {
 				l := newLettered(t)
@@ -640,8 +648,9 @@ func TestALetterThatAFailureUsedUpSaysSo(t *testing.T) {
 					require.NoError(t, json.Unmarshal(l.step("/authorize/letter/code", body, nil).Body.Bytes(), &answer))
 					body = map[string]string{"code": answer.Code}
 				}
+				used := new(atomic.Bool)
 				for _, s := range l.nodes {
-					s.Store.Engine = breaking{s.Store.Engine.(*memqlengine.MemQLEngine), at}
+					s.Store.Engine = breaking{s.Store.Engine.(*memqlengine.MemQLEngine), at, used}
 				}
 				rec := l.step("/authorize/letter/"+step, body, kept)
 				require.Equal(t, http.StatusInternalServerError, rec.Code)
@@ -654,6 +663,55 @@ func TestALetterThatAFailureUsedUpSaysSo(t *testing.T) {
 				l.makesNothing(t)
 			})
 		}
+	}
+}
+
+// ending ends the person's access at the moment when what adds their passkey is written.
+type ending struct {
+	*memqlengine.MemQLEngine
+	ends func()
+}
+
+func (e ending) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	if strings.Contains(q, "createEnrolmentToken") {
+		e.ends()
+	}
+	return e.MemQLEngine.Execute(ctx, q)
+}
+
+// WHOEVER LOSES THEIR ACCESS WHILE THEY FOLLOW A LETTER READS THAT, and not that this node
+// failed. No other letter would help them.
+func TestALetterOfSomebodyWhoseAccessEndsMeanwhileSaysSo(t *testing.T) {
+	for _, step := range []string{"complete", "redeem"} {
+		t.Run(step, func(t *testing.T) {
+			l := newLettered(t)
+			if l == nil {
+				return
+			}
+			kept, body := l.letter()
+			if step == "redeem" {
+				var answer ConnectLetterAnswer
+				require.NoError(t, json.Unmarshal(l.step("/authorize/letter/code", body, nil).Body.Bytes(), &answer))
+				body = map[string]string{"code": answer.Code}
+			}
+			for _, s := range l.nodes {
+				s.Store.Engine = ending{s.Store.Engine.(*memqlengine.MemQLEngine), func() {
+					_, err := l.db.ExecContext(context.Background(), `INSERT INTO "MemoryNodes" SELECT (jsonb_populate_record(n, jsonb_build_object(
+						'createdAt', clock_timestamp(), 'payload', n.payload || '{"revocationEpoch": 7}'))).* FROM "MemoryNodes" n WHERE id=? ORDER BY "createdAt" DESC LIMIT 1`, l.person)
+					require.NoError(t, err)
+				}}
+			}
+			rec := l.step("/authorize/letter/"+step, body, kept)
+			require.NotContains(t, rec.Body.String(), "returnTo")
+			l.is(rec, http.StatusForbidden, "person_inactive")
+			require.NotEmpty(t, rec.Result().Cookies(), "the letter is used up, so its cookie goes")
+			for _, c := range rec.Result().Cookies() {
+				require.Negative(t, c.MaxAge)
+			}
+			last := l.audit.events[len(l.audit.events)-1]
+			require.Equal(t, "access_ended", last.FailureReason)
+			l.makesNothing(t)
+		})
 	}
 }
 

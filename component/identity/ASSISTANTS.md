@@ -206,7 +206,8 @@ such button.
   wrong tries end the codes of a letter.
 
 - A failure after the letter is used up answers `letter_spent`, with the way back
-  to ask for a new one.
+  to ask for a new one. Somebody whose access has ended by then reads
+  `person_inactive`.
 
 The code of a letter is worth a passkey, so the pages say that above the button
 that makes it and beside it. The letter says what it is for. A mail provider with

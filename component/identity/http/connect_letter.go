@@ -208,8 +208,15 @@ func (s *Server) finishConnectLetter(w http.ResponseWriter, r *http.Request) {
 
 // failSpentLetter answers a failure of this node after the letter was used up. The same letter
 // cannot be tried again, so the answer has the way back, where the person asks for a new one.
+// Whose access has ended by then is refused instead, as connectFailed does: a new letter would
+// not help them.
 func (s *Server) failSpentLetter(w http.ResponseWriter, r *http.Request, a approval, diagnosis string, err error) {
 	setConnectLetterCookie(w, "")
+	if errors.Is(err, identity.ErrAccessEnded) {
+		s.refuseConnect(w, r, a, &connectRefusal{status: http.StatusForbidden, code: "person_inactive", reason: "access_ended",
+			diagnosis: diagnosis + ": the person's access has ended"})
+		return
+	}
 	const status, code = http.StatusInternalServerError, "letter_spent"
 	event := connectRefused(a)
 	event.Outcome, event.FailureReason = identity.AuditOutcomeFailure, code
