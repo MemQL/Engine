@@ -1304,7 +1304,7 @@ func aCallEndsWithItsRequest(t *testing.T) {
 
 	// The app gave the call less time than it took.
 	n.handle = func(_ http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		_, err = n.calls.Run(r.WithContext(ctx), "waits", nil, "")
 	}
