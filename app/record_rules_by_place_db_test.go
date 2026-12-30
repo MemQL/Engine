@@ -231,7 +231,11 @@ func (r *recordRules) toldByPlace(p *rulePerson, row *madeRow) []string {
 	}
 	switch its := account == primaryAccount || p.who() == theOwner; {
 	case row.kind.Name == personKind && runs:
-		return []string{"displayName", "firstName", "lastName", "primaryEmail"}
+		fields := []string{"displayName", "firstName", "lastName", "primaryEmail"}
+		if off, _ := row.at("removedAt").(string); off != "" && (p.who() == theOwner || p.who() == aManager) {
+			fields = append(fields, "removedPermissions") // for whoever brings them back
+		}
+		return fields
 	case row.kind.Name == personKind:
 		return []string{"displayName"} // everybody knows who is on the team
 	case row.kind.Name == groupKind && runs && its:
@@ -399,7 +403,9 @@ func (r *recordRules) confirms(t *testing.T, call string, args map[string]any) {
 	case "rbac.personBringBack": // about whoever is off the team; anybody else is on it
 		removed, _, err := r.app.engine.PeopleOffTheTeam(t.Context())
 		require.NoError(t, err)
-		args["userId"], args["revision"] = removed[0].ID, removed[0].Revision
+		at := slices.IndexFunc(removed, func(one memqlengine.RemovedPerson) bool { return !one.BeingErased }) // the rows with every field filled are
+		require.NotEqual(t, -1, at)
+		args["userId"], args["revision"] = removed[at].ID, removed[at].Revision
 	case "rbac.erasingGoOn":
 		waits, err := r.app.engine.ErasingWaits(t.Context())
 		require.NoError(t, err)
