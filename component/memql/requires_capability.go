@@ -130,9 +130,13 @@ func (e *MemQLEngine) refuseWithoutRight(ctx context.Context, required Capabilit
 			"%q requires the %s capability and this call carries no caller identity",
 			name, required)
 	}
-	// The app before the permission: nobody is sent to ask for one that would not help.
-	if err := refuseOffRight(ctx, subject, required, name); err != nil {
-		return err
+	// The app before the permission: nobody is sent to ask for one that would not help. The handler
+	// of what is open by place asks for it, since not all that it shows is of the app of this right.
+	byPlace := subject.GoesByPlace() && isOpenByPlace(builtin, required)
+	if !byPlace {
+		if err := refuseOffRight(ctx, subject, required, name); err != nil {
+			return err
+		}
 	}
 	if auth.CapableFor(ctx, subject, required.Verb, required.Resource) {
 		return nil
@@ -146,7 +150,7 @@ func (e *MemQLEngine) refuseWithoutRight(ctx context.Context, required Capabilit
 	}
 	// Where places decide, a builtin that is open by place is there for whoever reads data by
 	// their standing (RegisterOpenByPlace).
-	if subject.GoesByPlace() && isOpenByPlace(builtin, required) && auth.CapableFor(ctx, subject, auth.VerbRead, auth.ResourceData) {
+	if byPlace && auth.CapableFor(ctx, subject, auth.VerbRead, auth.ResourceData) {
 		return nil
 	}
 	// The refusal names the requirement and the caller's own role, because the

@@ -161,6 +161,23 @@ func TestTheAppIsAskedForBeforeThePermission(t *testing.T) {
 	require.NoError(t, a.makes(a.as(t, "primary-owner"), "jotLetter", "told"))
 }
 
+// A builtin that is open by place states a right that not everything of it takes: what it shows can be
+// of another app, which is there. Its handler asks, and so whoever has a place gets as far as that.
+func TestWhatIsOpenByPlaceAsksForTheAppItself(t *testing.T) {
+	a := newLettersApp(t)
+	byLicense(t, "letters", "post")
+	opensByPlace(t, "letters.lettersLook")
+	licenseNames(t, "somethingElse")
+	for _, person := range []string{"primary-owner", "bare"} {
+		require.NoError(t, a.runs(a.as(t, person), `builtin lettersLook()`), person)
+		signIn, _ := auth.AccessFromContext(signedInOn(t, a.MemQLEngine, person))
+		_, offered := a.DiscoverableFunction(request(a.MemQLEngine, discoveryPerson(person, signIn.Role, "self")), "lettersLook")
+		assert.True(t, offered, person)
+		assertNotLicensed(t, a.runs(a.as(t, person), `builtin lettersSend()`), person)
+		assert.False(t, a.OrganizationCapable(a.as(t, person), "self", auth.VerbRead, "app:letters"), "%s has no right by it", person)
+	}
+}
+
 // An answer that was kept while the app was there is given to nobody without it, and the other
 // way round.
 func TestAKeptAnswerGoesByTheAppsThatAreThere(t *testing.T) {
