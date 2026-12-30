@@ -87,3 +87,45 @@ func PortionsByAge[T any](rows []T, at func(T) time.Time) []AgePortion[T] {
 	}
 	return out
 }
+
+// MemoryNodesChunk is one chunk of the table: rows from From on, and before To.
+type MemoryNodesChunk struct {
+	From, To   time.Time
+	Compressed bool
+}
+
+// MemoryNodesChunks is the chunks of "MemoryNodes", oldest first. Where the table has none it is
+// one, which holds everything.
+func MemoryNodesChunks(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}) ([]MemoryNodesChunk, error) {
+	whole := []MemoryNodesChunk{{From: time.Unix(0, 0).UTC(), To: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)}}
+	var timescale bool
+	if err := q.QueryRowContext(ctx, `SELECT to_regclass('timescaledb_information.chunks') IS NOT NULL`).Scan(&timescale); err != nil || !timescale {
+		return whole, err
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT h.range_start, h.range_end, h.is_compressed
+		  FROM timescaledb_information.chunks AS h
+		  JOIN pg_class AS c ON c.oid = to_regclass('"MemoryNodes"')
+		  JOIN pg_namespace AS n ON n.oid = c.relnamespace
+		 WHERE h.hypertable_schema = n.nspname AND h.hypertable_name = c.relname
+		 ORDER BY h.range_start`)
+	if err != nil {
+		return nil, fmt.Errorf("reading the chunks of the table: %w", err)
+	}
+	defer rows.Close()
+	var out []MemoryNodesChunk
+	for rows.Next() {
+		var one MemoryNodesChunk
+		if err := rows.Scan(&one.From, &one.To, &one.Compressed); err != nil {
+			return nil, err
+		}
+		out = append(out, one)
+	}
+	if len(out) == 0 {
+		out = whole
+	}
+	return out, rows.Err()
+}
