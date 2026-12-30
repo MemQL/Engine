@@ -215,6 +215,68 @@ small {
 	font-weight: 400;
 }
 
+/* What whoever goes on gives away. */
+.warning {
+	font-weight: 600;
+}
+
+/* The code that goes to another browser is read from here, digit by digit. */
+.code {
+	font-size: 2rem;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: 0.2em;
+}
+
+/* What is said to whoever does not see the page. */
+.unseen {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+/* The shape of what comes, while the node is asked. */
+.skeleton {
+	display: grid;
+	gap: 0.75rem;
+}
+
+.line {
+	height: 1rem;
+	border-radius: 0.25rem;
+	background: var(--line);
+	animation: wait 1.4s ease-in-out infinite alternate;
+}
+
+.line.title {
+	height: 1.75rem;
+	margin-bottom: 0.5rem;
+}
+
+.line.short {
+	width: 60%;
+	margin-bottom: 0.75rem;
+}
+
+.line.press {
+	height: 3.125rem;
+	border-radius: 0.5rem;
+}
+
+@keyframes wait {
+	to {
+		opacity: 0.45;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.line {
+		animation: none;
+	}
+}
+
 .actions {
 	display: grid;
 	gap: 0.75rem;
@@ -252,4 +314,9 @@ button:disabled {
 :focus-visible {
 	outline: 3px solid var(--quiet);
 	outline-offset: 2px;
+}
+
+/* News that a script puts the focus on, so that it is read out. Nothing is done there. */
+[tabindex="-1"]:focus-visible {
+	outline: none;
 }

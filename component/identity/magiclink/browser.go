@@ -16,18 +16,28 @@ import (
 // Only the first-party browser can spend this purpose. It never provisions
 // a user, accepts an invitation or issues a code for an OAuth client.
 func browserContext(u *identity.UserRow, origin string) string {
+	return letterContext(u, origin, "")
+}
+
+// letterContext is what a letter is for: the page that it was asked for on, its person as
+// they were then, and on the connect page the request that it goes on with (connect.go).
+func letterContext(u *identity.UserRow, origin, asked string) string {
 	b, _ := json.Marshal(struct {
 		Browser, User string
 		Epoch         int64
-	}{origin, u.ID, u.RevocationEpoch})
+		Asked         string `json:",omitempty"`
+	}{origin, u.ID, u.RevocationEpoch, asked})
 	return string(b)
 }
 func currentUser(u *identity.UserRow, email string) bool {
 	return u != nil && u.ID != "" && u.Active && !u.PasskeyOnly() && strings.EqualFold(u.PrimaryEmail, email)
 }
 func browserAllowed(r *identity.MagicLinkRow, u *identity.UserRow, origin, nonce string) bool {
+	return letterAllowed(r, u, origin, "", nonce)
+}
+func letterAllowed(r *identity.MagicLinkRow, u *identity.UserRow, origin, asked, nonce string) bool {
 	return r != nil && r.HasBinding() && nonce != "" && r.InvitationId == "" && r.ConsumedAt.IsZero() && time.Now().Before(r.ExpiresAt) &&
-		currentUser(u, r.Email) && r.OAuthCtxJSON == browserContext(u, origin) &&
+		currentUser(u, r.Email) && r.OAuthCtxJSON == letterContext(u, origin, asked) &&
 		subtle.ConstantTimeCompare([]byte(HashBindingNonce(nonce)), []byte(r.BindingHash)) == 1
 }
 
@@ -37,8 +47,16 @@ var browserPath = regexp.MustCompile(`^/([a-z][a-z0-9-]{0,40})?$`)
 func BrowserPathAllowed(path string) bool { return browserPath.MatchString(path) }
 
 func (i *Issuer) requestBrowser(ctx context.Context, origin, path, email, ip, agent, nonce, id string) (IssueResult, error) {
+	if !BrowserPathAllowed(path) {
+		return IssueResult{}, ErrInvalidToken
+	}
+	return i.requestLetter(ctx, origin, path, "", email, ip, agent, nonce, id)
+}
+
+// requestLetter sends the letter of a sign-in in the browser, if the address may have one.
+func (i *Issuer) requestLetter(ctx context.Context, origin, path, asked, email, ip, agent, nonce, id string) (IssueResult, error) {
 	var out IssueResult
-	if !BrowserPathAllowed(path) || i.Cfg.LocalPasskeyOnly() || i.Sender == nil || i.IsBootstrapped == nil || !i.IsBootstrapped(ctx) || !mailbox(email) {
+	if i.Cfg.LocalPasskeyOnly() || i.Sender == nil || i.IsBootstrapped == nil || !i.IsBootstrapped(ctx) || !mailbox(email) {
 		return out, ErrInvalidToken
 	}
 	user, err := i.Store.LookupUserByEmail(ctx, email)
@@ -55,10 +73,10 @@ func (i *Issuer) requestBrowser(ctx context.Context, origin, path, email, ip, ag
 		ttl = 10 * time.Minute
 	}
 	expires := time.Now().UTC().Add(ttl)
-	if err := i.Store.CreateMagicLinkRequest(ctx, id, email, digest, expires.Format(time.RFC3339Nano), ip, agent, browserContext(user, origin), "", binding); err != nil {
+	if err := i.Store.CreateMagicLinkRequest(ctx, id, email, digest, expires.Format(time.RFC3339Nano), ip, agent, letterContext(user, origin, asked), "", binding); err != nil {
 		return out, err
 	}
-	err = i.Sender.SendMagicLink(ctx, SendInput{Email: email, LinkURL: origin + path + "#signin=" + plain, ExpiresIn: ttl})
+	err = i.Sender.SendMagicLink(ctx, letterOf(email, origin+path, plain, asked, ttl))
 	ev := identity.AuditEvent{Category: identity.AuditCategoryAuth, Action: "magic_link_issued", TargetId: id, TargetType: "magicLinkRequest", Outcome: identity.AuditOutcomeSuccess}
 	if err != nil {
 		ev.Outcome = identity.AuditOutcomeFailure
@@ -72,29 +90,45 @@ func (i *Issuer) requestBrowser(ctx context.Context, origin, path, email, ip, ag
 }
 
 func (v *Verifier) FinishBrowser(ctx context.Context, origin, token, nonce, ip, agent string) (*identity.UserRow, error) {
+	user, _, err := v.finishLetter(ctx, origin, token, nonce, ip, agent, false)
+	return user, err
+}
+
+// finishLetter takes the letter that somebody follows in the browser that asked for it. asks
+// is whether it has to be one of the connect page, and asked the request that it goes on with.
+func (v *Verifier) finishLetter(ctx context.Context, origin, token, nonce, ip, agent string, asks bool) (_ *identity.UserRow, asked string, _ error) {
 	if v.Cfg.LocalPasskeyOnly() || len(token) != 43 || !browserBinding.MatchString(nonce) {
-		return nil, ErrInvalidToken
+		return nil, "", ErrInvalidToken
 	}
 	row, err := v.Inspect(ctx, token, ip, agent)
 	if err != nil || row == nil || row.ID == "" {
-		return nil, ErrInvalidToken
+		return nil, "", ErrInvalidToken
+	}
+	if asked = askedIn(row); (asked != "") != asks {
+		return nil, "", ErrInvalidToken
 	}
 	user, err := v.Store.LookupUserByEmail(ctx, row.Email)
-	if err != nil || !browserAllowed(row, user, origin, nonce) {
-		return nil, ErrInvalidToken
+	if err != nil || !letterAllowed(row, user, origin, asked, nonce) {
+		return nil, "", ErrInvalidToken
 	}
-	return v.finishBrowserRequest(ctx, row, origin, nonce, ip)
+	user, err = v.finishBrowserRequest(ctx, row, origin, asked, nonce, ip)
+	return user, asked, err
 }
 
-func (v *Verifier) finishBrowserRequest(ctx context.Context, row *identity.MagicLinkRow, origin, nonce, ip string) (*identity.UserRow, error) {
+func (v *Verifier) finishBrowserRequest(ctx context.Context, row *identity.MagicLinkRow, origin, asked, nonce, ip string) (*identity.UserRow, error) {
 	if !time.Now().Before(row.ExpiresAt) {
 		return nil, ErrInvalidToken
 	}
 	if err := v.Store.ConsumeMagicLinkRequest(ctx, row.ID, ip); err != nil {
 		return nil, ErrInvalidToken
 	}
+	// The letter is used up from here on. A failure is not ErrInvalidToken: the caller has to
+	// tell it from a letter or code that is wrong, which may be tried again.
 	user, err := v.Store.LookupUserByEmail(ctx, row.Email)
-	if err != nil || !browserAllowed(row, user, origin, nonce) {
+	if err != nil {
+		return nil, err
+	}
+	if !letterAllowed(row, user, origin, asked, nonce) {
 		return nil, ErrInvalidToken
 	}
 	if err := v.callOffRecovery(ctx, user, ip, ""); err != nil {
@@ -138,6 +172,13 @@ func (v *Verifier) CancelBrowser(ctx context.Context, origin, binding, ip string
 var sending = make(chan struct{}, 16)
 
 func (i *Issuer) QueueBrowser(ctx context.Context, origin, path, email, ip, agent string) (string, error) {
+	return i.queue(ctx, func(work context.Context, nonce, id string) {
+		_, _ = i.requestBrowser(work, origin, path, email, ip, agent, nonce, id)
+	})
+}
+
+// queue answers with the browser binding of a letter, and has send write it afterwards.
+func (i *Issuer) queue(ctx context.Context, send func(work context.Context, nonce, id string)) (string, error) {
 	nonce, _, err := newBindingNonce()
 	if err != nil {
 		return "", err
@@ -153,7 +194,7 @@ func (i *Issuer) QueueBrowser(ctx context.Context, origin, path, email, ip, agen
 		defer func() { <-sending }()
 		work, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
-		_, _ = i.requestBrowser(work, origin, path, email, ip, agent, nonce, id)
+		send(work, nonce, id)
 	}()
 	return nonce, nil
 }

@@ -42,10 +42,22 @@ function base64url(buffer) {
 // post sends one request to the node. No page signs the browser in, so no cookie
 // goes along and none is kept. authorization is the header that shows what the page may
 // do, where a request asks for one.
-export async function post(path, body, authorization) {
+export function post(path, body, authorization) {
+	return send(path, body, authorization, "omit");
+}
+
+// postHere is post for a letter, which works in the browser that asked for it. The cookie
+// that tells the node which one that is goes along. It signs nobody in. signal gives the request
+// up, where a page does not wait for ever: an answer that comes later changes no cookie.
+export function postHere(path, body, signal) {
+	return send(path, body, undefined, "same-origin", signal);
+}
+
+async function send(path, body, authorization, credentials, signal) {
 	const response = await fetch(path, {
 		method: "POST",
-		credentials: "omit",
+		credentials,
+		signal,
 		headers: { "Content-Type": "application/json", ...(authorization && { Authorization: authorization }) },
 		body: JSON.stringify(body),
 	});
@@ -53,14 +65,14 @@ export async function post(path, body, authorization) {
 	if (!answer.success) {
 		// What the node could not read now it may read at the next try.
 		const says = answer.errorCode === "lookup_failed" ? "Something went wrong. Please try again. Reference:" : answer.error;
-		throw new Told(failures[answer.errorCode] ?? `${says} ${answer.errorId}`, answer.errorCode, answer);
+		throw new Told(failures[answer.errorCode ?? answer.error] ?? `${says} ${answer.errorId}`, answer.errorCode, answer);
 	}
 	return answer;
 }
 
 // touchPasskey has the person touch their passkey for what the page asks, and
-// returns what the node answers to it.
-export async function touchPasskey(ask) {
+// returns what the node answers to it. unused is what somebody reads who used none.
+export async function touchPasskey(ask, unused = "No passkey was used. Please try again. If you have none here yet, ask an administrator for a link that adds one.") {
 	if (!window.PublicKeyCredential) {
 		throw new Told("This browser cannot use passkeys. Please open the page in another one.");
 	}
@@ -70,7 +82,7 @@ export async function touchPasskey(ask) {
 		.get({ publicKey: { ...options, challenge: bytes(challenge) } })
 		.catch(() => {
 			// The browser says the same of somebody who cancelled and of somebody who has none.
-			throw new Told("No passkey was used. Please try again. If you have none here yet, ask an administrator for a link that adds one.");
+			throw new Told(unused);
 		});
 	const { clientDataJSON, authenticatorData, signature, userHandle } = passkey.response;
 	return post("/auth/webauthn/login/finish", {
@@ -149,7 +161,7 @@ export async function take(step, place) {
 		failure.replaceChildren(...[words].flat());
 		setDisabled(false);
 		pressed.focus();
-		place(failure, error.code);
+		place(failure, error.code, error.answer);
 	}
 }
 

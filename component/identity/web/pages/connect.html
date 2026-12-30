@@ -23,10 +23,12 @@ script as it was sent. */ -}}
 	data-assistant="{{.Assistant}}">
 <h1>{{.Instance}}</h1>
 <p class="ask"><bdi>{{.Assistant}}</bdi> wants to connect to <bdi>{{.Instance}}</bdi> and act as you.</p>
-<p>It will see and do what your role allows, in the apps offered to assistants.</p>
+<p>It will see and do what your role allows, in the apps offered to agent providers.</p>
 <p>It returns to {{.CallbackHost}}. You can end this at any time at {{.SignInHost}}/connections.</p>
 <p class="actions">
 <button type="button">Approve with your passkey</button>
+{{if .ByEmail}}<button type="button" id="by-email" class="other">Sign in by email</button>
+{{end -}}
 <a class="button" href="{{.Cancel}}">Cancel</a>
 </p>
 </main>

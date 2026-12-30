@@ -72,22 +72,9 @@ func (s *Store) MayAddAnotherPasskey(ctx context.Context, userId, sessionId stri
 	if person == "" {
 		return ErrFreshSignInRequired // nobody has no passkey either, and must not pass for somebody without one
 	}
-	nodes, err := s.executeAndExtractEveryPage(auth.ContextWithInternalOrigin(ctx),
-		fmt.Sprintf(`query signInIdentitiesForUser(userId: %s)`, dslJSONString(userId)))
+	waysIn, passkeys, err := s.waysInOf(ctx, userId)
 	if err != nil {
 		return fmt.Errorf("identity.store: may add another passkey: %w", err)
-	}
-	waysIn, passkeys := map[string]bool{}, 0
-	for _, node := range nodes {
-		fields := newFieldGetter(node)
-		switch fields.str("identityType") {
-		case "passkey":
-			passkeys++
-		case "magic_link":
-		default:
-			continue
-		}
-		waysIn[memqlengine.BareShortId(firstNonEmpty(fields.str("id"), node.GetId()))] = true
 	}
 	if passkeys == 0 {
 		return nil
@@ -107,4 +94,36 @@ func (s *Store) MayAddAnotherPasskey(ctx context.Context, userId, sessionId stri
 		return ErrFreshSignInRequired
 	}
 	return nil
+}
+
+// waysInOf is the bare ids of a person's active passkeys and of the letters that they sign in
+// with, and how many of them are passkeys.
+func (s *Store) waysInOf(ctx context.Context, userId string) (waysIn map[string]bool, passkeys int, err error) {
+	nodes, err := s.executeAndExtractEveryPage(auth.ContextWithInternalOrigin(ctx),
+		fmt.Sprintf(`query signInIdentitiesForUser(userId: %s)`, dslJSONString(userId)))
+	if err != nil {
+		return nil, 0, err
+	}
+	waysIn = map[string]bool{}
+	for _, node := range nodes {
+		fields := newFieldGetter(node)
+		switch fields.str("identityType") {
+		case "passkey":
+			passkeys++
+		case "magic_link":
+		default:
+			continue
+		}
+		waysIn[memqlengine.BareShortId(firstNonEmpty(fields.str("id"), node.GetId()))] = true
+	}
+	return waysIn, passkeys, nil
+}
+
+// HasPasskey says whether a person has an active passkey.
+func (s *Store) HasPasskey(ctx context.Context, userId string) (bool, error) {
+	_, passkeys, err := s.waysInOf(ctx, userId)
+	if err != nil {
+		return false, fmt.Errorf("identity.store: has a passkey: %w", err)
+	}
+	return passkeys > 0, nil
 }

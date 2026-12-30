@@ -228,7 +228,7 @@ func (m *Middleware) shouldGate(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case magicLinkPath, webLoginPath, "/auth/email/request":
+	case magicLinkPath, webLoginPath, "/auth/email/request", "/authorize/letter/request":
 	default:
 		return false
 	}

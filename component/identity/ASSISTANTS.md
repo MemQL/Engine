@@ -111,7 +111,8 @@ node, as OAuth 2.0 has it: for a `code`, with a PKCE challenge (`S256`), and
 with the address it was given as the `resource`. The node checks the request
 and draws a page itself (`web/`). The page says which assistant wants to connect
 to which instance, what it may do there and which host the browser goes back
-to. "Cancel" goes back with `access_denied`. "Approve with your passkey" does
+to. Where letters go out it also offers "Sign in by email" (see "A letter to
+somebody without a passkey"). "Cancel" goes back with `access_denied`. "Approve with your passkey" does
 what "The approval" says. Whatever goes back names the issuer as `iss`, letter
 by letter as the metadata does, because one assistant may be connected to many
 instances.
@@ -174,6 +175,49 @@ had. A host or a `resource` that would be a front door's and is not on that list
 is not refused. The person gets a 500 page that asks them to try again, with the
 reference of its line on the log, and the assistant is told nothing. What is the
 instance's own, its door and its sign-in host, needs no list.
+
+## A letter to somebody without a passkey
+
+An assistant is approved with a passkey and with nothing else. Whoever has none
+at hand chooses "Sign in by email" on the connect page. The letter lets them add
+one, and leads back to the request that they had begun, which they then approve
+with it. The letter itself approves nothing: it makes no code and no ticket, and
+starts no session (`http/connect_letter.go`).
+
+The button is there on an instance that sends the letters of the sign-in in the
+browser, and on the issuer's host alone. The passkeys of a front door on a host
+of its own work there, and no letter leads there. The page for a tool has no
+such button.
+
+- `POST /authorize/letter/request` holds the request to what the connect page
+  and a touch hold it to. It has the letter sent by the same queue as the sign-in
+  at the shell, and with the same limits: both count together. The answer is the
+  same for every address, and is given before anybody looks the address up. It
+  has an id of the letter, made anew each time.
+- The letter leads to `/authorize/letter` on the issuer. It works once, within
+  ten minutes, and in the browser that asked for it, which a cookie tells. What
+  was asked for stands on the letter's row, and the settings are asked again when
+  the letter is opened. A request that they no longer let in ends there.
+- The answer holds the code of an enrolment link for that person, good for one
+  passkey and for five minutes. That is as long as somebody who has just signed
+  in may add a passkey, also when they have one already.
+- In another browser the link opens nothing. "Generate code" gives eight digits
+  there, which work in the browser that asked for the letter and in no other. Five
+  wrong tries end the codes of a letter.
+
+- A failure after the letter is used up answers `letter_spent`, with the way back
+  to ask for a new one. Somebody whose access changed meanwhile gets
+  `access_changed`, with the way back too: it has ended, or they were signed out
+  everywhere, or have another role.
+
+The code of a letter is worth a passkey, so the pages say that above the button
+that makes it and beside it. The letter says what it is for. A mail provider with
+words of its own learns that from `magiclink.LetterFor`.
+
+A letter of the shell does not work here, and one of this page does not work at
+the shell. A browser keeps the cookie of the letter that it asked for last, and
+asking again ends the one before. "Back" ends the letter of its own page, by its
+id, and never one that another tab has asked for since.
 
 ## The approval
 

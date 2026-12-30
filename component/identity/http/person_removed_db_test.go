@@ -33,7 +33,11 @@ func TestAPasskeyThatEndedWithTheRemovalSaysSo(t *testing.T) {
 		CredentialId: lost.credentialIdB64(), PublicKey: lost.publicKeyB64(), AAGUID: "test", BackupEligible: true, BackupState: true}, c.person))
 	_, err := engine.RemovePasskey(ctx, memqlengine.PasskeyRemoval{PasskeyID: itsRow, Person: c.person, By: c.person})
 	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET "createdAt" = "createdAt" - interval '1 hour' WHERE concept = 'v1:identity:identity' AND id = ?`, "v1:identity:identity:"+itsRow)
+	// The database changes no "createdAt" where the table has a compressed chunk, and it
+	// compresses its oldest one soon after it starts. So the rows are written again.
+	_, err = db.ExecContext(ctx, `WITH its AS (DELETE FROM "MemoryNodes" WHERE concept = 'v1:identity:identity' AND id = ? RETURNING *)
+		INSERT INTO "MemoryNodes" (id, "createdAt", "createdBy", schema, payload, metadata, "type", concept, provenance)
+		SELECT id, "createdAt" - interval '1 hour', "createdBy", schema, payload, metadata, "type", concept, provenance FROM its`, "v1:identity:identity:"+itsRow)
 	require.NoError(t, err)
 
 	forClient := WebAuthnLoginBeginRequest{ClientId: boardClient.ClientId, RedirectURI: boardClient.RedirectURIs[0], State: "s1",

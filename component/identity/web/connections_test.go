@@ -26,7 +26,7 @@ func TestConnectionsPage(t *testing.T) {
 		body := w.Body.String()
 		for _, want := range []string{
 			"<h1>Example</h1>",
-			"Assistants that can act as you here.</p>",
+			"Agent providers that can act as you here.</p>",
 			"Show my connections with your passkey</button>",
 		} {
 			if !strings.Contains(body, want) {

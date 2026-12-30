@@ -399,10 +399,16 @@ func TestOneScriptPromptsAndNoneListensToOthers(t *testing.T) {
 			prompting = append(prompting, name)
 		}
 		for _, outside := range []string{"location.search", "location.hash", "location.href", "document.URL", "URLSearchParams", "onmessage", `"message"`, "opener"} {
+			if name == "letter.js" && outside == "location.hash" {
+				continue // what its letter opens stands there, and goes to the node alone
+			}
 			if strings.Contains(script, outside) {
 				t.Errorf("%s reads %s", name, outside)
 			}
 		}
+	}
+	if letter := scripts(t)["letter.js"]; strings.Count(letter, "location.hash") != 1 {
+		t.Error("letter.js does not read its address once")
 	}
 	if len(prompting) != 1 {
 		t.Errorf("%q prompt for a passkey, want one script", prompting)
