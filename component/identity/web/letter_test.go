@@ -90,8 +90,9 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 			`persist_failed: "Your new passkey could not be stored. Go back, and ask for a new letter.",`,
 			`"This letter is used up."`,
 			`if (code === "letter_spent") {`,
-			`if (code === "person_inactive") {`,
-			"paragraph(\"ask\", failures.person_inactive)",
+			`if (code === "access_changed") {`,
+			`"Your access changed while you followed this letter."`,
+			`"Go back and start again."`,
 			"ask for a new letter.",
 		},
 		"page.js": {

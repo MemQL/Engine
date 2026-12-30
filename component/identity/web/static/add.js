@@ -70,8 +70,10 @@ export function ended(page, code, answer) {
 			choices(backTo(answer.returnTo)));
 		return true;
 	}
-	if (code === "person_inactive") {
-		show(page, paragraph("ask", failures.person_inactive));
+	if (code === "access_changed") {
+		show(page, paragraph("ask", "Your access changed while you followed this letter."),
+			paragraph("", "Go back and start again."),
+			choices(backTo(answer.returnTo)));
 		return true;
 	}
 	return false;

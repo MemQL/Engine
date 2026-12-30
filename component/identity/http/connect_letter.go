@@ -208,18 +208,18 @@ func (s *Server) finishConnectLetter(w http.ResponseWriter, r *http.Request) {
 
 // failSpentLetter answers a failure of this node after the letter was used up. The same letter
 // cannot be tried again, so the answer has the way back, where the person asks for a new one.
-// Whose access has ended by then is refused instead, as connectFailed does: a new letter would
-// not help them.
+// Whose access has changed since the letter was read is refused, and no failure. It may have
+// ended, or they were signed out everywhere, or have another role (identity.ErrAccessEnded). The
+// page of the request says which it is, if it matters there.
 func (s *Server) failSpentLetter(w http.ResponseWriter, r *http.Request, a approval, diagnosis string, err error) {
 	setConnectLetterCookie(w, "")
-	if errors.Is(err, identity.ErrAccessEnded) {
-		s.refuseConnect(w, r, a, &connectRefusal{status: http.StatusForbidden, code: "person_inactive", reason: "access_ended",
-			diagnosis: diagnosis + ": the person's access has ended"})
-		return
-	}
-	const status, code = http.StatusInternalServerError, "letter_spent"
 	event := connectRefused(a)
-	event.Outcome, event.FailureReason = identity.AuditOutcomeFailure, code
+	status, code := http.StatusForbidden, "access_changed"
+	if !errors.Is(err, identity.ErrAccessEnded) {
+		status, code = http.StatusInternalServerError, "letter_spent"
+		event.Outcome = identity.AuditOutcomeFailure
+	}
+	event.FailureReason = code
 	s.audit(r, event)
 	ref := s.recordFailure(r, status, code, diagnosis, "client_id", a.asked.ClientId, "error", err.Error())
 	writeJSON(w, status, struct {

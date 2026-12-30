@@ -679,9 +679,9 @@ func (e ending) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResu
 	return e.MemQLEngine.Execute(ctx, q)
 }
 
-// WHOEVER LOSES THEIR ACCESS WHILE THEY FOLLOW A LETTER READS THAT, and not that this node
-// failed. No other letter would help them.
-func TestALetterOfSomebodyWhoseAccessEndsMeanwhileSaysSo(t *testing.T) {
+// WHOSE ACCESS CHANGES WHILE THEY FOLLOW A LETTER READS THAT, and not that this node failed. It
+// may have ended, or they were signed out everywhere, or have another role. The way back is there.
+func TestALetterOfSomebodyWhoseAccessChangesMeanwhileSaysSo(t *testing.T) {
 	for _, step := range []string{"complete", "redeem"} {
 		t.Run(step, func(t *testing.T) {
 			l := newLettered(t)
@@ -702,14 +702,20 @@ func TestALetterOfSomebodyWhoseAccessEndsMeanwhileSaysSo(t *testing.T) {
 				}}
 			}
 			rec := l.step("/authorize/letter/"+step, body, kept)
-			require.NotContains(t, rec.Body.String(), "returnTo")
-			l.is(rec, http.StatusForbidden, "person_inactive")
+			require.Equal(t, http.StatusForbidden, rec.Code)
+			var says struct{ ErrorCode, ErrorId, ReturnTo, EnrolmentCode string }
+			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &says))
+			require.Equal(t, "access_changed", says.ErrorCode)
+			require.NotEmpty(t, says.ErrorId)
+			require.True(t, strings.HasPrefix(says.ReturnTo, "/authorize?"), says.ReturnTo)
+			require.Empty(t, says.EnrolmentCode)
 			require.NotEmpty(t, rec.Result().Cookies(), "the letter is used up, so its cookie goes")
 			for _, c := range rec.Result().Cookies() {
 				require.Negative(t, c.MaxAge)
 			}
 			last := l.audit.events[len(l.audit.events)-1]
-			require.Equal(t, "access_ended", last.FailureReason)
+			require.Equal(t, "access_changed", last.FailureReason)
+			require.Equal(t, identity.AuditOutcomeBlocked, last.Outcome)
 			l.makesNothing(t)
 		})
 	}
