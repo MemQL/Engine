@@ -129,7 +129,7 @@ func (b *browserMailer) SendMagicLink(ctx context.Context, in SendInput) error {
 func (b *browserMailer) words(in SendInput) (subject, text string) {
 	subject, opens, warns := "Sign in to your account", "Open this link to sign in.", "Never share the code."
 	if in.For == ForPasskey {
-		subject, opens = "Add a passkey to your account", "Open this link to add a passkey to your account. You then approve with it what you began."
+		subject, opens = "Add a passkey to your account", "Open this link to add a passkey to your account. With that passkey you then approve what you began. The link itself approves nothing."
 		warns = "Whoever has this code can add a passkey to your account and sign in as you. Give it to nobody."
 	}
 	return subject, fmt.Sprintf("%s In a different browser, choose Generate code and enter the code in the browser where you started. %s It expires in %d seconds and works once.\r\n\r\n%s\r\n\r\nIf you did not request this, ignore this message.\r\n",
