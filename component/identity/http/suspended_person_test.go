@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/auth/authtest"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/enrolment"
@@ -395,4 +396,49 @@ func claimsThroughSetup(t *testing.T, first, second *Server, details SetupReques
 		ChallengeId: challenge.ChallengeId, Credential: a.create(challenge.CreationOptions.Response.Challenge.String()),
 	})
 	signsInItsOwner(t, first, done)
+}
+
+// WHOEVER SIGNS IN WITH A PASSKEY AND IS REFUSED IS TOLD WHY, once the passkey has shown that it
+// is them: they are suspended, or they are no longer on the team. A passkey whose person is not
+// there is told what any other is that is not accepted. Nothing is written for any of them.
+// Where roles decide the code is made, and is refused where it is used.
+func TestAPasskeyOfSomebodyWhoIsNotActiveSaysWhy(t *testing.T) {
+	const day = "2026-12-01T00:00:00Z"
+	for name, tc := range map[string]struct {
+		inactive map[string]any
+		status   int
+		code     string
+	}{
+		"suspended":      {map[string]any{"id": passkeyTestUserId, "active": false, "suspendedAt": day}, http.StatusForbidden, codeAccountNotActive},
+		"removed":        {map[string]any{"id": passkeyTestUserId, "active": false, "removedAt": day}, http.StatusForbidden, "person_removed"},
+		"no such person": {nil, http.StatusUnauthorized, "assertion_rejected"},
+	} {
+		for arm, begin := range map[string]WebAuthnLoginBeginRequest{"for a client": pkceBeginRequest(), "for the browser": {FirstParty: true}} {
+			t.Run(name+", "+arm, func(t *testing.T) {
+				signIn := func(places bool) (*httptest.ResponseRecorder, *passkeyLoginEngine, []identity.AuditEvent) {
+					defer auth.SetPlacesDecide(places)()
+					a := newHTTPSoftwareAuthenticator(t)
+					s, engine := newPasskeyLoginServer(t, loginPasskeyRow(a, passkeyTestUserId, 0, true))
+					audit := &recordingAudit{}
+					s.Audit = audit
+					engine.noPerson, engine.inactive, a.signCount = true, tc.inactive, 1
+					return runPasskeyLogin(t, s, a, passkeyTestUserId, begin), engine, audit.snapshot()
+				}
+				refused, engine, events := signIn(true)
+				require.Equal(t, tc.status, refused.Code, refused.Body.String())
+				require.Equal(t, tc.code, decodeLoginFinish(t, refused).ErrorCode)
+				require.Empty(t, refused.Result().Cookies())
+				require.Nil(t, engine.authCode)
+				require.Empty(t, engine.mutations)
+				last := events[len(events)-1]
+				require.Equal(t, []any{"passkey_login_denied", identity.AuditOutcomeBlocked, tc.code, passkeyTestUserId}, []any{last.Action, last.Outcome, last.FailureReason, last.ActorUserId})
+
+				if !begin.FirstParty {
+					before, engine, _ := signIn(false)
+					require.Equal(t, http.StatusOK, before.Code, before.Body.String())
+					require.NotNil(t, engine.authCode)
+				}
+			})
+		}
+	}
 }

@@ -256,6 +256,8 @@ type passkeyStubEngine struct {
 	// noPerson makes userByIdSystem find nobody: the person behind the bearer
 	// was deactivated or removed.
 	noPerson bool
+	// inactive is who userByIdIncludingInactive finds when noPerson is set; nil for nobody.
+	inactive map[string]any
 
 	queries   []string
 	mutations []string
@@ -322,6 +324,14 @@ func (e *passkeyStubEngine) Execute(_ context.Context, query string) (*memqlengi
 			row["active"] = true
 		}
 		return e.nodes(row)
+	case strings.Contains(query, "userByIdIncludingInactive"):
+		if e.standingFailure != nil {
+			return nil, e.standingFailure
+		}
+		if e.inactive == nil {
+			return e.nodes()
+		}
+		return e.nodes(e.inactive)
 	case strings.Contains(query, "passkeysForSelf"):
 		return e.nodes(e.forSelf...)
 	case strings.Contains(query, "enrolmentTokenByHash"):

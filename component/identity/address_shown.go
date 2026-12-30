@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/MemQL/Engine/component/auth"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
@@ -79,6 +80,7 @@ func ContextWithPersonAsRead(ctx context.Context, person *UserRow, unread error)
 // they were read (ContextWithPersonAsRead): when their access ends at the same moment, or their
 // role changes, nothing is written and the answer is ErrAccessEnded. It is that too when nobody
 // was found: a passkey can be there without its person, whose handover was never stored.
+// Where roles decide it is written, and refused where it is used.
 // Nothing is written for a person who could not be read. Where no person was asked for it only
 // writes.
 //
@@ -90,7 +92,7 @@ func (s *Store) AsRead(ctx context.Context, write func(context.Context) error) e
 		return fmt.Errorf("identity.store: the person could not be read: %w", read.unread)
 	}
 	person := read.UserRow
-	if person == nil && asked {
+	if person == nil && asked && auth.PlacesDecide() {
 		return ErrAccessEnded
 	}
 	if person == nil {

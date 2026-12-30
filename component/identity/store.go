@@ -788,6 +788,19 @@ func (s *Store) LookupUserById(ctx context.Context, userId string) (*UserRow, er
 	return userRowFromNode(nodes[0]), nil
 }
 
+// LookupUserByIdIncludingInactive is LookupUserById for somebody who is suspended or removed as
+// well. It says why somebody is refused, and lets nobody in.
+func (s *Store) LookupUserByIdIncludingInactive(ctx context.Context, userId string) (*UserRow, error) {
+	nodes, err := s.executeAndExtractInternal(ctx, fmt.Sprintf(`query userByIdIncludingInactive(userId: %s)`, dslJSONString(userId)))
+	if err != nil {
+		return nil, fmt.Errorf("identity.store: lookup user by id, active or not: %w", err)
+	}
+	if len(nodes) == 0 || nodes[0] == nil {
+		return nil, nil
+	}
+	return userRowFromNode(nodes[0]), nil
+}
+
 // LookupUserByEmail returns the user with the given primary email,
 // or nil if no match exists.
 

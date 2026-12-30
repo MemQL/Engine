@@ -70,6 +70,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/webauthn"
@@ -626,7 +627,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			"",
 			now.Add(authCodeTTL).Format(time.RFC3339Nano),
 		); errors.Is(err, identity.ErrAccessEnded) {
-			s.refuseEndedTouch(w, r, userId, asserted.Row.ID)
+			s.refuseSignIn(w, r, userId, asserted.Row.ID)
 			return
 		} else if err != nil {
 			s.auditPasskey(r, "passkey_login_denied", userId, asserted.Row.ID, identity.AuditOutcomeFailure, "auth_code_persist_failed", nil)
@@ -688,7 +689,7 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			},
 		}, "passkey_session_started"); err != nil {
 			if firstParty && errors.Is(err, identity.ErrAccessEnded) {
-				s.refuseEndedTouch(w, r, userId, asserted.Row.ID)
+				s.refuseSignIn(w, r, userId, asserted.Row.ID)
 				return
 			}
 			if firstParty {
@@ -765,6 +766,33 @@ func (s *Server) refuseEndedTouch(w http.ResponseWriter, r *http.Request, userId
 	status, code := passkeyLoginErrorCode(webauthn.ErrCredentialRevoked)
 	s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeBlocked, code, nil)
 	s.writeCodedError(w, r, status, code, "the passkey ended while it was touched")
+}
+
+// refuseSignIn answers a sign-in that was refused because the person's access ended, or because
+// they were not there. Where places decide, whoever is suspended or was removed is told so: the
+// passkey is good and has shown that it is them. Anybody else is told what refuseEndedTouch says.
+func (s *Server) refuseSignIn(w http.ResponseWriter, r *http.Request, userId, passkey string) {
+	if !auth.PlacesDecide() {
+		s.refuseEndedTouch(w, r, userId, passkey)
+		return
+	}
+	person, err := s.Store.LookupUserByIdIncludingInactive(memqlengine.ContextWithFreshRead(r.Context()), userId)
+	if err != nil {
+		s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeFailure, "person_lookup_failed", nil)
+		w.Header().Set("Retry-After", "1")
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, "lookup_failed", "why the person is refused could not be read; try again", "error", err.Error())
+		return
+	}
+	if person == nil || person.Active {
+		s.refuseEndedTouch(w, r, userId, passkey)
+		return
+	}
+	code, says := codeAccountNotActive, "this account is not active"
+	if person.SuspendedAt == "" && person.RemovedAt != "" {
+		code, says = memqlengine.CodePersonRemoved, "this person is no longer on the team"
+	}
+	s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeBlocked, code, nil)
+	s.writeCodedError(w, r, http.StatusForbidden, code, says)
 }
 
 // recordTouch is best-effort bookkeeping, AFTER the code is minted so a

@@ -1773,7 +1773,7 @@ query user userByIdSystem {
 /// are asked to call off, and so who may: a person's role decides that, and a suspension does not
 /// change it. Scoping it to actor.userId is not the fix: it names somebody else, and the operation
 /// has asked who the caller is before it reads. Whatever lets a person in reads userByIdSystem,
-/// which finds active people only.
+/// which finds active people only. A sign-in with a passkey reads this one to say why it refuses.
 ///
 /// Callers must stamp auth.ContextWithInternalOrigin (component/identity/adminops,
 /// integrations/groups and integrations/rbac).
