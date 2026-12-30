@@ -172,3 +172,25 @@ mutation node updateNodeHealth {
   }
 }
 
+/// Keep the license of this instance, and how the last fetch went, in the one row that there is.
+///
+/// @serverOnly. The node that fetches writes it (component/memql/instance_license.go), after it has
+/// read the signature.
+@serverOnly
+mutation license keepLicense {
+  args {
+    text          string!
+    outcome       string!
+    checkedAt     string
+    fetchedAt     string
+    withoutSince  string
+  }
+  insert {
+    id: "held"
+    args.text
+    args.outcome
+    args.checkedAt
+    args.fetchedAt
+    args.withoutSince
+  }
+}

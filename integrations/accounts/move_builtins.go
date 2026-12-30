@@ -196,6 +196,9 @@ func (m *Moves) handleRows(ctx context.Context, args map[string]any, _ int) ([]m
 	if meta == nil || !meta.AccountScoped() {
 		return nil, fmt.Errorf("%s is not a kind whose rows belong to accounts", concept)
 	}
+	if err := memql.RefuseOffKind(ctx, concept); err != nil {
+		return nil, err
+	}
 	limit, err := pageLimit(args)
 	if err != nil {
 		return nil, err

@@ -181,6 +181,11 @@ func (e *MemQLEngine) MoveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 	if !e.AccountBulkAccess(ctx, req.To) {
 		return MoveResult{}, ErrOrganizationRowForbidden
 	}
+	for _, row := range req.Rows {
+		if err := RefuseOffKind(ctx, row.Concept); err != nil {
+			return MoveResult{}, err
+		}
+	}
 	return e.moveAccountRows(ctx, db, req)
 }
 

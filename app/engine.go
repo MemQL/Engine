@@ -4,11 +4,13 @@ import (
 	"context"
 	"time"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/automations"
 	automationSteps "github.com/MemQL/Engine/component/automations/steps"
 	"github.com/MemQL/Engine/component/bus"
 	"github.com/MemQL/Engine/component/events"
 	"github.com/MemQL/Engine/component/memql"
+	"github.com/MemQL/Engine/component/node"
 )
 
 // engineAndBus creates the MemQL engine, the component bus wiring and the
@@ -47,6 +49,10 @@ func (a *App) engineAndBus() {
 	}
 	a.checkAppPermissions()
 	a.checkOpenByPlace()
+	if a.licensor.Named() {
+		a.engine.SetLicensor(a.licensor)
+	}
+	a.checkLicensedApps()
 	a.engine.SetServiceVersion(a.Version)
 
 	a.eventBus = events.NewBus()
@@ -98,6 +104,10 @@ func (a *App) engineAndBus() {
 	// from under the held lock. Unchanged when DIRECT_DSN is unset.
 	cronLeader := automations.NewCronLeader(a.directDBGetter(), a.Logger)
 	a.Dependencies = append(a.Dependencies, cronLeader)
+	if a.licensor.Named() && a.nodeType == node.NodeTypeBFF {
+		a.licenseFetcher = memql.NewLicenseFetcher(a.engine, a.licensor, cronLeader.ScopedGate(memql.LicenseLease), a.Logger)
+		a.Dependencies = append(a.Dependencies, a.licenseFetcher)
+	}
 
 	// #561: cross-replica idempotency for EVENT-triggered automations. When a
 	// node-type runs >=2 replicas an event can reach more than one (the
@@ -164,6 +174,18 @@ func (a *App) engineAndBus() {
 					"component", "memql.seedMaterializer", "error", err)
 			}
 		}()
+	}
+}
+
+// checkLicensedApps refuses the start of a node with a licensor while an app that it was built
+// with has not said whether it is core, by license or an instance's own. No operator can go
+// around it: what is asked of a compiled app was written with the app.
+func (a *App) checkLicensedApps() {
+	if !auth.LicensorNamed() {
+		return
+	}
+	if err := memql.CheckLicensedApps(); err != nil {
+		a.fatal("with a licensor, every app says how an instance comes by it", "error", err)
 	}
 }
 

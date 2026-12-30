@@ -788,7 +788,10 @@ func keepProcessState(t *testing.T) {
 	doors := identity.Doors()
 	draining := server.IsDraining()
 	logger := slog.Default()
+	license := auth.SetInstanceLicense(nil, false)
+	license() // and once more at the end
 	t.Cleanup(func() {
+		license()
 		auth.SetCapabilityCatalog(catalog)
 		auth.SetGrantSource(grants)
 		auth.SetMembershipSource(memberships)

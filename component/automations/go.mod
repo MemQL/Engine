@@ -34,6 +34,7 @@ require (
 	github.com/MemQL/Engine/component/language v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/language/ast v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/language/dslclause v1.0.0-alpha.10
+	github.com/MemQL/Engine/component/license v1.0.0-alpha.10 // indirect
 	github.com/MemQL/Engine/component/memql v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/metrics v1.0.0-alpha.10
 	github.com/MemQL/Engine/component/provenance v1.0.0-alpha.10
@@ -83,3 +84,5 @@ require (
 	google.golang.org/grpc v1.86.0 // indirect
 	mellium.im/sasl v0.3.2 // indirect
 )
+
+replace github.com/MemQL/Engine/component/license => ../license

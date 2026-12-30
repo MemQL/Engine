@@ -477,11 +477,12 @@ func refusedAsNotTheirs(by TickedPerson) *RoleRefusal {
 }
 
 // refusedAsNotHad refuses to give with a role what the giver does not have themselves.
-// What no app declares gives nothing, so nobody has it, and it is in nobody's way.
+// What no app declares gives nothing, so nobody has it, and it is in nobody's way. An app that
+// the instance has not now is judged as if it had it (auth.Standing.GivenPermission).
 func refusedAsNotHad(by TickedPerson, permissions []string, declared map[string]auth.Permission) *RoleRefusal {
 	for _, name := range permissions {
 		app, permission, _ := strings.Cut(name, "/")
-		if p, known := declared[name]; known && auth.GivenByARole(name) && !by.Standing.HoldsPermission(app, permission) {
+		if p, known := declared[name]; known && auth.GivenByARole(name) && !by.Standing.GivenPermission(app, permission) {
 			return roleRefused("role_not_yours_to_give", fmt.Sprintf("You can give only what you have, and “%s” is not among it.", p.Says), name)
 		}
 	}
@@ -749,13 +750,14 @@ func (p TickedPerson) changedBy(roles []TeamRole, declared map[string]auth.Permi
 	return p.changedInto(after, declared)
 }
 
-// changedInto is what somebody gains and loses when their ticks and roles become those of after.
+// changedInto is what somebody gains and loses when their ticks and roles become those of after,
+// also of an app that the instance has not now: ticks and roles wait for it.
 func (p TickedPerson) changedInto(after TickedPerson, declared map[string]auth.Permission) RoleEffect {
 	held := func(is TickedPerson) []string {
 		standing := standingWith(is.Place, is.Ticks, is.Roles)
 		var holds []string
 		for name, one := range declared {
-			if app, permission, _ := strings.Cut(name, "/"); one.For == auth.ForTeam && standing.HoldsPermission(app, permission) {
+			if app, permission, _ := strings.Cut(name, "/"); one.For == auth.ForTeam && standing.GivenPermission(app, permission) {
 				holds = append(holds, name)
 			}
 		}

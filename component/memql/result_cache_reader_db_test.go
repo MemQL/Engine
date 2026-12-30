@@ -179,6 +179,7 @@ func TestAKeptAnswerIsTheReadersOwn(t *testing.T) {
 	t.Setenv(envCacheSize, "100000") // room for every answer
 	e := boundaryCast(t)
 	e.config.MaxResults, e.config.MaxWindow = 500, 500
+	e.config.CacheTTLSeconds = 3600 // however busy the machine is
 	seedPrincipal(t, e, "wri", auth.RoleWriter)
 	readers := everyReader(t, e)
 	for _, asked := range []aReader{{"dev", ownSession(t, e, "dev", auth.RoleDeveloper)}, {"wri", ownSession(t, e, "wri", auth.RoleWriter)}} {

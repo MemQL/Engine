@@ -18,6 +18,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -37,6 +38,7 @@ import (
 	memqlgrpc "github.com/MemQL/Engine/component/grpc"
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/verifier"
+	"github.com/MemQL/Engine/component/license"
 	"github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/node"
 	"github.com/MemQL/Engine/component/server"
@@ -73,6 +75,10 @@ type App struct {
 	Dependencies []common.Dependency
 
 	overrides Overrides
+
+	// licensor is what this node was told about a licensor, empty without one.
+	licensor       license.Settings
+	licenseFetcher *memql.LicenseFetcher
 
 	// verifierRequired is false on the sign-in node only: it is the key set's
 	// authority and verifies no bearer itself, so it has no HTTP auth
@@ -186,6 +192,7 @@ func newApp(serviceLogger *slog.Logger, version string, overrides Overrides) *Ap
 	}
 	logBuildIdentity(a.Logger)
 	a.checkPlacesSetting()
+	a.checkLicensorSettings()
 	return a
 }
 
@@ -217,6 +224,23 @@ func (a *App) checkPlacesSetting() {
 	if a.Logger != nil {
 		a.Logger.Info("whether the data of people who were removed is erased", "setting", memql.ErasingEnv, "erases", erasing && auth.PlacesDecide())
 		a.Logger.Info("whether places decide who may do what", "setting", auth.PlacesEnv, "placesDecide", auth.PlacesDecide())
+	}
+}
+
+// checkLicensorSettings ends a start with half of a licensor, or with one where places do not
+// decide: whether the instance has an app is asked beside a person's place. Without a licensor
+// it says nothing.
+func (a *App) checkLicensorSettings() {
+	settings, err := license.FromEnv()
+	if err == nil && settings.Named() && !auth.PlacesDecide() {
+		err = fmt.Errorf("%s names a licensor, and that needs places: %s must not be off", license.URLEnv, auth.PlacesEnv)
+	}
+	if err != nil {
+		a.fatal("memql cannot start: "+err.Error(), "setting", license.URLEnv)
+	}
+	a.licensor = settings
+	if a.Logger != nil && settings.Named() {
+		a.Logger.Info("a licensor says which apps this instance has", "setting", license.URLEnv, "onlyTell", settings.OnlyTell)
 	}
 }
 

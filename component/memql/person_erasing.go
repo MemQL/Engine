@@ -116,6 +116,7 @@ var whatBecomes = map[string]afterErasing{
 	"v1:cluster:cluster":          {why: "names nobody"},
 	"v1:cluster:database":         {why: "names nobody"},
 	"v1:cluster:identityProvider": {why: "names nobody"},
+	"v1:cluster:license":          {why: "names nobody"},
 	"v1:cluster:node":             {why: "names nobody"},
 	"v1:cluster:nodeType":         {why: "names nobody"},
 	"v1:cluster:spawnEvent":       {why: "names nobody"},

@@ -17,6 +17,8 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -173,6 +175,21 @@ func registerRuntimeTree(domain string, tree fs.FS) error {
 	pluginTrees[domain] = tree
 	runtimeTrees[domain] = true
 	return nil
+}
+
+// IsPackDomain reports whether a compiled package registered domain (RegisterTree): not one of
+// the embedded tree, and not one that was mounted at run time.
+func IsPackDomain(domain string) bool {
+	pluginTreesMu.RLock()
+	defer pluginTreesMu.RUnlock()
+	return pluginTrees[domain] != nil && !runtimeTrees[domain]
+}
+
+// PackDomains is every such domain, sorted.
+func PackDomains() []string {
+	pluginTreesMu.RLock()
+	defer pluginTreesMu.RUnlock()
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(pluginTrees)), func(domain string) bool { return runtimeTrees[domain] })
 }
 
 // UnregisterTree removes a previously registered plug-in domain from the

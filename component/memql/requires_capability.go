@@ -130,6 +130,10 @@ func (e *MemQLEngine) refuseWithoutRight(ctx context.Context, required Capabilit
 			"%q requires the %s capability and this call carries no caller identity",
 			name, required)
 	}
+	// The app before the permission: nobody is sent to ask for one that would not help.
+	if err := refuseOffRight(ctx, subject, required, name); err != nil {
+		return err
+	}
 	if auth.CapableFor(ctx, subject, required.Verb, required.Resource) {
 		return nil
 	}

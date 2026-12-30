@@ -26,6 +26,7 @@ import (
 var writtenByTheServer = map[string]string{
 	"v1:accounts:account":           `@serverWritten(clusterOwner, through="createClientAccount, updateClientAccount, archiveClientAccount, configureAccountDomains")`,
 	"v1:cluster:cluster":            `@serverWritten`,
+	"v1:cluster:license":            `@serverWritten`,
 	"v1:cluster:spawnEvent":         `@serverWritten`,
 	"v1:identity:accessRequest":     `@serverWritten`,
 	"v1:identity:approvalLink":      `@serverWritten`,

@@ -117,10 +117,11 @@ func mayGive(by, to componentAuth.Place, p componentAuth.Permission) bool {
 	}
 }
 
-// hasByPlace reports whether everybody at this place has the permission of this name.
+// hasByPlace reports whether everybody at this place has the permission of this name, whether
+// or not the instance has the app: a tick is stored for the day that it has.
 func hasByPlace(place componentAuth.Place, name string) bool {
 	app, id, _ := strings.Cut(name, "/")
-	return componentAuth.Standing{Place: place}.HoldsPermission(app, id)
+	return componentAuth.Standing{Place: place}.GivenPermission(app, id)
 }
 
 // refuseAbout says why the permissions of this person are not the saver's to change, whatever
@@ -219,7 +220,7 @@ func judgeTicks(saver, person memql.TickedPerson, asked []string) ([]string, err
 	for _, name := range want {
 		p := declared[name]
 		app, id, _ := strings.Cut(name, "/")
-		if p.Money != componentAuth.NotMoney && !mayGive(place, to, p) && after.HoldsPermission(app, id) && !person.Standing.HoldsPermission(app, id) {
+		if p.Money != componentAuth.NotMoney && !mayGive(place, to, p) && after.GivenPermission(app, id) && !person.Standing.GivenPermission(app, id) {
 			return nil, &tickRefusal{code: codeTickOwnerOnly, message: fmt.Sprintf("This would turn on “%s”, which is about money. %s", p.Says, onlyTheOwnerGivesThis), about: []string{name}}
 		}
 	}
