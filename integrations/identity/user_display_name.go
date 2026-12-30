@@ -51,18 +51,23 @@ func (i *IdentityIntegration) handleSetUserDisplayName(ctx context.Context, args
 	}), nil
 }
 
-// adminService is the administrators' gate and audit trail over this node's
-// engine, for the capability named.
 // inTheirOwnSession refuses, where places decide, whoever is not somebody signed in as
-// themselves: a connection, a token or a machine changes nobody and moves nobody's rows.
+// themselves: a connection, a token, a badge or a machine changes nobody and moves nobody's
+// rows. The operator credential and a cluster whose sign-in is turned off do, since they are
+// there for when nobody can sign in.
 func inTheirOwnSession(ctx context.Context) error {
 	if !auth.PlacesDecide() {
+		return nil
+	}
+	if ac, _ := auth.AccessFromContext(ctx); ac != nil && auth.ServerMadeClusterOwner(ctx, ac.UserId) {
 		return nil
 	}
 	_, err := auth.RequirePersonSession(ctx)
 	return err
 }
 
+// adminService is the administrators' gate and audit trail over this node's
+// engine, for the capability named.
 func (i *IdentityIntegration) adminService(capability string) (*adminops.Service, error) {
 	if i == nil || i.engine == nil {
 		return nil, fmt.Errorf("identity.%s: engine unavailable", capability)

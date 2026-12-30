@@ -781,11 +781,21 @@ func (s *Server) refuseSignIn(w http.ResponseWriter, r *http.Request, userId, pa
 	}
 	person, err := s.Store.LookupUserByIdIncludingInactive(memqlengine.ContextWithFreshRead(r.Context()), userId)
 	if err != nil {
-		s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeFailure, "person_lookup_failed", nil)
-		w.Header().Set("Retry-After", "1")
-		s.writeCodedError(w, r, http.StatusServiceUnavailable, "lookup_failed", "why the person is refused could not be read; try again", "error", err.Error())
+		s.refuseUnread(w, r, userId, passkey, err)
 		return
 	}
+	s.refusePerson(w, r, person, userId, passkey)
+}
+
+// refuseUnread answers a sign-in while nobody can read why its person is refused.
+func (s *Server) refuseUnread(w http.ResponseWriter, r *http.Request, userId, passkey string, err error) {
+	s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeFailure, "person_lookup_failed", nil)
+	w.Header().Set("Retry-After", "1")
+	s.writeCodedError(w, r, http.StatusServiceUnavailable, "lookup_failed", "why the person is refused could not be read; try again", "error", err.Error())
+}
+
+// refusePerson is refuseSignIn for a person as they were read, nil for one who is not there.
+func (s *Server) refusePerson(w http.ResponseWriter, r *http.Request, person *identity.UserRow, userId, passkey string) {
 	if person == nil || person.Active {
 		s.refuseEndedTouch(w, r, userId, passkey)
 		return
@@ -807,17 +817,19 @@ func (s *Server) refuseRemoved(w http.ResponseWriter, r *http.Request, ended *we
 		return false
 	}
 	person, err := s.Store.LookupUserByIdIncludingInactive(memqlengine.ContextWithFreshRead(r.Context()), ended.Row.UserId)
-	if err == nil {
-		if person == nil || person.Active || person.SuspendedAt != "" {
-			return false
-		}
-		// The two times are of two clocks.
-		removed, err := time.Parse(time.RFC3339Nano, person.RemovedAt)
-		if err != nil || ended.Row.StoredAt.Before(removed.Add(-time.Second)) {
-			return false
-		}
+	if err != nil {
+		s.refuseUnread(w, r, ended.Row.UserId, ended.Row.ID, err)
+		return true
 	}
-	s.refuseSignIn(w, r, ended.Row.UserId, ended.Row.ID)
+	if person == nil || person.Active || person.SuspendedAt != "" {
+		return false
+	}
+	// The two times are of two clocks.
+	removed, err := time.Parse(time.RFC3339Nano, person.RemovedAt)
+	if err != nil || ended.Row.StoredAt.Before(removed.Add(-time.Second)) {
+		return false
+	}
+	s.refusePerson(w, r, person, ended.Row.UserId, ended.Row.ID)
 	return true
 }
 
