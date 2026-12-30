@@ -1,11 +1,14 @@
 package http
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/auth/authtest"
+	"github.com/MemQL/Engine/component/identity"
 )
 
 func TestOwnershipNoAnonymousChanges(t *testing.T) {
@@ -41,5 +44,47 @@ func TestManagedOwnershipRejectsSameEmailBeforeAttestation(t *testing.T) {
 	input := map[string]string{"first": "A", "last": "Reader", "email": "reader@example.test"}
 	if got := post(a, firstPath+"send", input, cookie); got.Code != 400 || len(letters) != 0 {
 		t.Fatalf("expected setup to refuse a duplicate owner address before sending, got %d", got.Code)
+	}
+}
+
+// Where places decide an instance is handed on without the setup of a first owner, and with that
+// setup nothing else opens. Where roles decide neither is there.
+func TestHandingOnNeedsNoFirstOwnerSetup(t *testing.T) {
+	asks := func(path, origin, body string) int {
+		s := &Server{Cfg: identity.Config{BaseURL: "https://identity.example.test"}, HandOver: &Ownership{}}
+		mux := http.NewServeMux()
+		s.mountFirstOwner(mux, func(next http.HandlerFunc) http.HandlerFunc { return next })
+		r := httptest.NewRequest("POST", "https://identity.example.test"+path, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Code
+	}
+	const shell, read = "https://os.example.test", `{"action":"read"}`
+	for _, places := range []bool{true, false} {
+		t.Cleanup(auth.SetPlacesDecide(places))
+		for _, op := range []string{"status", "exchange", "send", "verify", "resume"} {
+			if got := asks(firstPath+op, shell, `{}`); got != 404 {
+				t.Errorf("places %v: the setup of a first owner answers %s with %d", places, op, got)
+			}
+		}
+		if !places {
+			if got := asks("/auth/ownership", shell, read); got != 404 {
+				t.Errorf("where roles decide handing on answers %d", got)
+			}
+			continue
+		}
+		if got := asks("/auth/ownership", shell, read); got != 401 {
+			t.Errorf("whoever is not signed in gets %d", got)
+		}
+		if got := asks("/auth/ownership", "https://other.example.test", read); got != 403 {
+			t.Errorf("another page gets %d", got)
+		}
+		for _, action := range []string{"settings", "home", "snooze", "disable", "enable", "defer", "claim"} {
+			if got := asks("/auth/ownership", shell, `{"action":"`+action+`"}`); got != 403 {
+				t.Errorf("%s answers %d", action, got)
+			}
+		}
 	}
 }

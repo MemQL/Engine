@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,6 +31,18 @@ func NewOwnership(e *memql.MemQLEngine, client string, send func(context.Context
 		return nil, errSetup
 	}
 	return &Ownership{Engine: e, Client: client, Send: send}, nil
+}
+
+// handsOn is what hands an instance on here, and the origin of the one page that asks for it. With
+// invitations to the first owner it is theirs. Where places decide every instance hands on.
+func (s *Server) handsOn() (*Ownership, string) {
+	switch {
+	case s.FirstOwner != nil:
+		return s.FirstOwner.Ownership, s.FirstOwner.Origin
+	case auth.PlacesDecide():
+		return s.HandOver, s.Cfg.ShellOrigin()
+	}
+	return nil, ""
 }
 
 func ownerAddress(email string) bool {
@@ -99,7 +112,8 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	if !s.requireSecureRequest(w, r) {
 		return
 	}
-	if s.FirstOwner == nil || r.Method != "POST" || r.Header.Get("Origin") != s.FirstOwner.Origin || r.URL.RawQuery != "" {
+	o, shell := s.handsOn()
+	if o == nil || shell == "" || r.Method != "POST" || r.Header.Get("Origin") != shell || r.URL.RawQuery != "" {
 		deny()
 		return
 	}
@@ -111,9 +125,8 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid", 400)
 		return
 	}
-	o := s.FirstOwner.Ownership
-	if o == nil {
-		deny()
+	if s.FirstOwner == nil && !slices.Contains([]string{"read", "invite", "cancel", "review", "accept"}, in.Action) {
+		deny() // all else is about the two roles and the first owner
 		return
 	}
 	// failed answers what may be no refusal. When something could not be read or stored on the
@@ -361,7 +374,7 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		if accepting {
 			actor = target
 		}
-		if err != nil || asserted.Origin != s.FirstOwner.Origin || memql.BareShortId(asserted.Row.UserId) != actor {
+		if err != nil || asserted.Origin != shell || memql.BareShortId(asserted.Row.UserId) != actor {
 			deny()
 			return
 		}

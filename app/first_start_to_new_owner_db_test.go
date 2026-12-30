@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun/driver/pgdriver"
 
 	identityhttp "github.com/MemQL/Engine/component/identity/http"
 )
@@ -208,6 +210,57 @@ func TestAnInstanceGoesFromItsFirstStartToItsNewOwner(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, status)
 		})
 	}
+}
+
+// AN INSTANCE THAT WAS CLAIMED WITHOUT INVITATIONS IS HANDED ON TOO, with nothing set for that. It
+// has none of the setup of a first owner, and no answer about two roles.
+func TestAnInstanceIsHandedOnWithoutTheFirstOwnerSetting(t *testing.T) {
+	keepProcessState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	signInSender(t, "invitationMailer")
+	address, passkey, handle := olderInstance(t, ctx)
+	page, owner := handOverPage{t, ctx, address}, nodesPerson{handle, passkey}
+	reads := func(who nodesPerson) (int, ownershipAnswer) {
+		t.Helper()
+		var is ownershipAnswer
+		status, body := ownershipOnNode(t, address, page.token(who), map[string]string{"action": "read"})
+		if status == http.StatusOK {
+			require.NoError(t, json.Unmarshal(body, &is))
+		}
+		return status, is
+	}
+	whole := ownershipAnswer{Instance: true, Organization: true}
+	status, is := reads(owner)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, whole, is)
+	token := page.token(owner)
+	for _, action := range []string{"home", "settings", "claim", "defer", "enable"} {
+		status, body := ownershipOnNode(t, address, token, map[string]string{"action": action})
+		require.Equal(t, http.StatusForbidden, status, "%s: %s", action, body)
+	}
+	for _, op := range []string{"status", "exchange", "send", "verify", "resume"} {
+		status, _ := shellAsksNode(t, address, "/setup/first/"+op, "", map[string]string{})
+		require.Equal(t, http.StatusNotFound, status, op)
+	}
+
+	// One that is called off gives nothing, and the next one a new Owner.
+	confirmOwnership(t, address, token, passkey, handle, map[string]any{"action": "invite", "scope": "instance", "email": "first@example.test"})
+	_, proof, _ := strings.Cut((<-mailedInvitations).Link, "#handoff=")
+	status, body := ownershipOnNode(t, address, token, map[string]string{"action": "cancel"})
+	require.Equal(t, http.StatusOK, status, string(body))
+	status, _ = ownershipOnNode(t, address, "", map[string]string{"action": "review", "proof": proof})
+	require.Equal(t, http.StatusForbidden, status)
+	db := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(os.Getenv("MEMQL_DATABASE_DSN"))))
+	t.Cleanup(func() { _ = db.Close() })
+	_, err := db.ExecContext(ctx, `UPDATE identity_ownership SET state = state - 'LastSent'`)
+	require.NoError(t, err)
+	next := page.handsOn(owner, "next@example.test")
+	status, is = reads(next)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, whole, is)
+	status, _ = reads(owner)
+	require.Equal(t, http.StatusForbidden, status)
 }
 
 // AN INSTANCE WHOSE TWO OWNER ROLES WERE SEPARATED WHERE ROLES DECIDE IS HANDED ON WHOLE WHERE PLACES

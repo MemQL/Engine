@@ -286,12 +286,12 @@ func (s *Server) ownerGate(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) mountFirstOwner(mux *http.ServeMux, wrap func(http.HandlerFunc) http.HandlerFunc) {
-	if s.FirstOwner == nil {
-		return
-	}
-	if s.FirstOwner.Ownership != nil {
+	if o, _ := s.handsOn(); o != nil {
 		mux.HandleFunc("OPTIONS /auth/ownership", wrap(s.cors(s.handleOptions)))
 		mux.HandleFunc("POST /auth/ownership", wrap(s.cors(s.ownershipRequest)))
+	}
+	if s.FirstOwner == nil {
+		return
 	}
 	for _, op := range []string{"status", "exchange", "send", "verify", "resume"} {
 		mux.HandleFunc("OPTIONS "+firstPath+op, wrap(s.cors(s.handleOptions)))

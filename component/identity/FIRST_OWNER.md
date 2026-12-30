@@ -67,6 +67,11 @@ confirm with their passkey, and whoever takes over opens the link of a letter
 and accepts with theirs. Until that moment nothing changes, and a link that is
 canceled or expired gives nothing.
 
+That page is open on every instance where places decide, also without
+`MEMQL_IDENTITY_FIRST_OWNER`. Then `POST /auth/ownership` takes `read`, `invite`,
+`cancel`, `review` and `accept` alone. The setup of a first owner and its links stay
+behind that setting. Where no mailbox sends the letter, `invite` answers `invitation_not_sent`.
+
 `MEMQL_IDENTITY_ORGANIZATION_OWNER_EMAIL`, set on every Identity replica before
 the first claim, names whom the page proposes. That is all it does: the Owner
 can invite another address, and the installer's own may be the one it names.
@@ -442,7 +447,8 @@ sign-in nodes use, are settings of those nodes: whoever installed the instance h
 An installation claimed before owner invitations has one owner of both the
 instance and its organization. The ownership page hands on one role at a time
 and is the only way to hand on either, so nobody takes over from that owner
-before the page is open. Open it once, in this order:
+before the page is open. Where places decide it is open already ([One Owner](#one-owner)),
+and these steps are only for the invitations to a first owner. Open it once, in this order:
 
 1. Run this version on every node, with `MEMQL_IDENTITY_FIRST_OWNER` still
    unset. Earlier versions refuse to change an organization with separate

@@ -202,6 +202,20 @@ func (a *App) integrationsIdentity() {
 	default:
 		a.fatal("unknown owner setup mode")
 	}
+	var handOver *httpidentity.Ownership
+	if first == nil && auth.PlacesDecide() && cfg.ShellOrigin() != "" {
+		// Every instance hands on where places decide. This opens nothing of the first owner's setup.
+		handoff, err := magiclink.OwnershipDelivery(cfg, signIn, invite)
+		if errors.Is(err, magiclink.ErrNoOwnerMailbox) { // said to whoever invites
+			handoff, err = func(context.Context, string, string, string) error { return magiclink.ErrNoOwnerMailbox }, nil
+		}
+		if err == nil {
+			handOver, err = httpidentity.NewOwnership(a.engine, "", handoff)
+		}
+		if err != nil {
+			a.fatal("handing the instance on is not configured right", "error", err)
+		}
+	}
 	recoveryLetters, err := magiclink.RecoveryLetters(cfg, signIn, letters)
 	if err != nil {
 		a.fatal("the mailbox for letters to an owner is not configured right", "error", err)
@@ -286,6 +300,7 @@ func (a *App) integrationsIdentity() {
 		BrowserIssuer: &browserIssuer,
 		HostedOwner:   claim,
 		FirstOwner:    first,
+		HandOver:      handOver,
 		Cfg:           cfg,
 		Store:         store,
 		DeviceCodes:   deviceCodeStore,

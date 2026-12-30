@@ -48,6 +48,7 @@ import (
 // concurrent use because every dependency is concurrency-safe.
 type Server struct {
 	FirstOwner    *FirstOwner
+	HandOver      *Ownership // hands the instance on where places decide and FirstOwner is nil
 	BrowserOrigin string
 	BrowserIssuer *magiclink.Issuer
 	Cfg           identity.Config
