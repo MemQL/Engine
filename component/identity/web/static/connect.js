@@ -136,7 +136,7 @@ function awaitLetter(letter, codes, goBack) {
 				if (digits.value.length !== 8) {
 					throw new Told("Type the eight digits first.");
 				}
-				addAndGoBack(page, await postHere("/authorize/letter/redeem", { code: digits.value }));
+				await addAndGoBack(page, await postHere("/authorize/letter/redeem", { code: digits.value }));
 			},
 			(failure, code, answer) => {
 				if (!ended(page, code, answer)) {

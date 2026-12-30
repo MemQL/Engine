@@ -102,11 +102,26 @@ export async function touchPasskey(ask, unused = "No passkey was used. Please tr
 	});
 }
 
+// What the node gave for the next passkey. It is good for five minutes there, and the browser
+// takes some of them.
+const goodFor = 4 * 60 * 1000;
+let ready;
+
+// readyPasskey asks the node for what the browser needs to make a passkey. Safari makes one only
+// right after a press, and not after a request. So a page that can asks before it shows its button.
+export async function readyPasskey(authorization) {
+	const since = Date.now();
+	ready = { ...(await post("/auth/webauthn/register/begin", {}, authorization)), authorization, since };
+	return ready;
+}
+
 // addPasskey has the browser make a passkey, for the person whom authorization names to the
 // node. The node says for whom it is and where it works. Whether the browser can make one is
-// for the page to ask, before the person does anything on it.
+// for the page to ask, before the person does anything on it. When none was made, the next press
+// goes on from what is ready.
 export async function addPasskey(authorization) {
-	const { challengeId, creationOptions } = await post("/auth/webauthn/register/begin", {}, authorization);
+	const { challengeId, creationOptions } =
+		ready?.authorization === authorization && Date.now() - ready.since < goodFor ? ready : await readyPasskey(authorization);
 	const { challenge, user, excludeCredentials = [], ...options } = creationOptions.publicKey;
 	const passkey = await navigator.credentials
 		.create({
@@ -120,6 +135,7 @@ export async function addPasskey(authorization) {
 		.catch(() => {
 			throw new Told("No passkey was added. Please try again.");
 		});
+	ready = undefined; // it is good for one passkey
 	const { clientDataJSON, attestationObject } = passkey.response;
 	return post("/auth/webauthn/register/finish", {
 		challengeId,

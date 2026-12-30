@@ -201,6 +201,9 @@ such button.
 - The answer holds the code of an enrolment link for that person, good for one
   passkey and for five minutes. That is as long as somebody who has just signed
   in may add a passkey, also when they have one already.
+- The page asks for what the browser needs to make the passkey before it shows
+  "Add a passkey". Safari makes one only right after a press, and not after a
+  request to the node.
 - In another browser the link opens nothing. "Generate code" gives eight digits
   there, which work in the browser that asked for the letter and in no other. Five
   wrong tries end the codes of a letter.

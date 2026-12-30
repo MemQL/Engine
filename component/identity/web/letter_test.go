@@ -81,7 +81,8 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 		},
 		"add.js": {
 			`named(assistant), " needs a passkey."`,
-			"addPasskey(`Enrolment ${enrolmentCode}`)",
+			"const authorization = `Enrolment ${enrolmentCode}`;",
+			"await addPasskey(authorization);",
 			"location.assign(returnTo)",
 			"if (!window.PublicKeyCredential) {",
 			"This browser cannot make a passkey, so nothing was approved.",
@@ -134,6 +135,31 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 	// Only the letter's own requests take the cookie that binds it along.
 	if n := strings.Count(scripts["page.js"], `"same-origin"`); n != 1 {
 		t.Errorf(`page.js holds "same-origin" %d times, want once`, n)
+	}
+}
+
+// SAFARI MAKES A PASSKEY ONLY RIGHT AFTER A PRESS, and not after a request to the node. So what
+// the browser needs for it is there before the button that asks for it, and a second press after
+// one that made none asks for nothing again.
+func TestAPasskeyIsMadeRightAfterThePress(t *testing.T) {
+	scripts := scripts(t)
+	_, add, _ := strings.Cut(scripts["page.js"], "export async function addPasskey(authorization) {\n")
+	first, _, _ := strings.Cut(add, ".create({")
+	if want := "ready?.authorization === authorization && Date.now() - ready.since < goodFor ? ready : await readyPasskey(authorization);"; !strings.Contains(first, want) {
+		t.Errorf("addPasskey does not hold %q before it makes the passkey", want)
+	}
+	if n := strings.Count(first, "await "); n != 2 { // the other one is of the passkey itself
+		t.Errorf("addPasskey awaits %d times until it makes the passkey, want 2", n)
+	}
+	_, follows, _ := strings.Cut(scripts["add.js"], "export async function addAndGoBack(")
+	before, _, found := strings.Cut(follows, `button("", "Add a passkey"`)
+	if !found || !strings.Contains(before, "await readyPasskey(authorization).catch(() => {});") {
+		t.Error("add.js offers to add a passkey before the page is ready for it")
+	}
+	for _, name := range []string{"connect.js", "letter.js"} {
+		if !strings.Contains(scripts[name], "await addAndGoBack(page, await postHere(") {
+			t.Errorf("%s does not wait until the page is ready", name)
+		}
 	}
 }
 

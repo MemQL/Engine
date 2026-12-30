@@ -34,7 +34,7 @@ function failed(failure, code, again) {
 function open() {
 	page.replaceChildren(page.querySelector("h1"), ...waiting);
 	take(
-		async () => addAndGoBack(page, await postHere("/authorize/letter/complete", { token })),
+		async () => await addAndGoBack(page, await postHere("/authorize/letter/complete", { token })),
 		(failure, code, answer) => {
 			if (ended(page, code, answer)) {
 				return;
