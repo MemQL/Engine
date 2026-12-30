@@ -1,7 +1,7 @@
 // What follows a letter of the connect page, in the browser that asked for it: the person adds
 // a passkey, and goes back to the request that they had begun, which they approve with it. The
 // letter itself approves nothing. So the only other way from here is back, without a passkey.
-import { addPasskey, failures, named, readyPasskey, take } from "./page.js";
+import { failures, named, passkeyAhead, take } from "./page.js";
 
 Object.assign(failures, {
 	enrolment_expired: "That took too long. Go back, and ask for a new letter.",
@@ -91,13 +91,12 @@ export async function addAndGoBack(page, { enrolmentCode, person, hasPasskey, as
 		show(page, news, paragraph("", "This browser cannot make a passkey, so nothing was approved. Start again in another one."), choices(back));
 		return;
 	}
-	const authorization = `Enrolment ${enrolmentCode}`;
-	// What fails here is tried again at the press, which says why.
-	await readyPasskey(authorization).catch(() => {});
+	const passkey = passkeyAhead(`Enrolment ${enrolmentCode}`);
+	await passkey.ask();
 	const add = button("", "Add a passkey", () =>
 		take(
 			async () => {
-				await addPasskey(authorization);
+				await passkey.add();
 				location.assign(returnTo);
 			},
 			(failure, code) => {

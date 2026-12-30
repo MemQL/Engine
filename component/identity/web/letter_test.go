@@ -81,8 +81,7 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 		},
 		"add.js": {
 			`named(assistant), " needs a passkey."`,
-			"const authorization = `Enrolment ${enrolmentCode}`;",
-			"await addPasskey(authorization);",
+			"passkeyAhead(`Enrolment ${enrolmentCode}`)",
 			"location.assign(returnTo)",
 			"if (!window.PublicKeyCredential) {",
 			"This browser cannot make a passkey, so nothing was approved.",
@@ -138,28 +137,75 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 	}
 }
 
-// SAFARI MAKES A PASSKEY ONLY RIGHT AFTER A PRESS, and not after a request to the node. So what
-// the browser needs for it is there before the button that asks for it, and a second press after
-// one that made none asks for nothing again.
+// SAFARI MAKES A PASSKEY ONLY RIGHT AFTER A PRESS, and not after a request to the node. So the
+// page that follows a letter has what the browser needs before it shows the button.
 func TestAPasskeyIsMadeRightAfterThePress(t *testing.T) {
 	scripts := scripts(t)
-	_, add, _ := strings.Cut(scripts["page.js"], "export async function addPasskey(authorization) {\n")
-	first, _, _ := strings.Cut(add, ".create({")
-	if want := "ready?.authorization === authorization && Date.now() - ready.since < goodFor ? ready : await readyPasskey(authorization);"; !strings.Contains(first, want) {
-		t.Errorf("addPasskey does not hold %q before it makes the passkey", want)
-	}
-	if n := strings.Count(first, "await "); n != 2 { // the other one is of the passkey itself
-		t.Errorf("addPasskey awaits %d times until it makes the passkey, want 2", n)
-	}
-	_, follows, _ := strings.Cut(scripts["add.js"], "export async function addAndGoBack(")
-	before, _, found := strings.Cut(follows, `button("", "Add a passkey"`)
-	if !found || !strings.Contains(before, "await readyPasskey(authorization).catch(() => {});") {
-		t.Error("add.js offers to add a passkey before the page is ready for it")
-	}
+	holdsInOrder(t, scripts["add.js"], "export async function addAndGoBack(",
+		"const passkey = passkeyAhead(`Enrolment ${enrolmentCode}`);", "await passkey.ask(", `button("", "Add a passkey"`, "await passkey.add();")
 	for _, name := range []string{"connect.js", "letter.js"} {
 		if !strings.Contains(scripts[name], "await addAndGoBack(page, await postHere(") {
 			t.Errorf("%s does not wait until the page is ready", name)
 		}
+	}
+	_, add, _ := strings.Cut(scripts["page.js"], "export async function addPasskey(")
+	first, _, _ := strings.Cut(add, ".create({")
+	if n := strings.Count(first, "await "); n != 2 { // for the node where nothing is given, and for the passkey itself
+		t.Errorf("addPasskey awaits %d times until it makes the passkey, want 2", n)
+	}
+}
+
+// WHAT THE NODE GAVE IS GOOD FOR ONE PRESS. A device may put a new passkey in the place of the
+// one that it has, and the node may refuse the new one. So nothing is kept past a press, past the
+// time of the letter's code, or from before the page was left.
+func TestWhatThePasskeyNeedsIsKeptForOnePress(t *testing.T) {
+	script := scripts(t)["page.js"]
+	_, ahead, _ := strings.Cut(script, "export function passkeyAhead(")
+	ahead, _, _ = strings.Cut(ahead, "\n}\n")
+	holdsInOrder(t, ahead, "const drop = () => {", "\t\tasking = undefined;\n", "\t\tkept = undefined;\n", "\t};\n")
+	holdsInOrder(t, ahead, "async function ask(", "{\n\t\tdrop();\n", "if (Date.now() >= until) {", "if (asking === mine) {", "kept = begun;")
+	holdsInOrder(t, ahead, "async function add()", "const begun = Date.now() < until ? kept : undefined;\n\t\tdrop();\n",
+		"return await addPasskey(authorization, begun);", "} catch (error) {", "ask(", "throw error;")
+	for _, again := range []string{
+		"document.addEventListener(\"visibilitychange\", () => {\n\t\tif (document.visibilityState === \"visible\") {\n\t\t\task(",
+		"window.addEventListener(\"pageshow\", ({ persisted }) => {\n\t\tif (persisted) {\n\t\t\task(",
+	} {
+		if !strings.Contains(ahead, again) {
+			t.Errorf("passkeyAhead does not hold %q", again)
+		}
+	}
+}
+
+// AN INVITATION AND A RECOVERY KEY ASK AT EACH PRESS. The same link or key may be open on two
+// pages, and the node refuses the second before the browser makes anything.
+func TestAnInvitationAndARecoveryKeyAskAtEachPress(t *testing.T) {
+	scripts := scripts(t)
+	holdsInOrder(t, scripts["page.js"], "export async function addPasskey(authorization, begun) {\n",
+		"const { challengeId, creationOptions } = begun ?? (await begin(authorization));\n", ".create({")
+	for name, once := range map[string]string{
+		"invitation.js": "await addPasskey(`Enrolment ${accepted.enrolmentCode}`);",
+		"recover.js":    "await addPasskey(`Recovery ${typed}`);",
+	} {
+		if strings.Count(scripts[name], "addPasskey(") != 1 || !strings.Contains(scripts[name], once) {
+			t.Errorf("%s adds a passkey in another way than %q", name, once)
+		}
+	}
+	for name, script := range scripts {
+		if name != "page.js" && name != "add.js" && strings.Contains(script, "passkeyAhead") {
+			t.Errorf("%s asks for a passkey ahead of the press", name)
+		}
+	}
+}
+
+func holdsInOrder(t *testing.T, script string, parts ...string) {
+	t.Helper()
+	for _, part := range parts {
+		_, rest, found := strings.Cut(script, part)
+		if !found {
+			t.Errorf("the script does not hold %q, or not in this order", part)
+			return
+		}
+		script = rest
 	}
 }
 

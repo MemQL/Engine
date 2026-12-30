@@ -203,7 +203,9 @@ such button.
   in may add a passkey, also when they have one already.
 - The page asks for what the browser needs to make the passkey before it shows
   "Add a passkey". Safari makes one only right after a press, and not after a
-  request to the node.
+  request to the node. What it got is good for one press, and never from
+  before the page was left. An invitation and a recovery key, which may be open
+  on two pages, are asked about at each press.
 - In another browser the link opens nothing. "Generate code" gives eight digits
   there, which work in the browser that asked for the letter and in no other. Five
   wrong tries end the codes of a letter.
