@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/database"
 	memqlengine "github.com/MemQL/Engine/component/memql"
 	"github.com/MemQL/Engine/component/secret"
 )
@@ -139,12 +140,12 @@ func (s *Store) takeLink(ctx context.Context, id string) (*sealedLink, error) {
 	if json.Unmarshal([]byte(open), &link) != nil || link.Request != id {
 		return nil, errors.New("identity.store: read approval link: it is not one of this request")
 	}
-	taken, err := s.DirectDB().ExecContext(ctx, takeApprovalLink, approvalLinkConcept, id, approvalLinkConcept+":"+id)
+	taken, err := database.ChangeOldRows(ctx, s.DirectDB(), takeApprovalLink, approvalLinkConcept, id, approvalLinkConcept+":"+id)
 	if err != nil {
 		return nil, fmt.Errorf("identity.store: read approval link: %w", err)
 	}
-	if deleted, err := taken.RowsAffected(); err != nil || deleted == 0 {
-		return nil, err
+	if taken == 0 {
+		return nil, nil
 	}
 	return &link, nil
 }
@@ -158,9 +159,9 @@ func (s *Store) SweepApprovalLinks(ctx context.Context, now time.Time) (int64, e
 	if s == nil || s.DirectDB == nil || s.DirectDB() == nil {
 		return 0, errors.New("identity.store: sweep approval links: no database handle")
 	}
-	deleted, err := s.DirectDB().ExecContext(ctx, deleteEndedApprovalLinks, approvalLinkConcept, now)
+	deleted, err := database.ChangeOldRows(ctx, s.DirectDB(), deleteEndedApprovalLinks, approvalLinkConcept, now)
 	if err != nil {
 		return 0, fmt.Errorf("identity.store: sweep approval links: %w", err)
 	}
-	return deleted.RowsAffected()
+	return deleted, nil
 }

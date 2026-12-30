@@ -20,10 +20,9 @@
 // already established for the mesh delivery substrate. Two consequences worth
 // stating rather than leaving to be rediscovered:
 //
-//   - It removes EVERY VERSION of a row, not only the latest. MemoryNodes is
-//     keyed (id, createdAt); deleting the newest version alone would leave the
-//     older ones behind as rows no read ever returns and no sweep ever finds
-//     again.
+//   - It removes EVERY VERSION past the window, not only the latest of a row.
+//     MemoryNodes is keyed (id, createdAt); deleting the newest version alone
+//     would leave the older ones behind as rows no read ever returns.
 //   - Nothing else is notified. There is no graph event, no CDC row and no
 //     subscriber fan-out for these deletions, which is correct for a
 //     retention sweep and would not be for a user-visible delete.
@@ -42,12 +41,13 @@ package authactivity
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/metrics"
 )
 
@@ -70,15 +70,13 @@ const (
 // An interface so the LOOP can be tested without a database -- what the SQL
 // does is covered by prune_db_test.go against real Postgres.
 //
-// TWO COUNTS, because they answer different questions and conflating them
-// makes the loop wrong. `rows` is the number of logical activity rows the
-// batch covered, which is what the LIMIT bounded and therefore the only number
-// the drained-yet test can compare against. `versions` is table rows removed,
-// which is >= rows whenever a row has history, and is what the counter
-// reports. Returning versions alone would make a short batch whose rows carry
-// history look full, and the sweep would loop on an already-drained window.
+// TWO COUNTS, because they answer different questions. `found` is how many
+// versions the batch selected, which is what the LIMIT bounded and therefore the
+// only number the drained-yet test can compare against. `deleted` is how many it
+// removed, which is what the counter reports. It is less when a sibling's sweep
+// removed some of them meanwhile, and that does not mean that nothing is left.
 type batchDeleter interface {
-	deleteOlderThan(ctx context.Context, cutoff time.Time, limit int) (rows, versions int64, err error)
+	deleteOlderThan(ctx context.Context, cutoff time.Time, limit int) (found, deleted int64, err error)
 }
 
 // Pruner hard-deletes authActivity rows past the retention window.
@@ -191,15 +189,15 @@ func (p *Pruner) PruneOnce(ctx context.Context) (int64, error) {
 		if err := ctx.Err(); err != nil {
 			return total, err
 		}
-		rows, versions, err := del.deleteOlderThan(ctx, cutoff, limit)
-		total += versions
+		found, deleted, err := del.deleteOlderThan(ctx, cutoff, limit)
+		total += deleted
 		if err != nil {
 			metrics.AuthActivityPruned(total)
 			return total, err
 		}
 		// A SHORT batch means the window is drained. Stopping only on zero
 		// would cost one extra round trip per sweep, forever.
-		if rows < int64(limit) {
+		if found < int64(limit) {
 			break
 		}
 	}
@@ -267,16 +265,14 @@ type pgDeleter struct{ db *sql.DB }
 // nothing stages its rows, and there is no seam through which a staged one
 // could arrive. Gating would therefore buy nothing and cost the above.
 //
-// selectExpiredIDs picks a bounded set of row ids whose activity is past the
-// cutoff.
+// expiredVersions picks the versions of rows that are past the cutoff, within one
+// stretch of time.
 //
 // THREE THINGS IN THE PREDICATE, each load-bearing:
 //
-//   - `concept = $1` scopes the sweep. Without it this statement deletes the
-//     whole graph.
-//   - `"createdAt" < $2` is what makes it fast. createdAt is the hypertable's
-//     partition key, so this prunes chunks; the payload predicate alone would
-//     scan every chunk of the largest table in the system.
+//   - `concept = $1` scopes the sweep. Without it the whole graph would go.
+//   - the range of "createdAt" is one chunk's (expired). It is what keeps the read
+//     to that chunk.
 //   - the CASE on `occurredAt` is what makes it CORRECT against the field the
 //     concept actually documents as the event time. It is wrapped in a CASE
 //     rather than cast directly because a malformed value would abort the
@@ -285,80 +281,114 @@ type pgDeleter struct{ db *sql.DB }
 //     whose occurredAt is unreadable falls back to createdAt, which for an
 //     append-only log written at the moment of the event is the same instant
 //     to within milliseconds.
-const selectExpiredIDs = `
-SELECT DISTINCT id
+//
+// Each version is judged by itself, and goes once it is past the cutoff. So none
+// is left behind when a newer one of its row has gone.
+const expiredVersions = `
+SELECT id, "createdAt"
   FROM "MemoryNodes"
  WHERE concept = $1
-   AND "createdAt" < $2
+   AND "createdAt" >= $2 AND "createdAt" < $3
    AND (CASE
           WHEN payload->>'occurredAt' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
           THEN (payload->>'occurredAt')::timestamptz
           ELSE "createdAt"
-        END) < $2
- LIMIT $3`
+        END) < $4
+ %s
+ LIMIT $5`
 
-// staged-data: MUST-NOT-GATE -- see selectExpiredIDs above. This half deletes
-// exactly the ids that one selected, so a gate here could only ever DISAGREE
-// with it: ids chosen by an ungated select and then filtered by a gated delete
-// would leave the sweep looping on rows it re-selects and never removes.
+// expired asks for up to limit expired versions, chunk by chunk and the oldest
+// first. ask runs one statement and answers how many it found.
 //
-// deleteExpiredByIDs builds `DELETE ... WHERE concept = $1 AND id IN ($2,...)`.
-//
-// An explicit placeholder list rather than `id = ANY($2)` with an array
-// parameter: the array form needs the driver to encode a Go slice as a
-// Postgres text[], which bun's pgdriver does not do for a bare []string, and a
-// silently-wrong encoding here would delete nothing while reporting success.
-// The batch is bounded (DefaultBatchSize 1000) and Postgres allows 65535
-// parameters, so the list can never approach the limit.
-//
-// Deliberately NOT scoped by createdAt: MemoryNodes is keyed (id, createdAt),
-// so deleting only the versions past the cutoff would leave older ones behind
-// as rows no read returns and no future sweep finds -- once the newest version
-// is gone the id never comes back from selectExpiredIDs again.
-func deleteExpiredByIDs(ids []string) (string, []any) {
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, ConceptID)
-	var b strings.Builder
-	b.WriteString(`DELETE FROM "MemoryNodes" WHERE concept = $1 AND id IN (`)
-	for i, id := range ids {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		fmt.Fprintf(&b, "$%d", i+2)
-		args = append(args, id)
+// A BATCH HAS TO COST WHAT IT DELETES, and not what the backlog holds: one that
+// reads the whole of a large backlog runs into the statement timeout, and then
+// every sweep does. No index has the order of time. A plain chunk is read by its
+// index of concept and id, so that a late batch does not pass again what lies
+// before its rows. A compressed one is read as it is stored, which is by concept
+// and time: that is one packed batch after the other, and the delete unpacks no
+// more than those (component/database/compressed_rows.go).
+func expired(ctx context.Context, tx *sql.Tx, cutoff time.Time, limit int, ask func(query string, args ...any) (int, error)) error {
+	chunks, err := database.MemoryNodesChunks(ctx, tx)
+	if err != nil {
+		return err
 	}
-	b.WriteByte(')')
-	return b.String(), args
+	for _, chunk := range chunks {
+		if limit <= 0 || !chunk.From.Before(cutoff) {
+			break
+		}
+		order, to := "ORDER BY id", chunk.To
+		if chunk.Compressed {
+			order = ""
+		}
+		if cutoff.Before(to) {
+			to = cutoff
+		}
+		found, err := ask(fmt.Sprintf(expiredVersions, order), ConceptID, chunk.From, to, cutoff, limit)
+		if err != nil {
+			return err
+		}
+		limit -= found
+	}
+	return nil
 }
 
-func (d *pgDeleter) deleteOlderThan(ctx context.Context, cutoff time.Time, limit int) (int64, int64, error) {
-	rows, err := d.db.QueryContext(ctx, selectExpiredIDs, ConceptID, cutoff, limit)
-	if err != nil {
-		return 0, 0, fmt.Errorf("authactivity: select expired ids: %w", err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if scanErr := rows.Scan(&id); scanErr != nil {
-			rows.Close()
-			return 0, 0, fmt.Errorf("authactivity: scan expired id: %w", scanErr)
-		}
-		ids = append(ids, id)
-	}
-	if iterErr := rows.Err(); iterErr != nil {
-		rows.Close()
-		return 0, 0, fmt.Errorf("authactivity: iterate expired ids: %w", iterErr)
-	}
-	rows.Close()
-	if len(ids) == 0 {
-		return 0, 0, nil
-	}
+// version is the full key of one version of a row.
+type version struct {
+	ID string    `json:"id"`
+	At time.Time `json:"at"`
+}
 
-	stmt, args := deleteExpiredByIDs(ids)
-	res, err := d.db.ExecContext(ctx, stmt, args...)
+// staged-data: MUST-NOT-GATE -- see above. This half deletes exactly the versions
+// that the read selected, so a gate here could only ever DISAGREE with it: the
+// sweep would loop on rows it selects again and never removes.
+const deleteVersions = `
+DELETE FROM "MemoryNodes" m
+ USING jsonb_to_recordset($1::jsonb) AS d(id text, at timestamptz)
+ WHERE m.concept = $2 AND m.id = d.id AND m."createdAt" = d.at
+   AND m."createdAt" BETWEEN $3 AND $4`
+
+func (d *pgDeleter) deleteOlderThan(ctx context.Context, cutoff time.Time, limit int) (found, deleted int64, err error) {
+	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, 0, fmt.Errorf("authactivity: delete expired rows: %w", err)
+		return 0, 0, fmt.Errorf("authactivity: begin: %w", err)
 	}
-	versions, _ := res.RowsAffected()
-	return int64(len(ids)), versions, nil
+	defer func() { _ = tx.Rollback() }()
+	if err := database.LiftUnpackingLimit(ctx, tx); err != nil {
+		return 0, 0, fmt.Errorf("authactivity: %w", err)
+	}
+	var versions []version
+	if err := expired(ctx, tx, cutoff, limit, func(query string, args ...any) (int, error) {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		before := len(versions)
+		for rows.Next() {
+			var one version
+			if err := rows.Scan(&one.ID, &one.At); err != nil {
+				return 0, err
+			}
+			versions = append(versions, one)
+		}
+		return len(versions) - before, rows.Err()
+	}); err != nil {
+		return 0, 0, fmt.Errorf("authactivity: select expired versions: %w", err)
+	}
+	for _, portion := range database.PortionsByAge(versions, func(v version) time.Time { return v.At }) {
+		keys, err := json.Marshal(portion.Rows)
+		if err != nil {
+			return 0, 0, err
+		}
+		result, err := tx.ExecContext(ctx, deleteVersions, string(keys), ConceptID, portion.From, portion.To)
+		if err != nil {
+			return 0, 0, fmt.Errorf("authactivity: delete expired versions: %w", err)
+		}
+		n, _ := result.RowsAffected()
+		deleted += n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("authactivity: delete expired versions: %w", err)
+	}
+	return int64(len(versions)), deleted, nil
 }

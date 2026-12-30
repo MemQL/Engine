@@ -96,6 +96,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/database"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -246,6 +247,10 @@ func (e *MemQLEngine) moveAccountRows(ctx context.Context, db *bun.DB, req MoveR
 		// which sees every change that committed before the lock was granted
 		// and needs no second connection of the pool (see above).
 		if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
+			return err
+		}
+		// The rows that somebody picks may be old, and they move together or not at all.
+		if err := database.LiftUnpackingLimit(ctx, tx); err != nil {
 			return err
 		}
 		ctx = context.WithValue(ctx, accountScopeMemoKey{}, &accountScopeMemo{engine: e})
