@@ -1,6 +1,7 @@
 package memql
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -28,13 +29,18 @@ import (
 // taken in time.
 const ApprovalServesAfter = 3 * time.Minute
 
-// longestNameInApproval is how much of a name a line shows. The id says whose it is.
-const longestNameInApproval = 60
+// longestNameInApproval is how much of a name a line shows. With it and an id the longest line
+// has the 120 characters that the page takes (identity.MostApprovalLineCharacters). A longer name
+// loses its middle, so that two that differ at either end still look different.
+const longestNameInApproval = 52
+
+// nameless stands for a name that has nothing to read.
+const nameless = "a name that does not show"
 
 func nameWithID(name, id string) string {
-	shown := []rune(NameInQuotes(name))
-	if len(shown) > longestNameInApproval {
-		shown = append(shown[:longestNameInApproval-1], '…')
+	shown := []rune(cmp.Or(NameInQuotes(name), nameless))
+	if head := longestNameInApproval / 2; len(shown) > longestNameInApproval {
+		shown = slices.Concat(shown[:head], []rune{'…'}, shown[len(shown)-(longestNameInApproval-head-1):])
 	}
 	return "“" + string(shown) + "” (" + id + ")"
 }
@@ -42,7 +48,7 @@ func nameWithID(name, id string) string {
 // approvalOfRole is what an approval of a change of this role says. A new role has only a name.
 func approvalOfRole(does string, before TeamRole, name string) []string {
 	if before.ID == "" {
-		return []string{"Make the role “" + NameInQuotes(name) + "”."}
+		return []string{"Make the role “" + cmp.Or(NameInQuotes(name), nameless) + "”."}
 	}
 	what := map[string]string{RoleSaved: "Change", RoleReset: "Put back", RoleDeleted: "Delete"}[does]
 	return []string{what + " the role " + nameWithID(before.Name, before.ID) + "."}
@@ -80,6 +86,10 @@ func ApprovalOfKeeping(name, id string) []string {
 }
 
 const keeps = "Keep "
+
+// changesTheTeam is how each line above begins.
+var changesTheTeam = []string{"Make the role “", "Change the role “", "Put back the role “", "Delete the role “",
+	"Change the roles of “", "Change the permissions of “", "Take “", "Bring “", keeps + "“"}
 
 // ConnectionForTheTeam is the connection that a call came in through, where that one works in
 // the organization itself. One that works in a client's account changes nothing about the team.
@@ -123,7 +133,15 @@ func (e *MemQLEngine) useApprovalFor(ctx context.Context, tx bun.Tx, saver strin
 		return ctx, nil, err
 	}
 	approval := accountRowPayload(row)
-	if !servesConnection(approval, connection, time.Now()) || !saysAll(accessStrings(approval["details"]), says) {
+	if !servesConnection(approval, connection, time.Now()) || !saysOnly(accessStrings(approval["details"]), says) {
+		return ctx, refused, nil
+	}
+	// The passkey that approved it is still one of theirs. Whoever removes one holds the same lock.
+	touched, _, err := authorityRow(ctx, tx, conceptIdentityIdentity, stringFromAny(approval["identityId"]))
+	if err != nil {
+		return ctx, nil, err
+	}
+	if passkey := accountRowPayload(touched); !boolFromAny(passkey["active"]) || passkey["identityType"] != "passkey" || !sameID(stringFromAny(passkey["userId"]), connection.UserID) {
 		return ctx, refused, nil
 	}
 	approval["usedAt"] = time.Now().UTC().Format(time.RFC3339Nano)
@@ -152,9 +170,9 @@ func sameID(one, other string) bool {
 	return one != "" && other != "" && BareShortId(one) == BareShortId(other)
 }
 
-// saysAll is whether these lines of an approval have each of what it has to say, whole. One about
-// whom to keep names nobody besides.
-func saysAll(lines, says []string) bool {
+// saysOnly is whether these lines of an approval have each of what it has to say, whole, and
+// none that says another change of the team. So one touch is for one change.
+func saysOnly(lines, says []string) bool {
 	if len(says) == 0 {
 		return false
 	}
@@ -163,8 +181,9 @@ func saysAll(lines, says []string) bool {
 			return false
 		}
 	}
-	return !strings.HasPrefix(says[0], keeps) ||
-		!slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, keeps) && !slices.Contains(says, line) })
+	return !slices.ContainsFunc(lines, func(line string) bool {
+		return !slices.Contains(says, line) && slices.ContainsFunc(changesTheTeam, func(begins string) bool { return strings.HasPrefix(line, begins) })
+	})
 }
 
 // noteApproval puts into an entry of the log through which connection somebody made the change,

@@ -79,7 +79,8 @@ func TestRemovingAPasskeyEndsWhatWasOpenedWithIt(t *testing.T) {
 	// The code, the ticket and the approval of that touch are over with it, and so are the link for
 	// another passkey that they made for themselves, and the sign-ins that name no passkey. The
 	// rest is as it was, and so is a link that somebody else gave them.
-	require.ElementsMatch(t, without(before, "passkey", "code", "ticket", "approval", "enrolment", "session", "subject-session", "device"), mine())
+	require.ElementsMatch(t, without(before, "passkey", "code", "ticket", "approval", "approval-given-out", "enrolment", "session", "subject-session", "device"), mine())
+	require.Equal(t, "taken", shownRow(t, e, conceptIdentityApproval, "approval-given-out-member")["state"], "it was given out, and serves nothing now")
 	require.True(t, given())
 	require.ElementsMatch(t, all, other(), "somebody else's access ended with it")
 

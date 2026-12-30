@@ -74,6 +74,8 @@ func seedAccessOf(t *testing.T, e *MemQLEngine, uid string) (stillGood func() []
 		"clientId": "c", "deviceCodeHash": "device-" + uid, "userCodeHash": "typed-" + uid, "status": "approved", "approvedByUserId": person, "intervalSeconds": 5, "expiresAt": soon})
 	add("v1:identity:approvalRequest", "approval", func(p map[string]any) bool { return p["state"] == "approved" }, map[string]any{
 		"requestHash": "request-" + uid, "says": "Something", "digest": "digest", "subject": "a.task", "state": "approved", "approvedBy": person, "identityId": "passkey-" + uid, "expiresAt": soon})
+	add("v1:identity:approvalRequest", "approval-given-out", without("usedAt"), map[string]any{
+		"requestHash": "given-out-" + uid, "says": "Something", "digest": "digest", "subject": "a.task", "state": "taken", "approvedBy": person, "identityId": "passkey-" + uid, "expiresAt": soon})
 	return func() (names []string) {
 		for name, works := range good {
 			if works() {

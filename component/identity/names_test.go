@@ -43,14 +43,19 @@ func TestShownNameReadsInTheOrderItIsWritten(t *testing.T) {
 // like one and by no two that look like one together.
 func TestNameInQuotesDoesNotEndThem(t *testing.T) {
 	for name, want := range map[string]string{
-		"Acme":                               "Acme",
-		"\u202eAcme ":                        "Acme",
-		"Ana's Mac":                          "Ana's Mac",
-		`Acme" as its owner`:                 "Acme' as its owner",
-		"Acme\u201d and \u00abBen\u00bb":     "Acme' and 'Ben'",
-		"Acme'' \u2033 \u02ba \u05f4 \uff02": "Acme' ' ' ' '",
-		"'\"'\u2019\u201cAcme":               "'Acme",
-		"Acme'\u200b' as its owner":          "Acme' as its owner",
+		"Acme":                                 "Acme",
+		"\u202eAcme ":                          "Acme",
+		"Ana's Mac":                            "Ana's Mac",
+		`Acme" as its owner`:                   "Acme' as its owner",
+		"Acme\u201d and \u00abBen\u00bb":       "Acme' and 'Ben'",
+		"Acme'' \u2033 \u02ba \u05f4 \uff02":   "Acme' ' ' ' '",
+		"'\"'\u2019\u201cAcme":                 "'Acme",
+		"Acme'\u200b' as its owner":            "Acme' as its owner",
+		"Acme\u275e and \u275dBen\u02dd":       "Acme' and 'Ben'",
+		"Ac\u200b\u3164me\ufe0f\u2800":         "Ac me",
+		"Ze\u0301\u0302\u0303\u0304\u0305d":    "Ze\u0301\u0302\u0303d",
+		"\u1019\u103c\u1014\u103a\u1019\u102c": "\u1019\u103c\u1014\u103a\u1019\u102c",
+		"\u200b\u3164":                         "",
 	} {
 		if got := NameInQuotes(name); got != want {
 			t.Errorf("NameInQuotes(%+q) = %+q, want %+q", name, got, want)

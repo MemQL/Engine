@@ -10,12 +10,14 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 
 	componentAuth "github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
+	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/memql"
 )
 
@@ -36,14 +38,25 @@ func (w *tickWorld) approved(person string, lines []string, changes map[string]a
 	id := fmt.Sprintf("approval-%d", time.Now().UnixNano())
 	row := map[string]any{"requestHash": id, "says": "Shall this be done?", "details": append([]string{"In words of the app."}, lines...), "digest": "digest", "subject": "people.change",
 		"assistant": "helper", "userId": "v1:identity:user:" + person, "sessionId": "session-of-" + person, "account": "self", "state": "taken",
-		"approvedBy": "v1:identity:user:" + person, "identityId": "a-passkey", "expiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}
+		"approvedBy": "v1:identity:user:" + person, "identityId": "v1:identity:identity:passkey-of-" + person, "expiresAt": time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano)}
 	maps.Copy(row, changes)
+	w.stores(approvalKind, id, row)
+	return id
+}
+
+func (w *tickWorld) stores(concept, id string, row map[string]any) {
+	w.t.Helper()
 	payload, err := json.Marshal(row)
 	require.NoError(w.t, err)
-	node := memorynodes.MemoryNode{ID: approvalKind + ":" + id, Concept: approvalKind, Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), CreatedBy: "test", Schema: json.RawMessage(`{}`), Payload: payload}
+	node := memorynodes.MemoryNode{ID: concept + ":" + id, Concept: concept, Type: memorynodes.NodeTypeObject, CreatedAt: time.Now().UTC(), CreatedBy: "test", Schema: json.RawMessage(`{}`), Payload: payload}
 	_, err = accessEngineState.db.NewInsert().Model(&node).Exec(w.t.Context())
 	require.NoError(w.t, err)
-	return id
+}
+
+// passkey stores one of this person, which works or has ended.
+func (w *tickWorld) passkey(id, person, kind string, active bool) {
+	w.t.Helper()
+	w.stores("v1:identity:identity", id, map[string]any{"active": active, "userId": "v1:identity:user:" + person, "identityType": kind, "label": "A passkey", "credentials": map[string]any{"credentialId": id, "publicKey": "key"}})
 }
 
 func (w *tickWorld) isUsed(approval string) (used bool) {
@@ -63,9 +76,14 @@ func newConnectedOrganization(t *testing.T) *tickWorld {
 	t.Helper()
 	w := newOrganization(t)
 	t.Cleanup(func() {
-		_, err := accessEngineState.db.NewDelete().Model((*memorynodes.MemoryNode)(nil)).Where("concept = ?", approvalKind).Exec(context.Background())
+		_, err := accessEngineState.db.NewDelete().Model((*memorynodes.MemoryNode)(nil)).Where("concept IN (?)", bun.In([]string{approvalKind, "v1:identity:identity"})).Exec(context.Background())
 		require.NoError(t, err)
 	})
+	for _, person := range []string{w.owner, w.manager} {
+		w.passkey("passkey-of-"+person, person, "passkey", true)
+	}
+	w.passkey("ended", w.owner, "passkey", false)
+	w.passkey("no-passkey", w.owner, "badge", true)
 	return w
 }
 
@@ -204,6 +222,11 @@ func TestAConnectionChangesTheTeamWithAnApproval(t *testing.T) {
 				"about nothing":                {"details": []string{}},
 				"only in the app's own words":  {"details": []string{}, "says": is.lines[0]},
 				"with the line inside another": {"details": []string{"Not this: " + is.lines[0]}},
+				"by a passkey that ended":      {"identityId": "v1:identity:identity:ended"},
+				"by somebody else's passkey":   {"identityId": "v1:identity:identity:passkey-of-" + w.manager},
+				"by what is no passkey":        {"identityId": "v1:identity:identity:no-passkey"},
+				"by none that is there":        {"identityId": "v1:identity:identity:nobodys"},
+				"by none":                      {"identityId": ""},
 			} {
 				refused(why, w.through(by, w.approved(by, is.lines, changes)))
 			}
@@ -225,6 +248,10 @@ func TestAConnectionChangesTheTeamWithAnApproval(t *testing.T) {
 				}
 			}
 			require.Equal(t, name != "a new role", swapped == 7)
+			// The right line, and beside it one of each other change.
+			for _, does := range append(operations, [2]string{"Make the role ", "."}) {
+				refused("and to "+does[0], w.through(by, w.approved(by, append(slices.Clone(is.lines), does[0]+"“Somebody” (another)"+does[1]), nil)))
+			}
 
 			// The connection works in a client's account, whatever the approval says.
 			good := w.approved(by, is.lines, map[string]any{"account": "client"})
@@ -289,6 +316,40 @@ func TestAnApprovalGivesNoRight(t *testing.T) {
 	// What stays with the person's own session, whatever was approved.
 	_, err := w.ask(w.through(w.owner, w.approved(w.owner, []string{"Go on."}, nil)), called("erasingGoOn", map[string]any{"since": "any"}))
 	require.ErrorContains(t, err, componentAuth.PersonSessionRequired)
+}
+
+// EACH LINE HAS ROOM ON THE PAGE, with the longest name and an id as the Engine makes them, and
+// the page shows it as it is. Two long names that differ at either end differ there too.
+func TestALineOfAnApprovalHasRoomOnThePage(t *testing.T) {
+	const id = "2b8b1950-ea60-4f9f-8fb6-df0a991785ee"
+	long := strings.Repeat("W", 300)
+	role := func(id, does, name string) []string {
+		is := memql.TeamRole{TeamRole: componentAuth.TeamRole{ID: id, Name: name}}
+		return memql.RoleOutcome{Before: is, Role: is}.Approval(does)
+	}
+	for does, says := range map[string]func(name string) []string{
+		"make":        func(name string) []string { return role("", memql.RoleSaved, name[:min(len(name), 60)]) },
+		"change":      func(name string) []string { return role(id, memql.RoleSaved, name) },
+		"put back":    func(name string) []string { return role(id, memql.RoleReset, name) },
+		"delete":      func(name string) []string { return role(id, memql.RoleDeleted, name) },
+		"roles":       func(name string) []string { return memql.ApprovalOfRoles(name, id) },
+		"permissions": func(name string) []string { return memql.ApprovalOfTicks(name, id) },
+		"remove":      func(name string) []string { return memql.ApprovalOfRemoval(name, id) },
+		"bring back":  func(name string) []string { return memql.ApprovalOfReturn(name, id) },
+		"keep":        func(name string) []string { return memql.ApprovalOfKeeping(name, id) },
+	} {
+		lines := says(long)
+		require.Len(t, lines, 1, does)
+		require.LessOrEqual(t, utf8.RuneCountInString(lines[0]), identity.MostApprovalLineCharacters, does)
+		require.Equal(t, lines[0], identity.ShownName(lines[0]), does)
+		require.Contains(t, says("\u3164")[0], "“a name that does not show”", does)
+		if does != "make" {
+			require.Contains(t, lines[0], id, does)
+			require.NotEqual(t, says("A"+long), says("B"+long), does)
+			require.NotEqual(t, says(long+"A"), says(long+"B"), does)
+			require.Contains(t, says(strings.Repeat("W", 52))[0], "“"+strings.Repeat("W", 52)+"”", does)
+		}
+	}
 }
 
 // One approval serves one of two calls at once.

@@ -333,9 +333,11 @@ Where places decide, the operations about the team run the same way: `roleSave`,
 unchanged, and for the last two those of `peopleRemoved`, which each person there has. A line says
 the operation and the person or role with its id. Without such an approval, given out to this
 connection in the organization's own account and not used yet, they refuse with
-`person_session_required`. It is used up in the transaction of the change, and stays unused when
-the change is refused. Which roles or permissions somebody gets is for your app's digest to hold,
-and the `revision` holds what the person saw. An approval gives no right: the operations refuse
+`person_session_required`. So they do for one with a line of the Engine's about another change
+beside its own, and once the passkey that approved it was removed. It is used up in the
+transaction of the change, and stays unused when the change is refused. Which roles or
+permissions somebody gets is for your app's digest to hold, and the `revision` holds what the
+person saw. An approval gives no right: the operations refuse
 whom they refuse in their own session. `needsApproval` in `rolesList`, `personPermissions` and
 `permissionsOffered` is true through a connection.
 

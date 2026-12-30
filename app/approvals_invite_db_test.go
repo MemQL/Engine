@@ -1,7 +1,10 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -34,6 +37,7 @@ const invitingDesk = "invitingdesk"
 type inviterIsAsked struct {
 	Says, Approval string
 	Details        []string
+	Digest         string // of what is to be done; one digest stands for all where a test names none
 	Run            string
 	Args           map[string]any
 }
@@ -57,7 +61,7 @@ func serveInvitingDesk(t *testing.T) {
 		if !atTheDoor {
 			return nil
 		}
-		calls, err := w.CallerQuery("personInvite", "personInviteCheck", "personInvitationCallOff", "accountAccess", "roleCheck", "roleSave")
+		calls, err := w.CallerQuery("personInvite", "personInviteCheck", "personInvitationCallOff", "accountAccess", "roleCheck", "roleSave", "personRolesCheck", "personRolesSet")
 		if err != nil {
 			return err
 		}
@@ -66,10 +70,10 @@ func serveInvitingDesk(t *testing.T) {
 			err := json.NewDecoder(r.Body).Decode(&asked)
 			var says inviterSays
 			if err == nil && asked.Says != "" {
-				says.Asked, err = approvals.Ask(r, ApprovalAsk{Says: asked.Says, Details: asked.Details, Digest: aDigest, Subject: "people.invite"})
+				says.Asked, err = approvals.Ask(r, ApprovalAsk{Says: asked.Says, Details: asked.Details, Digest: cmp.Or(asked.Digest, aDigest), Subject: "people.invite"})
 			}
 			if err == nil && asked.Approval != "" {
-				says.State, err = approvals.Take(r, asked.Approval, aDigest)
+				says.State, err = approvals.Take(r, asked.Approval, cmp.Or(asked.Digest, aDigest))
 				r = approvals.With(r, asked.Approval)
 			}
 			if err == nil && asked.Run != "" {
@@ -245,6 +249,35 @@ func aPersonInvitesThroughTheirAssistant(t *testing.T) {
 		with := func(roles ...any) map[string]any {
 			return map[string]any{"email": "kit@example.test", "accountId": "self", "roleIds": roles}
 		}
+
+		// Of somebody's roles the Engine's line says whose they are, and the digest which: what
+		// else is asked for with the same approval is not done, and the approval does not serve it.
+		_, _ = bringIn(t, ctx, owner, instance.signInHTTP, client.CreateUserArgs{UserId: "lee", DisplayName: "Lee", PrimaryEmail: "lee@example.test", Role: "viewer"})
+		roles := func(ids ...string) (args map[string]any, digest string) {
+			text, err := json.Marshal(ids)
+			require.NoError(t, err)
+			sum := sha256.Sum256(text)
+			return map[string]any{"userId": "lee", "roleIds": ids}, hex.EncodeToString(sum[:])
+		}
+		deskAlone, digest := roles(desk)
+		pressToo, another := roles(desk, press)
+		checked := assistant.asksInviter(t, inviterIsAsked{Run: "personRolesCheck", Args: deskAlone})
+		leesRoles := linesOf(checked)
+		require.Equal(t, []string{"Change the roles of “Lee” (lee)."}, leesRoles)
+		ask := assistant.asksInviter(t, inviterIsAsked{Says: "Give Lee the role Desk.", Details: leesRoles, Digest: digest}).Asked
+		approves(ask)
+		sets := func(args map[string]any, digest string) inviterSays {
+			t.Helper()
+			args["revision"] = checked.Rows[0]["rolesRevision"]
+			return assistant.asksInviter(t, inviterIsAsked{Approval: ask.ID, Digest: digest, Run: "personRolesSet", Args: args})
+		}
+		other := sets(pressToo, another)
+		require.Equal(t, []any{ApprovalEnded, auth.PersonSessionRequired}, []any{other.State, other.Refused}, "other roles than those approved")
+		given := sets(deskAlone, digest)
+		require.Empty(t, given.Refused)
+		require.Equal(t, []any{ApprovalApproved, true}, []any{given.State, given.Rows[0]["ok"]}, "%v", given.Rows)
+		require.Equal(t, auth.PersonSessionRequired, sets(deskAlone, digest).Refused, "one approval gave roles twice")
+
 		const says = "Invite kit@example.test."
 		both := linesOf(checks(with(desk, press)))
 		require.Len(t, both, 2, "%v", both)

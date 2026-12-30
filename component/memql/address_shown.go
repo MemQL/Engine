@@ -87,8 +87,15 @@ var accessOfPeople = []accessOfAPerson{
 		func(row map[string]any, now string) { row["consumedAt"] = now }},
 	{conceptIdentityDeviceCode, []string{"approvedByUserId"}, `payload->>'status' = 'approved'` + notRunOut,
 		func(row map[string]any, now string) { row["status"], row["deniedAt"] = "denied", now }},
-	{conceptIdentityApproval, []string{"approvedBy"}, `payload->>'state' = 'approved'` + notRunOut,
-		func(row map[string]any, _ string) { row["state"] = "declined" }},
+	// One that was given out still serves the change that it is for, until that used it.
+	{conceptIdentityApproval, []string{"approvedBy"}, `(payload->>'state' = 'approved' OR payload->>'state' = 'taken' AND ` + notYet("usedAt") + `)` + notRunOut,
+		func(row map[string]any, now string) {
+			if row["state"] == "taken" {
+				row["usedAt"] = now
+				return
+			}
+			row["state"] = "declined"
+		}},
 }
 
 // accessOfAPerson is one kind of such a row: which fields name the person, what the newest
