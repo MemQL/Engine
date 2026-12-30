@@ -153,17 +153,22 @@ func (s *Server) requireStandingBearer(w http.ResponseWriter, r *http.Request) (
 		return nil, false
 	}
 	if err := s.sessionStands(r.Context(), claims); err != nil {
-		if !verifier.StandingRefused(err) {
-			w.Header().Set("Retry-After", "1")
-			s.writeBearerError(w, r, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage,
-				standingLine(claims, err)...)
-			return nil, false
-		}
-		code, message := standingRefusal(err)
-		s.writeBearerError(w, r, standingRefusalStatus(err), code, message, standingLine(claims, nil)...)
+		s.writeStandingError(w, r, claims, err)
 		return nil, false
 	}
 	return claims, true
+}
+
+// writeStandingError is requireStandingBearer's answer to an error of sessionStands.
+func (s *Server) writeStandingError(w http.ResponseWriter, r *http.Request, claims *identity.AccessTokenClaims, err error) {
+	if !verifier.StandingRefused(err) {
+		w.Header().Set("Retry-After", "1")
+		s.writeBearerError(w, r, http.StatusServiceUnavailable, codeSessionCheckUnavailable, standingUnavailableMessage,
+			standingLine(claims, err)...)
+		return
+	}
+	code, message := standingRefusal(err)
+	s.writeBearerError(w, r, standingRefusalStatus(err), code, message, standingLine(claims, nil)...)
 }
 
 // standingLine is what the log line of a standing refusal holds besides the

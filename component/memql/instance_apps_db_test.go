@@ -128,6 +128,26 @@ func TestAnAppThatTheInstanceHasNotIsClosedToEverybody(t *testing.T) {
 
 // The app is asked for before the permission, so that nobody is sent to ask for a permission
 // that would not help.
+// WHOEVER LEFT IS TOLD THAT THEY HAVE NO PLACE, and not which apps there are, also where the work
+// is done in their name.
+func TestWhoeverLeftIsNotToldOfTheApps(t *testing.T) {
+	a, _ := newPlacesApp(t)
+	e := a.MemQLEngine
+	byLicense(t, "letters", "post")
+	licenseNames(t, "somethingElse")
+	who := signInsOf(t, a, "member")
+	changePerson(t, e, "ticked", `{active: false, removedAt: "2026-01-01T00:00:00Z"}`)
+	inTheirName := func(person string) context.Context { return auth.ContextWithUserActor(context.Background(), person) }
+	for what, ctx := range map[string]context.Context{"signed in": request(e, who["stranger"]), "suspended": inTheirName("stranger"), "gone": inTheirName("ticked")} {
+		for _, statement := range []string{rawRead(actionLetter), `query lettersAll()`, `mutation keepNote(id: "new", text: "x")`} {
+			_, err := e.Execute(ctx, statement)
+			assert.ErrorIs(t, err, ErrNoPlace, "%s: %s", what, statement)
+		}
+		assert.ErrorIs(t, RefuseOffKind(ctx, actionLetter), ErrNoPlace, what)
+	}
+	assertNotLicensed(t, RefuseOffKind(inTheirName("member"), actionLetter), "a member")
+}
+
 func TestTheAppIsAskedForBeforeThePermission(t *testing.T) {
 	a := newLettersApp(t)
 	byLicense(t, "letters", "post")

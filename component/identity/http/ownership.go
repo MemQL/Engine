@@ -106,6 +106,8 @@ func (out *handOverAnswer) asks(is memql.HandOver) {
 	}
 }
 
+// ownershipRequest answers the ownership page. Whoever is no person signed in as themselves is told
+// that, so it asks for the class of a token itself, before whether its session stands.
 func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	deny := func() { http.Error(w, "unavailable", 403) }
@@ -160,16 +162,20 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		cmd.Digest = digest(in.Proof)
 	} else {
-		claims, ok := s.requireStandingBearer(w, r)
+		claims, ok := s.requireBearer(w, r)
 		if !ok {
+			return
+		}
+		if claims.SessionId == "" || !claims.IsPersonsOwnSession() {
+			s.writeCodedError(w, r, http.StatusForbidden, auth.PersonSessionRequired, "sign in yourself to hand the instance on")
+			return
+		}
+		if err := s.sessionStands(r.Context(), claims); err != nil {
+			s.writeStandingError(w, r, claims, err)
 			return
 		}
 		cmd.Actor = memql.BareShortId(claims.Subject)
 		if in.Intent != "" || in.Expected != "" || in.Action == "settings" {
-			if claims.SessionId == "" || (claims.Class != "" && claims.Class != identity.ClassUser) {
-				deny()
-				return
-			}
 			cmd.Session, cmd.Intent, cmd.Expected = claims.SessionId, in.Intent, in.Expected
 		}
 	}
@@ -205,7 +211,10 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	}()
 	if in.Action == "cancel" {
 		out, err := o.Engine.Ownership(ctx, cmd)
-		if err != nil {
+		if no := (*memql.RoleRefusal)(nil); errors.As(err, &no) {
+			failed(err)
+			return
+		} else if err != nil {
 			deny()
 			return
 		}

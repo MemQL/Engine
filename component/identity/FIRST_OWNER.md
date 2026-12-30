@@ -98,6 +98,11 @@ in [The Manager](#the-manager). It refuses with `handover_answer_missing`,
 when something of it has changed. `handover_own_team` refuses a list with somebody
 who is no member.
 
+While more than one active person has the role of the Owner nothing is handed on, and every
+action answers `owners_several`: to each of them, and to whoever has the letter. A page says
+that whoever runs the server names the one Owner, with os-deploy or the program for owners.
+A badge or a program gets `person_session_required`.
+
 The roles and permissions of the former Owner, the new one and a Manager who stops
 end, the money too, and the former Owner's recovery keys. What the store keeps for an
 instance where roles decide goes over in the same write: the primary account names the

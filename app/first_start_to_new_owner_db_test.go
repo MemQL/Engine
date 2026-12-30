@@ -261,6 +261,33 @@ func TestAnInstanceIsHandedOnWithoutTheFirstOwnerSetting(t *testing.T) {
 	require.Equal(t, whole, is)
 	status, _ = reads(owner)
 	require.Equal(t, http.StatusForbidden, status)
+
+	// With two of them nobody hands it on. Each of the two and whoever holds the letter is told
+	// whom to ask, whatever they ask for, and nobody else.
+	_, err = db.ExecContext(ctx, `UPDATE identity_ownership SET state = state - 'LastSent'`)
+	require.NoError(t, err)
+	confirmOwnership(t, address, page.token(next), next.passkey, next.handle, map[string]any{"action": "invite", "scope": "instance", "email": "third@example.test"})
+	_, proof, _ = strings.Cut((<-mailedInvitations).Link, "#handoff=")
+	_, err = db.ExecContext(ctx, `UPDATE "MemoryNodes" SET payload = payload || '{"role": "owner", "place": ""}' WHERE id = 'v1:identity:user:' || $1::text`, handle)
+	require.NoError(t, err)
+	for _, ask := range []struct {
+		token string
+		what  map[string]any
+	}{
+		{page.token(next), map[string]any{"action": "read"}},
+		{page.token(owner), map[string]any{"action": "read"}},
+		{page.token(next), map[string]any{"action": "invite", "scope": "instance", "email": "fourth@example.test"}},
+		{page.token(next), map[string]any{"action": "cancel"}},
+		{"", map[string]any{"action": "review", "proof": proof}},
+		{"", map[string]any{"action": "accept", "proof": proof, "name": "Third"}},
+	} {
+		status, body := ownershipOnNode(t, address, ask.token, ask.what)
+		require.Equal(t, http.StatusForbidden, status, "%v", ask.what)
+		require.Contains(t, string(body), `"owners_several"`, "%v", ask.what)
+	}
+	status, body = ownershipOnNode(t, address, "", map[string]any{"action": "review", "proof": strings.Repeat("a", 43)})
+	require.Equal(t, http.StatusForbidden, status)
+	require.NotContains(t, string(body), "owners_several")
 }
 
 // AN INSTANCE WHOSE TWO OWNER ROLES WERE SEPARATED WHERE ROLES DECIDE IS HANDED ON WHOLE WHERE PLACES

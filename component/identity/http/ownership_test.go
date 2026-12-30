@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -84,6 +85,31 @@ func TestHandingOnNeedsNoFirstOwnerSetup(t *testing.T) {
 		for _, action := range []string{"settings", "home", "snooze", "disable", "enable", "defer", "claim"} {
 			if got := asks("/auth/ownership", shell, `{"action":"`+action+`"}`); got != 403 {
 				t.Errorf("%s answers %d", action, got)
+			}
+		}
+	}
+}
+
+// Whoever hands an instance on is signed in as themselves. A badge and the token of a program are
+// told so, whatever they ask for, and nothing is read for them.
+func TestHandingOnTakesASessionOfOnesOwn(t *testing.T) {
+	defer auth.SetPlacesDecide(true)()
+	const shell = "https://os.example.test"
+	rows := &passkeyStubEngine{}
+	s := newPasskeyTestServer(t, rows)
+	s.FirstOwner = &FirstOwner{Origin: shell, Ownership: &Ownership{}}
+	for _, action := range []string{"read", "invite", "cancel", "settings", "home", "claim"} {
+		for _, other := range otherClassTokens(t, s.Issuer, passkeyTestUserId, passkeyTestSession) {
+			r := httptest.NewRequest("POST", passkeyTestBaseURL+"/auth/ownership", strings.NewReader(`{"action":"`+action+`"}`))
+			r.Header.Set("Authorization", "Bearer "+other.token)
+			r.Header.Set("Origin", shell)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.ownershipRequest(w, r)
+			var answer codedErrorResponse
+			_ = json.Unmarshal(w.Body.Bytes(), &answer)
+			if w.Code != 403 || answer.ErrorCode != auth.PersonSessionRequired || len(rows.queries) != 0 {
+				t.Errorf("%s with %s: %d %s", action, other.name, w.Code, w.Body)
 			}
 		}
 	}

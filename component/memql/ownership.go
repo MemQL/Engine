@@ -385,6 +385,42 @@ type OwnershipView struct {
 	Started bool   `json:"-"` // the ownership page of this instance is open
 }
 
+// noOneOwner is why nothing is handed on while not exactly one person has the role owner. That
+// there are several is told to each of them, and to whoever holds the letter of an open invitation.
+func (s *accountAccessState) noOneOwner(ctx context.Context, tx bun.Tx, r OwnershipRequest) error {
+	several := roleRefused("owners_several", "More than one person here has the role of the Owner, so nobody can hand the instance on. Ask whoever runs the server: they name the one Owner, with os-deploy or the program for owners.")
+	owners := 0
+	for uid := range s.users {
+		if s.clusterOwner(uid) {
+			owners++
+		}
+	}
+	if owners < 2 {
+		return errOwnership
+	}
+	if s.clusterOwner(r.Actor) {
+		return several
+	}
+	if r.Digest == "" {
+		return errOwnership
+	}
+	var stored []byte
+	var state ownerSettings
+	err := tx.QueryRowContext(ctx, "SELECT state FROM identity_ownership WHERE account_id=?", s.ownershipRow()).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errOwnership
+	} else if err == nil {
+		err = json.Unmarshal(stored, &state)
+	}
+	if err != nil {
+		return err
+	}
+	if sent := state.Pending; sent.Scope != "" && sent.Digest == r.Digest && time.Now().Before(sent.Expires) {
+		return several
+	}
+	return errOwnership
+}
+
 // ownershipRow is the id of the row that keeps the settings of the ownership page. While the
 // two owner roles are apart it is "self". The page of the one Owner has a row of its own, so
 // that the roles can still be separated where they decide.
@@ -497,7 +533,7 @@ func (e *MemQLEngine) ownership(ctx context.Context, r OwnershipRequest, start b
 			return nil
 		}
 		if tech == "" {
-			return errOwnership
+			return s.noOneOwner(ctx, tx, r)
 		}
 		var state ownerSettings
 		var before []byte

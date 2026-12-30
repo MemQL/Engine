@@ -80,7 +80,7 @@ func kindIsOff(ctx context.Context, concept string) bool {
 // RefuseOffKind refuses a write of such a kind, and a tool that reads its rows itself.
 func RefuseOffKind(ctx context.Context, concept string) error {
 	if kindIsOff(ctx, concept) {
-		return NotLicensed(appsOfKind(concept)...)
+		return refusedAsOff(ctx, appsOfKind(concept)...)
 	}
 	return nil
 }
@@ -102,6 +102,15 @@ func (e *MemQLEngine) refuseOffKinds(ctx context.Context, plan *QueryPlan) error
 	var apps []string
 	for _, kind := range kinds.names {
 		apps = append(apps, appsOfKind(kind)...)
+	}
+	return refusedAsOff(ctx, apps...)
+}
+
+// refusedAsOff is NotLicensed for whoever has a place. Nobody else is told which apps there are:
+// they have no place, also where work is done in the name of somebody who left.
+func refusedAsOff(ctx context.Context, apps ...string) error {
+	if err := AskForAPlace(ctx); err != nil {
+		return err
 	}
 	return NotLicensed(apps...)
 }
