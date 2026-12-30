@@ -451,6 +451,9 @@ func (s *Server) handleWebAuthnLoginFinish(w http.ResponseWriter, r *http.Reques
 			}
 			return s.pendingBootstrapCredential(ctx, credentialId)
 		})
+	if ended := (*webauthn.EndedPasskeyError)(nil); errors.As(err, &ended) && s.refuseRemoved(w, r, ended) {
+		return
+	}
 	if err != nil {
 		status, code := passkeyLoginErrorCode(err)
 		outcome := identity.AuditOutcomeFailure
@@ -793,6 +796,29 @@ func (s *Server) refuseSignIn(w http.ResponseWriter, r *http.Request, userId, pa
 	}
 	s.auditPasskey(r, "passkey_login_denied", userId, passkey, identity.AuditOutcomeBlocked, code, nil)
 	s.writeCodedError(w, r, http.StatusForbidden, code, says)
+}
+
+// refuseRemoved tells somebody who signs in, and was taken off the team, that they were. Their
+// passkey ended with that and has shown by its signature that it is them. It answers false where
+// this is not so, and nothing is written then. A passkey that ended before the removal may be in
+// other hands, so whoever has it learns nothing of the person.
+func (s *Server) refuseRemoved(w http.ResponseWriter, r *http.Request, ended *webauthn.EndedPasskeyError) bool {
+	if !auth.PlacesDecide() || ended.OAuth.Purpose != "" {
+		return false
+	}
+	person, err := s.Store.LookupUserByIdIncludingInactive(memqlengine.ContextWithFreshRead(r.Context()), ended.Row.UserId)
+	if err == nil {
+		if person == nil || person.Active || person.SuspendedAt != "" {
+			return false
+		}
+		// The two times are of two clocks.
+		removed, err := time.Parse(time.RFC3339Nano, person.RemovedAt)
+		if err != nil || ended.Row.StoredAt.Before(removed.Add(-time.Second)) {
+			return false
+		}
+	}
+	s.refuseSignIn(w, r, ended.Row.UserId, ended.Row.ID)
+	return true
 }
 
 // recordTouch is best-effort bookkeeping, AFTER the code is minted so a

@@ -59,6 +59,8 @@ type Row struct {
 	RegisteredBy   string
 	LastUsedAt     time.Time
 	CreatedAt      time.Time
+	// StoredAt is when this version of the row was stored: for a passkey that ended, when it did.
+	StoredAt time.Time
 }
 
 // NewId mints a new passkey identity slug.
@@ -346,6 +348,9 @@ func rowFromNode(n *memqlv1.MemoryNode) *Row {
 		RegisteredBy:   str(leaf("registeredBy")),
 		LastUsedAt:     parseStamp(str(leaf("lastUsedAt"))),
 		CreatedAt:      parseStamp(str(fields["createdAt"])),
+	}
+	if n.GetCreatedAt() != nil {
+		row.StoredAt = n.GetCreatedAt().AsTime()
 	}
 	if v := leaf("transports"); v != nil {
 		if lv, isList := v.GetKind().(*structpb.Value_ListValue); isList {

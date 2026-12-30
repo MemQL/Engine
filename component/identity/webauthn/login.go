@@ -295,9 +295,6 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 	if row == nil {
 		return nil, ErrCredentialUnknown
 	}
-	if !row.Active {
-		return nil, ErrCredentialRevoked
-	}
 	stored, err := ToWebAuthnCredential(*row)
 	if err != nil {
 		return nil, err
@@ -338,6 +335,12 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 	if !parsed.Response.AuthenticatorData.Flags.UserVerified() {
 		return nil, ErrUserVerification
 	}
+	if !row.Active {
+		if verified.Authenticator.CloneWarning {
+			return nil, ErrCredentialRevoked
+		}
+		return nil, &EndedPasskeyError{Row: *row, OAuth: entry.OAuth}
+	}
 	if verified.Authenticator.CloneWarning {
 		return nil, ErrSignCountRegression
 	}
@@ -349,6 +352,17 @@ func (c *Ceremony) verifyAssertion(entry *ChallengeEntry, body io.Reader, resolv
 		Origin:      configuredOrigin(verifier.Config.RPOrigins, parsed.Response.CollectedClientData.Origin),
 	}, nil
 }
+
+// EndedPasskeyError is ErrCredentialRevoked for a passkey that has shown by its signature that
+// it is the one of the row. It signs nobody in. The caller may tell its holder why, where they
+// may know that.
+type EndedPasskeyError struct {
+	Row   Row
+	OAuth OAuthContext
+}
+
+func (e *EndedPasskeyError) Error() string { return ErrCredentialRevoked.Error() }
+func (e *EndedPasskeyError) Unwrap() error { return ErrCredentialRevoked }
 
 // configuredOrigin is the entry of configured that signed names, or "" when
 // none does. The library that verified the assertion compares origins without
