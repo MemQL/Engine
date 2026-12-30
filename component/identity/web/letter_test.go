@@ -163,6 +163,13 @@ func TestAPasskeyIsMadeRightAfterThePress(t *testing.T) {
 	}
 }
 
+// What the letter's page says comes a moment after the page. Its heading stays where it is.
+func TestTheLettersPageDoesNotMoveWhenItsAnswerComes(t *testing.T) {
+	if want := "#letter {\n\talign-self: start;\n"; !strings.Contains(get(testServer(helper), issuerHost, "/assistant/static/pages.css").Body.String(), want) {
+		t.Errorf("pages.css does not hold %q", want)
+	}
+}
+
 // ON THE PAGES IT IS "AGENT PROVIDERS". What code, settings and addresses call them stays.
 func TestNoPageSaysAssistant(t *testing.T) {
 	s := asking(nil)

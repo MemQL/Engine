@@ -47,6 +47,13 @@ main {
 	overflow-wrap: anywhere;
 }
 
+/* What a letter's page says comes a moment after it, and may be longer or shorter than what
+   held its place. So its sheet stands by its top, and not by its middle. */
+#letter {
+	align-self: start;
+	margin-top: max(0px, 50vh - 18rem);
+}
+
 h1 {
 	margin: 0 0 1.5rem;
 	color: var(--quiet);
