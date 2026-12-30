@@ -8,6 +8,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/auth/authtest"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/memql"
 )
@@ -25,7 +26,7 @@ func TestAccountRowsOfAnAppThatIsNotThere(t *testing.T) {
 	inv := New(func() *bun.DB { return db }, memorynodes.List, nil)
 	inv.accountAccess = func(context.Context, string) bool { return true }
 	moves := NewMoves(inv, eng, eng, nil)
-	t.Cleanup(auth.SetPlacesDecide(true))
+	authtest.EverybodyIs(t, auth.PlaceOwner)
 	list := func() error {
 		_, err := moves.handleRows(mvPerson(f.owner), map[string]any{"accountId": f.a, "concept": harborVoyage}, 0)
 		return err
@@ -33,4 +34,6 @@ func TestAccountRowsOfAnAppThatIsNotThere(t *testing.T) {
 	require.NoError(t, list())
 	t.Cleanup(auth.SetInstanceLicense(noLicense{}, false))
 	require.ErrorIs(t, list(), memql.ErrNotLicensed)
+	authtest.EverybodyIs(t, auth.PlaceNone)
+	require.ErrorIs(t, list(), memql.ErrNoPlace, "whoever left is told nothing of the apps")
 }
