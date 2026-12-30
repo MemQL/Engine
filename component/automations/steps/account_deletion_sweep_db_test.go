@@ -143,6 +143,13 @@ func (s *deletionSweep) call(t *testing.T, name string, args map[string]any) *me
 	return res
 }
 
+// adds stores somebody without a role, as whoever is there from before places decided.
+func (s *deletionSweep) adds(t *testing.T, args map[string]any) *memql.ExecuteResult {
+	t.Helper()
+	defer auth.SetPlacesDecide(false)()
+	return s.call(t, "createUser", args)
+}
+
 // due stores an active person who asked for the deletion of their account 60
 // days ago, well past the default cooldown of 30 days (the sweep's fallback).
 func (s *deletionSweep) due(t *testing.T, name string) (uid, canonicalID string) {
@@ -154,7 +161,7 @@ func (s *deletionSweep) due(t *testing.T, name string) (uid, canonicalID string)
 func (s *deletionSweep) asked(t *testing.T, name string, ago time.Duration) (uid, canonicalID string) {
 	t.Helper()
 	uid = fmt.Sprintf("accttest-%s-%d", name, os.Getpid())
-	created := s.call(t, "createUser", map[string]any{
+	created := s.adds(t, map[string]any{
 		"userId":       uid,
 		"displayName":  "Acceptance User",
 		"primaryEmail": uid + "@example.test",

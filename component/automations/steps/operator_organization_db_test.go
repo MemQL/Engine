@@ -57,7 +57,7 @@ func TestANodeThatRunsAsksForEveryNewOperator(t *testing.T) {
 		require.ElementsMatch(t, want, are)
 	}
 
-	s.call(t, "createUser", map[string]any{"userId": user, "displayName": "Operator", "primaryEmail": user + "@example.test", "role": "admin"})
+	s.adds(t, map[string]any{"userId": user, "displayName": "Operator", "primaryEmail": user + "@example.test", "role": "admin"})
 	asks("ensureNewOperatorOrganization")
 	s.call(t, "updateUser", map[string]any{"userId": user, "payload": map[string]any{"role": "developer"}})
 	asks("ensureNewOperatorOrganization", "ensureUpdatedOperatorOrganization")
