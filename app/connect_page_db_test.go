@@ -206,7 +206,7 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 		resp, connections := get(host, "/connections")
 		require.Equal(t, http.StatusOK, resp.StatusCode, host)
 		hasItsOwnHeaders(resp, "'none'")
-		require.Contains(t, connections, "Assistants that can act as you here.")
+		require.Contains(t, connections, "Agent providers that can act as you here.")
 		resp, passkeys := get(host, "/passkeys")
 		require.Equal(t, http.StatusOK, resp.StatusCode, host)
 		hasItsOwnHeaders(resp, "'none'")

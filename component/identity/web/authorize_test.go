@@ -331,7 +331,7 @@ func TestConnectPageSaysWhoAndWhere(t *testing.T) {
 		for _, want := range []string{
 			"<h1>Example</h1>",
 			"<bdi>Helper</bdi> wants to connect to <bdi>Example</bdi> and act as you.",
-			"It will see and do what your role allows, in the apps offered to assistants.",
+			"It will see and do what your role allows, in the apps offered to agent providers.",
 			"It returns to assistant.example. You can end this at any time at " + tc.connections + ".",
 			"Approve with your passkey</button>",
 		} {

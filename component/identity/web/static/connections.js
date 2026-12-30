@@ -50,7 +50,7 @@ function show(ticket, connections, news = "") {
 	const list = document.createElement("ul");
 	list.setAttribute("role", "list"); // which a list drawn without its marks may lose
 	list.append(...connections.map((connection) => row(ticket, connection)));
-	page.replaceChildren(heading, line, news, connections.length ? list : paragraph("No assistant is connected."));
+	page.replaceChildren(heading, line, news, connections.length ? list : paragraph("No agent provider is connected."));
 	// Whoever uses the page without seeing it, or without a pointer, goes on from
 	// here. It is no button, so a key that is still down ends nothing more.
 	const from = news || line;

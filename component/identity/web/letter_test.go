@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -108,5 +109,26 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 	// Only the letter's own requests take the cookie that binds it along.
 	if n := strings.Count(scripts["page.js"], `"same-origin"`); n != 1 {
 		t.Errorf(`page.js holds "same-origin" %d times, want once`, n)
+	}
+}
+
+// ON THE PAGES IT IS "AGENT PROVIDERS". What code, settings and addresses call them stays.
+func TestNoPageSaysAssistant(t *testing.T) {
+	s := asking(nil)
+	s.EmailSignInAt = "https://app.example.test"
+	words := regexp.MustCompile(`>[^<]*[Aa]ssistant[^<]*<`)
+	for _, target := range []string{authorize(t, ""), "/authorize/letter", "/connections", "/passkeys", "/recover", "/approve?request=r1"} {
+		if found := words.FindString(strings.ReplaceAll(get(s, issuerHost, target).Body.String(), "assistant.example", "")); found != "" {
+			t.Errorf("%s says %s", target, found)
+		}
+	}
+	told := regexp.MustCompile(`"[^"\n/]*\b[Aa]ssistants?\b[^"\n/]*"`)
+	comment := regexp.MustCompile(`(?m)^\s*//.*$`)
+	for name, script := range scripts(t) {
+		for _, found := range told.FindAllString(comment.ReplaceAllString(script, ""), -1) {
+			if strings.Contains(found, " ") && !strings.Contains(found, "assistant)") {
+				t.Errorf("%s says %s", name, found)
+			}
+		}
 	}
 }
