@@ -470,9 +470,12 @@ func TestEveryAnswerHasTheHeadersOfAPage(t *testing.T) {
 		"no request":                      {issuerHost, "/approve?request=r2", 404, nowhere},
 		"a request, else":                 {"id.memql.ghost.test", "/approve?request=r1", 404, nowhere},
 		"the script":                      {issuerHost, "/assistant/static/connect.js", 200, nowhere},
+		"the page of a letter":            {issuerHost, "/authorize/letter", 200, nowhere},
+		"the page of a letter, else":      {doorHost, "/authorize/letter", 404, nowhere},
 		"no such file":                    {issuerHost, "/assistant/static/else.js", 404, nowhere},
 	} {
 		s := asking(nil)
+		s.EmailSignInAt = "https://app.example.test"
 		if tc.status == 500 {
 			s.Doors = identity.NewDoorResolver(&liveDoors{failure: errors.New("no list")})
 		}
@@ -509,8 +512,10 @@ func TestPagesHoldNothingInline(t *testing.T) {
 		"the recovery page":    "/recover",
 		"a request":            "/approve?request=r1",
 		"no request":           "/approve?request=r2",
+		"the page of a letter": "/authorize/letter",
 	} {
 		s := asking(nil)
+		s.EmailSignInAt = "https://app.example.test"
 		body := get(s, issuerHost, target).Body.String()
 		if found := inline.FindString(body); found != "" {
 			t.Errorf("%s holds %q:\n%s", name, found, body)
@@ -535,6 +540,8 @@ func TestPagesHoldNothingInline(t *testing.T) {
 func TestStaticFilesHaveTheirTypes(t *testing.T) {
 	for file, want := range map[string]string{
 		"connect.js":     "text/javascript; charset=utf-8",
+		"add.js":         "text/javascript; charset=utf-8",
+		"letter.js":      "text/javascript; charset=utf-8",
 		"connections.js": "text/javascript; charset=utf-8",
 		"page.js":        "text/javascript; charset=utf-8",
 		"tool.js":        "text/javascript; charset=utf-8",

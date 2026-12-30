@@ -189,6 +189,9 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 			"frame-ancestors 'none'; base-uri 'none'; form-action " + forms}, resp.Header.Values("Content-Security-Policy"))
 	}
 	hasItsOwnHeaders(resp, "'none'")
+	require.NotContains(t, page, "Sign in by email", "this node sends no letters")
+	resp, _ = get("identity.test", "/authorize/letter")
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 
 	resp, toolPage := get("identity.test", toolAsks("example-tool"))
 	require.Equal(t, http.StatusOK, resp.StatusCode, toolPage)
@@ -264,6 +267,64 @@ func TestTheSignInNodeServesTheConnectPage(t *testing.T) {
 		resp, page = get("identity.test", asks)
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode, page)
 		require.Contains(t, page, "This app is not allowed to connect here.")
+	}
+}
+
+// A SIGN-IN NODE THAT SENDS LETTERS OFFERS ONE ON THE CONNECT PAGE, takes the request for it,
+// and serves the page that it opens. The origin of the page is not the one of the shell, which
+// its settings name.
+func TestTheConnectPageOffersALetterWhereTheNodeSendsThem(t *testing.T) {
+	keepProcessState(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	seed := make([]byte, 32)
+	_, err := rand.Read(seed)
+	require.NoError(t, err)
+	for name, value := range map[string]string{
+		"MEMQL_SERVICE_NAME":                   "memql",
+		"MEMQL_DATABASE_DSN":                   dbtest.EmptyDatabase(t, "the letters of a started sign-in node"),
+		"MEMQL_DEPLOY_PROVIDER":                "",
+		"MEMQL_IDENTITY_ENABLED":               "true",
+		"MEMQL_IDENTITY_BASE_URL":              nodesIdentityOrigin,
+		"MEMQL_IDENTITY_SIGNING_KEY_B64":       base64.StdEncoding.EncodeToString(seed),
+		"MEMQL_IDENTITY_BOOTSTRAP_DOMAIN":      "test",
+		"MEMQL_IDENTITY_CORS_ALLOWED_ORIGINS":  nodesShellOrigin,
+		"MEMQL_IDENTITY_MX_VALIDATION_ENABLED": "false", // it would ask the internet
+		"MEMQL_ASSISTANT_DOOR_URL":             helperDoor,
+		"MEMQL_ASSISTANT_CLIENTS":              "[" + helperClient + "]",
+	} {
+		t.Setenv(name, value)
+	}
+	signInSender(t, "signInMailer")
+	address := loopbackAddress(t)
+	nodeEnv(t, "identity", address)
+	startNode(t, ctx, "sign-in", buildSignInNode)
+
+	world := outside{"identity.test": address}
+	asked := asksToConnect(nodesIdentityOrigin+"/authorize", "https://assistant.example/client.json", "https://assistant.example/callback", helperDoor)
+	page := world.get(t, asked)
+	require.Equal(t, http.StatusOK, page.status, string(page.body))
+	require.Contains(t, string(page.body), "Sign in by email</button>")
+	require.Equal(t, http.StatusOK, world.get(t, nodesIdentityOrigin+"/authorize/letter").status)
+
+	about, err := url.Parse(asked)
+	require.NoError(t, err)
+	q := about.Query()
+	letter, err := json.Marshal(identityhttp.ConnectLetterRequest{Email: "nobody@example.test", ClientId: q.Get("client_id"), RedirectURI: q.Get("redirect_uri"),
+		State: q.Get("state"), CodeChallenge: q.Get("code_challenge"), CodeChallengeMethod: q.Get("code_challenge_method"), Resource: q.Get("resource")})
+	require.NoError(t, err)
+	for origin, status := range map[string]int{nodesIdentityOrigin: http.StatusOK, nodesShellOrigin: http.StatusForbidden} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/authorize/letter/request", strings.NewReader(string(letter)))
+		require.NoError(t, err)
+		asBehindTheProxy(req)
+		req.Host = "identity.test"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", origin)
+		answer, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		body, _ := io.ReadAll(answer.Body)
+		require.NoError(t, answer.Body.Close())
+		require.Equal(t, status, answer.StatusCode, string(body))
 	}
 }
 

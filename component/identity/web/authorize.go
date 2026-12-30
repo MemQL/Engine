@@ -109,8 +109,27 @@ func (s *Server) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 		ChallengeMethod: method,
 		Resource:        resource,
 		SignInHost:      signInHost,
+		ByEmail:         s.sendsLetters(r),
 		Cancel:          s.withError(callbackURL, "access_denied", state),
 	})
+}
+
+// sendsLetters says whether whoever is at r may have a letter that lets them add a passkey. The
+// node sends letters, and they lead to the issuer's host alone: the passkeys of a front door on
+// a host of its own work there and not here.
+func (s *Server) sendsLetters(r *http.Request) bool {
+	return s.EmailSignInAt != "" && !s.Cfg.LocalPasskeyOnly() && webauthn.OnHost(webauthn.SignInOrigin(s.Cfg.BaseURL, ""), r.Host)
+}
+
+// handleLetter answers GET /authorize/letter, which such a letter opens. The page is the same
+// for everybody: what the letter is stands behind the # of the address and comes from the
+// page's script (component/identity/http, connect_letter.go).
+func (s *Server) handleLetter(w http.ResponseWriter, r *http.Request) {
+	if !s.sendsLetters(r) {
+		http.NotFound(w, r)
+		return
+	}
+	s.render(w, r, http.StatusOK, "letter", struct{ Instance string }{s.instanceName()})
 }
 
 // answerTool goes on with a tool's request once what it shares with an assistant's is

@@ -1,0 +1,15 @@
+{{define "letter"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .}}
+<script src="/assistant/static/letter.js" type="module"></script>
+</head>
+<body>
+<main id="letter">
+<h1>{{.Instance}}</h1>
+<p class="unseen" role="status">Your letter is being checked.</p>
+<div class="skeleton" aria-hidden="true"><i class="line title"></i><i class="line"></i><i class="line short"></i><i class="line press"></i><i class="line press"></i></div>
+</main>
+</body>
+</html>
+{{end}}

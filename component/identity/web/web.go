@@ -3,6 +3,8 @@
 //	GET /authorize               -- the connect page: an assistant asks to act as a person;
 //	                                and the sign-in page: a tool on the person's own computer
 //	                                asks to sign in as them
+//	GET /authorize/letter        -- a new passkey for somebody who asked for a letter on the
+//	                                connect page, and the way back to it
 //	GET /passkeys                -- the passkeys that let a person in, who may remove each
 //	GET /recover                 -- a new passkey for somebody who has only their recovery key left
 //	GET /connections             -- the assistants that can act as a person, who may end each
@@ -23,6 +25,7 @@ import (
 
 	"github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/abuse"
+	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/identity/webauthn"
 )
 
@@ -72,6 +75,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 		// before it sends a person to their page. So it is not there without the page.
 		mux.HandleFunc("GET /assistant/static/approve.js", withPageHeaders(http.NotFound))
 	} else {
+		mux.HandleFunc("GET "+magiclink.ConnectLetterPath, withPageHeaders(s.handleLetter))
 		mux.HandleFunc("GET /connections", withPageHeaders(s.handleConnections))
 		mux.HandleFunc("GET /approve", withPageHeaders(s.handleApprove))
 		if s.Invitations != nil {

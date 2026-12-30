@@ -27,6 +27,8 @@ script as it was sent. */ -}}
 <p>It returns to {{.CallbackHost}}. You can end this at any time at {{.SignInHost}}/connections.</p>
 <p class="actions">
 <button type="button">Approve with your passkey</button>
+{{if .ByEmail}}<button type="button" id="by-email" class="other">Sign in by email</button>
+{{end -}}
 <a class="button" href="{{.Cancel}}">Cancel</a>
 </p>
 </main>

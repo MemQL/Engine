@@ -28,6 +28,7 @@ type connectPage struct {
 	ChallengeMethod string
 	Resource        string
 	SignInHost      string
+	ByEmail         bool
 	Cancel          string
 }
 
