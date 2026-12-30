@@ -240,6 +240,13 @@ func aHandoverSaysWhatBecameOfItAndLeavesARecoveryKey(t *testing.T) {
 			notChanged(status, code, "the database is away")
 		})
 	}
+	session := passkeySignIn(t, ctx, address, first.passkey, first.handle, first.name)
+	unread("identity_ownership", func() {
+		status, body := ownershipOnNode(t, address, session.AccessToken, map[string]string{"action": "read"})
+		var said struct{ ErrorCode string }
+		require.NoError(t, json.Unmarshal(body, &said), string(body))
+		notChanged(status, said.ErrorCode, "the database is away")
+	})
 	require.True(t, owns(first).Instance && owns(first).Organization, "the owner stays who they were")
 
 	status, _ := accepts(next, proof)

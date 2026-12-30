@@ -69,23 +69,40 @@ type personNamed struct {
 	GoesOn    []memqlengine.GoesOn `json:"goesOn,omitempty"`
 }
 
+// daysAfterRemoval says for how many days somebody who is removed can be brought back, and after
+// how many their data is erased, which is absent where the instance keeps it.
+type daysAfterRemoval struct {
+	DaysToBringBack int `json:"daysToBringBack,omitempty"`
+	ErasedAfterDays int `json:"erasedAfterDays,omitempty"`
+}
+
+func daysNow() (days daysAfterRemoval) {
+	days.DaysToBringBack = int(memqlengine.RemovedDataStays.Hours() / 24)
+	if erases, err := memqlengine.ErasingIsOn(); err == nil && erases {
+		days.ErasedAfterDays = days.DaysToBringBack
+	}
+	return days
+}
+
 // managerAnswer is what an act comes to, for whoever does it.
 type managerAnswer struct {
-	Manager     *personNamed         `json:"manager,omitempty"`
-	Invited     string               `json:"invited,omitempty"` // the address
-	Until       string               `json:"until,omitempty"`
-	New         bool                 `json:"new,omitempty"`  // nobody here has this address yet
-	Name        string               `json:"name,omitempty"` // of whoever becomes the Manager or stops
-	Roles       []string             `json:"roles,omitempty"`
-	Permissions []string             `json:"permissions,omitempty"` // of their own. These and the roles end
-	BroughtIn   []personNamed        `json:"broughtIn,omitempty"`   // by the Manager who stops
-	GoesOn      []memqlengine.GoesOn `json:"goesOn,omitempty"`      // through the Manager who stops
-	DaysToKeep  int                  `json:"daysToKeep,omitempty"`
-	Revision    string               `json:"revision,omitempty"`
-	Challenge   string               `json:"challenge,omitempty"`
-	Options     any                  `json:"options,omitempty"`
-	Create      bool                 `json:"create,omitempty"` // the options make a passkey
-	Done        bool                 `json:"done,omitempty"`
+	Manager        *personNamed                    `json:"manager,omitempty"`
+	Invited        string                          `json:"invited,omitempty"` // the address
+	Until          string                          `json:"until,omitempty"`
+	New            bool                            `json:"new,omitempty"`  // nobody here has this address yet
+	Name           string                          `json:"name,omitempty"` // of whoever becomes the Manager or stops
+	Roles          []string                        `json:"roles,omitempty"`
+	Permissions    []string                        `json:"permissions,omitempty"`    // of their own. These and the roles end
+	PermissionsEnd []memqlengine.PermissionInWords `json:"permissionsEnd,omitempty"` // the same, as their apps say them
+	BroughtIn      []personNamed                   `json:"broughtIn,omitempty"`      // by the Manager who stops
+	GoesOn         []memqlengine.GoesOn            `json:"goesOn,omitempty"`         // through the Manager who stops
+	DaysToKeep     int                             `json:"daysToKeep,omitempty"`
+	Revision       string                          `json:"revision,omitempty"`
+	Challenge      string                          `json:"challenge,omitempty"`
+	Options        any                             `json:"options,omitempty"`
+	Create         bool                            `json:"create,omitempty"` // the options make a passkey
+	Done           bool                            `json:"done,omitempty"`
+	daysAfterRemoval
 }
 
 func (s *Server) managerRequest(w http.ResponseWriter, r *http.Request) {
@@ -214,6 +231,7 @@ var errManagerLetter = errors.New("the invitation was not sent: its mail sender 
 // saysWhatEnds puts in whom an offer is about, and what they have now.
 func (out *managerAnswer) saysWhatEnds(is memqlengine.ManagerOffer) {
 	out.New, out.Name, out.Permissions, out.Revision = is.New, is.Person.Name, is.Person.Ticks, is.Revision
+	out.PermissionsEnd = memqlengine.TicksInWords(is.Person.Ticks)
 	for _, role := range is.Person.Roles {
 		out.Roles = append(out.Roles, role.Name)
 	}
@@ -225,7 +243,7 @@ func (s *Server) endsManager(ctx context.Context, r *http.Request, engine namesM
 		return out, err
 	}
 	out.Name, out.Permissions, out.Revision, out.DaysToKeep = is.Name, is.Ticks, is.Revision, int(memqlengine.StaysWithoutManager.Hours()/24)
-	out.GoesOn = is.GoesOn
+	out.GoesOn, out.PermissionsEnd, out.daysAfterRemoval = is.GoesOn, memqlengine.TicksInWords(is.Ticks), daysNow()
 	for _, one := range is.BroughtIn {
 		out.BroughtIn = append(out.BroughtIn, personNamed{UserID: one.ID, Name: one.Name, Suspended: one.Suspended, GoesOn: one.GoesOn})
 	}

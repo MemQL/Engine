@@ -68,6 +68,7 @@ type handOverAnswer struct {
 	Roles      []roleNamed   `json:"roles,omitempty"`     // to choose from
 	DaysToKeep int           `json:"daysToKeep,omitempty"`
 	Revision   string        `json:"revision,omitempty"`
+	daysAfterRemoval
 }
 
 type roleNamed struct {
@@ -82,7 +83,7 @@ func (out *handOverAnswer) asks(is memql.HandOver) {
 		}
 		return names
 	}
-	out.Former = &named(is.Former)[0]
+	out.Former, out.daysAfterRemoval = &named(is.Former)[0], daysNow()
 	if is.Manager.ID != "" {
 		out.Manager, out.DaysToKeep = &named(is.Manager)[0], int(memql.StaysWithoutManager.Hours()/24)
 	}
@@ -163,7 +164,7 @@ func (s *Server) ownershipRequest(w http.ResponseWriter, r *http.Request) {
 	case "settings", "home", "read", "snooze", "disable", "enable", "defer", "claim":
 		out, err := o.Engine.Ownership(ctx, cmd)
 		if err != nil {
-			deny()
+			failed(err)
 			return
 		}
 		writeJSON(w, 200, out)

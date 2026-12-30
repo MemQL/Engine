@@ -84,7 +84,8 @@ For that `POST /auth/ownership` takes `team` with `invite`, a list of people. `r
 answers who the former Owner and the Manager are, the ticked `team`, whom the
 Manager `broughtIn`, the `roles` to choose from, and a `revision`. Each person has
 `suspended` where they are, and `goesOn` where something of an app goes on through
-them. `accept`
+them. `daysToBringBack` and `erasedAfterDays` say how long somebody who is gone can be brought
+back, and when their data is erased; the second is left out where that is off. `accept`
 takes that `revision`, and `former` and `manager` with `is` (`manager`, `member`
 or `gone`), the `roles` of a member, and `keep` of a Manager who stops, as
 in [The Manager](#the-manager). It refuses with `handover_answer_missing`,
@@ -144,7 +145,9 @@ page, with an `action`:
 
 `invite`, `accept` and `end` take three calls: what it comes to with a `revision`, the same
 with that revision for a challenge, and the same with the passkey's answer. `end` shows in
-`goesOn` what of an app goes on through the Manager and through each of `broughtIn`. The passkey is
+`goesOn` what of an app goes on through the Manager and through each of `broughtIn`, and the
+days as at a hand-over. All three show in `permissionsEnd` what ends of the person's own, as
+`{says, money}`. The passkey is
 good for exactly what was shown and chosen, and `roles_look_again` says that it is another by now.
 
 Whoever becomes the Manager loses their roles and every permission of their own, the money

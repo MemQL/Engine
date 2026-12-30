@@ -258,3 +258,22 @@ func PermissionsInWords(names []string) []map[string]any {
 	}
 	return out
 }
+
+// PermissionInWords is a permission as its app says it.
+type PermissionInWords struct {
+	Says  string `json:"says"`
+	Money bool   `json:"money"`
+}
+
+// TicksInWords is what is ticked for one person, the money too.
+func TicksInWords(names []string) []PermissionInWords {
+	declared, out := declaredPermissions(), make([]PermissionInWords, len(names))
+	for i, name := range names {
+		p, known := declared[name]
+		out[i] = PermissionInWords{Says: p.Says, Money: p.Money == auth.IsMoney}
+		if !known {
+			out[i].Says = name + ", of an app that is not here"
+		}
+	}
+	return out
+}

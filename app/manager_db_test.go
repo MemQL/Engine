@@ -19,6 +19,7 @@ type managerAnswered struct {
 	Manager                            *struct{ UserID, Name string }
 	Invited, Name, Revision, Challenge string
 	Roles, Permissions                 []string
+	DaysToBringBack, ErasedAfterDays   int
 	New, Create, Done                  bool
 	ErrorCode                          string
 	GoesOn                             []memql.GoesOn
@@ -121,6 +122,7 @@ func TestTheOwnerNamesAManager(t *testing.T) {
 	require.Equal(t, []any{http.StatusForbidden, "passkey_refused"}, []any{status, said.ErrorCode}, "the passkey of another")
 	// A role that is not there is refused before anybody touches a passkey.
 	_, said = managerOnNode(t, a, owner, map[string]any{"action": "end"})
+	require.Equal(t, []int{30, 30}, []int{said.DaysToBringBack, said.ErasedAfterDays})
 	status, said = managerOnNode(t, a, owner, map[string]any{"action": "end", "roles": []string{"none-such"}, "revision": said.Revision})
 	require.Equal(t, []any{http.StatusForbidden, "role_unknown", ""}, []any{status, said.ErrorCode, said.Challenge})
 	status, said = confirms(t, a, owner, m.owner, m.handle, ends, nil)
