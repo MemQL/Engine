@@ -28,6 +28,7 @@ func whomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 		authtest.EverybodyIs(t, auth.PlaceMember) // what they may do their role says, on the call
 	}
 	p := newPlacedPeople(t)
+	p.oneManager(t)
 	ctx := context.Background()
 	p.page.IdentityBaseURL = func(context.Context) string { return "https://identity.example.test" }
 	p.place(t, "another-owner", "owner", false) // the instance has one owner
@@ -74,8 +75,7 @@ func whomALinkLetInOwnsTheOrganizationWithNoWayInFromBefore(t *testing.T) {
 
 	_, err = p.engine.Ownership(ctx, offer)
 	require.NoError(t, err)
-	_, err = p.engine.Ownership(ctx, memqlengine.OwnershipRequest{Actor: "invited", Action: "accept", Digest: "for-invited"})
-	require.NoError(t, err)
+	require.NoError(t, p.accept("invited"))
 
 	by := "a-owner"
 	if auth.PlacesDecide() {
