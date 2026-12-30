@@ -270,16 +270,15 @@ func effectInWords(one memql.RoleEffect, words map[string]componentAuth.Permissi
 		"loses": permissionsInWords(one.Loses, words), "ends": permissionsInWords(one.Ends, words)}
 }
 
-// countsWithItsApp is what a check says beside a change of what waits for its app.
+// countsWithItsApp is what a check says beside something given that waits for its app.
 const countsWithItsApp = "This instance does not have the app of some of these now. They count when it does."
 
-// hintOf is what an effect in words has to be read with, "" for nothing.
+// hintOf is what an effect in words has to be read with, "" for nothing. What is
+// taken away does not come back with its app, so only what is given has one.
 func hintOf(effect map[string]any) string {
-	for _, what := range []string{"gains", "loses", "ends"} {
-		for _, one := range effect[what].([]map[string]any) {
-			if one["here"] == false {
-				return countsWithItsApp
-			}
+	for _, one := range effect["gains"].([]map[string]any) {
+		if one["here"] == false {
+			return countsWithItsApp
 		}
 	}
 	return ""

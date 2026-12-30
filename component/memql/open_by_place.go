@@ -15,7 +15,9 @@ import (
 //
 // An app can have one builtin for several of its pages, each with a permission of its own. The
 // one right that such a builtin states cannot say who may see which page, so its handler asks
-// for the page's permission, and does so first.
+// for the page's permission, and does so first. Nobody has a permission of an app that the
+// instance does not have. For a page that takes none the handler asks auth.InstanceHas: nothing
+// asks for the app before it.
 
 var (
 	openByPlaceMu sync.RWMutex

@@ -51,8 +51,10 @@ func TestTheRolesOfAClosedAppAreJudgedAsIfItWasThere(t *testing.T) {
 	for what, want := range map[string][]string{"gains": {"true"}, "loses": {"false", "false"}, "ends": {"false"}} {
 		assert.Equal(t, want, each(told[what], "here"), what)
 	}
-	assert.Equal(t, countsWithItsApp, told["message"])
-	assert.Equal(t, countsWithItsApp, w.asks(w.owner, "personPermissionsCheck", map[string]any{"userId": w.member, "permissions": []string{see}})["message"])
+	assert.Empty(t, told["message"], "what is taken away does not come back with its app")
+	assert.Empty(t, w.asks(w.owner, "personPermissionsCheck", map[string]any{"userId": w.member, "permissions": []string{see}})["message"])
+	assert.Equal(t, countsWithItsApp, w.asks(w.owner, "personRolesCheck", map[string]any{"userId": w.other, "roleIds": []string{packer, seer}})["message"])
+	assert.Equal(t, countsWithItsApp, w.asks(w.owner, "personPermissionsCheck", map[string]any{"userId": w.other, "permissions": []string{stamp, see}})["message"])
 	for _, call := range []string{"personPermissions", "permissionsOffered"} {
 		here := map[any]any{}
 		for _, app := range w.asks(w.owner, call, map[string]any{"userId": w.member})["apps"].([]any) {
