@@ -3,6 +3,8 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +19,7 @@ import (
 	"github.com/MemQL/Engine/component/identity/abuse"
 	"github.com/MemQL/Engine/component/identity/magiclink"
 	"github.com/MemQL/Engine/component/identity/refresh"
+	memqlengine "github.com/MemQL/Engine/component/memql"
 )
 
 // connect_letter_db_test.go -- "Sign in by email" on the connect page, over two sign-in nodes
@@ -130,6 +133,15 @@ func (l *lettered) back(rec *httptest.ResponseRecorder) (answer ConnectLetterAns
 	require.NoError(l.t, json.Unmarshal(rec.Body.Bytes(), &answer))
 	require.NotEmpty(l.t, answer.EnrolmentCode)
 	return answer
+}
+
+// calledOff has the browser with the cookie kept end the letter that came with the cookie of, as
+// "Back" does. It ends when both are one letter's, and otherwise nothing does.
+func (l *lettered) calledOff(kept, of *http.Cookie, ends bool) {
+	l.t.Helper()
+	rec := l.step("/authorize/letter/cancel", map[string]string{"letter": of.Value[44:]}, kept)
+	require.Equal(l.t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(l.t, ends, len(rec.Result().Cookies()) == 1, "the cookie goes with its own letter alone")
 }
 
 // spent waits until no letter to the person works any more. The answer that ends one does not
@@ -309,11 +321,21 @@ func TestAnUnknownAddressGetsTheAnswerOfAKnownOne(t *testing.T) {
 	known := l.step("/authorize/letter/request", l.asks(l.email), nil)
 	first := l.binding(known)
 	l.arrives()
+	// The id of the letter is another one each time, whoever the address is of.
+	letterIDs := map[string]bool{}
+	says := func(rec *httptest.ResponseRecorder) (answer ConnectLetterAnswer) {
+		t.Helper()
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &answer))
+		require.Regexp(t, "^[0-9a-f-]{36}$", answer.Letter)
+		letterIDs[answer.Letter] = true
+		answer.Letter = ""
+		return answer
+	}
 	same := func(email string) {
 		t.Helper()
 		got := l.step("/authorize/letter/request", l.asks(email), nil)
 		cookie := l.binding(got)
-		require.Equal(t, known.Body.String(), got.Body.String())
+		require.Equal(t, says(known), says(got))
 		require.Equal(t, len(first.Value), len(cookie.Value))
 		require.Equal(t, first.MaxAge, cookie.MaxAge)
 		l.noLetter()
@@ -321,6 +343,7 @@ func TestAnUnknownAddressGetsTheAnswerOfAKnownOne(t *testing.T) {
 	}
 	same("nobody-" + l.email)
 	same("no address")
+	defer func() { require.Len(t, letterIDs, 5) }()
 	for _, change := range []string{`{"signInPolicy":"passkey_only"}`, `{"signInPolicy":"", "active":false}`} {
 		_, err := l.db.ExecContext(context.Background(), `UPDATE "MemoryNodes" SET payload = payload || ?::jsonb WHERE id=?`, change, l.person)
 		require.NoError(t, err)
@@ -408,8 +431,7 @@ func TestARequestThatEndedMeanwhileGivesNothing(t *testing.T) {
 		code   string
 	}{
 		"called off on the page": {func(l *lettered, kept *http.Cookie) {
-			rec := l.step("/authorize/letter/cancel", map[string]string{}, kept)
-			require.Equal(l.t, http.StatusOK, rec.Code)
+			l.calledOff(kept, kept, true)
 			l.spent()
 		}, http.StatusGone, "letter_over"},
 		"another letter was asked for": {func(l *lettered, kept *http.Cookie) {
@@ -564,4 +586,126 @@ func TestSomebodyWithAPasskeyAddsAnotherOneRightAfterTheLetter(t *testing.T) {
 	require.LessOrEqual(t, time.Until(until), identity.FreshSignInWindow)
 	rec := l.adds(answer.EnrolmentCode)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+// "BACK" ENDS THE LETTER OF ITS OWN PAGE. A browser keeps one cookie, for the letter that it
+// asked for last. "Back" on a page that asked before that ends neither that letter nor the cookie.
+func TestBackEndsNoLetterOfAnotherPage(t *testing.T) {
+	l := newLettered(t)
+	if l == nil {
+		return
+	}
+	asked := l.step("/authorize/letter/request", l.asks(l.email), nil)
+	first := l.binding(asked)
+	l.arrives()
+	var answer ConnectLetterAnswer
+	require.NoError(t, json.Unmarshal(asked.Body.Bytes(), &answer))
+	require.Equal(t, first.Value[44:], answer.Letter, "the answer names the letter that its cookie is for")
+
+	second := l.binding(l.step("/authorize/letter/request", l.asks(l.email), first))
+	link := l.arrives()
+	l.calledOff(second, first, false)
+	rec := l.step("/authorize/letter/cancel", map[string]string{}, second)
+	require.Empty(t, rec.Result().Cookies(), "a request that names no letter ends none")
+	l.back(l.step("/authorize/letter/complete", link, second))
+}
+
+// breaking is an engine that cannot do one thing.
+type breaking struct {
+	*memqlengine.MemQLEngine
+	at string
+}
+
+func (f breaking) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	if strings.Contains(q, f.at) {
+		return nil, errors.New("the database is away")
+	}
+	return f.MemQLEngine.Execute(ctx, q)
+}
+
+// A LETTER THAT IS USED UP BY A FAILURE SAYS SO. It works once, so whoever tries it again would
+// read that it is over. They get the way back instead, to ask for a new one, and so does whoever
+// typed the code.
+func TestALetterThatAFailureUsedUpSaysSo(t *testing.T) {
+	for _, at := range []string{"createEnrolmentToken", "signInIdentitiesForUser"} {
+		for _, step := range []string{"complete", "redeem"} {
+			t.Run(at+", "+step, func(t *testing.T) {
+				l := newLettered(t)
+				if l == nil {
+					return
+				}
+				kept, body := l.letter()
+				if step == "redeem" {
+					var answer ConnectLetterAnswer
+					require.NoError(t, json.Unmarshal(l.step("/authorize/letter/code", body, nil).Body.Bytes(), &answer))
+					body = map[string]string{"code": answer.Code}
+				}
+				for _, s := range l.nodes {
+					s.Store.Engine = breaking{s.Store.Engine.(*memqlengine.MemQLEngine), at}
+				}
+				rec := l.step("/authorize/letter/"+step, body, kept)
+				require.Equal(t, http.StatusInternalServerError, rec.Code)
+				var says struct{ ErrorCode, ErrorId, ReturnTo, EnrolmentCode string }
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &says))
+				require.Equal(t, "letter_spent", says.ErrorCode)
+				require.NotEmpty(t, says.ErrorId)
+				require.True(t, strings.HasPrefix(says.ReturnTo, "/authorize?"), says.ReturnTo)
+				require.Empty(t, says.EnrolmentCode)
+				l.makesNothing(t)
+			})
+		}
+	}
+}
+
+// The event of a letter names the code that it gave, by its id, as that of a link does.
+func TestTheEventOfALetterNamesWhatItGave(t *testing.T) {
+	l := newLettered(t)
+	if l == nil {
+		return
+	}
+	kept, link := l.letter()
+	answer := l.back(l.step("/authorize/letter/complete", link, kept))
+	var id string
+	require.NoError(t, l.db.NewRaw(`SELECT id FROM "MemoryNodes" WHERE concept='v1:identity:enrolmentToken' AND payload->>'userId'=?`, l.person).Scan(context.Background(), &id))
+	events := l.audit.events
+	last := events[len(events)-1]
+	require.Equal(t, "magic_link_completed", last.Action)
+	require.Equal(t, id, last.Detail["enrolmentTokenId"])
+	require.NotContains(t, fmt.Sprint(last), answer.EnrolmentCode)
+}
+
+// A WRONG CODE ASKS THE DATABASE THE SAME THINGS whether a letter went out or not, so that the
+// time of the answer says nothing about the address.
+func TestAWrongCodeAsksTheSameForEveryAddress(t *testing.T) {
+	l := newLettered(t)
+	if l == nil {
+		return
+	}
+	known, _ := l.letter()
+	unknown := l.binding(l.step("/authorize/letter/request", l.asks("nobody-"+l.email), nil))
+	asked := func(kept *http.Cookie) (statements []string) {
+		t.Helper()
+		for _, s := range l.nodes { // a store of its own: letters may still be on their way out
+			listens := *s.Store
+			listens.Engine = heard{s.Store.Engine.(*memqlengine.MemQLEngine), &statements}
+			s.MLVerifier = &magiclink.Verifier{Cfg: s.Cfg, Store: &listens}
+		}
+		l.is(l.step("/authorize/letter/redeem", map[string]string{"code": "12345678"}, kept), http.StatusUnauthorized, "code_wrong")
+		return statements
+	}
+	of := asked(known)
+	require.Len(t, of, 2)
+	require.Equal(t, of, asked(unknown))
+}
+
+// heard is an engine that keeps the name of what it is asked.
+type heard struct {
+	*memqlengine.MemQLEngine
+	names *[]string
+}
+
+func (h heard) Execute(ctx context.Context, q string) (*memqlengine.ExecuteResult, error) {
+	name, _, _ := strings.Cut(q, "(")
+	*h.names = append(*h.names, name)
+	return h.MemQLEngine.Execute(ctx, q)
 }

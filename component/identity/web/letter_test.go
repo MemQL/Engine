@@ -76,7 +76,8 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 			`named(asked.assistant), " needs a passkey. `,
 			`postHere("/authorize/letter/request"`,
 			`postHere("/authorize/letter/redeem"`,
-			`postHere("/authorize/letter/cancel"`,
+			`await postHere("/authorize/letter/cancel", { letter })`,
+			`if (code === "letter_spent") {`,
 		},
 		"add.js": {
 			`named(assistant), " needs a passkey."`,
@@ -85,12 +86,18 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 			"if (!window.PublicKeyCredential) {",
 			"This browser cannot make a passkey, so nothing was approved.",
 			`"Back to the sign-in page"`,
+			`enrolment_already_used: "This letter was used already. Go back and use your new passkey, or ask for a new letter.",`,
+			`persist_failed: "Your new passkey could not be stored. Go back, and ask for a new letter.",`,
+			`"This letter is used up."`,
+			"ask for a new letter.",
 		},
 		"letter.js": {
 			`history.replaceState(null, "", location.pathname);`,
 			`letter_over: ["This link cannot be used any more."`,
 			`request_ended: ["This request has ended.", "Nothing was approved. `,
 			`"Generate code"`,
+			"This letter was asked for in another browser.",
+			`if (code === "letter_spent") {`,
 		},
 	} {
 		for _, part := range parts {
@@ -105,6 +112,17 @@ func TestTheScriptsOfALetterSayWhatItIsFor(t *testing.T) {
 				t.Errorf("%s holds %q", name, not)
 			}
 		}
+	}
+	// WHAT THE CODE GIVES STANDS ABOVE THE BUTTON THAT MAKES IT, and beside the code.
+	letter := scripts["letter.js"]
+	const warns = `"Whoever has this code can add a passkey to your account and sign in as you. Give it to nobody."`
+	offers, shows := strings.Index(letter, "function offerCode("), strings.Index(letter, "function showCode(")
+	if strings.Count(letter, warns) != 1 || offers < 0 || shows < offers ||
+		!strings.Contains(letter[offers:shows], "warning(),\n") || !strings.Contains(letter[shows:], "warning(),\n") {
+		t.Error("letter.js does not warn above the button and beside the code")
+	}
+	if strings.Contains(letter, "You asked for this letter") {
+		t.Error("letter.js says that its reader asked for the letter, which it cannot know")
 	}
 	// Only the letter's own requests take the cookie that binds it along.
 	if n := strings.Count(scripts["page.js"], `"same-origin"`); n != 1 {

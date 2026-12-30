@@ -215,6 +215,11 @@ small {
 	font-weight: 400;
 }
 
+/* What whoever goes on gives away. */
+.warning {
+	font-weight: 600;
+}
+
 /* The code that goes to another browser is read from here, digit by digit. */
 .code {
 	font-size: 2rem;

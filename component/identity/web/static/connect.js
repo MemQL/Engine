@@ -5,7 +5,7 @@
 // node. The node answers with the way back to the assistant. For a person in
 // more than one account it answers with the accounts first, and the page asks
 // which one. Whatever a name holds, it is written as text.
-import { addAndGoBack, button, choices, paragraph, show, typed } from "./add.js";
+import { addAndGoBack, button, choices, paragraph, show, spent, typed } from "./add.js";
 import { accountName, failures, named, post, postHere, take, Told, touchPasskey } from "./page.js";
 
 const page = document.getElementById("connect");
@@ -94,8 +94,8 @@ function askForLetter() {
 		}
 		take(
 			async () => {
-				const { codes } = await postHere("/authorize/letter/request", { ...request, email: field.value });
-				awaitLetter(codes, goBack);
+				const { letter, codes } = await postHere("/authorize/letter/request", { ...request, email: field.value });
+				awaitLetter(letter, codes, goBack);
 			},
 			(failure) => address.before(failure),
 		);
@@ -110,11 +110,19 @@ function askForLetter() {
 
 // awaitLetter says the same whatever the address was. The page cannot know whether a letter
 // went out, and must not seem to.
-function awaitLetter(codes, goBack) {
-	const callOff = button("other", "Back", () => {
-		postHere("/authorize/letter/cancel", {}).catch(() => {}); // it ends by itself too
-		goBack();
-	});
+function awaitLetter(letter, codes, goBack) {
+	// The answer is awaited: it drops the letter's cookie, and must not drop that of the next
+	// letter. When it fails the letter ends by itself, within its ten minutes.
+	const callOff = button("other", "Back", () =>
+		take(async () => {
+			try {
+				await postHere("/authorize/letter/cancel", { letter });
+			} catch {
+				// Nothing is left to do about it here.
+			}
+			goBack();
+		}),
+	);
 	const news = paragraph("ask", "Look at your email.");
 	const says = paragraph("", "If this address can sign in here, a letter is on its way. Open its link in this browser within ten minutes.");
 	if (!codes) {
@@ -129,17 +137,23 @@ function awaitLetter(codes, goBack) {
 				}
 				addAndGoBack(page, await postHere("/authorize/letter/redeem", { code: digits.value }));
 			},
-			(failure) => code.before(failure),
+			(failure, code, answer) => {
+				if (code === "letter_spent") {
+					spent(page, answer);
+				} else {
+					entry.before(failure);
+				}
+			},
 		),
 	);
-	const code = typed("digits", "Code", { type: "text", name: "code", inputMode: "numeric", autocomplete: "off" }, goOn);
-	const digits = code.querySelector("input");
+	const entry = typed("digits", "Code", { type: "text", name: "code", inputMode: "numeric", autocomplete: "off" }, goOn);
+	const digits = entry.querySelector("input");
 	digits.oninput = () => {
 		digits.value = digits.value.replace(/\D/g, "").slice(0, 8);
 	};
 	show(page, news, says,
 		paragraph("hint", "Did it open in another browser? Choose \"Generate code\" there, and type the code here."),
-		code, choices(goOn, callOff));
+		entry, choices(goOn, callOff));
 }
 
 if (byEmail) {

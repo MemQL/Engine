@@ -102,6 +102,9 @@ type SendInput struct {
 	BrandLogoDataURI  string
 	ExpiresIn         time.Duration
 
+	// For is what the letter is for, for a sender that words it.
+	For LetterPurpose
+
 	// Bootstrap=true tells the email integration to render the
 	// claim-ownership variant of the email (subject + body) instead
 	// of the regular sign-in copy. Set by the issuer when the

@@ -1,6 +1,7 @@
 package magiclink
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -14,6 +15,15 @@ import (
 // BrowserPending only describes a cookie on the requesting browser. It must
 // not disclose whether the submitted address received email or has an account.
 func BrowserPending(nonce string) bool { return browserBinding.MatchString(nonce) }
+
+// BrowserLetterID is the public id of the letter that a cookie is for, and "" when it is for
+// none. It is made with the cookie, before anybody looks the address up.
+func BrowserLetterID(nonce string) string {
+	if !BrowserPending(nonce) {
+		return ""
+	}
+	return nonce[44:]
+}
 
 func (v *Verifier) TransferEnabled() bool {
 	return v != nil && v.Store != nil && v.Store.DirectDB != nil && v.Store.DirectDB() != nil && !v.Cfg.LocalPasskeyOnly()
@@ -106,16 +116,17 @@ func (v *Verifier) redeemCode(ctx context.Context, origin, code, nonce, ip strin
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	// Whatever is wrong, the database is asked the same three things. Otherwise the time that a
+	// wrong code takes would say whether a letter had gone out, and so whose address it was.
 	row, err := v.Store.LookupMagicLinkById(ctx, nonce[44:])
-	if err != nil || row == nil || row.ID == "" {
-		return nil, "", ErrInvalidToken
+	if err != nil || row == nil {
+		row = &identity.MagicLinkRow{}
 	}
-	if asked = askedIn(row); (asked != "") != asks {
-		return nil, "", ErrInvalidToken
-	}
-	user, err := v.Store.LookupUserByEmail(ctx, row.Email)
-	if err != nil || !letterAllowed(row, user, origin, asked, nonce) {
-		return nil, "", ErrInvalidToken
+	asked = askedIn(row)
+	user, err := v.Store.LookupUserByEmail(ctx, cmp.Or(row.Email, "nobody"))
+	request := row.ID
+	if err != nil || (asked != "") != asks || !letterAllowed(row, user, origin, asked, nonce) {
+		request = "" // no request has this id
 	}
 	db := v.Store.DirectDB()
 	if db == nil {
@@ -123,7 +134,7 @@ func (v *Verifier) redeemCode(ctx context.Context, origin, code, nonce, ip strin
 	}
 	var accepted bool
 	err = db.QueryRowContext(ctx, `UPDATE identity_email_transfers SET remaining=CASE WHEN code_hash=$2 THEN 0 ELSE remaining-1 END
-   WHERE request_id=$1 AND remaining>0 AND expires_at>clock_timestamp() RETURNING code_hash=$2`, row.ID, codeHash(row, code)).Scan(&accepted)
+   WHERE request_id=$1 AND remaining>0 AND expires_at>clock_timestamp() RETURNING code_hash=$2`, request, codeHash(row, code)).Scan(&accepted)
 	if err != nil || !accepted {
 		return nil, "", ErrInvalidToken
 	}

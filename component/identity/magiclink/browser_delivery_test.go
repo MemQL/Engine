@@ -92,3 +92,31 @@ func TestBrowserDeliveryTakesALetterOfTheConnectPage(t *testing.T) {
 		}
 	}
 }
+
+// THE LETTER SAYS WHAT IT IS FOR. One of the connect page lets a passkey be added, which is
+// lasting access, and both the mailbox's text and a provider with its own can say so. A provider
+// that does not ask still sends the letter.
+func TestALetterSaysThatItIsForAPasskey(t *testing.T) {
+	for asked, want := range map[string]LetterPurpose{"": ForSignIn, "client_id=x": ForPasskey} {
+		b := &browserMailer{origin: "https://os.example.org", connect: "https://identity.example.org" + ConnectLetterPath}
+		var told LetterPurpose
+		b.delivery = func(ctx context.Context, _, _, _ string, _ time.Duration) error { told = LetterFor(ctx); return nil }
+		in := letterOf("reader@example.org", b.origin+"/", strings.Repeat("a", 43), asked, time.Minute)
+		if asked != "" {
+			in = letterOf("reader@example.org", b.connect, strings.Repeat("a", 43), asked, time.Minute)
+		}
+		if in.For != want || b.SendMagicLink(context.Background(), in) != nil || told != want {
+			t.Errorf("%q: the letter is for %q, and the provider heard %q", asked, in.For, told)
+		}
+		subject, text := b.words(in)
+		if passkey := strings.Contains(subject+text, "add a passkey to your account and sign in as you"); passkey != (want == ForPasskey) {
+			t.Errorf("%q: the letter says %q, %q", asked, subject, text)
+		}
+		if !strings.Contains(text, in.LinkURL) || !strings.Contains(text, "Generate code") || !strings.Contains(text, "60 seconds") {
+			t.Errorf("%q: the letter says %q", asked, text)
+		}
+	}
+	if LetterFor(context.Background()) != ForSignIn {
+		t.Error("a letter that says nothing is one to sign in")
+	}
+}

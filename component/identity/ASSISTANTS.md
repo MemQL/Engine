@@ -192,7 +192,8 @@ such button.
 - `POST /authorize/letter/request` holds the request to what the connect page
   and a touch hold it to. It has the letter sent by the same queue as the sign-in
   at the shell, and with the same limits: both count together. The answer is the
-  same for every address, and is given before anybody looks the address up.
+  same for every address, and is given before anybody looks the address up. It
+  has an id of the letter, made anew each time.
 - The letter leads to `/authorize/letter` on the issuer. It works once, within
   ten minutes, and in the browser that asked for it, which a cookie tells. What
   was asked for stands on the letter's row, and the settings are asked again when
@@ -204,8 +205,17 @@ such button.
   there, which work in the browser that asked for the letter and in no other. Five
   wrong tries end the codes of a letter.
 
+- A failure after the letter is used up answers `letter_spent`, with the way back
+  to ask for a new one.
+
+The code of a letter is worth a passkey, so the pages say that above the button
+that makes it and beside it. The letter says what it is for. A mail provider with
+words of its own learns that from `magiclink.LetterFor`.
+
 A letter of the shell does not work here, and one of this page does not work at
-the shell. Asking again and "Back" end the letter that was asked for before.
+the shell. A browser keeps the cookie of the letter that it asked for last, and
+asking again ends the one before. "Back" ends the letter of its own page, by its
+id, and never one that another tab has asked for since.
 
 ## The approval
 

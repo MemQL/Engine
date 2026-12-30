@@ -159,7 +159,7 @@ export async function take(step, place) {
 		failure.replaceChildren(...[words].flat());
 		setDisabled(false);
 		pressed.focus();
-		place(failure, error.code);
+		place(failure, error.code, error.answer);
 	}
 }
 

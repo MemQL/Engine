@@ -76,7 +76,7 @@ func (i *Issuer) requestLetter(ctx context.Context, origin, path, asked, email, 
 	if err := i.Store.CreateMagicLinkRequest(ctx, id, email, digest, expires.Format(time.RFC3339Nano), ip, agent, letterContext(user, origin, asked), "", binding); err != nil {
 		return out, err
 	}
-	err = i.Sender.SendMagicLink(ctx, SendInput{Email: email, LinkURL: origin + path + "#signin=" + plain, ExpiresIn: ttl})
+	err = i.Sender.SendMagicLink(ctx, letterOf(email, origin+path, plain, asked, ttl))
 	ev := identity.AuditEvent{Category: identity.AuditCategoryAuth, Action: "magic_link_issued", TargetId: id, TargetType: "magicLinkRequest", Outcome: identity.AuditOutcomeSuccess}
 	if err != nil {
 		ev.Outcome = identity.AuditOutcomeFailure

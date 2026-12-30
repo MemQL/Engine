@@ -18,6 +18,11 @@ routes, customer lists or campaign jobs run for sign-in. Existing active
 accounts subject to their own sign-in policy are eligible. Never log a
 request body, cookie, response body or the sign-in URL.
 
+The callback also sends the letters of the connect page, which let the person add
+a passkey ([ASSISTANTS.md](../ASSISTANTS.md)). `LetterFor` of its context says
+`ForPasskey` for those, so that an adapter with its own words can say so. An
+adapter that does not ask sends the words it has.
+
 With owner invitations on, the same sender carries the invitations to the
 two owner roles, in their own words: from the browser SMTP mailbox, or from
 an adapter that offers `OwnerInvitationDelivery` beside its
