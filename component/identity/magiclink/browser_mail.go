@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/MemQL/Engine/component/identity"
+	"github.com/MemQL/Engine/component/identity/webauthn"
 	"net"
 	"net/url"
 	"os"
@@ -18,7 +19,8 @@ import (
 type Delivery func(ctx context.Context, from, to, link string, lifetime time.Duration) error
 
 type browserMailer struct {
-	origin string
+	origin  string
+	connect string // where a letter of the connect page leads
 	mailer
 	delivery Delivery
 }
@@ -37,7 +39,7 @@ func BrowserMailFromEnv(cfg identity.Config) (string, Sender, error) {
 // partial or ambiguous configuration must never fall back to a different one.
 func BrowserMailWithDelivery(cfg identity.Config, delivery Delivery) (string, Sender, error) {
 	get := func(k string) string { return os.Getenv("MEMQL_IDENTITY_BROWSER_" + k) }
-	b := browserMailer{origin: get("ORIGIN"), mailer: mailer{addr: get("SMTP_ADDR"), username: get("SMTP_USERNAME"), password: get("SMTP_PASSWORD"), from: get("SMTP_FROM")}}
+	b := browserMailer{origin: get("ORIGIN"), connect: webauthn.SignInOrigin(cfg.BaseURL, "") + ConnectLetterPath, mailer: mailer{addr: get("SMTP_ADDR"), username: get("SMTP_USERNAME"), password: get("SMTP_PASSWORD"), from: get("SMTP_FROM")}}
 	external := get("PROVIDER") != ""
 	smtp := b.addr != "" || b.username != "" || b.password != "" || b.from != ""
 	if !external && !smtp && b.origin == "" && get("FROM") == "" && delivery == nil {
@@ -69,7 +71,7 @@ func (b *browserMailer) SendSignInDisabledNotice(context.Context, NoticeInput) e
 func (b *browserMailer) SendMagicLink(ctx context.Context, in SendInput) error {
 	dest, _, ok := strings.Cut(in.LinkURL, "#signin=")
 	path, same := strings.CutPrefix(dest, b.origin)
-	if !ok || !same || !BrowserPathAllowed(path) {
+	if !ok || dest != b.connect && (!same || !BrowserPathAllowed(path)) {
 		return errBrowserMail
 	}
 	prefix := dest + "#signin="

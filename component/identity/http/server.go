@@ -465,7 +465,8 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /passkeys/remove", wrap(s.handleRemovePasskey))
 
 	// The connect page's last request, from a person in several accounts
-	// (assistant_connect.go), the one that ends a connection
+	// (assistant_connect.go), those of a letter to somebody without a passkey
+	// (connect_letter.go), the one that ends a connection
 	// (assistant_connections.go), the one that declines a request, the one
 	// that reads the link an approved one left (approvals.go) and the one that
 	// accepts an invitation (invitation.go). Only this node's
@@ -474,6 +475,7 @@ func (s *Server) Mount(mux *http.ServeMux) {
 	// sign-in page for a tool, which is there without one too, sends none of them.
 	if s.Cfg.AssistantsOn() {
 		mux.HandleFunc("POST /authorize/approve", wrap(s.handleAssistantApprove))
+		s.mountConnectLetter(mux, wrap)
 		mux.HandleFunc("POST /connections/end", wrap(s.handleEndConnection))
 		mux.HandleFunc("POST /approve/decline", wrap(s.handleDecline))
 		mux.HandleFunc("POST /approve/link", wrap(s.handleApprovalLink))

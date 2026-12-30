@@ -57,3 +57,38 @@ func TestOptionalBrowserDelivery(t *testing.T) {
 		t.Fatal("passkey only")
 	}
 }
+
+// THE MAIL OF THE SIGN-IN IN THE BROWSER ALSO TAKES A LETTER OF THE CONNECT PAGE. It leads to
+// one page of the issuer, and to no other address there.
+func TestBrowserDeliveryTakesALetterOfTheConnectPage(t *testing.T) {
+	const origin, issuer = "https://os.example.org", "https://identity.example.org"
+	const prefix = "MEMQL_IDENTITY_BROWSER_"
+	for name, value := range map[string]string{"ORIGIN": origin, "FROM": "login@example.org", "PROVIDER": "delivery",
+		"SMTP_ADDR": "", "SMTP_FROM": "", "SMTP_USERNAME": "", "SMTP_PASSWORD": ""} {
+		t.Setenv(prefix+name, value)
+	}
+	var sent []string
+	_, sender, err := BrowserMailWithDelivery(identity.Config{BaseURL: issuer + "/", CORSAllowedOrigins: []string{origin}},
+		func(_ context.Context, _, _, link string, _ time.Duration) error {
+			sent = append(sent, link)
+			return nil
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := "#signin=" + strings.Repeat("a", 43)
+	for link, taken := range map[string]bool{
+		issuer + ConnectLetterPath + token:                        true,
+		issuer + "/authorize" + token:                             false,
+		issuer + "/" + token:                                      false,
+		issuer + ConnectLetterPath + "?to=x" + token:              false,
+		issuer + ".test" + ConnectLetterPath + token:              false,
+		"http://identity.example.org" + ConnectLetterPath + token: false,
+	} {
+		sent = nil
+		err := sender.SendMagicLink(context.Background(), SendInput{Email: "reader@example.org", LinkURL: link, ExpiresIn: time.Minute})
+		if (err == nil) != taken || (len(sent) == 1) != taken {
+			t.Errorf("%s: %v, sent %q", link, err, sent)
+		}
+	}
+}
