@@ -13,15 +13,17 @@ import (
 
 func TestTheLicenseIsFetchedFromTheLicensor(t *testing.T) {
 	const id = "instance-of-this-test-0001"
-	var asked []string
+	var asked, said []string
 	answer := func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "a license\n") }
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, r.Method+" "+r.URL.Path)
+		said = append(said, r.Header.Get(NumberHeader))
 		answer(w, r)
 	}))
 	defer server.Close()
+	has := int64(0)
 	fetch := func(of string) (string, error) {
-		return Fetch(context.Background(), server.Client().Transport, Settings{URL: of, Instance: id})
+		return Fetch(context.Background(), server.Client().Transport, Settings{URL: of, Instance: id}, has)
 	}
 
 	text, err := fetch(server.URL + "/")
@@ -30,6 +32,10 @@ func TestTheLicenseIsFetchedFromTheLicensor(t *testing.T) {
 	}
 	if len(asked) != 1 || asked[0] != "GET /licenses/v1/"+id {
 		t.Fatalf("it asked %v", asked)
+	}
+	has = 1799000000123
+	if _, err = fetch(server.URL); err != nil || said[0] != "" || said[1] != "1799000000123" {
+		t.Errorf("without a license and with one it said %q, %v", said, err)
 	}
 
 	answer = func(w http.ResponseWriter, _ *http.Request) {

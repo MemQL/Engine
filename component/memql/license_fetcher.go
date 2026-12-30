@@ -49,7 +49,10 @@ func NewLicenseFetcher(e *MemQLEngine, settings license.Settings, leads func() b
 		logger = slog.Default()
 	}
 	f := &LicenseFetcher{Component: comp, settings: settings, leads: leads, logger: logger, keep: e.KeepLicense, now: time.Now, wait: waitFor}
-	f.fetch = func(ctx context.Context) (string, error) { return license.Fetch(ctx, f.Transport, settings) }
+	f.fetch = func(ctx context.Context) (string, error) {
+		has, _, _ := e.InstanceLicense()
+		return license.Fetch(ctx, f.Transport, settings, has.Number)
+	}
 	_ = f.ConfigureLifecycle(component.WithRunHook(f.run))
 	return f
 }
