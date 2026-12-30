@@ -175,6 +175,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/MemQL/Engine/component/auth"
+	"github.com/MemQL/Engine/component/database"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	"github.com/MemQL/Engine/component/metrics"
 )
@@ -623,6 +624,11 @@ func (e *MemQLEngine) assignOneBatch(ctx context.Context, db *bun.DB, candidates
 	claimed := ""
 	err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		result = assignmentBatchResult{}
+		// A batch may have old rows. It unpacks the days that its rows are of, and not the
+		// whole kind (database.PortionsByAge).
+		if err := database.LiftUnpackingLimit(ctx, tx); err != nil {
+			return err
+		}
 		var p assignmentProgress
 		err := tx.QueryRowContext(ctx, `SELECT concept, cursor_id, cursor_at, verified_through, pass_full,
 			       full_pass_at, pass_started_at, pass_finished_at, waiting, batch_size, full_pass_requested_at, pass_horizon_at,

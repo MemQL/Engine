@@ -48,6 +48,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/metrics"
 )
 
@@ -286,7 +287,7 @@ type pgDeleter struct{ db *sql.DB }
 //     append-only log written at the moment of the event is the same instant
 //     to within milliseconds.
 const selectExpiredIDs = `
-SELECT DISTINCT id
+SELECT id
   FROM "MemoryNodes"
  WHERE concept = $1
    AND "createdAt" < $2
@@ -295,14 +296,19 @@ SELECT DISTINCT id
           THEN (payload->>'occurredAt')::timestamptz
           ELSE "createdAt"
         END) < $2
+ GROUP BY id
+ ORDER BY min("createdAt")
  LIMIT $3`
+
+// versionsOfExpired is the time of the first and the last version of a batch.
+const versionsOfExpired = `SELECT min("createdAt"), max("createdAt") FROM "MemoryNodes" WHERE concept = $1 AND id IN (%s)`
 
 // staged-data: MUST-NOT-GATE -- see selectExpiredIDs above. This half deletes
 // exactly the ids that one selected, so a gate here could only ever DISAGREE
 // with it: ids chosen by an ungated select and then filtered by a gated delete
 // would leave the sweep looping on rows it re-selects and never removes.
 //
-// deleteExpiredByIDs builds `DELETE ... WHERE concept = $1 AND id IN ($2,...)`.
+// expiredIDs is the placeholders and arguments of `concept = $1 AND id IN ($2,...)`.
 //
 // An explicit placeholder list rather than `id = ANY($2)` with an array
 // parameter: the array form needs the driver to encode a Go slice as a
@@ -311,15 +317,18 @@ SELECT DISTINCT id
 // The batch is bounded (DefaultBatchSize 1000) and Postgres allows 65535
 // parameters, so the list can never approach the limit.
 //
-// Deliberately NOT scoped by createdAt: MemoryNodes is keyed (id, createdAt),
-// so deleting only the versions past the cutoff would leave older ones behind
-// as rows no read returns and no future sweep finds -- once the newest version
-// is gone the id never comes back from selectExpiredIDs again.
-func deleteExpiredByIDs(ids []string) (string, []any) {
+// Deliberately NOT scoped by the cutoff: MemoryNodes is keyed (id, createdAt),
+// so deleting only the versions past it would leave others behind as rows no
+// read returns and no future sweep finds -- once the newest version is gone the
+// id never comes back from selectExpiredIDs again. The range that the delete
+// names is that of every version of the batch (versionsOfExpired). It is there
+// for a compressed log, which is unpacked whole without one
+// (component/database/compressed_rows.go), and the batch is the oldest rows so
+// that the range is short.
+func expiredIDs(ids []string) (string, []any) {
 	args := make([]any, 0, len(ids)+1)
 	args = append(args, ConceptID)
 	var b strings.Builder
-	b.WriteString(`DELETE FROM "MemoryNodes" WHERE concept = $1 AND id IN (`)
 	for i, id := range ids {
 		if i > 0 {
 			b.WriteByte(',')
@@ -327,12 +336,19 @@ func deleteExpiredByIDs(ids []string) (string, []any) {
 		fmt.Fprintf(&b, "$%d", i+2)
 		args = append(args, id)
 	}
-	b.WriteByte(')')
 	return b.String(), args
 }
 
 func (d *pgDeleter) deleteOlderThan(ctx context.Context, cutoff time.Time, limit int) (int64, int64, error) {
-	rows, err := d.db.QueryContext(ctx, selectExpiredIDs, ConceptID, cutoff, limit)
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("authactivity: begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := database.LiftUnpackingLimit(ctx, tx); err != nil {
+		return 0, 0, fmt.Errorf("authactivity: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, selectExpiredIDs, ConceptID, cutoff, limit)
 	if err != nil {
 		return 0, 0, fmt.Errorf("authactivity: select expired ids: %w", err)
 	}
@@ -354,11 +370,19 @@ func (d *pgDeleter) deleteOlderThan(ctx context.Context, cutoff time.Time, limit
 		return 0, 0, nil
 	}
 
-	stmt, args := deleteExpiredByIDs(ids)
-	res, err := d.db.ExecContext(ctx, stmt, args...)
+	in, args := expiredIDs(ids)
+	var first, last sql.NullTime
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf(versionsOfExpired, in), args...).Scan(&first, &last); err != nil {
+		return 0, 0, fmt.Errorf("authactivity: read the time of expired rows: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, fmt.Sprintf(`DELETE FROM "MemoryNodes" WHERE concept = $1 AND id IN (%s) AND "createdAt" BETWEEN $%d AND $%d`,
+		in, len(args)+1, len(args)+2), append(args, first, last)...)
 	if err != nil {
 		return 0, 0, fmt.Errorf("authactivity: delete expired rows: %w", err)
 	}
 	versions, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("authactivity: delete expired rows: %w", err)
+	}
 	return int64(len(ids)), versions, nil
 }

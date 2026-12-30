@@ -3,12 +3,14 @@ package node
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/database"
 	"github.com/MemQL/Engine/component/metrics"
 )
 
@@ -93,6 +95,11 @@ import (
 // ids, 56k versions each) it hashed every version of the concept for every
 // batch: 738,621 rows hashed and 16.8 million rejected by the join filter to
 // delete 500. The delete then joins back on the primary key (id, "createdAt").
+//
+// The probe and the delete are two statements of one short transaction, and the
+// "statement" of a tick below is both. The delete goes day by day where versions
+// are old enough to be compressed, and names the day, so a backlog that has been
+// compressed costs what one batch unpacks and not the whole of it.
 //
 // Measured on TimescaleDB 2.29.0 with autovacuum at its defaults, over the
 // incident's shape -- 738,621 versions of 13 ids in two chunks, about 0.6 KB of
@@ -217,11 +224,13 @@ func (p sqlStatusHistoryPurger) purgeSuperseded(ctx context.Context, concept str
 	if p.db == nil {
 		return 0, nil
 	}
-	// The sub-select is the bound: it names at most `limit` victims, and the
-	// delete is a join on the primary key back to exactly those versions. The
-	// concept is repeated on the outer table although (id, "createdAt") already
-	// names one row: whatever the sub-select returned, this statement can never
-	// delete a version of another concept.
+	// The read is the bound: it names at most `limit` victims, and the delete
+	// takes exactly those versions by primary key. The concept is repeated there
+	// although (id, "createdAt") already names one row: whatever the read
+	// returned, the delete can never take a version of another concept. The two
+	// are apart so that the delete can name the time of its victims: a backlog may
+	// be compressed, and would be unpacked whole without it
+	// (database/compressed_rows.go).
 	//
 	// "Has a newer version" is a LATERAL probe with LIMIT 1 and not an EXISTS,
 	// on purpose. A subquery with a LIMIT cannot be pulled up into a join, so the
@@ -229,23 +238,46 @@ func (p sqlStatusHistoryPurger) purgeSuperseded(ctx context.Context, concept str
 	// planned as a semi join, and on the incident's shape (13 ids, 56k versions
 	// each) it hashed every version of the concept for each batch. See "How every
 	// statement stays bounded".
-	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM "MemoryNodes" m
-		  USING (
-		    SELECT n.id, n."createdAt"
-		      FROM "MemoryNodes" n
-		      CROSS JOIN LATERAL (SELECT 1 AS found FROM "MemoryNodes" newer
-		                           WHERE newer.concept = n.concept AND newer.id = n.id
-		                             AND newer."createdAt" > n."createdAt" LIMIT 1) x
-		     WHERE n.concept = ? AND n."createdAt" < ?
-		     LIMIT ?
-		  ) d
-		 WHERE m.concept = ? AND m.id = d.id AND m."createdAt" = d."createdAt"`,
-		concept, olderThan, limit, concept)
+	type version struct {
+		ID string    `json:"id" bun:"id"`
+		At time.Time `json:"at" bun:"at"`
+	}
+	var deleted int64
+	err := p.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		deleted = 0
+		if err := database.LiftUnpackingLimit(ctx, tx); err != nil {
+			return err
+		}
+		var victims []version
+		if err := tx.NewRaw(`SELECT n.id, n."createdAt" AS at
+			  FROM "MemoryNodes" n
+			  CROSS JOIN LATERAL (SELECT 1 AS found FROM "MemoryNodes" newer
+			                       WHERE newer.concept = n.concept AND newer.id = n.id
+			                         AND newer."createdAt" > n."createdAt" LIMIT 1) x
+			 WHERE n.concept = ? AND n."createdAt" < ?
+			 LIMIT ?`, concept, olderThan, limit).Scan(ctx, &victims); err != nil {
+			return err
+		}
+		for _, portion := range database.PortionsByAge(victims, func(v version) time.Time { return v.At }) {
+			keys, err := json.Marshal(portion.Rows)
+			if err != nil {
+				return err
+			}
+			res, err := tx.ExecContext(ctx, `DELETE FROM "MemoryNodes" m
+				 USING jsonb_to_recordset(?::jsonb) AS d(id text, at timestamptz)
+				 WHERE m.concept = ? AND m.id = d.id AND m."createdAt" = d.at
+				   AND m."createdAt" BETWEEN ? AND ?`, string(keys), concept, portion.From, portion.To)
+			if err != nil {
+				return err
+			}
+			deleted += rowsAffected(res)
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, fmt.Errorf("status history purge: %s: %w", concept, err)
 	}
-	return rowsAffected(res), nil
+	return deleted, nil
 }
 
 // historyPurger builds the purger from the reconciler's own db handle, or nil

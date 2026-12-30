@@ -17,7 +17,10 @@ package memql
 // overwritten. The list trim is the one statement that touches older versions
 // (trimAccountLists), because every version of a row travels with it. Both are
 // updates in place: they append no version and publish no event. Any error
-// fails the batch.
+// fails the batch. Both go through a batch day by day where its rows are old
+// (database.PortionsByAge), and name the time in the statement, so that a
+// compressed kind is not unpacked whole. Their transactions lift the limit on
+// what may be unpacked.
 
 import (
 	"context"
@@ -28,6 +31,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/uptrace/bun"
 
+	"github.com/MemQL/Engine/component/database"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 )
 
@@ -131,9 +135,10 @@ func applyAssignmentPlan(ctx context.Context, tx bun.Tx, meta *memorynodes.Conce
 	return counts, changed > 0, nil
 }
 
-// listTrim is one row whose every version's list is held to its own account.
+// listTrim is a row whose every version's list is held to its own account, or one such version.
 type listTrim struct {
 	ID      string `json:"id"`
+	At      string `json:"at"` // of the version, once listTrimsNeeded has found it
 	Account string `json:"account"`
 }
 
@@ -171,11 +176,23 @@ func listTrimsFor(plan []assignmentDecision, writes []assignmentWrite) []listTri
 // stamp, and guarded on the list not already being as the rule leaves it, so
 // running it twice changes nothing.
 func trimAccountLists(ctx context.Context, tx bun.Tx, concept string, trims []listTrim) (int, error) {
-	trims, err := listTrimsNeeded(ctx, tx, concept, trims)
-	if err != nil || len(trims) == 0 {
+	needed, err := listTrimsNeeded(ctx, tx, concept, trims)
+	if err != nil {
 		return 0, err
 	}
-	raw, err := json.Marshal(trims)
+	changed := 0
+	for _, portion := range database.PortionsByAge(needed, func(t listTrim) time.Time { return versionTime(t.At) }) {
+		n, err := trimPortion(ctx, tx, concept, portion)
+		if err != nil {
+			return 0, err
+		}
+		changed += n
+	}
+	return changed, nil
+}
+
+func trimPortion(ctx context.Context, tx bun.Tx, concept string, portion database.AgePortion[listTrim]) (int, error) {
+	raw, err := json.Marshal(portion.Rows)
 	if err != nil {
 		return 0, err
 	}
@@ -184,12 +201,13 @@ func trimAccountLists(ctx context.Context, tx bun.Tx, concept string, trims []li
 		         CASE WHEN k.account <> '' AND (jsonb_exists(n.payload->'accountIds', k.account)
 		                                    OR jsonb_exists(n.payload->'accountIds', ? || k.account))
 		              THEN jsonb_build_array(k.account) ELSE '[]'::jsonb END)
-		  FROM jsonb_to_recordset(?::jsonb) AS k(id text, account text)
-		 WHERE n.concept = ? AND n.id = k.id
+		  FROM jsonb_to_recordset(?::jsonb) AS k(id text, at timestamptz, account text)
+		 WHERE n.concept = ? AND n.id = k.id AND n."createdAt" = k.at
+		   AND n."createdAt" BETWEEN ? AND ?
 		   AND jsonb_typeof(n.payload->'accountIds') = 'array'
 		   AND n.payload->'accountIds' <> '[]'::jsonb
 		   AND n.payload->'accountIds' <> jsonb_build_array(k.account)`,
-		accountCanonicalPrefix, string(raw), concept)
+		accountCanonicalPrefix, string(raw), concept, portion.From, portion.To)
 	if err != nil {
 		return 0, err
 	}
@@ -197,10 +215,10 @@ func trimAccountLists(ctx context.Context, tx bun.Tx, concept string, trims []li
 	return int(n), nil
 }
 
-// listTrimsNeeded narrows a batch's trims to the rows that hold a version whose
-// list is neither empty nor the row's own account: one array-shaped read for
-// the batch, so the write touches only rows that need it and a row already as
-// the rule leaves it costs no write.
+// listTrimsNeeded narrows a batch's trims to the versions whose list is neither
+// empty nor the row's own account: one array-shaped read for the batch, so the
+// write touches only versions that need it, each by its full key, and a row
+// already as the rule leaves it costs no write.
 func listTrimsNeeded(ctx context.Context, tx bun.Tx, concept string, trims []listTrim) ([]listTrim, error) {
 	if len(trims) == 0 {
 		return nil, nil
@@ -213,7 +231,7 @@ func listTrimsNeeded(ctx context.Context, tx bun.Tx, concept string, trims []lis
 		accounts = append(accounts, t.Account)
 		byID[t.ID] = t
 	}
-	rows, err := tx.Tx.QueryContext(ctx, `SELECT DISTINCT n.id FROM "MemoryNodes" n
+	rows, err := tx.Tx.QueryContext(ctx, `SELECT n.id, n."createdAt" FROM "MemoryNodes" n
 		  JOIN unnest($2::text[], $3::text[]) AS k(id, account) ON k.id = n.id
 		 WHERE n.concept = $1 AND n.id = ANY($2::text[])
 		   AND jsonb_typeof(n.payload->'accountIds') = 'array'
@@ -226,10 +244,13 @@ func listTrimsNeeded(ctx context.Context, tx bun.Tx, concept string, trims []lis
 	var out []listTrim
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var at time.Time
+		if err := rows.Scan(&id, &at); err != nil {
 			return nil, err
 		}
-		out = append(out, byID[id])
+		trim := byID[id]
+		trim.At = versionKey(at)
+		out = append(out, trim)
 	}
 	return out, rows.Err()
 }
@@ -238,6 +259,12 @@ func listTrimsNeeded(ctx context.Context, tx bun.Tx, concept string, trims []lis
 // matches on.
 func versionKey(at time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04:05.999999Z07:00")
+}
+
+// versionTime reads what versionKey wrote.
+func versionTime(key string) time.Time {
+	at, _ := time.Parse(time.RFC3339Nano, key)
+	return at
 }
 
 // writeAssignments is the stamp. It returns how many versioned rows it changed,
@@ -253,12 +280,21 @@ func versionKey(at time.Time) string {
 // the next full pass (trimAccountLists holds the older versions there). A kind
 // with no list has no such key, and the CASE leaves it alone.
 func writeAssignments(ctx context.Context, tx bun.Tx, concept string, writes []assignmentWrite) (int, []string, error) {
-	if len(writes) == 0 {
-		return 0, nil, nil
+	var stamped []string
+	for _, portion := range database.PortionsByAge(writes, func(w assignmentWrite) time.Time { return versionTime(w.At) }) {
+		ids, err := writePortion(ctx, tx, concept, portion)
+		if err != nil {
+			return 0, nil, err
+		}
+		stamped = append(stamped, ids...)
 	}
-	raw, err := json.Marshal(writes)
+	return len(stamped), stamped, nil
+}
+
+func writePortion(ctx context.Context, tx bun.Tx, concept string, portion database.AgePortion[assignmentWrite]) ([]string, error) {
+	raw, err := json.Marshal(portion.Rows)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `UPDATE "MemoryNodes" AS n
 		   SET payload = CASE WHEN jsonb_typeof(n.payload->'accountIds') = 'array' AND n.payload->'accountIds' <> '[]'::jsonb
@@ -266,24 +302,22 @@ func writeAssignments(ctx context.Context, tx bun.Tx, concept string, writes []a
 		                 ELSE jsonb_set(n.payload, '{accountId}', to_jsonb(k.account), true) END
 		  FROM jsonb_to_recordset(?::jsonb) AS k(id text, at timestamptz, account text, held text)
 		 WHERE k.account <> '' AND n.concept = ? AND n.id = k.id AND n."createdAt" = k.at
+		   AND n."createdAt" BETWEEN ? AND ?
 		   AND COALESCE(n.payload->>'accountId', '') IN (k.held, CASE WHEN k.held = '' THEN '' ELSE ? || k.held END)
-		RETURNING n.id`, string(raw), concept, accountCanonicalPrefix)
+		RETURNING n.id`, string(raw), concept, portion.From, portion.To, accountCanonicalPrefix)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	var stamped []string
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return 0, nil, err
+			return nil, err
 		}
 		stamped = append(stamped, id)
 	}
-	if err := rows.Err(); err != nil {
-		return 0, nil, err
-	}
-	return len(stamped), stamped, nil
+	return stamped, rows.Err()
 }
 
 // recordAssignmentConflicts records rows the job will not guess at, with their

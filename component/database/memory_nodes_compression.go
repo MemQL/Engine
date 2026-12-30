@@ -61,9 +61,9 @@ package database
 // chosen. DML into a compressed chunk decompresses per segment,
 // and TimescaleDB caps that per transaction; migrationConnParams lifts the cap
 // for the migration runner, because a concept-scoped repair migration is
-// exactly that shape. The runtime paths that delete or rewrite old rows keep
-// it, and a single statement of theirs over a large compressed set would be
-// refused.
+// exactly that shape. The few transactions of a running node that are meant to
+// change old rows lift it for themselves (compressed_rows.go). Every other
+// statement keeps it.
 
 import (
 	"context"
