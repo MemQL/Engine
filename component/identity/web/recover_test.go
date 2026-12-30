@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/MemQL/Engine/component/auth"
 )
 
 // Whoever cannot sign in any more adds a passkey here with their recovery key, on an instance
@@ -26,7 +28,6 @@ func TestRecoverPage(t *testing.T) {
 			"<h1>Example</h1>",
 			"Come back in with your recovery key.</p>",
 			"ends every passkey and every sign-in that you had before.</p>",
-			"the key waits for a day, and the owners are told. Any sign-in of yours calls that off.</p>",
 			`<input type="text" name="recovery-key" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">`,
 			"Add a passkey</button>",
 			`<p id="sign-in" hidden>Sign in with it from now on. Then get a new recovery key: this one is used up.</p>`,
@@ -35,6 +36,18 @@ func TestRecoverPage(t *testing.T) {
 			if !strings.Contains(body, want) {
 				t.Errorf("%s: the page does not say %q:\n%s", name, want, body)
 			}
+		}
+	}
+	for places, want := range map[bool]string{
+		false: `<p class="hint">If something else can still sign you in, the key waits for a day, and the owners are told. Any sign-in of yours calls that off.</p>`,
+		true: `<p class="hint">If something else can still sign you in, the key waits for a day. The day begins when the letter about it has gone out to you. ` +
+			`If no letter comes, tell whoever runs the instance. Any sign-in of yours calls that off.</p>`,
+	} {
+		undo := auth.SetPlacesDecide(places)
+		body := get(testServer(helper), issuerHost, "/recover").Body.String()
+		undo()
+		if !strings.Contains(body, want) || strings.Count(body, `class="hint"`) != 1 {
+			t.Errorf("places decide %t: the page does not say %q:\n%s", places, want, body)
 		}
 	}
 	for _, host := range []string{doorHost, "id.memql.ghost.test", "os.example.test"} {

@@ -9,7 +9,7 @@
 <h1>{{.Instance}}</h1>
 <p class="ask">Come back in with your recovery key.</p>
 <p>It adds a new passkey for you, and ends every passkey and every sign-in that you had before.</p>
-<p class="hint">If something else can still sign you in, the key waits for a day, and the owners are told. Any sign-in of yours calls that off.</p>
+<p class="hint">If something else can still sign you in, the key waits for a day{{if .Places}}. The day begins when the letter about it has gone out to you. If no letter comes, tell whoever runs the instance.{{else}}, and the owners are told.{{end}} Any sign-in of yours calls that off.</p>
 <div class="actions">
 <label class="field">Recovery key
 <input type="text" name="recovery-key" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>

@@ -3,6 +3,7 @@ package web
 import (
 	"net/http"
 
+	"github.com/MemQL/Engine/component/auth"
 	"github.com/MemQL/Engine/component/identity/webauthn"
 )
 
@@ -11,6 +12,7 @@ import (
 type recoverPage struct {
 	Instance string
 	SignIn   string
+	Places   bool // places decide, so the day begins with the letter
 }
 
 // SignInHost is the host that SignIn names, for the person to read.
@@ -30,7 +32,7 @@ func (s *Server) handleRecover(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	page := recoverPage{Instance: s.instanceName()}
+	page := recoverPage{Instance: s.instanceName(), Places: auth.PlacesDecide()}
 	page.SignIn, _ = s.signInAt()
 	s.render(w, r, http.StatusOK, "recover", page)
 }
