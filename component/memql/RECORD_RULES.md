@@ -275,8 +275,13 @@ those that hold an address of theirs. That can't be undone.
 - What becomes of each kind and each table stands in `person_erasing.go`, and a test fails for
   one that is missing there. An app answers with `memql.RegisterErasing` for each of its kinds,
   also for one that holds nothing about a person, and for the files of what somebody uploaded.
-  While the store has rows of a kind without an answer, nobody is erased, and the log of the
-  program names the kind. Rows of kinds that are personal (`memql.RegisterPersonal`) go without
+  `Tables` in it names the app's own tables in the same way. While the store has rows of a kind
+  or in a table without an answer, nobody is erased, and the log of the program names it. A
+  sign-in node that starts names such tables too, also those that are empty. It looks in the
+  schemas of its search path and in those that an answer names. Rows of kinds that are personal (`memql.RegisterPersonal`) go without
   an answer.
+- `Names` in that answer says which settings of the app have an address of somebody in what they
+  say now. They stay as they are, and `personRemoveCheck` and `person_erased` name them with the
+  Engine's own. Earlier versions of them are for the app's `Erases`.
 - An app says with `memql.RegisterGoesOn` what goes on through somebody who is about to be
   removed. Its function gets the database of the node that asks, and only reads there.

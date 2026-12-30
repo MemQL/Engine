@@ -289,7 +289,7 @@ func (e *MemQLEngine) whyOverdue(ctx context.Context, team *wholeTeam, person Ti
 	} else if not != nil {
 		return "The day of their removal can't be right: something of them was stored after it. Bring them back and remove them again.", nil
 	}
-	kinds, err := unansweredKinds(ctx, db)
+	kinds, err := unanswered(ctx, db)
 	if err != nil {
 		return "", err
 	}

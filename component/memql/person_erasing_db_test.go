@@ -167,6 +167,93 @@ func TestNobodyIsErasedWithoutAnAnswerForEveryKind(t *testing.T) {
 	require.Empty(t, storedVersionOf(t, e, "v1:platform:siteAccess", "old")["email"])
 }
 
+// NOBODY IS ERASED WHILE A TABLE HAS ROWS THAT NO APP SPEAKS FOR. The table is named, also when
+// it is empty, and one in a schema that an answer names is found there too.
+func TestATableWithoutAnAnswer(t *testing.T) {
+	e, _, _ := somebodyToErase(t)
+	ctx, db := context.Background(), e.database()
+	do := func(statement string) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, statement)
+		require.NoError(t, err)
+	}
+	refuses := func(names ...string) {
+		t.Helper()
+		erased, err := e.EraseWhoeverIsDue(ctx)
+		require.Zero(t, erased)
+		for _, name := range names {
+			require.ErrorContains(t, err, name)
+		}
+		require.NotEmpty(t, storedVersionOf(t, e, conceptIdentityUser, "member")["primaryEmail"])
+	}
+	answers := func(tables ...string) {
+		t.Helper()
+		UnregisterErasing("notes")
+		RegisterErasing("notes", ErasingAnswer{Tables: tables})
+	}
+	t.Cleanup(func() {
+		UnregisterErasing("notes")
+		_, err := db.ExecContext(ctx, `DROP TABLE IF EXISTS "notes_Read"; DROP SCHEMA IF EXISTS notes_apart CASCADE`)
+		require.NoError(t, err)
+	})
+	require.NoError(t, e.TablesWithoutAnswer(ctx))
+	do(`CREATE TABLE "notes_Read" (person text)`)
+	do(`CREATE SCHEMA notes_apart`)
+	do(`CREATE TABLE notes_apart.kept (person text)`)
+	do(`CREATE TABLE notes_apart.identity_letter (person text)`)
+	require.ErrorContains(t, e.TablesWithoutAnswer(ctx), "notes_Read")
+	do(`INSERT INTO "notes_Read" VALUES ('member')`)
+	refuses("notes_Read")
+
+	answers("notes_Read", "notes_apart.kept")
+	require.ErrorContains(t, e.TablesWithoutAnswer(ctx), "notes_apart.identity_letter", "the Engine speaks for its own alone")
+	do(`INSERT INTO notes_apart.identity_letter VALUES ('member')`)
+	refuses("notes_apart.identity_letter")
+	answers(currentSchema(t, e)+".notes_Read", "notes_apart.kept", "notes_apart.identity_letter")
+	require.NoError(t, e.TablesWithoutAnswer(ctx))
+	answers("notes_Read") // an empty one stops nobody
+	do(`DELETE FROM "notes_Read"`)
+	UnregisterErasing("notes")
+	require.Error(t, e.TablesWithoutAnswer(ctx))
+	erased, err := e.EraseWhoeverIsDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+}
+
+func currentSchema(t *testing.T, e *MemQLEngine) (schema string) {
+	t.Helper()
+	require.NoError(t, e.database().NewRaw(`SELECT current_schema()`).Scan(context.Background(), &schema))
+	return schema
+}
+
+// WHILE AN APP CAN'T SAY WHICH OF ITS SETTINGS HAVE THE ADDRESS nobody is taken off the team or
+// erased. Else whoever removes them is told of those beside the Engine's own.
+func TestTheSettingsOfAnAppWithTheAddressAreTold(t *testing.T) {
+	e, _, reads := somebodyToErase(t)
+	newMember(t, e, "another", "primary-owner", reads)
+	changePerson(t, e, "another", `{primaryEmail: "another@example.test"}`)
+	ctx := context.Background()
+	var unread error
+	RegisterErasing("campaigns", ErasingAnswer{Names: func(_ context.Context, _ *sql.DB, addresses []string) ([]string, error) {
+		return slices.Clone(addresses[:1]), unread
+	}})
+	t.Cleanup(func() { UnregisterErasing("campaigns") })
+	is, err := e.CheckRemoval(ctx, "primary-owner", "another")
+	require.NoError(t, err)
+	require.Contains(t, is.Settings, HoldsAddress{Kind: "campaigns", ID: "another@example.test"})
+	unread = errors.New("the table is locked")
+	_, err = e.CheckRemoval(ctx, "primary-owner", "another")
+	require.Error(t, err)
+	erased, err := e.EraseWhoeverIsDue(ctx)
+	require.ErrorContains(t, err, "campaigns")
+	require.Zero(t, erased)
+	require.NotEmpty(t, storedVersionOf(t, e, conceptIdentityUser, "member")["primaryEmail"])
+	unread = nil
+	erased, err = e.EraseWhoeverIsDue(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, erased)
+}
+
 // A name of before that a program declares now is asked about like any other: the list is for
 // what nothing declares.
 func TestAKindOfBeforeThatIsDeclaredNeedsAnAnswer(t *testing.T) {
@@ -217,6 +304,11 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 		assert.Equal(t, 2, notes, "their rows are there still") // one of them is a version of a row that is another's now
 		return nil
 	})
+	RegisterErasing("campaigns", ErasingAnswer{Names: func(ctx context.Context, db *sql.DB, addresses []string) ([]string, error) {
+		assert.Equal(t, []string{"member@example.test", theirAddress, "mia.old@example.test"}, addresses)
+		return []string{"The team", "The sender"}, db.PingContext(ctx)
+	}})
+	t.Cleanup(func() { UnregisterErasing("campaigns") })
 	erased, err := e.EraseWhoeverIsDue(ctx)
 	require.NoError(t, err)
 	require.Equal(t, []int{1, 1}, []int{erased, asked})
@@ -234,7 +326,8 @@ func TestAfterThirtyDaysOnlyTheNameIsLeft(t *testing.T) {
 		assert.Empty(t, tablesNaming(t, e, text), text)
 	}
 	// Settings that count stay as they are, and the log names them for somebody to change.
-	holds := []any{map[string]any{"kind": conceptAccount, "id": "a-client"}, map[string]any{"kind": "v1:identity:clusterSettings", "id": "of-then"}, map[string]any{"kind": "v1:platform:globalVariable", "id": "WRITE_TO"}}
+	holds := []any{map[string]any{"kind": conceptAccount, "id": "a-client"}, map[string]any{"kind": "v1:identity:clusterSettings", "id": "of-then"}, map[string]any{"kind": "v1:platform:globalVariable", "id": "WRITE_TO"},
+		map[string]any{"kind": "campaigns", "id": "The sender"}, map[string]any{"kind": "campaigns", "id": "The team"}}
 	require.Equal(t, holds, logged(t, e, personErased)[0]["detail"].(map[string]any)["settings"])
 	require.Equal(t, theirAddress, storedVersionOf(t, e, conceptAccount, "a-client")["primaryContactEmail"])
 	require.Equal(t, theirAddress, storedVersionOf(t, e, "v1:platform:globalVariable", "WRITE_TO")["value"])

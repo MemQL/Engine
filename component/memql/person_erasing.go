@@ -199,12 +199,21 @@ var tablesWithText = map[string][]string{
 type Erases func(ctx context.Context, tx *sql.Tx, person string, addresses []string) error
 
 // ErasingAnswer is what an app says about erasing somebody. Nobody is erased while the store
-// has rows of a kind that no app on the node has answered for.
+// has rows of a kind, or in a table, that no app on the node has answered for.
 type ErasingAnswer struct {
 	Kinds  []string // of the app that Erases takes care of, and those that hold nothing about a person
+	Tables []string // of its own beside the Engine's, each as Kinds; "schema.table" where it is not in the search path
 	Files  bool     // Erases also deletes the files of what they uploaded (v1:common:attachment)
 	Erases Erases   // nil where there is nothing to erase
+	Names  Names    // nil for an app without settings that could have an address
 }
+
+// Names answers which settings of an app have one of these addresses in what they say now, each
+// as a Manager finds it there, without the address. They stay as they are, like the Engine's own
+// (inSettings), and whoever removes somebody is told of them, as is the log when they are erased.
+// What earlier versions of them have is for Erases. The addresses are in small letters, and db is
+// the database of the node that asks: it only reads there. What it can't read is an error.
+type Names func(ctx context.Context, db *sql.DB, addresses []string) ([]string, error)
 
 var erases = map[string]ErasingAnswer{} // under goesOnMu
 
@@ -218,7 +227,7 @@ func RegisterErasing(app string, answer ErasingAnswer) {
 	}
 	goesOnMu.Lock()
 	defer goesOnMu.Unlock()
-	if _, twice := erases[app]; twice || app == "" || answer.Erases == nil && (answer.Files || len(answer.Kinds) == 0) {
+	if _, twice := erases[app]; twice || app == "" || answer.Erases == nil && (answer.Files || len(answer.Kinds)+len(answer.Tables) == 0 && answer.Names == nil) {
 		panic(fmt.Sprintf("memql.RegisterErasing: %q needs one answer, once", app))
 	}
 	erases[app] = answer
@@ -254,7 +263,7 @@ func (e *MemQLEngine) EraseWhoeverIsDue(caller context.Context) (erased int, err
 		return 0, errors.Join(err, clock)
 	}
 	// This reads much, so it is asked once and before any lock.
-	if not, unread := unansweredKinds(caller, e.database()); not != nil || unread != nil {
+	if not, unread := unanswered(caller, e.database()); not != nil || unread != nil {
 		return 0, errors.Join(err, not, unread)
 	}
 	for _, person := range due {
@@ -337,6 +346,97 @@ func unansweredKinds(ctx context.Context, db bun.IDB) (not, err error) {
 	return not, nil
 }
 
+// unanswered says which kinds and tables have rows that nobody would erase, or nil.
+func unanswered(ctx context.Context, db bun.IDB) (not, err error) {
+	kinds, err := unansweredKinds(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	tables, err := unansweredTables(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	with := []string{}
+	for _, table := range tables {
+		var has bool
+		if err := db.NewRaw(`SELECT EXISTS (SELECT 1 FROM ?.?)`, bun.Ident(table.Schema), bun.Ident(table.Name)).Scan(ctx, &has); err != nil {
+			return nil, err
+		}
+		if has {
+			with = append(with, table.String())
+		}
+	}
+	return errors.Join(kinds, noAnswerFor(with)), nil
+}
+
+func noAnswerFor(tables []string) error {
+	if len(tables) == 0 {
+		return nil
+	}
+	return fmt.Errorf("no app on this node says what becomes of the rows of the tables %s (Tables in memql.RegisterErasing)", strings.Join(tables, ", "))
+}
+
+// TablesWithoutAnswer is an error that names the tables without an answer, also those that are
+// empty, for the log of a node that starts.
+func (e *MemQLEngine) TablesWithoutAnswer(ctx context.Context) error {
+	db := e.database()
+	if db == nil {
+		return errNoDatabaseForCatalog
+	}
+	tables, err := unansweredTables(ctx, db)
+	if err != nil {
+		return err
+	}
+	names := make([]string, len(tables))
+	for i, table := range tables {
+		names[i] = table.String()
+	}
+	return noAnswerFor(names)
+}
+
+type storedTable struct {
+	Schema string `bun:"schema"`
+	Name   string `bun:"name"`
+	Bare   bool   `bun:"bare"` // found by its name alone
+}
+
+func (t storedTable) String() string {
+	if t.Bare {
+		return t.Name
+	}
+	return t.Schema + "." + t.Name
+}
+
+// unansweredTables are those that neither the Engine nor an app has said anything about, in the
+// schemas where the node looks for a table by its name and in those that an answer names. What
+// belongs to an extension, or can't be read by the node, is not an app's.
+func unansweredTables(ctx context.Context, db bun.IDB) ([]storedTable, error) {
+	answered, schemas := map[string]bool{}, []string{""}
+	for _, answer := range erasingAnswers() {
+		for _, table := range answer.Tables {
+			answered[table] = true
+			if schema, _, there := strings.Cut(table, "."); there {
+				schemas = append(schemas, schema)
+			}
+		}
+	}
+	var tables []storedTable
+	err := db.NewRaw(`SELECT n.nspname AS schema, c.relname AS name, pg_table_is_visible(c.oid) AS bare
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND c.relpersistence <> 't'
+		  AND (n.nspname = ANY (current_schemas(false)) OR n.nspname IN (?))
+		  AND has_schema_privilege(n.oid, 'USAGE') AND has_table_privilege(c.oid, 'SELECT')
+		  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+		ORDER BY 1, 2`, bun.In(schemas)).Scan(ctx, &tables)
+	if err != nil {
+		return nil, fmt.Errorf("which tables there are: %w", err)
+	}
+	return slices.DeleteFunc(tables, func(table storedTable) bool {
+		_, ours := whatBecomesOfTables[table.Name]
+		return table.Bare && (ours || answered[table.Name]) || answered[table.Schema+"."+table.Name]
+	}), nil
+}
+
 // filesUnanswered is an error where they uploaded something and no app deletes the files.
 func filesUnanswered(ctx context.Context, db bun.IDB, person string) (not, err error) {
 	for _, answer := range erasingAnswers() {
@@ -392,6 +492,16 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 	}
 	ctx, cancel := context.WithTimeout(caller, 10*time.Minute)
 	defer cancel()
+	// The apps are asked before the transaction, so that none is waited for under a lock.
+	ids := []string{person, conceptIdentityUser + ":" + person}
+	addresses, err := theirAddresses(ctx, db, ids)
+	if err != nil {
+		return false, err
+	}
+	ofApps, err := settingsOfApps(ctx, db, addresses)
+	if err != nil {
+		return false, err
+	}
 	var written []memorynodes.Node
 	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		did = false
@@ -411,7 +521,7 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 		if !there || is["active"] != false || stringFromAny(is["erasedAt"]) == "" || stringFromAny(is["removedAt"]) == "" {
 			return nil
 		}
-		x := &erasing{tx: tx, person: person, ids: []string{person, conceptIdentityUser + ":" + person}}
+		x := &erasing{tx: tx, person: person, ids: ids}
 		if x.addresses, err = theirAddresses(ctx, tx, x.ids); err != nil {
 			return err
 		}
@@ -438,7 +548,7 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 			conceptIdentityUser, bun.In(x.ids), w.s.users[person].CreatedAt); err != nil {
 			return err
 		}
-		if err := w.record(ctx, personErased, "user", person, map[string]any{"userId": person, "removedAt": is["removedAt"], "settings": holds}); err != nil {
+		if err := w.record(ctx, personErased, "user", person, map[string]any{"userId": person, "removedAt": is["removedAt"], "settings": append(holds, ofApps...)}); err != nil {
 			return err
 		}
 		var versions int
@@ -489,7 +599,8 @@ func theirAddresses(ctx context.Context, db bun.IDB, ids []string) (addresses []
 // removes somebody is told of it, and changes it.
 var inSettings = []string{conceptAccount, "v1:identity:clusterSettings", "v1:platform:globalVariable", "v1:platform:partitionVariable"}
 
-// HoldsAddress is a setting that has the address of somebody in it.
+// HoldsAddress is a setting that has the address of somebody in it. One of an app has the app as
+// its kind, and as its id what the app calls it (Names).
 type HoldsAddress struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -513,6 +624,28 @@ func settingsHolding(ctx context.Context, db bun.IDB, addresses []string) ([]Hol
 		holds[i].ID = BareShortId(holds[i].ID)
 	}
 	return holds, err
+}
+
+// settingsOfApps is settingsHolding for what the apps say of theirs.
+func settingsOfApps(ctx context.Context, db *bun.DB, addresses []string) ([]HoldsAddress, error) {
+	holds := []HoldsAddress{}
+	if len(addresses) == 0 {
+		return holds, nil
+	}
+	asked := erasingAnswers()
+	for _, app := range slices.Sorted(maps.Keys(asked)) {
+		if asked[app].Names == nil {
+			continue
+		}
+		names, err := asked[app].Names(ctx, db.DB, slices.Clone(addresses))
+		if err != nil {
+			return nil, fmt.Errorf("which settings of %s have the address: %w", app, err)
+		}
+		for _, name := range slices.Sorted(slices.Values(names)) {
+			holds = append(holds, HoldsAddress{Kind: app, ID: name})
+		}
+	}
+	return holds, nil
 }
 
 func personalKinds() []string {
