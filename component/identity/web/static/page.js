@@ -102,7 +102,7 @@ export async function touchPasskey(ask, unused = "No passkey was used. Please tr
 	});
 }
 
-const begin = (authorization) => post("/auth/webauthn/register/begin", {}, authorization);
+const begin = (authorization, signal) => send("/auth/webauthn/register/begin", {}, authorization, "omit", signal);
 
 // addPasskey has the browser make a passkey, for the person whom authorization names to the
 // node. The node says for whom it is and where it works. Whether the browser can make one is
@@ -150,26 +150,31 @@ export function passkeyAhead(authorization) {
 	const until = Date.now() + 4 * 60 * 1000;
 	let kept, asking;
 	const drop = () => {
+		asking?.abort();
 		asking = undefined;
 		kept = undefined;
 	};
-	// ask never fails. When it got nothing it asks once more, and nobody waits for that.
-	async function ask(more = true) {
+	// ask never fails, and is given up after so many seconds. The letter is used up by then, so the
+	// page must not hang on it. When it got nothing it asks once more, and nobody waits for that.
+	async function ask(seconds = 5) {
 		drop();
 		if (Date.now() >= until) {
 			return;
 		}
-		const mine = {};
+		const mine = new AbortController();
 		asking = mine;
+		const late = setTimeout(() => mine.abort(), seconds * 1000);
 		try {
-			const begun = await begin(authorization);
+			const begun = await begin(authorization, mine.signal);
 			if (asking === mine) {
 				kept = begun;
 			}
 		} catch {
-			if (asking === mine && more) {
-				ask(false);
+			if (asking === mine && seconds === 5) {
+				ask(30);
 			}
+		} finally {
+			clearTimeout(late);
 		}
 	}
 	async function add() {

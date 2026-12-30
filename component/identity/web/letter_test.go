@@ -176,6 +176,15 @@ func TestWhatThePasskeyNeedsIsKeptForOnePress(t *testing.T) {
 	}
 }
 
+// THE LETTER IS USED UP BEFORE THE NODE IS ASKED, so a line that stands still must not keep the
+// button from the page.
+func TestAskingAheadOfThePressIsGivenUp(t *testing.T) {
+	script := scripts(t)["page.js"]
+	holdsInOrder(t, script, "async function ask(seconds = 5) {", "asking = mine;", "setTimeout(() => mine.abort(), seconds * 1000)",
+		"await begin(authorization, mine.signal);", "if (asking === mine && seconds === 5) {", "ask(30);")
+	holdsInOrder(t, script, "const drop = () => {", "asking?.abort();", "asking = undefined;")
+}
+
 // AN INVITATION AND A RECOVERY KEY ASK AT EACH PRESS. The same link or key may be open on two
 // pages, and the node refuses the second before the browser makes anything.
 func TestAnInvitationAndARecoveryKeyAskAtEachPress(t *testing.T) {
