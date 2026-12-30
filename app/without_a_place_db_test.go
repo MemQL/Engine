@@ -79,11 +79,25 @@ func TestWhoeverHasNoPlaceKeepsTheirOwnThings(t *testing.T) {
 // A badge from before opens nothing at a terminal, and their session is theirs to end.
 func TestWhoeverHasNoPlaceMakesNoNewWayIn(t *testing.T) {
 	n := startRuleNode(t)
+	// Whoever left has no account of the organization any more. The node asks that again when two
+	// seconds have passed, and then ends their stream, and they come in again.
+	says := func(p *rulePerson, msg *memqlv1.MemqlClientMessage) *memqlv1.MemqlServerMessage {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*patient)
+		defer cancel()
+		reply, err := p.conn.Dispatcher().SendAndWait(ctx, msg)
+		if err != nil && strings.Contains(err.Error(), "account_switched") {
+			again := n.connect(t, "reader", p.user)
+			p.conn, p.signedIn = again.conn, again.signedIn
+			return p.send(t, msg)
+		}
+		require.NoError(t, err)
+		return reply
+	}
 	badge := func(p *rulePerson, number string) *memqlv1.CreateBadgeResult {
-		return p.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateBadge{CreateBadge: &memqlv1.CreateBadgeMsg{BadgeId: number, Label: "a card"}}}).GetCreateBadgeResult()
+		return says(p, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateBadge{CreateBadge: &memqlv1.CreateBadgeMsg{BadgeId: number, Label: "a card"}}}).GetCreateBadgeResult()
 	}
 	token := func(p *rulePerson, account string) *memqlv1.CreateAccountTokenResult {
-		return p.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateAccountToken{CreateAccountToken: &memqlv1.CreateAccountTokenMsg{AccountId: account, Label: "a script"}}}).GetCreateAccountTokenResult()
+		return says(p, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_CreateAccountToken{CreateAccountToken: &memqlv1.CreateAccountTokenMsg{AccountId: account, Label: "a script"}}}).GetCreateAccountTokenResult()
 	}
 	was := n.someone(t, "reader")
 	require.Empty(t, was.overTheStream(t, rendered("mutation", "identity.createAccount", map[string]any{"accountId": "a-customer", "name": "A customer"})).refused)
@@ -111,9 +125,9 @@ func TestWhoeverHasNoPlaceMakesNoNewWayIn(t *testing.T) {
 		}
 	}
 
-	ended := was.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeBadge{RevokeBadge: &memqlv1.RevokeBadgeMsg{IdentityId: card.GetIdentityId()}}}).GetRevokeBadgeResult()
+	ended := says(was, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeBadge{RevokeBadge: &memqlv1.RevokeBadgeMsg{IdentityId: card.GetIdentityId()}}}).GetRevokeBadgeResult()
 	require.True(t, ended.GetSuccess(), ended.GetErrorCode())
-	gone := was.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeAccountToken{RevokeAccountToken: &memqlv1.RevokeAccountTokenMsg{IdentityId: script.GetIdentityId()}}}).GetRevokeAccountTokenResult()
+	gone := says(was, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeAccountToken{RevokeAccountToken: &memqlv1.RevokeAccountTokenMsg{IdentityId: script.GetIdentityId()}}}).GetRevokeAccountTokenResult()
 	require.True(t, gone.GetSuccess(), gone.GetErrorCode())
 	out := since.send(t, &memqlv1.MemqlClientMessage{Payload: &memqlv1.MemqlClientMessage_RevokeCurrentSession{RevokeCurrentSession: &memqlv1.RevokeCurrentSessionMsg{}}}).GetRevokeCurrentSessionResult()
 	require.True(t, out.GetSuccess(), "%v", out)
