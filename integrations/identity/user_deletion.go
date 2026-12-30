@@ -15,6 +15,9 @@ import (
 // (adminops.CancelUserDeletion). What the gate refuses and what fails on the
 // node leave as they do when a session is ended (handleRevokeUserSession).
 func (i *IdentityIntegration) handleCancelUserDeletion(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := inTheirOwnSession(ctx); err != nil {
+		return nil, err
+	}
 	service, err := i.adminService("cancelUserDeletion")
 	if err != nil {
 		return nil, err

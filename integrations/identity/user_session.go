@@ -18,6 +18,9 @@ import (
 // audit event records, so the caller can tell why. What fails on the node
 // leaves as any other error.
 func (i *IdentityIntegration) handleRevokeUserSession(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := inTheirOwnSession(ctx); err != nil {
+		return nil, err
+	}
 	service, err := i.adminService("revokeUserSession")
 	if err != nil {
 		return nil, err

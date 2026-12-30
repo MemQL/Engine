@@ -36,7 +36,7 @@
 /// DECISIONS log -- not once per row moved: the decision was taken once, by
 /// one person, about one pair of principals. The rows it left are listed there
 /// beside the rows it moved.
-@description("Reassign every row one principal owns to another, except the rows that keep the owner they were stamped with. Cluster-owner only; audited.")
+@description("Reassign every row one principal owns to another, except the rows that keep the owner they were stamped with. Cluster-owner only; audited. Where places decide, only for a person in a session of their own (`person_session_required`).")
 @executor("integration.identity.transferRowOwnership")
 builtin transferRowOwnership {
   /// The principal whose rows are being handed over.
@@ -56,7 +56,7 @@ builtin transferRowOwnership {
 /// The handler rechecks the gate on every invocation, and refuses a person the
 /// caller's role may not act on: an owner may act on everybody, the others on
 /// whoever ranks below them.
-@description("Change, update or rename an existing user's display name. Requires `update` on `principal`, which an owner, a developer and an admin hold. Audited. Takes the resolved userId and new displayName. Preserves roles, permissions, sign-in settings, email, contact details and preferences.")
+@description("Change, update or rename an existing user's display name. Requires `update` on `principal`, which an owner, a developer and an admin hold. Audited. Takes the resolved userId and new displayName. Preserves roles, permissions, sign-in settings, email, contact details and preferences. Where places decide, only for a person in a session of their own (`person_session_required`).")
 @requiresCapability("update", "principal")
 @executor("integration.identity.setUserDisplayName")
 builtin setUserDisplayName {
@@ -78,7 +78,7 @@ builtin setUserDisplayName {
 ///
 /// Each refusal has a typed code, and the caller is told it.
 @sdk
-@description("End one sign-in session of a person, by the session id sessionsForSubjectAdmin lists. The person is signed out there and has to sign in again. Requires `update` on `principal`, which an owner, a developer and an admin hold. Refuses `target_outranks_caller` unless the person ranks below the caller, is the caller, or the caller is an owner. Refuses `target_rank_unknown` when the session's person is not there any more, unless the caller is an owner. Refuses `session_not_found` when no session has the id. A session that has ended already is left as it is. Audited. Returns {ok, sessionId, alreadyEnded, auditEventId}.")
+@description("End one sign-in session of a person, by the session id sessionsForSubjectAdmin lists. The person is signed out there and has to sign in again. Requires `update` on `principal`, which an owner, a developer and an admin hold. Refuses `target_outranks_caller` unless the person ranks below the caller, is the caller, or the caller is an owner. Refuses `target_rank_unknown` when the session's person is not there any more, unless the caller is an owner. Refuses `session_not_found` when no session has the id. A session that has ended already is left as it is. Where places decide, only for a person in a session of their own (`person_session_required`). Audited. Returns {ok, sessionId, alreadyEnded, auditEventId}.")
 @requiresCapability("update", "principal")
 @executor("integration.identity.revokeUserSession")
 builtin revokeUserSession {
@@ -99,7 +99,7 @@ builtin revokeUserSession {
 ///
 /// Each refusal has a typed code, and the caller is told it.
 @sdk
-@description("Call off the pending deletion a person asked for of their own account. The account stays as it is, and the person may ask again. Requires `update` on `principal`, which an owner, a developer and an admin hold. Refuses `target_outranks_caller` unless the person ranks below the caller, is the caller, or the caller is an owner. Refuses `user_not_found` when nobody has the id, and `no_deletion_pending` when no deletion of the account is pending. Audited. Returns {ok, userId, auditEventId}.")
+@description("Call off the pending deletion a person asked for of their own account. The account stays as it is, and the person may ask again. Requires `update` on `principal`, which an owner, a developer and an admin hold. Refuses `target_outranks_caller` unless the person ranks below the caller, is the caller, or the caller is an owner. Refuses `user_not_found` when nobody has the id, and `no_deletion_pending` when no deletion of the account is pending. Where places decide, only for a person in a session of their own (`person_session_required`). Audited. Returns {ok, userId, auditEventId}.")
 @requiresCapability("update", "principal")
 @executor("integration.identity.cancelUserDeletion")
 builtin cancelUserDeletion {

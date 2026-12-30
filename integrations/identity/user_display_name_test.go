@@ -118,3 +118,47 @@ func (f *beginFakeEngine) Execute(_ context.Context, q string) (*memqlengine.Exe
 	}
 	return &memqlengine.ExecuteResult{Bundle: &memqlv1.GraphBundle{}}, nil
 }
+
+// WHERE PLACES DECIDE, WHOEVER CHANGES SOMEBODY OR MOVES THEIR ROWS IS SIGNED IN THEMSELVES. A
+// connection and a token are refused before anything is read or stored, whatever their person may
+// do. Where roles decide, it goes by the role as before.
+func TestOnlyAPersonInTheirOwnSessionChangesAnotherOrMovesTheirRows(t *testing.T) {
+	for name, call := range map[string]struct {
+		handle func(*IdentityIntegration, context.Context, map[string]any, int) ([]memorynodes.MemoryNode, error)
+		args   map[string]any
+	}{
+		"setUserDisplayName":   {(*IdentityIntegration).handleSetUserDisplayName, map[string]any{"userId": "target", "displayName": "Name"}},
+		"revokeUserSession":    {(*IdentityIntegration).handleRevokeUserSession, map[string]any{"sessionId": "theirs"}},
+		"cancelUserDeletion":   {(*IdentityIntegration).handleCancelUserDeletion, map[string]any{"userId": "target"}},
+		"transferRowOwnership": {(*IdentityIntegration).handleTransferRowOwnership, map[string]any{"fromUserId": "target", "toUserId": "heir"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asks := func(ctx context.Context) (refused bool, statements int) {
+				engine := &beginFakeEngine{}
+				_, err := call.handle(NewIdentityIntegrationWithEngine(engine, nil, nil), ctx, call.args, 0)
+				require.Error(t, err) // the fake engine has nobody
+				return auth.IsPersonSessionRequired(err), len(engine.statements)
+			}
+			signedIn := inTheirSession(auth.RoleOwner)
+			others := map[string]context.Context{
+				"a connection": auth.ContextWithAssistantSession(auth.ContextWithClaims(signedIn, map[string]any{"sub": "caller", "class": "assistant"}),
+					auth.AssistantCaller{UserID: "caller", SessionID: "session", Account: "self", Approval: "an-approval"}),
+				"a token":    auth.ContextWithClaims(signedIn, map[string]any{"sub": "caller", "pat_id": "a-token"}),
+				"no session": appCtx(auth.RoleOwner, "caller"),
+			}
+			defer auth.SetPlacesDecide(true)()
+			for who, ctx := range others {
+				refused, statements := asks(ctx)
+				require.True(t, refused, who)
+				require.Zero(t, statements, who)
+			}
+			refused, _ := asks(signedIn)
+			require.False(t, refused)
+			defer auth.SetPlacesDecide(false)()
+			for who, ctx := range others {
+				refused, _ := asks(ctx)
+				require.False(t, refused, who)
+			}
+		})
+	}
+}

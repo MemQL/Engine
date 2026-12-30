@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/MemQL/Engine/component/auth"
 	memorynodes "github.com/MemQL/Engine/component/database/memory-nodes"
 	componentIdentity "github.com/MemQL/Engine/component/identity"
 	"github.com/MemQL/Engine/component/identity/adminops"
@@ -20,6 +21,9 @@ import (
 // That the caller's rights could not be read leaves as a memql.BuiltinRefusal,
 // so they are told to try again. Whatever else stops the call leaves as an error.
 func (i *IdentityIntegration) handleSetUserDisplayName(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := inTheirOwnSession(ctx); err != nil {
+		return nil, err
+	}
 	service, err := i.adminService("setUserDisplayName")
 	if err != nil {
 		return nil, err
@@ -49,6 +53,16 @@ func (i *IdentityIntegration) handleSetUserDisplayName(ctx context.Context, args
 
 // adminService is the administrators' gate and audit trail over this node's
 // engine, for the capability named.
+// inTheirOwnSession refuses, where places decide, whoever is not somebody signed in as
+// themselves: a connection, a token or a machine changes nobody and moves nobody's rows.
+func inTheirOwnSession(ctx context.Context) error {
+	if !auth.PlacesDecide() {
+		return nil
+	}
+	_, err := auth.RequirePersonSession(ctx)
+	return err
+}
+
 func (i *IdentityIntegration) adminService(capability string) (*adminops.Service, error) {
 	if i == nil || i.engine == nil {
 		return nil, fmt.Errorf("identity.%s: engine unavailable", capability)

@@ -189,6 +189,9 @@ type unplacedRule interface {
 // one principal owns to another principal, and reports each row it found as
 // moved or as left where it was.
 func (i *IdentityIntegration) handleTransferRowOwnership(ctx context.Context, args map[string]any, _ int) ([]memorynodes.MemoryNode, error) {
+	if err := inTheirOwnSession(ctx); err != nil {
+		return nil, err
+	}
 	from := strings.TrimSpace(stringArg(args, "fromUserId"))
 	to := strings.TrimSpace(stringArg(args, "toUserId"))
 	onlyConcept := strings.TrimSpace(stringArg(args, "concept"))

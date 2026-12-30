@@ -428,19 +428,22 @@ func whoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 		status int
 		logged string
 	}
-	// The change is a role that they make or, where places decide, somebody's name.
-	operation, instance, them := "roleCreate", "mutation createRole", ""
+	// The change is a role that they make or, where places decide, an invitation that
+	// they call off.
+	operation, instance := "roleCreate", "mutation createRole"
 	changes := func(name string, rank int) map[string]any {
 		return map[string]any{"slug": name, "name": name, "rank": rank, "grants": []any{map[string]any{"verb": "read", "resource": "data"}}}
 	}
 	isStored := `concept = 'v1:rbac:role' AND payload->>'slug' = ?`
 	another, superseded := map[string]any{"role": "developer"}, told{"token_revoked", http.StatusUnauthorized, "token revoked"}
-	still := superseded // a developer may do the same, and a member not
 	if auth.PlacesDecide() {
-		operation, instance, them = "setUserDisplayName", "mutation updateUser", memql.BareShortId(n.person(t, "viewer"))
-		changes = func(name string, _ int) map[string]any { return map[string]any{"userId": them, "displayName": name} }
-		isStored = `concept = 'v1:identity:user' AND payload->>'displayName' = ?`
-		another, still = map[string]any{"place": "member"}, told{memql.CodeCapabilityNotHeld, http.StatusForbidden, "setUserDisplayName"}
+		operation, instance = "personInvitationCallOff", "mutation revokeUserInvitation"
+		changes = func(name string, _ int) map[string]any {
+			n.isInvited(t, name)
+			return map[string]any{"invitationId": name}
+		}
+		isStored = `concept = 'v1:identity:invitation' AND id = 'v1:identity:invitation:' || ? AND payload->>'active' = 'false'`
+		another = map[string]any{"place": "member"}
 	}
 	app, made := n.plugin(t), 0
 	revoked := told{"session_revoked", http.StatusUnauthorized, "session revoked"}
@@ -455,7 +458,7 @@ func whoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 			told{"account_not_active", http.StatusUnauthorized, "account not active"},
 			told{memql.CodeCapabilityNotHeld, http.StatusForbidden, "not in the account this connection was made for"}},
 		"a connection that ended":  {func(t *testing.T, _, connection string) { n.revoke(t, connection) }, revoked, revoked},
-		"somebody of another role": {func(t *testing.T, person, _ string) { n.change(t, person, another) }, superseded, still},
+		"somebody of another role": {func(t *testing.T, person, _ string) { n.change(t, person, another) }, superseded, superseded},
 	} {
 		inside := told{"Internal", http.StatusInternalServerError, out.opens.logged}
 		// runs has a builtin of the app's make this call, once happens was called.
@@ -497,9 +500,6 @@ func whoeverIsOutChangesNothingThroughTheirAssistant(t *testing.T) {
 			}, inside},
 			"while one writes for the instance": {func(_ *testing.T, r *http.Request, role map[string]any, happens func()) error {
 				delete(role, "grants")
-				if them != "" {
-					role = map[string]any{"userId": them, "payload": map[string]any{"displayName": role["displayName"]}}
-				}
 				return runs(r, instance, role, func(ctx context.Context) (context.Context, error) {
 					return memql.ContextAsInstance(auth.ContextWithInternalOrigin(ctx), "system:app:"+noteApp)
 				}, happens)
@@ -691,6 +691,7 @@ func TestADoorRunsOnlyWhatItNamed(t *testing.T) { bothWays(t, aDoorRunsOnlyWhatI
 func aDoorRunsOnlyWhatItNamed(t *testing.T) {
 	n := connected(t, "admin", home())
 	other := memql.BareShortId(n.person(t, "viewer"))
+	n.isInvited(t, "open")
 	assistant, own, engines := n.token(t, nil), n.calls, n.engines
 	for operation, c := range map[string]struct {
 		args   map[string]any
@@ -700,10 +701,10 @@ func aDoorRunsOnlyWhatItNamed(t *testing.T) {
 			`concept = 'v1:rbac:role' AND payload->>'slug' = 'helpers'`},
 		"grantSet": {map[string]any{"subjectKind": "user", "subjectId": other, "verb": "read", "resourceType": "data", "effect": "deny"},
 			`concept = 'v1:rbac:grant' AND payload->>'subjectId' = '` + other + `'`},
-		"setUserDisplayName": {map[string]any{"userId": other, "displayName": "Renamed"},
-			`concept = 'v1:identity:user' AND payload->>'displayName' = 'Renamed'`},
+		"personInvitationCallOff": {map[string]any{"invitationId": "open"},
+			`concept = 'v1:identity:invitation' AND payload->>'active' = 'false'`},
 	} {
-		if auth.PlacesDecide() && operation != "setUserDisplayName" {
+		if auth.PlacesDecide() != (operation == "personInvitationCallOff") {
 			continue // no role is made there, and no grant given
 		}
 		written := func() (rows int) {

@@ -289,7 +289,17 @@ var noteOperations = []string{
 
 // enginesOperations are some of the Engine's own that go by the person's role
 // and do not ask who is calling.
-var enginesOperations = []string{"roleCreate", "grantSet", "setUserDisplayName"}
+var enginesOperations = []string{"roleCreate", "grantSet", "personInvitationCallOff"}
+
+// isInvited stores an invitation into the organization that is still open.
+func (n *notesNode) isInvited(t *testing.T, id string) {
+	t.Helper()
+	_, err := n.db.ExecContext(n.ctx, `INSERT INTO "MemoryNodes" (id, type, "createdBy", "createdAt", schema, payload, concept) VALUES (?, 'object', 'test', now(), '{}',
+		jsonb_build_object('kind', 'user', 'status', 'pending', 'active', true, 'inviterId', 'v1:identity:user:somebody', 'inviteeEmail', ?::text, 'tokenHash', ?::text,
+			'accountId', 'self', 'accountRole', 'member', 'expiresAt', to_char(now() + interval '1 day', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')), 'v1:identity:invitation')`,
+		"v1:identity:invitation:"+id, id+"@example.test", id)
+	require.NoError(t, err)
+}
 
 // breaksWith is what the app's failing builtin says, which no caller is told.
 const breaksWith = "the ledger at 10.0.0.7 refused the connection"
