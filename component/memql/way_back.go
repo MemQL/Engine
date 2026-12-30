@@ -763,7 +763,7 @@ func (e *MemQLEngine) wayBackLetterIsOut(ctx context.Context, tx bun.Tx, letter 
 	if _, err := tx.ExecContext(ctx, accountAuthorityLock); err != nil {
 		return nil, err
 	}
-	first, err := settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
+	first, err := settleIdentityLetter(ctx, tx, letter, "sent", now)
 	if err != nil || !first {
 		return nil, err
 	}

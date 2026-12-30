@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -289,13 +290,16 @@ func (e *MemQLEngine) whyOverdue(ctx context.Context, team *wholeTeam, person Ti
 	} else if not != nil {
 		return "The day of their removal can't be right: something of them was stored after it. Bring them back and remove them again.", nil
 	}
-	kinds, err := unanswered(ctx, db)
+	kinds, tables, err := unanswered(ctx, db)
 	if err != nil {
 		return "", err
 	}
 	files, err := filesUnanswered(ctx, db, person.ID)
 	if err != nil {
 		return "", err
+	}
+	if len(tables) > 0 {
+		return fmt.Sprintf("No app says what becomes of the rows in the tables %s, so nobody is erased. Ask whoever runs this instance.", strings.Join(tables, ", ")), nil
 	}
 	if kinds != nil || files != nil {
 		return "An app does not say yet what becomes of the records or files that it keeps. The log of the program names what is missing.", nil

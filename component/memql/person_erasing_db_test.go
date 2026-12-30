@@ -235,12 +235,12 @@ func TestTheSettingsOfAnAppWithTheAddressAreTold(t *testing.T) {
 	ctx := context.Background()
 	var unread error
 	RegisterErasing("campaigns", ErasingAnswer{Names: func(_ context.Context, _ *sql.DB, addresses []string) ([]string, error) {
-		return slices.Clone(addresses[:1]), unread
+		return []string{strings.ToUpper(addresses[0]), "The sender " + addresses[0], "/from?a=" + strings.ReplaceAll(addresses[0], "@", "%40"), "The team"}, unread
 	}})
 	t.Cleanup(func() { UnregisterErasing("campaigns") })
 	is, err := e.CheckRemoval(ctx, "primary-owner", "another")
 	require.NoError(t, err)
-	require.Contains(t, is.Settings, HoldsAddress{Kind: "campaigns", ID: "another@example.test"})
+	require.Equal(t, []HoldsAddress{{"campaigns", "/from?a="}, {"campaigns", "The sender"}, {"campaigns", "The team"}, {"campaigns", "a setting"}}, is.Settings, "without the address")
 	unread = errors.New("the table is locked")
 	_, err = e.CheckRemoval(ctx, "primary-owner", "another")
 	require.Error(t, err)
@@ -248,6 +248,7 @@ func TestTheSettingsOfAnAppWithTheAddressAreTold(t *testing.T) {
 	require.ErrorContains(t, err, "campaigns")
 	require.Zero(t, erased)
 	require.NotEmpty(t, storedVersionOf(t, e, conceptIdentityUser, "member")["primaryEmail"])
+	require.Empty(t, storedVersionOf(t, e, conceptIdentityUser, "member")["erasedAt"], "nobody is marked")
 	unread = nil
 	erased, err = e.EraseWhoeverIsDue(ctx)
 	require.NoError(t, err)
@@ -282,7 +283,7 @@ func TestWhoeverIsActiveIsNotErasedAfterTheMark(t *testing.T) {
 	row["erasedAt"], row["active"] = row["removedAt"], true
 	seedAuthorityFixture(t, e, conceptIdentityUser, "member", row)
 	versions := allRowVersions(t, e)
-	did, err := e.eraseMarked(context.Background(), "member")
+	did, err := e.eraseMarked(context.Background(), "member", nil)
 	require.NoError(t, err)
 	require.False(t, did)
 	require.Equal(t, versions, allRowVersions(t, e))

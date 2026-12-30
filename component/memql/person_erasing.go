@@ -209,7 +209,7 @@ type ErasingAnswer struct {
 }
 
 // Names answers which settings of an app have one of these addresses in what they say now, each
-// as a Manager finds it there, without the address. They stay as they are, like the Engine's own
+// as a Manager finds it there. An address in such a name is taken out before anybody reads it. They stay as they are, like the Engine's own
 // (inSettings), and whoever removes somebody is told of them, as is the log when they are erased.
 // What earlier versions of them have is for Erases. The addresses are in small letters, and db is
 // the database of the node that asks: it only reads there. What it can't read is an error.
@@ -263,8 +263,9 @@ func (e *MemQLEngine) EraseWhoeverIsDue(caller context.Context) (erased int, err
 		return 0, errors.Join(err, clock)
 	}
 	// This reads much, so it is asked once and before any lock.
-	if not, unread := unanswered(caller, e.database()); not != nil || unread != nil {
-		return 0, errors.Join(err, not, unread)
+	kinds, tables, unread := unanswered(caller, e.database())
+	if kinds != nil || tables != nil || unread != nil {
+		return 0, errors.Join(err, kinds, noAnswerFor(tables), unread)
 	}
 	for _, person := range due {
 		did, one := e.erase(caller, person)
@@ -281,6 +282,20 @@ func (e *MemQLEngine) EraseWhoeverIsDue(caller context.Context) (erased int, err
 const removalDay = `coalesce(payload->>'removedAt', '')`
 
 func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error) {
+	// The apps are asked first, so that nobody is marked for whom one can't answer, and none is
+	// waited for under a lock.
+	db := e.database()
+	if db == nil {
+		return false, errNoDatabaseForCatalog
+	}
+	addresses, err := theirAddresses(caller, db, idsOf(person))
+	if err != nil {
+		return false, err
+	}
+	ofApps, err := settingsOfApps(caller, db, addresses)
+	if err != nil {
+		return false, err
+	}
 	marked := false
 	var not error // why they are not erased though they are due
 	if err := e.saveAbout(caller, "", []string{person}, func(ctx context.Context, tx bun.Tx) (written []memorynodes.Node, refused, err error) {
@@ -323,7 +338,7 @@ func (e *MemQLEngine) erase(caller context.Context, person string) (bool, error)
 	}); err != nil || !marked {
 		return false, errors.Join(err, not)
 	}
-	return e.eraseMarked(caller, person)
+	return e.eraseMarked(caller, person, ofApps)
 }
 
 // unansweredKinds says what is stored that nobody would erase, or nil.
@@ -347,26 +362,24 @@ func unansweredKinds(ctx context.Context, db bun.IDB) (not, err error) {
 }
 
 // unanswered says which kinds and tables have rows that nobody would erase, or nil.
-func unanswered(ctx context.Context, db bun.IDB) (not, err error) {
-	kinds, err := unansweredKinds(ctx, db)
-	if err != nil {
-		return nil, err
+func unanswered(ctx context.Context, db bun.IDB) (kinds error, tables []string, err error) {
+	if kinds, err = unansweredKinds(ctx, db); err != nil {
+		return nil, nil, err
 	}
-	tables, err := unansweredTables(ctx, db)
+	stored, err := unansweredTables(ctx, db)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	with := []string{}
-	for _, table := range tables {
+	for _, table := range stored {
 		var has bool
 		if err := db.NewRaw(`SELECT EXISTS (SELECT 1 FROM ?.?)`, bun.Ident(table.Schema), bun.Ident(table.Name)).Scan(ctx, &has); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if has {
-			with = append(with, table.String())
+			tables = append(tables, table.String())
 		}
 	}
-	return errors.Join(kinds, noAnswerFor(with)), nil
+	return kinds, tables, nil
 }
 
 func noAnswerFor(tables []string) error {
@@ -484,24 +497,17 @@ func (e *MemQLEngine) mayBeErased(ctx context.Context, tx bun.IDB, team *wholeTe
 	}), err
 }
 
-// eraseMarked is the second step. It answers whether this node did it.
-func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bool, err error) {
+func idsOf(person string) []string { return []string{person, conceptIdentityUser + ":" + person} }
+
+// eraseMarked is the second step. It answers whether this node did it. ofApps are the settings
+// that the log names beside the Engine's own.
+func (e *MemQLEngine) eraseMarked(caller context.Context, person string, ofApps []HoldsAddress) (did bool, err error) {
 	db := e.database()
 	if db == nil {
 		return false, errNoDatabaseForCatalog
 	}
 	ctx, cancel := context.WithTimeout(caller, 10*time.Minute)
 	defer cancel()
-	// The apps are asked before the transaction, so that none is waited for under a lock.
-	ids := []string{person, conceptIdentityUser + ":" + person}
-	addresses, err := theirAddresses(ctx, db, ids)
-	if err != nil {
-		return false, err
-	}
-	ofApps, err := settingsOfApps(ctx, db, addresses)
-	if err != nil {
-		return false, err
-	}
 	var written []memorynodes.Node
 	err = db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		did = false
@@ -521,7 +527,7 @@ func (e *MemQLEngine) eraseMarked(caller context.Context, person string) (did bo
 		if !there || is["active"] != false || stringFromAny(is["erasedAt"]) == "" || stringFromAny(is["removedAt"]) == "" {
 			return nil
 		}
-		x := &erasing{tx: tx, person: person, ids: ids}
+		x := &erasing{tx: tx, person: person, ids: idsOf(person)}
 		if x.addresses, err = theirAddresses(ctx, tx, x.ids); err != nil {
 			return err
 		}
@@ -641,11 +647,28 @@ func settingsOfApps(ctx context.Context, db *bun.DB, addresses []string) ([]Hold
 		if err != nil {
 			return nil, fmt.Errorf("which settings of %s have the address: %w", app, err)
 		}
+		for i, name := range names {
+			names[i] = withoutAddresses(name, addresses)
+		}
 		for _, name := range slices.Sorted(slices.Values(names)) {
 			holds = append(holds, HoldsAddress{Kind: app, ID: name})
 		}
 	}
 	return holds, nil
+}
+
+// withoutAddresses is the name of a setting without the addresses in it, also as a link has them.
+func withoutAddresses(name string, addresses []string) string {
+	longest := slices.SortedFunc(slices.Values(addresses), func(a, b string) int { return len(b) - len(a) })
+	for _, address := range longest {
+		if address != "" {
+			name = regexp.MustCompile(`(?i)`+alsoInALink(address)).ReplaceAllLiteralString(name, "")
+		}
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		return "a setting"
+	}
+	return name
 }
 
 func personalKinds() []string {
@@ -795,10 +818,14 @@ func addressInText(address string) (string, error) {
 		return "", err
 	}
 	text := strings.TrimSpace(quoted.String())
-	exact := regexp.QuoteMeta(text[1 : len(text)-1])
-	exact = strings.NewReplacer("@", "(?:@|%40)", `\+`, `(?:\+|%2B)`).Replace(exact)
+	exact := alsoInALink(text[1 : len(text)-1])
 	// Before it may be a line break or a tab, which JSON writes as a letter.
 	return `(?:(?<=\\[nrtbf])|(?<![[:alnum:]._%+'-]))` + exact + `(?![[:alnum:]-]|\.[[:alnum:]])`, nil
+}
+
+// alsoInALink is a pattern for an address as it is or as a link has it.
+func alsoInALink(address string) string {
+	return strings.NewReplacer("@", "(?:@|%40)", `\+`, `(?:\+|%2B)`).Replace(regexp.QuoteMeta(address))
 }
 
 // nameOf is the name that stays. An address is none.

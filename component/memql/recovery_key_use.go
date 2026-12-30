@@ -433,7 +433,7 @@ func (e *MemQLEngine) recoveryLetterIsOut(ctx context.Context, tx bun.Tx, letter
 	if err := lockRowVersions(ctx, tx, conceptIdentityIdentity, letter.About); err != nil {
 		return nil, err
 	}
-	first, err := settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
+	first, err := settleIdentityLetter(ctx, tx, letter, "sent", now)
 	if err != nil || !first {
 		return nil, err
 	}

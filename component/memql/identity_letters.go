@@ -143,7 +143,7 @@ func (e *MemQLEngine) ClaimIdentityLetters(ctx context.Context, now time.Time, l
 	for _, row := range rows {
 		letter, stands, err := e.readIdentityLetter(ctx, db, row, now)
 		if err == nil && !stands {
-			_, err = settleIdentityLetter(ctx, db, row.ID, "over", now)
+			_, err = settleIdentityLetter(ctx, db, row, "over", now)
 		}
 		if err != nil {
 			unread = errors.Join(unread, fmt.Errorf("identity letters: %s %s: %w", row.Kind, row.ID, err))
@@ -200,7 +200,7 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 		case LetterWayBack, LetterWayBackLink, LetterTakeOver:
 			written, err = e.wayBackLetterIsOut(ctx, tx, letter.row, now)
 		case LetterTakenOver, LetterManagerNamed:
-			_, err = settleIdentityLetter(ctx, tx, letter.ID, "sent", now)
+			_, err = settleIdentityLetter(ctx, tx, letter.row, "sent", now)
 		}
 		return err
 	})
@@ -210,9 +210,11 @@ func (e *MemQLEngine) SettleIdentityLetter(ctx context.Context, letter IdentityL
 	return err
 }
 
-// settleIdentityLetter closes the row of a letter, and says whether it was open.
-func settleIdentityLetter(ctx context.Context, db bun.IDB, letter, how string, now time.Time) (bool, error) {
-	done, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = ?, address = '' WHERE id = ? AND settled_at IS NULL`, now.UTC(), how, letter)
+// settleIdentityLetter closes the row of a letter, and says whether it was open. Of a letter with
+// a link a try that has another one after it closes nothing: its link is over.
+func settleIdentityLetter(ctx context.Context, db bun.IDB, letter identityLetterRow, how string, now time.Time) (bool, error) {
+	done, err := db.ExecContext(ctx, `UPDATE identity_letter SET settled_at = ?, settled = ?, address = ''
+		WHERE id = ? AND settled_at IS NULL AND (kind <> ? OR tries = ?)`, now.UTC(), how, letter.ID, LetterWayBackLink, letter.Tries)
 	if err != nil {
 		return false, err
 	}

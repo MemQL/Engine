@@ -2,6 +2,7 @@ package memql
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
@@ -150,6 +151,10 @@ func TestTheListSaysWhySomebodyIsNotErasedYet(t *testing.T) {
 	require.Contains(t, why(), "every hour")
 	UnregisterErasing("first")
 	require.Contains(t, why(), "An app")
+	answersErasing(t, func(context.Context, *sql.Tx, string, []string) error { return nil })
+	_, err := e.database().ExecContext(ctx, `CREATE TABLE notes_left (person text); INSERT INTO notes_left VALUES ('member')`)
+	require.NoError(t, err)
+	require.Regexp(t, "tables notes_left.*Ask whoever runs this instance", why())
 	require.NoError(t, e.erasingHasToWait(ctx, waitsForTheLog))
 	require.Equal(t, waitsForTheLog, why())
 	plantClientMembership(t, e, "member", "active", "viewer")

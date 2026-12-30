@@ -151,9 +151,11 @@ func TestTheLinkOfTheLastLetterWorksWhenAnAnswerWasLost(t *testing.T) {
 			require.Equal(t, ids[0], ids[1], "the letter without a link goes once")
 
 			now = now.Add(24 * time.Hour)
-			tries(e, "first", now) // and nobody hears that it went
+			slow := tries(e, "first", now) // and nobody hears that it went
 			now = now.Add(time.Hour)
 			letter := tries(other, "last", now)
+			require.NoError(t, e.SettleIdentityLetter(ctx, slow, now))
+			require.Zero(t, settledAs(t, e, "sent")-1, "a try with another one after it settles nothing")
 			require.NoError(t, other.SettleIdentityLetter(ctx, letter, now))
 			require.Equal(t, "last", inbox)
 			use := WayBackAct{Now: now.Add(time.Hour)}
